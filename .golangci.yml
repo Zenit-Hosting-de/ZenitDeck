@@ -1,0 +1,147 @@
+# golangci-lint v2 configuration shared by all Go modules (proto, agent, panel, ...).
+# Run per module: `make lint-go` (cd <module> && golangci-lint run --config ../.golangci.yml).
+# Requires golangci-lint >= 2.15 built with a Go toolchain >= go.work's toolchain
+# (go1.27), see docs/DEVELOPMENT.md.
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - errcheck
+    - errorlint
+    - gocritic
+    - gosec
+    - govet
+    - ineffassign
+    - misspell
+    - revive
+    - staticcheck
+    - unused
+
+  settings:
+    errcheck:
+      # Closing read-only resources and writing to an http.ResponseWriter are
+      # conventionally unchecked.
+      exclude-functions:
+        - (io.Closer).Close
+        - (net/http.ResponseWriter).Write
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - fmt.Fprint
+
+    govet:
+      enable-all: true
+      disable:
+        # Struct field ordering for padding is noise for config/DTO structs.
+        - fieldalignment
+        # Shadowing `err` is idiomatic Go.
+        - shadow
+
+    gocritic:
+      # The default "diagnostic" + "style" checks are enabled implicitly.
+      disabled-checks:
+        - ifElseChain
+
+    gosec:
+      excludes:
+        # G104 duplicates errcheck.
+        - G104
+        # G304 (file path from variable): config, state and release paths are
+        # operator supplied by design; user supplied paths are canonicalised and
+        # checked against allowed_roots in the agent before use.
+        - G304
+        # G306 (WriteFile perm > 0600) is reviewed case by case via explicit modes;
+        # secrets are written 0600 and checked in tests.
+        - G306
+      config:
+        global:
+          audit: false
+
+    misspell:
+      locale: US
+      # German comments/strings exist in docs only; ignore common false positives.
+      ignore-rules:
+        - cancelled
+
+    revive:
+      # Basic, low-noise rule set (roughly the former golint defaults).
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: dot-imports
+        - name: error-naming
+        - name: error-return
+        - name: error-strings
+        - name: errorf
+        - name: exported
+          arguments:
+            - disableStutteringCheck
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: package-comments
+        - name: range
+        - name: receiver-naming
+        - name: redefines-builtin-id
+        - name: superfluous-else
+        - name: time-naming
+        - name: unexported-return
+        - name: unreachable-code
+        - name: var-declaration
+        - name: var-naming
+
+    staticcheck:
+      checks:
+        - all
+        # Package comment style is checked by revive.
+        - -ST1000
+        # Allow "Id" in generated-looking names coming from protobuf conventions.
+        - -ST1003
+
+  exclusions:
+    generated: strict
+    presets:
+      - std-error-handling
+    paths:
+      # Generated code (protobuf, connect, sqlc).
+      - proto/gen
+      - gen/
+      - internal/db/sqlc
+    rules:
+      # Tests may use weak randomness, fixed temp paths and ignore some errors.
+      - path: _test\.go
+        linters:
+          - gosec
+          - errcheck
+          - bodyclose
+      # crypto/rand-free jitter for reconnect backoff is not security relevant.
+      - linters: [gosec]
+        text: "G404"
+        path: (backoff|jitter|retry)
+      # Integer conversions between proto uint32 fields and int are bounds checked
+      # where values originate from untrusted input.
+      - linters: [gosec]
+        text: "G115"
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/zenit-hosting-de/zenitdeck
+  exclusions:
+    generated: strict
+    paths:
+      - proto/gen
+      - internal/db/sqlc
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

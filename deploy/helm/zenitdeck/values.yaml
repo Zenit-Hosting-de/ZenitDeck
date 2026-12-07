@@ -1,0 +1,157 @@
+# Default values for the ZenitDeck panel chart.
+#
+# The panel is a single instance (ARCHITECTURE section 13, decision 4): the Deployment
+# always runs one replica with strategy Recreate. PostgreSQL (>= 16 with TimescaleDB)
+# is NOT part of this chart; point ZENITDECK_DATABASE_URL at an existing instance.
+
+image:
+  repository: ghcr.io/zenit-hosting-de/zenitdeck-panel
+  # Defaults to the chart appVersion (prefixed with "v").
+  tag: ""
+  # Pin by digest for production (cosign signed), e.g. "sha256:...". Overrides tag.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# Secret holding the panel secrets. It is never created by this chart.
+# Create it beforehand, e.g.:
+#   kubectl create secret generic zenitdeck-panel \
+#     --from-literal=database-url='postgres://...' \
+#     --from-literal=master-key="$(openssl rand -base64 32)"
+existingSecret:
+  name: zenitdeck-panel
+  databaseUrlKey: database-url
+  masterKeyKey: master-key
+
+# panel.json content (rendered into a ConfigMap). Must not contain secrets.
+# Field reference: deploy/config/panel.example.json. Unset fields use panel defaults.
+config:
+  public_url: https://deck.example.org
+  http:
+    listen: ":8080"
+    # TLS for the UI/API is usually terminated by the Ingress controller.
+    insecure: true
+    # Addresses (CIDRs) of the ingress controller whose X-Forwarded-For is trusted.
+    trusted_proxies: []
+  agent:
+    listen: ":8443"
+    # host:port agents dial; must reach the agent Service below (TLS passthrough).
+    endpoint: deck.example.org:8443
+    hostnames:
+      - deck.example.org
+  releases_dir: /var/lib/zenitdeck/releases
+  agent_version: latest
+  log:
+    level: info
+    format: json
+
+# Additional environment variables for the panel container (ZENITDECK_* overrides).
+extraEnv: []
+#  - name: ZENITDECK_LOG_LEVEL
+#    value: debug
+extraEnvFrom: []
+
+# "zenitdeck-panel serve" applies migrations itself on start. Enable this to run
+# "zenitdeck-panel migrate" in a separate init container instead (e.g. to see
+# migration output separately or to use a different DB role for DDL via extraEnv).
+migrations:
+  enabled: false
+
+# Persistent storage for /var/lib/zenitdeck (mirrored agent releases).
+# Without persistence an emptyDir is used and releases are re-mirrored on restart.
+persistence:
+  enabled: false
+  storageClass: ""
+  accessModes:
+    - ReadWriteOnce
+  size: 2Gi
+  existingClaim: ""
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  # The panel does not talk to the Kubernetes API of the cluster it runs in.
+  automountServiceAccountToken: false
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+# Service for the UI, Connect-RPC API, enrollment and install.sh.
+service:
+  type: ClusterIP
+  port: 8080
+  annotations: {}
+
+# Separate Service for the mTLS agent gateway.
+# IMPORTANT: agents authenticate with client certificates, so this port must reach the
+# pod unmodified. Use a L4 LoadBalancer or a TCP/SNI passthrough route. A TLS
+# terminating Ingress or proxy in front of it breaks agent authentication.
+agentService:
+  type: LoadBalancer
+  port: 8443
+  annotations: {}
+  loadBalancerIP: ""
+  loadBalancerSourceRanges: []
+  # Local preserves agent source IPs for rate limiting and audit.
+  externalTrafficPolicy: Local
+  nodePort: null
+
+# Optional Ingress for the HTTP service only (never for the agent port).
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: deck.example.org
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: zenitdeck-tls
+  #    hosts:
+  #      - deck.example.org
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 1Gi
+
+# Liveness is a TCP check (a database outage must not restart the panel).
+livenessProbe:
+  tcpSocket:
+    port: http
+  initialDelaySeconds: 10
+  periodSeconds: 20
+# Readiness: empty = GET /healthz (checks the database) with HTTP or HTTPS depending
+# on config.http.insecure. Set a full probe spec to override.
+readinessProbe: {}
+
+# Single instance: a PDB would only block node drains.
+podDisruptionBudget:
+  enabled: false
+  maxUnavailable: 1
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

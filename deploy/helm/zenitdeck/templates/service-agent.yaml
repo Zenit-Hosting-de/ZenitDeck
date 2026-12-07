@@ -1,0 +1,34 @@
+# mTLS agent gateway. Must be reachable with TLS passthrough (L4), never through a
+# TLS terminating proxy: agents authenticate with client certificates.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "zenitdeck.fullname" . }}-agent
+  labels:
+    {{- include "zenitdeck.labels" . | nindent 4 }}
+  {{- with .Values.agentService.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.agentService.type }}
+  selector:
+    {{- include "zenitdeck.selectorLabels" . | nindent 4 }}
+  {{- if and (eq .Values.agentService.type "LoadBalancer") .Values.agentService.loadBalancerIP }}
+  loadBalancerIP: {{ .Values.agentService.loadBalancerIP }}
+  {{- end }}
+  {{- if and (eq .Values.agentService.type "LoadBalancer") .Values.agentService.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml .Values.agentService.loadBalancerSourceRanges | nindent 4 }}
+  {{- end }}
+  {{- if has .Values.agentService.type (list "LoadBalancer" "NodePort") }}
+  externalTrafficPolicy: {{ .Values.agentService.externalTrafficPolicy }}
+  {{- end }}
+  ports:
+    - name: agent
+      port: {{ .Values.agentService.port }}
+      targetPort: agent
+      protocol: TCP
+      {{- if and (has .Values.agentService.type (list "LoadBalancer" "NodePort")) .Values.agentService.nodePort }}
+      nodePort: {{ .Values.agentService.nodePort }}
+      {{- end }}

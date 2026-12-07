@@ -1,0 +1,15 @@
+# Build context filter for deploy/docker/panel.Dockerfile (BuildKit reads
+# <Dockerfile>.dockerignore next to the Dockerfile).
+**/.git
+**/node_modules
+**/*.test
+**/coverage.*
+.dev/
+dist/
+bin/
+panel-frontend/dist/
+panel-frontend/.angular/
+panel-frontend/e2e/
+panel/internal/web/dist/
+.env
+**/*.local.json

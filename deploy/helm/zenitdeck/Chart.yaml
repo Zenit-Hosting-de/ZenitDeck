@@ -1,0 +1,17 @@
+apiVersion: v2
+name: zenitdeck
+description: ZenitDeck panel - self-hosted management for Linux servers and Kubernetes clusters
+type: application
+# Chart version; bumped independently of the application.
+version: 0.1.0
+# Default image tag (overridable via image.tag). Set by the release workflow.
+appVersion: "0.1.0"
+home: https://github.com/zenit-hosting-de/zenitdeck
+sources:
+  - https://github.com/zenit-hosting-de/zenitdeck
+keywords:
+  - server-management
+  - kubernetes
+  - rancher-alternative
+maintainers:
+  - name: Zenit Hosting admin team

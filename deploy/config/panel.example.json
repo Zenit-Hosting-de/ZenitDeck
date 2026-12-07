@@ -1,0 +1,63 @@
+{
+  "public_url": "https://deck.example.org",
+  "http": {
+    "listen": ":8080",
+    "tls_cert_file": "/etc/zenitdeck/tls/fullchain.pem",
+    "tls_key_file": "/etc/zenitdeck/tls/privkey.pem",
+    "insecure": false,
+    "trusted_proxies": [],
+    "max_body_bytes": 1048576,
+    "shutdown_timeout": "10s"
+  },
+  "agent": {
+    "listen": ":8443",
+    "endpoint": "deck.example.org:8443",
+    "hostnames": ["deck.example.org"],
+    "heartbeat_interval_seconds": 15,
+    "metrics_interval_seconds": 10,
+    "offline_after_missed_heartbeats": 3,
+    "cert_validity": "2160h",
+    "action_ttl": "60s",
+    "hello_timeout": "30s"
+  },
+  "database": {
+    "url": "",
+    "max_conns": 20
+  },
+  "secrets": {
+    "master_key_file": ""
+  },
+  "auth": {
+    "session_idle_timeout": "30m",
+    "session_max_age": "12h",
+    "pending_mfa_timeout": "5m",
+    "max_failed_logins": 5,
+    "lockout_base": "1m",
+    "session_cleanup_interval": "10m",
+    "login_rate_limit": {
+      "every": "6s",
+      "burst": 10
+    },
+    "argon2": {
+      "memory_kib": 65536,
+      "time": 3,
+      "threads": 2
+    },
+    "fresh_mfa_window": "10m",
+    "totp_issuer": "ZenitDeck"
+  },
+  "enroll": {
+    "token_ttl": "1h",
+    "max_token_ttl": "24h",
+    "rate_limit": {
+      "every": "6s",
+      "burst": 10
+    }
+  },
+  "releases_dir": "/var/lib/zenitdeck/releases",
+  "agent_version": "latest",
+  "log": {
+    "level": "info",
+    "format": "json"
+  }
+}

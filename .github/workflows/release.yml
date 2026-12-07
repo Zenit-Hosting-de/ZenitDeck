@@ -1,0 +1,178 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: auto
+  IMAGE: ghcr.io/${{ github.repository_owner }}/zenitdeck-panel
+
+jobs:
+  binaries:
+    name: build + sign binaries
+    runs-on: ubuntu-latest
+    environment: release
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache: false # no cache for release builds (reproducibility, no cache poisoning)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: version
+        run: echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+
+      # The release public key is not secret; it is stored as the Actions variable
+      # RELEASE_PUBLIC_KEY (PEM, contents of release.pub) and replaces the committed
+      # development key embedded into the agent (agent/internal/release/release.pub),
+      # so install.sh and self-updates are verified against it (SECURITY.md 4.10).
+      - name: Write release public key
+        env:
+          RELEASE_PUBLIC_KEY: ${{ vars.RELEASE_PUBLIC_KEY }}
+        run: |
+          test -n "$RELEASE_PUBLIC_KEY" || { echo "::error::Actions variable RELEASE_PUBLIC_KEY is not set"; exit 1; }
+          printf '%s\n' "$RELEASE_PUBLIC_KEY" > "$RUNNER_TEMP/release.pub"
+
+      - name: Build agents, release-sign tool and panel binaries
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          make build-agent build-release-sign VERSION="$VERSION" \
+            AGENT_RELEASE_PUBKEY_FILE="$RUNNER_TEMP/release.pub"
+          make build-panel-release VERSION="$VERSION"
+
+      - name: Sign agent release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          # The signer reads the base64 key seed from ZENITDECK_RELEASE_KEY; it is
+          # never written to disk.
+          ZENITDECK_RELEASE_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          test -n "$ZENITDECK_RELEASE_KEY" || { echo "::error::secret RELEASE_SIGNING_KEY is not set"; exit 1; }
+          deploy/release/assemble-agent-release.sh -o dist/releases -v "$VERSION" \
+            -s dist/zenitdeck-release-sign -p "$RUNNER_TEMP/release.pub" \
+            dist/zenitdeck-agent-linux-amd64 dist/zenitdeck-agent-linux-arm64
+
+      - name: Collect release assets
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p assets
+          cp dist/releases/agent/"$VERSION"/* assets/
+          cp dist/releases/release.pub assets/
+          cp dist/zenitdeck-panel-linux-amd64 dist/zenitdeck-panel-linux-arm64 assets/
+          (cd assets && sha256sum zenitdeck-panel-* > SHA256SUMS.panel)
+          # Releases directory tarball, ready to unpack into the panel's releases_dir.
+          tar -C dist/releases -czf "assets/zenitdeck-agent-releases-$VERSION.tar.gz" .
+          ls -l assets
+
+      - name: SBOM (source tree and Go modules)
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: assets/zenitdeck-${{ steps.version.outputs.version }}.sbom.spdx.json
+          upload-artifact: false
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: assets/
+          if-no-files-found: error
+
+  image:
+    name: panel image
+    runs-on: ubuntu-latest
+    needs: binaries
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # cosign keyless signing via GitHub OIDC
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern=v{{version}}
+            type=semver,pattern=v{{major}}.{{minor}}
+            type=sha,format=long
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/panel.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=${{ needs.binaries.outputs.version }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+      - uses: sigstore/cosign-installer@v3
+      - name: cosign sign (keyless)
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+      - name: Image SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          format: spdx-json
+          output-file: zenitdeck-panel-image.sbom.spdx.json
+          upload-artifact: false
+      - name: Attest image SBOM (cosign)
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign attest --yes --type spdxjson --predicate zenitdeck-panel-image.sbom.spdx.json "${IMAGE}@${DIGEST}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-sbom
+          path: zenitdeck-panel-image.sbom.spdx.json
+
+  github-release:
+    name: GitHub release
+    runs-on: ubuntu-latest
+    needs: [binaries, image]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Image reference
+        env:
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: echo "${IMAGE}@${DIGEST}" > assets/zenitdeck-panel-image.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: assets/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true

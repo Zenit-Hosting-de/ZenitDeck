@@ -1,0 +1,180 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Tools are built with the go.work toolchain, fetched on demand.
+  GOTOOLCHAIN: auto
+
+jobs:
+  go-test:
+    name: go test (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [proto, agent, panel]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: |
+            go.work.sum
+            */go.sum
+      # Docker is available on ubuntu runners: testcontainers-based integration tests
+      # (PostgreSQL/TimescaleDB) run here as well.
+      - name: go test
+        working-directory: ${{ matrix.module }}
+        run: go test -race -count=1 -coverprofile=coverage.out ./...
+      - name: go vet
+        working-directory: ${{ matrix.module }}
+        run: go vet ./...
+
+  golangci-lint:
+    name: golangci-lint (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [proto, agent, panel]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: |
+            go.work.sum
+            */go.sum
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.15.0
+          # Prebuilt binaries may be built with an older Go than go.work's toolchain,
+          # which golangci-lint refuses; build it with the workspace toolchain instead.
+          install-mode: goinstall
+          working-directory: ${{ matrix.module }}
+          args: --config=../.golangci.yml --timeout=5m
+
+  generated:
+    name: generated code up to date
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: |
+            go.work.sum
+            */go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: panel-frontend/package-lock.json
+      - name: Install pinned generators
+        run: make tools
+      - name: make check-gen
+        run: make check-gen
+
+  buf:
+    name: buf lint / breaking
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: bufbuild/buf-action@v1
+        with:
+          version: 1.76.0
+          lint: true
+          format: true
+          # Wire compatibility against the target branch on pull requests.
+          breaking: ${{ github.event_name == 'pull_request' }}
+          breaking_against: ${{ github.event.repository.clone_url }}#branch=${{ github.base_ref }}
+          push: false
+
+  frontend:
+    name: frontend lint / test / build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: panel-frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: panel-frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - name: unit tests
+        run: npm test
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
+
+  helm:
+    name: helm lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - run: helm lint --strict deploy/helm/zenitdeck
+      - run: helm template zenitdeck deploy/helm/zenitdeck > /dev/null
+      - name: helm template (all optional resources)
+        run: >
+          helm template zenitdeck deploy/helm/zenitdeck
+          --set ingress.enabled=true --set persistence.enabled=true
+          --set podDisruptionBudget.enabled=true > /dev/null
+
+  build:
+    name: build panel + agents
+    runs-on: ubuntu-latest
+    needs: [go-test, frontend]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: |
+            go.work.sum
+            */go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: panel-frontend/package-lock.json
+      - run: make build-panel build-agent build-release-sign
+      - name: Local release directory (dev key)
+        run: make release-dir
+      - uses: docker/setup-buildx-action@v3
+      - name: Dockerfile build checks
+        run: docker build --check -f deploy/docker/panel.Dockerfile .
+
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: |
+            go.work.sum
+            */go.sum
+      - run: make vuln

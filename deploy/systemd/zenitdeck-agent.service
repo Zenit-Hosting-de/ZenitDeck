@@ -1,0 +1,43 @@
+# ZenitDeck node agent - reference copy of the unit that install.sh writes to
+# /etc/systemd/system/zenitdeck-agent.service (template: panel/internal/web/install.sh.tmpl).
+# Keep both in sync.
+#
+# The agent runs as root because packages, firewall and user management require it
+# (ARCHITECTURE section 13, decision 5). What it may do is limited by typed, signed
+# actions and the local policy in /etc/zenitdeck/agent.json, which the panel cannot
+# change (SECURITY section 4.3). Only hardening that does not break agent features
+# is applied:
+#   - NoNewPrivileges is intentionally NOT set: package upgrades, terminal sessions and
+#     the self-update path start privileged helpers (sudo, su, package manager hooks).
+#   - ProtectSystem/ProtectHome are not set: the agent writes /etc (firewall, users,
+#     sysctl, file manager within allowed_roots) and /home (authorized_keys).
+#   - ProtectKernelTunables is not set because of the sysctl action.
+#   - RestrictNamespaces/MemoryDenyWriteExecute are not set: they are inherited by
+#     k3s/RKE2 installers and container runtimes started through the agent.
+#
+# Paths: binary /usr/local/bin/zenitdeck-agent, configuration /etc/zenitdeck/agent.json
+# (written by `zenitdeck-agent enroll`), state /var/lib/zenitdeck (key, certificate,
+# nonce cache; created 0700 by the agent). These are the agent's defaults, so `run`
+# needs no flags.
+
+[Unit]
+Description=ZenitDeck node agent
+Documentation=https://github.com/zenit-hosting-de/zenitdeck
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/zenitdeck-agent run
+# Always restart: the agent must come back after crashes and self-updates.
+Restart=always
+RestartSec=5
+
+ProtectKernelModules=yes
+ProtectClock=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

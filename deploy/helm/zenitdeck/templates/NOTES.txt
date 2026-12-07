@@ -1,0 +1,21 @@
+ZenitDeck panel {{ .Chart.AppVersion }} deployed as {{ include "zenitdeck.fullname" . }}.
+
+1. Secrets: the pod reads ZENITDECK_DATABASE_URL and ZENITDECK_MASTER_KEY from the
+   Secret "{{ .Values.existingSecret.name }}" (keys "{{ .Values.existingSecret.databaseUrlKey }}",
+   "{{ .Values.existingSecret.masterKeyKey }}"). It is not created by this chart.
+
+2. UI/API: {{ .Values.config.public_url }}
+{{- if not .Values.ingress.enabled }}
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "zenitdeck.fullname" . }} {{ .Values.service.port }}
+{{- end }}
+
+3. Agent gateway (mTLS): Service {{ include "zenitdeck.fullname" . }}-agent ({{ .Values.agentService.type }}, port {{ .Values.agentService.port }}).
+   Agents dial {{ .Values.config.agent.endpoint }}. This endpoint needs TLS passthrough;
+   a TLS terminating proxy in front of it breaks client certificate authentication.
+{{- if eq .Values.agentService.type "LoadBalancer" }}
+   kubectl -n {{ .Release.Namespace }} get svc {{ include "zenitdeck.fullname" . }}-agent -w
+{{- end }}
+
+4. Create the first admin:
+   kubectl -n {{ .Release.Namespace }} exec -it deploy/{{ include "zenitdeck.fullname" . }} -- \
+     zenitdeck-panel admin create --config /etc/zenitdeck/panel.json --username admin --role admin
