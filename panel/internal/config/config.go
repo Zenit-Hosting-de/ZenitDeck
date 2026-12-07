@@ -45,6 +45,10 @@ type HTTPConfig struct {
 	Insecure bool `json:"insecure"`
 	// TrustedProxies lists proxy addresses whose X-Forwarded-For header is honored.
 	TrustedProxies []string `json:"trusted_proxies"`
+	// MaxBodyBytes limits API request bodies.
+	MaxBodyBytes int64 `json:"max_body_bytes"`
+	// ShutdownTimeout bounds the graceful shutdown of open requests and streams.
+	ShutdownTimeout Duration `json:"shutdown_timeout"`
 }
 
 // AgentConfig configures the mTLS agent gateway.
@@ -60,6 +64,8 @@ type AgentConfig struct {
 	OfflineAfterMissedHeartbeats uint32   `json:"offline_after_missed_heartbeats"`
 	CertValidity                 Duration `json:"cert_validity"`
 	ActionTTL                    Duration `json:"action_ttl"`
+	// HelloTimeout is how long a new connection may take to send its Hello message.
+	HelloTimeout Duration `json:"hello_timeout"`
 }
 
 // DBConfig configures PostgreSQL.
@@ -85,12 +91,38 @@ type AuthConfig struct {
 	PendingMFATimeout Duration `json:"pending_mfa_timeout"`
 	MaxFailedLogins   int      `json:"max_failed_logins"`
 	LockoutBase       Duration `json:"lockout_base"`
+	// SessionCleanupInterval is how often expired sessions are purged.
+	SessionCleanupInterval Duration `json:"session_cleanup_interval"`
+	// LoginRateLimit limits login and second factor attempts per client IP.
+	LoginRateLimit RateLimit `json:"login_rate_limit"`
+	// Argon2 are the argon2id cost parameters for new password hashes.
+	Argon2 Argon2Config `json:"argon2"`
+	// FreshMFAWindow is how recent the last second factor verification must be for
+	// dangerous actions (e.g. deleting a server).
+	FreshMFAWindow Duration `json:"fresh_mfa_window"`
+	// Issuer is the TOTP issuer shown in authenticator apps.
+	Issuer string `json:"totp_issuer"`
+}
+
+// Argon2Config are argon2id cost parameters.
+type Argon2Config struct {
+	MemoryKiB uint32 `json:"memory_kib"`
+	Time      uint32 `json:"time"`
+	Threads   uint8  `json:"threads"`
+}
+
+// RateLimit is a token bucket: Burst events at once, then one event every Every.
+type RateLimit struct {
+	Every Duration `json:"every"`
+	Burst int      `json:"burst"`
 }
 
 // EnrollConfig configures enrollment tokens.
 type EnrollConfig struct {
 	TokenTTL    Duration `json:"token_ttl"`
 	MaxTokenTTL Duration `json:"max_token_ttl"`
+	// RateLimit limits registration attempts per client IP.
+	RateLimit RateLimit `json:"rate_limit"`
 }
 
 // LogConfig configures logging.
@@ -123,7 +155,7 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 func Default() Config {
 	return Config{
 		PublicURL: "https://localhost:8080",
-		HTTP:      HTTPConfig{Listen: ":8080"},
+		HTTP:      HTTPConfig{Listen: ":8080", MaxBodyBytes: 1 << 20, ShutdownTimeout: Duration{10 * time.Second}},
 		Agent: AgentConfig{
 			Listen:                       ":8443",
 			HeartbeatIntervalSeconds:     15,
@@ -131,18 +163,25 @@ func Default() Config {
 			OfflineAfterMissedHeartbeats: 3,
 			CertValidity:                 Duration{90 * 24 * time.Hour},
 			ActionTTL:                    Duration{60 * time.Second},
+			HelloTimeout:                 Duration{30 * time.Second},
 		},
 		DB: DBConfig{MaxConns: 20},
 		Auth: AuthConfig{
-			SessionIdleTimeout: Duration{30 * time.Minute},
-			SessionMaxAge:      Duration{12 * time.Hour},
-			PendingMFATimeout:  Duration{5 * time.Minute},
-			MaxFailedLogins:    5,
-			LockoutBase:        Duration{time.Minute},
+			SessionIdleTimeout:     Duration{30 * time.Minute},
+			SessionMaxAge:          Duration{12 * time.Hour},
+			PendingMFATimeout:      Duration{5 * time.Minute},
+			MaxFailedLogins:        5,
+			LockoutBase:            Duration{time.Minute},
+			SessionCleanupInterval: Duration{10 * time.Minute},
+			LoginRateLimit:         RateLimit{Every: Duration{6 * time.Second}, Burst: 10},
+			Argon2:                 Argon2Config{MemoryKiB: 64 * 1024, Time: 3, Threads: 2},
+			FreshMFAWindow:         Duration{10 * time.Minute},
+			Issuer:                 "ZenitDeck",
 		},
 		Enroll: EnrollConfig{
 			TokenTTL:    Duration{time.Hour},
 			MaxTokenTTL: Duration{24 * time.Hour},
+			RateLimit:   RateLimit{Every: Duration{6 * time.Second}, Burst: 10},
 		},
 		ReleasesDir:  "/var/lib/zenitdeck/releases",
 		AgentVersion: "latest",
@@ -233,6 +272,32 @@ func (c *Config) finalize() error {
 	}
 	if c.Enroll.TokenTTL.Duration > c.Enroll.MaxTokenTTL.Duration {
 		return errors.New("enroll.token_ttl exceeds enroll.max_token_ttl")
+	}
+	if c.Auth.LoginRateLimit.Every.Duration <= 0 || c.Auth.LoginRateLimit.Burst <= 0 {
+		return errors.New("auth.login_rate_limit needs a positive every and burst")
+	}
+	if c.Enroll.RateLimit.Every.Duration <= 0 || c.Enroll.RateLimit.Burst <= 0 {
+		return errors.New("enroll.rate_limit needs a positive every and burst")
+	}
+	if c.Auth.Argon2.MemoryKiB < 8 || c.Auth.Argon2.Time < 1 || c.Auth.Argon2.Threads < 1 {
+		return errors.New("auth.argon2 parameters are invalid")
+	}
+	if c.Auth.SessionCleanupInterval.Duration <= 0 {
+		return errors.New("auth.session_cleanup_interval must be positive")
+	}
+	if c.Auth.FreshMFAWindow.Duration <= 0 {
+		return errors.New("auth.fresh_mfa_window must be positive")
+	}
+	if c.HTTP.MaxBodyBytes <= 0 {
+		return errors.New("http.max_body_bytes must be positive")
+	}
+	if c.HTTP.TLSCertFile != "" && c.HTTP.TLSKeyFile == "" || c.HTTP.TLSCertFile == "" && c.HTTP.TLSKeyFile != "" {
+		return errors.New("http.tls_cert_file and http.tls_key_file must be set together")
+	}
+	switch c.Log.Format {
+	case "json", "text":
+	default:
+		return fmt.Errorf("log.format %q must be json or text", c.Log.Format)
 	}
 	if c.Agent.ActionTTL.Duration <= 0 || c.Agent.ActionTTL.Duration > 10*time.Minute {
 		return errors.New("agent.action_ttl must be between 0 and 10m")

@@ -1,0 +1,59 @@
+# ZenitDeck – Agent-Releases im Panel
+
+Das Panel verteilt signierte Agent-Releases an `install.sh` (und später an das Agent-Selbst-Update). Es **signiert nichts selbst**: Der Release-Schlüssel liegt als GitHub-Actions-Secret in der CI (SECURITY.md 4.10), das Panel spiegelt nur fertige, signierte Artefakte.
+
+## Verzeichnis
+
+Konfiguration: `releases_dir` (JSON) bzw. `ZENITDECK_RELEASES_DIR`, Standard `/var/lib/zenitdeck/releases`.
+
+```
+<releases_dir>/
+├── release.pub                      # Ed25519-Public-Key der Releases (PEM, "PUBLIC KEY")
+└── agent/
+    ├── latest                       # enthält nur die Versionsnummer, z. B. "1.4.2\n"
+    └── <version>/                   # z. B. 1.4.2
+        ├── zenitdeck-agent-linux-amd64
+        ├── zenitdeck-agent-linux-arm64
+        ├── SHA256SUMS               # sha256sum-Format: "<hex>  <dateiname>"
+        └── SHA256SUMS.sig           # Ed25519-Signatur (64 Byte, roh) über SHA256SUMS
+```
+
+- Versionen müssen `^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$` entsprechen.
+- Ausgeliefert wird unter `GET /releases/<pfad>` ausschließlich **reguläre Dateien** unterhalb von `releases_dir`: kein Verzeichnis-Listing, keine versteckten Dateien (`.…`), keine `..`-Segmente; Symlinks, die aus dem Verzeichnis herausführen, werden abgewiesen (`os.Root`).
+- Das Verzeichnis muss für den Panel-Benutzer nur lesbar sein. Neue Releases werden ohne Neustart erkannt.
+
+## install.sh
+
+`GET /install.sh` wird pro Anfrage aus `panel/internal/web/install.sh.tmpl` erzeugt mit
+
+- der Panel-URL (`public_url`),
+- der Standard-Agent-Version (`agent_version`; `latest` wird über `agent/latest` aufgelöst; überschreibbar mit `--version`),
+- dem Inhalt von `release.pub` (wird als Ed25519-Key validiert und kanonisch neu kodiert).
+
+Fehlt `release.pub` (oder ist ungültig) bzw. lässt sich die Version nicht auflösen, antwortet das Panel mit **503** und einer Erklärung. Ein Script, das das Binary nicht prüfen könnte, wird nie ausgeliefert.
+
+Ablauf des Scripts (`curl -fsSL https://deck/install.sh | sudo bash -s -- --token zdt_… --ca sha256:…`):
+
+1. Argumente prüfen (`--token`, `--ca`, optional `--version`), root erforderlich, Architektur `amd64`/`arm64`, benötigt `curl`, `sha256sum`, `openssl` (≥ 3.0 wegen `-rawin`), `systemctl`.
+2. `zenitdeck-agent-linux-<arch>`, `SHA256SUMS`, `SHA256SUMS.sig` aus `/releases/agent/<version>/` laden.
+3. Signatur prüfen: `openssl pkeyutl -verify -pubin -inkey release.pub -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig`.
+4. Checksumme des Binaries gegen `SHA256SUMS` prüfen.
+5. Nach `/usr/local/bin/zenitdeck-agent` installieren, `/etc/systemd/system/zenitdeck-agent.service` schreiben (`Restart=always`, Härtung: `ProtectKernelModules`, `ProtectClock`, `LockPersonality`, `RestrictRealtime`, `SystemCallArchitectures=native`; `NoNewPrivileges` bewusst **nicht**, da spätere Aktionen privilegierte Hilfsprozesse starten).
+6. `zenitdeck-agent enroll --panel <url> --token <token> --ca <fingerprint>`, danach `systemctl daemon-reload` und `systemctl enable --now zenitdeck-agent` (Unit startet `zenitdeck-agent run`).
+
+Für maximale Sicherheit kann das Script statt vom Panel aus dem GitHub-Release bezogen und der eingebettete Public-Key mit dem veröffentlichten verglichen werden (SECURITY.md 6).
+
+## Release erstellen (CI)
+
+```bash
+# einmalig (offline/CI-Secret): Schlüsselpaar erzeugen
+openssl genpkey -algorithm ed25519 -out release.key
+openssl pkey -in release.key -pubout -out release.pub
+
+# pro Release
+cd dist/1.4.2
+sha256sum zenitdeck-agent-linux-amd64 zenitdeck-agent-linux-arm64 > SHA256SUMS
+openssl pkeyutl -sign -inkey release.key -rawin -in SHA256SUMS -out SHA256SUMS.sig
+```
+
+Bereitstellung auf dem Panel-Host: Versionsverzeichnis nach `<releases_dir>/agent/<version>/` kopieren, dann `agent/latest` atomar ersetzen (`printf '1.4.2\n' > latest.tmp && mv latest.tmp latest`). `release.pub` wird nur bei einer Schlüsselrotation geändert.

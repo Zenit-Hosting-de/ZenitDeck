@@ -386,6 +386,7 @@ type AgentMessage struct {
 	//	*AgentMessage_ActionResult
 	//	*AgentMessage_Event
 	//	*AgentMessage_CertificateRequest
+	//	*AgentMessage_Metrics
 	Msg           isAgentMessage_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -500,6 +501,15 @@ func (x *AgentMessage) GetCertificateRequest() *CertificateRequest {
 	return nil
 }
 
+func (x *AgentMessage) GetMetrics() *MetricsBatch {
+	if x != nil {
+		if x, ok := x.Msg.(*AgentMessage_Metrics); ok {
+			return x.Metrics
+		}
+	}
+	return nil
+}
+
 type isAgentMessage_Msg interface {
 	isAgentMessage_Msg()
 }
@@ -536,6 +546,10 @@ type AgentMessage_CertificateRequest struct {
 	CertificateRequest *CertificateRequest `protobuf:"bytes,8,opt,name=certificate_request,json=certificateRequest,proto3,oneof"`
 }
 
+type AgentMessage_Metrics struct {
+	Metrics *MetricsBatch `protobuf:"bytes,9,opt,name=metrics,proto3,oneof"`
+}
+
 func (*AgentMessage_Hello) isAgentMessage_Msg() {}
 
 func (*AgentMessage_Heartbeat) isAgentMessage_Msg() {}
@@ -551,6 +565,8 @@ func (*AgentMessage_ActionResult) isAgentMessage_Msg() {}
 func (*AgentMessage_Event) isAgentMessage_Msg() {}
 
 func (*AgentMessage_CertificateRequest) isAgentMessage_Msg() {}
+
+func (*AgentMessage_Metrics) isAgentMessage_Msg() {}
 
 type PanelMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -2008,7 +2024,7 @@ var File_zenitdeck_agent_v1_agent_proto protoreflect.FileDescriptor
 
 const file_zenitdeck_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x1ezenitdeck/agent/v1/agent.proto\x12\x12zenitdeck.agent.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xb0\x01\n" +
+	"\x1ezenitdeck/agent/v1/agent.proto\x12\x12zenitdeck.agent.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a zenitdeck/agent/v1/metrics.proto\"\xb0\x01\n" +
 	"\x0fRegisterRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x17\n" +
 	"\acsr_pem\x18\x02 \x01(\fR\x06csrPem\x121\n" +
@@ -2024,7 +2040,7 @@ const file_zenitdeck_agent_v1_agent_proto_rawDesc = "" +
 	"SigningKey\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x1d\n" +
 	"\n" +
-	"public_key\x18\x02 \x01(\fR\tpublicKey\"\xac\x04\n" +
+	"public_key\x18\x02 \x01(\fR\tpublicKey\"\xea\x04\n" +
 	"\fAgentMessage\x121\n" +
 	"\x05hello\x18\x01 \x01(\v2\x19.zenitdeck.agent.v1.HelloH\x00R\x05hello\x12=\n" +
 	"\theartbeat\x18\x02 \x01(\v2\x1d.zenitdeck.agent.v1.HeartbeatH\x00R\theartbeat\x12=\n" +
@@ -2034,7 +2050,8 @@ const file_zenitdeck_agent_v1_agent_proto_rawDesc = "" +
 	"\x0faction_progress\x18\x05 \x01(\v2\".zenitdeck.agent.v1.ActionProgressH\x00R\x0eactionProgress\x12G\n" +
 	"\raction_result\x18\x06 \x01(\v2 .zenitdeck.agent.v1.ActionResultH\x00R\factionResult\x121\n" +
 	"\x05event\x18\a \x01(\v2\x19.zenitdeck.agent.v1.EventH\x00R\x05event\x12Y\n" +
-	"\x13certificate_request\x18\b \x01(\v2&.zenitdeck.agent.v1.CertificateRequestH\x00R\x12certificateRequestB\x05\n" +
+	"\x13certificate_request\x18\b \x01(\v2&.zenitdeck.agent.v1.CertificateRequestH\x00R\x12certificateRequest\x12<\n" +
+	"\ametrics\x18\t \x01(\v2 .zenitdeck.agent.v1.MetricsBatchH\x00R\ametricsB\x05\n" +
 	"\x03msg\"\xf4\x02\n" +
 	"\fPanelMessage\x127\n" +
 	"\awelcome\x18\x01 \x01(\v2\x1b.zenitdeck.agent.v1.WelcomeH\x00R\awelcome\x12:\n" +
@@ -2222,7 +2239,8 @@ var file_zenitdeck_agent_v1_agent_proto_goTypes = []any{
 	(*ActionResult)(nil),          // 25: zenitdeck.agent.v1.ActionResult
 	(*PingResult)(nil),            // 26: zenitdeck.agent.v1.PingResult
 	nil,                           // 27: zenitdeck.agent.v1.Event.AttributesEntry
-	(*timestamppb.Timestamp)(nil), // 28: google.protobuf.Timestamp
+	(*MetricsBatch)(nil),          // 28: zenitdeck.agent.v1.MetricsBatch
+	(*timestamppb.Timestamp)(nil), // 29: google.protobuf.Timestamp
 }
 var file_zenitdeck_agent_v1_agent_proto_depIdxs = []int32{
 	0,  // 0: zenitdeck.agent.v1.RegisterRequest.kind:type_name -> zenitdeck.agent.v1.AgentKind
@@ -2236,40 +2254,41 @@ var file_zenitdeck_agent_v1_agent_proto_depIdxs = []int32{
 	25, // 8: zenitdeck.agent.v1.AgentMessage.action_result:type_name -> zenitdeck.agent.v1.ActionResult
 	14, // 9: zenitdeck.agent.v1.AgentMessage.event:type_name -> zenitdeck.agent.v1.Event
 	15, // 10: zenitdeck.agent.v1.AgentMessage.certificate_request:type_name -> zenitdeck.agent.v1.CertificateRequest
-	10, // 11: zenitdeck.agent.v1.PanelMessage.welcome:type_name -> zenitdeck.agent.v1.Welcome
-	19, // 12: zenitdeck.agent.v1.PanelMessage.action:type_name -> zenitdeck.agent.v1.SignedAction
-	18, // 13: zenitdeck.agent.v1.PanelMessage.cancel:type_name -> zenitdeck.agent.v1.Cancel
-	16, // 14: zenitdeck.agent.v1.PanelMessage.certificate_renewal:type_name -> zenitdeck.agent.v1.CertificateRenewal
-	17, // 15: zenitdeck.agent.v1.PanelMessage.signing_keys_update:type_name -> zenitdeck.agent.v1.SigningKeysUpdate
-	9,  // 16: zenitdeck.agent.v1.Hello.capabilities:type_name -> zenitdeck.agent.v1.Capabilities
-	28, // 17: zenitdeck.agent.v1.Hello.agent_time:type_name -> google.protobuf.Timestamp
-	12, // 18: zenitdeck.agent.v1.Hello.inventory:type_name -> zenitdeck.agent.v1.Inventory
-	28, // 19: zenitdeck.agent.v1.Welcome.panel_time:type_name -> google.protobuf.Timestamp
-	5,  // 20: zenitdeck.agent.v1.Welcome.signing_keys:type_name -> zenitdeck.agent.v1.SigningKey
-	28, // 21: zenitdeck.agent.v1.Heartbeat.agent_time:type_name -> google.protobuf.Timestamp
-	13, // 22: zenitdeck.agent.v1.Inventory.interfaces:type_name -> zenitdeck.agent.v1.NetworkInterface
-	28, // 23: zenitdeck.agent.v1.Inventory.boot_time:type_name -> google.protobuf.Timestamp
-	27, // 24: zenitdeck.agent.v1.Event.attributes:type_name -> zenitdeck.agent.v1.Event.AttributesEntry
-	28, // 25: zenitdeck.agent.v1.Event.time:type_name -> google.protobuf.Timestamp
-	5,  // 26: zenitdeck.agent.v1.SigningKeysUpdate.signing_keys:type_name -> zenitdeck.agent.v1.SigningKey
-	28, // 27: zenitdeck.agent.v1.ActionEnvelope.issued_at:type_name -> google.protobuf.Timestamp
-	28, // 28: zenitdeck.agent.v1.ActionEnvelope.expires_at:type_name -> google.protobuf.Timestamp
-	21, // 29: zenitdeck.agent.v1.ActionEnvelope.ping:type_name -> zenitdeck.agent.v1.PingAction
-	22, // 30: zenitdeck.agent.v1.ActionEnvelope.inventory:type_name -> zenitdeck.agent.v1.InventoryAction
-	1,  // 31: zenitdeck.agent.v1.ActionAck.status:type_name -> zenitdeck.agent.v1.AckStatus
-	2,  // 32: zenitdeck.agent.v1.ActionResult.status:type_name -> zenitdeck.agent.v1.ResultStatus
-	26, // 33: zenitdeck.agent.v1.ActionResult.ping:type_name -> zenitdeck.agent.v1.PingResult
-	12, // 34: zenitdeck.agent.v1.ActionResult.inventory:type_name -> zenitdeck.agent.v1.Inventory
-	28, // 35: zenitdeck.agent.v1.PingResult.agent_time:type_name -> google.protobuf.Timestamp
-	6,  // 36: zenitdeck.agent.v1.AgentGatewayService.Control:input_type -> zenitdeck.agent.v1.AgentMessage
-	3,  // 37: zenitdeck.agent.v1.EnrollmentService.Register:input_type -> zenitdeck.agent.v1.RegisterRequest
-	7,  // 38: zenitdeck.agent.v1.AgentGatewayService.Control:output_type -> zenitdeck.agent.v1.PanelMessage
-	4,  // 39: zenitdeck.agent.v1.EnrollmentService.Register:output_type -> zenitdeck.agent.v1.RegisterResponse
-	38, // [38:40] is the sub-list for method output_type
-	36, // [36:38] is the sub-list for method input_type
-	36, // [36:36] is the sub-list for extension type_name
-	36, // [36:36] is the sub-list for extension extendee
-	0,  // [0:36] is the sub-list for field type_name
+	28, // 11: zenitdeck.agent.v1.AgentMessage.metrics:type_name -> zenitdeck.agent.v1.MetricsBatch
+	10, // 12: zenitdeck.agent.v1.PanelMessage.welcome:type_name -> zenitdeck.agent.v1.Welcome
+	19, // 13: zenitdeck.agent.v1.PanelMessage.action:type_name -> zenitdeck.agent.v1.SignedAction
+	18, // 14: zenitdeck.agent.v1.PanelMessage.cancel:type_name -> zenitdeck.agent.v1.Cancel
+	16, // 15: zenitdeck.agent.v1.PanelMessage.certificate_renewal:type_name -> zenitdeck.agent.v1.CertificateRenewal
+	17, // 16: zenitdeck.agent.v1.PanelMessage.signing_keys_update:type_name -> zenitdeck.agent.v1.SigningKeysUpdate
+	9,  // 17: zenitdeck.agent.v1.Hello.capabilities:type_name -> zenitdeck.agent.v1.Capabilities
+	29, // 18: zenitdeck.agent.v1.Hello.agent_time:type_name -> google.protobuf.Timestamp
+	12, // 19: zenitdeck.agent.v1.Hello.inventory:type_name -> zenitdeck.agent.v1.Inventory
+	29, // 20: zenitdeck.agent.v1.Welcome.panel_time:type_name -> google.protobuf.Timestamp
+	5,  // 21: zenitdeck.agent.v1.Welcome.signing_keys:type_name -> zenitdeck.agent.v1.SigningKey
+	29, // 22: zenitdeck.agent.v1.Heartbeat.agent_time:type_name -> google.protobuf.Timestamp
+	13, // 23: zenitdeck.agent.v1.Inventory.interfaces:type_name -> zenitdeck.agent.v1.NetworkInterface
+	29, // 24: zenitdeck.agent.v1.Inventory.boot_time:type_name -> google.protobuf.Timestamp
+	27, // 25: zenitdeck.agent.v1.Event.attributes:type_name -> zenitdeck.agent.v1.Event.AttributesEntry
+	29, // 26: zenitdeck.agent.v1.Event.time:type_name -> google.protobuf.Timestamp
+	5,  // 27: zenitdeck.agent.v1.SigningKeysUpdate.signing_keys:type_name -> zenitdeck.agent.v1.SigningKey
+	29, // 28: zenitdeck.agent.v1.ActionEnvelope.issued_at:type_name -> google.protobuf.Timestamp
+	29, // 29: zenitdeck.agent.v1.ActionEnvelope.expires_at:type_name -> google.protobuf.Timestamp
+	21, // 30: zenitdeck.agent.v1.ActionEnvelope.ping:type_name -> zenitdeck.agent.v1.PingAction
+	22, // 31: zenitdeck.agent.v1.ActionEnvelope.inventory:type_name -> zenitdeck.agent.v1.InventoryAction
+	1,  // 32: zenitdeck.agent.v1.ActionAck.status:type_name -> zenitdeck.agent.v1.AckStatus
+	2,  // 33: zenitdeck.agent.v1.ActionResult.status:type_name -> zenitdeck.agent.v1.ResultStatus
+	26, // 34: zenitdeck.agent.v1.ActionResult.ping:type_name -> zenitdeck.agent.v1.PingResult
+	12, // 35: zenitdeck.agent.v1.ActionResult.inventory:type_name -> zenitdeck.agent.v1.Inventory
+	29, // 36: zenitdeck.agent.v1.PingResult.agent_time:type_name -> google.protobuf.Timestamp
+	6,  // 37: zenitdeck.agent.v1.AgentGatewayService.Control:input_type -> zenitdeck.agent.v1.AgentMessage
+	3,  // 38: zenitdeck.agent.v1.EnrollmentService.Register:input_type -> zenitdeck.agent.v1.RegisterRequest
+	7,  // 39: zenitdeck.agent.v1.AgentGatewayService.Control:output_type -> zenitdeck.agent.v1.PanelMessage
+	4,  // 40: zenitdeck.agent.v1.EnrollmentService.Register:output_type -> zenitdeck.agent.v1.RegisterResponse
+	39, // [39:41] is the sub-list for method output_type
+	37, // [37:39] is the sub-list for method input_type
+	37, // [37:37] is the sub-list for extension type_name
+	37, // [37:37] is the sub-list for extension extendee
+	0,  // [0:37] is the sub-list for field type_name
 }
 
 func init() { file_zenitdeck_agent_v1_agent_proto_init() }
@@ -2277,6 +2296,7 @@ func file_zenitdeck_agent_v1_agent_proto_init() {
 	if File_zenitdeck_agent_v1_agent_proto != nil {
 		return
 	}
+	file_zenitdeck_agent_v1_metrics_proto_init()
 	file_zenitdeck_agent_v1_agent_proto_msgTypes[3].OneofWrappers = []any{
 		(*AgentMessage_Hello)(nil),
 		(*AgentMessage_Heartbeat)(nil),
@@ -2286,6 +2306,7 @@ func file_zenitdeck_agent_v1_agent_proto_init() {
 		(*AgentMessage_ActionResult)(nil),
 		(*AgentMessage_Event)(nil),
 		(*AgentMessage_CertificateRequest)(nil),
+		(*AgentMessage_Metrics)(nil),
 	}
 	file_zenitdeck_agent_v1_agent_proto_msgTypes[4].OneofWrappers = []any{
 		(*PanelMessage_Welcome)(nil),

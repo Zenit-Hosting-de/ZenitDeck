@@ -46,40 +46,75 @@ func TokenFrom(ctx context.Context) string {
 	return t
 }
 
+// DeniedHook is called when an authenticated principal is denied access to a
+// procedure (unknown procedure or insufficient role), e.g. to audit the denial.
+// Unauthenticated requests do not trigger it.
+type DeniedHook func(ctx context.Context, procedure string, p Principal, err error)
+
+// InterceptorOption configures Interceptor.
+type InterceptorOption func(*interceptor)
+
+// WithDeniedHook registers a hook for authorization denials.
+func WithDeniedHook(h DeniedHook) InterceptorOption {
+	return func(i *interceptor) { i.denied = h }
+}
+
 // Interceptor enforces the access policy for every procedure. Procedures missing
 // from the policy are denied (default deny).
-func Interceptor(svc *Service, policy map[string]Access) connect.Interceptor {
-	return &interceptor{svc: svc, policy: policy}
+func Interceptor(svc *Service, policy map[string]Access, opts ...InterceptorOption) connect.Interceptor {
+	i := &interceptor{svc: svc, policy: policy}
+	for _, o := range opts {
+		o(i)
+	}
+	return i
 }
 
 type interceptor struct {
 	svc    *Service
 	policy map[string]Access
+	denied DeniedHook
+}
+
+// Decide applies an access policy entry to a (possibly nil) principal. It is the
+// pure decision function used by the interceptor and is exported for tests.
+func Decide(access Access, known bool, p *Principal) error {
+	switch {
+	case !known:
+		return connect.NewError(connect.CodePermissionDenied, errors.New("procedure not allowed"))
+	case access.Public:
+		return nil
+	case p == nil:
+		return connect.NewError(connect.CodeUnauthenticated, ErrUnauthenticated)
+	case !p.MFA && access.AllowPending:
+		return nil
+	case !p.MFA:
+		return connect.NewError(connect.CodeUnauthenticated, ErrMFARequired)
+	case p.Role < access.MinRole || access.MinRole == RoleNone:
+		return connect.NewError(connect.CodePermissionDenied, errors.New("insufficient role"))
+	}
+	return nil
 }
 
 func (i *interceptor) authorize(ctx context.Context, procedure string, header http.Header) (context.Context, error) {
-	access, ok := i.policy[procedure]
-	if !ok {
-		return ctx, connect.NewError(connect.CodePermissionDenied, errors.New("procedure not allowed"))
-	}
+	access, known := i.policy[procedure]
 	token := cookieValue(header, SessionCookie)
 	ctx = context.WithValue(ctx, tokenKey, token)
-	if access.Public {
-		return ctx, nil
-	}
-	p, err := i.svc.Authenticate(ctx, token)
-	if err != nil {
-		return ctx, connect.NewError(connect.CodeUnauthenticated, ErrUnauthenticated)
-	}
-	ctx = WithPrincipal(ctx, p)
-	if !p.MFA {
-		if access.AllowPending {
-			return ctx, nil
+	var principal *Principal
+	if known && !access.Public {
+		if p, err := i.svc.Authenticate(ctx, token); err == nil {
+			principal = &p
+			ctx = WithPrincipal(ctx, p)
 		}
-		return ctx, connect.NewError(connect.CodeUnauthenticated, ErrMFARequired)
 	}
-	if p.Role < access.MinRole {
-		return ctx, connect.NewError(connect.CodePermissionDenied, errors.New("insufficient role"))
+	if err := Decide(access, known, principal); err != nil {
+		if i.denied != nil && connect.CodeOf(err) == connect.CodePermissionDenied {
+			var p Principal
+			if principal != nil {
+				p = *principal
+			}
+			i.denied(ctx, procedure, p, err)
+		}
+		return ctx, err
 	}
 	return ctx, nil
 }

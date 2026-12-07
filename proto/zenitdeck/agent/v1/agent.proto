@@ -3,6 +3,7 @@ syntax = "proto3";
 package zenitdeck.agent.v1;
 
 import "google/protobuf/timestamp.proto";
+import "zenitdeck/agent/v1/metrics.proto";
 
 // AgentGateway is served by the panel on the dedicated mTLS listener.
 // Every call requires a client certificate issued by the ZenitDeck CA.
@@ -64,6 +65,7 @@ message AgentMessage {
     ActionResult action_result = 6;
     Event event = 7;
     CertificateRequest certificate_request = 8;
+    MetricsBatch metrics = 9;
   }
 }
 

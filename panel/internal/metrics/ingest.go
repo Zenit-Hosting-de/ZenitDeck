@@ -1,0 +1,207 @@
+package metrics
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+
+	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
+)
+
+// TxBeginner is satisfied by *pgxpool.Pool and pgx.Tx.
+type TxBeginner interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// Ingester validates and stores MetricsBatch messages of agents and publishes
+// the newest sample to the hub.
+type Ingester struct {
+	db  TxBeginner
+	hub *Hub
+	cfg Config
+	log *slog.Logger
+	now func() time.Time
+}
+
+// NewIngester returns an ingester. hub may be nil.
+func NewIngester(db TxBeginner, hub *Hub, cfg Config, log *slog.Logger) *Ingester {
+	return &Ingester{db: db, hub: hub, cfg: cfg, log: log, now: time.Now}
+}
+
+// Result summarizes an ingested batch.
+type Result struct {
+	// Accepted samples passed validation (some may have been duplicates of
+	// already stored samples, which are ignored).
+	Accepted int
+	// Rejected samples failed validation and were dropped.
+	Rejected int
+	// Inserted is the number of new server_metrics rows.
+	Inserted int64
+	// FirstError describes the first rejected sample.
+	FirstError error
+}
+
+// Ingest validates the batch of the (authenticated) server and stores all valid
+// samples in one transaction. Invalid samples are dropped individually; a batch
+// with more than MaxSamplesPerBatch samples is rejected as a whole with
+// ErrBatchTooLarge. The error is non-nil only for oversized batches and
+// database failures.
+func (in *Ingester) Ingest(ctx context.Context, serverID uuid.UUID, batch *agentv1.MetricsBatch) (Result, error) {
+	var res Result
+	samples := batch.GetSamples()
+	if len(samples) == 0 {
+		return res, nil
+	}
+	if len(samples) > in.cfg.MaxSamplesPerBatch {
+		return res, fmt.Errorf("%w (%d > %d)", ErrBatchTooLarge, len(samples), in.cfg.MaxSamplesPerBatch)
+	}
+
+	v := validator{cfg: in.cfg, now: in.now()}
+	valid := make([]validSample, 0, len(samples))
+	seen := make(map[time.Time]struct{}, len(samples))
+	for _, s := range samples {
+		vs, err := v.check(s)
+		if err != nil {
+			res.Rejected++
+			if res.FirstError == nil {
+				res.FirstError = err
+			}
+			continue
+		}
+		if _, dup := seen[vs.time]; dup {
+			res.Rejected++
+			if res.FirstError == nil {
+				res.FirstError = fmt.Errorf("duplicate sample time %s", vs.time.Format(time.RFC3339Nano))
+			}
+			continue
+		}
+		seen[vs.time] = struct{}{}
+		valid = append(valid, vs)
+	}
+	res.Accepted = len(valid)
+	if res.Rejected > 0 && in.log != nil {
+		in.log.Warn("metrics samples rejected", "server_id", serverID, "rejected", res.Rejected, "accepted", res.Accepted, "first_error", res.FirstError)
+	}
+	if len(valid) == 0 {
+		return res, nil
+	}
+
+	p := buildParams(serverID, valid)
+	err := pgx.BeginFunc(ctx, in.db, func(tx pgx.Tx) error {
+		q := sqlc.New(tx)
+		n, err := q.InsertServerMetrics(ctx, p.metrics)
+		if err != nil {
+			return fmt.Errorf("insert server metrics: %w", err)
+		}
+		res.Inserted = n
+		if len(p.disks.Times) > 0 {
+			if _, err := q.InsertServerDiskMetrics(ctx, p.disks); err != nil {
+				return fmt.Errorf("insert disk metrics: %w", err)
+			}
+		}
+		if len(p.nets.Times) > 0 {
+			if _, err := q.InsertServerNetMetrics(ctx, p.nets); err != nil {
+				return fmt.Errorf("insert net metrics: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return res, err
+	}
+
+	if in.hub != nil {
+		newest := valid[0]
+		for _, vs := range valid[1:] {
+			if vs.time.After(newest.time) {
+				newest = vs
+			}
+		}
+		in.hub.Publish(serverID, newest.normalized())
+	}
+	return res, nil
+}
+
+type insertParams struct {
+	metrics sqlc.InsertServerMetricsParams
+	disks   sqlc.InsertServerDiskMetricsParams
+	nets    sqlc.InsertServerNetMetricsParams
+}
+
+// buildParams converts validated samples into the column arrays of the batch
+// inserts. Values were range checked, so the integer conversions cannot overflow.
+func buildParams(serverID uuid.UUID, valid []validSample) insertParams {
+	n := len(valid)
+	m := sqlc.InsertServerMetricsParams{
+		ServerID:           serverID,
+		Times:              make([]time.Time, 0, n),
+		Cpu:                make([]float64, 0, n),
+		CpuIowait:          make([]float64, 0, n),
+		CpuSteal:           make([]float64, 0, n),
+		Load1:              make([]float64, 0, n),
+		Load5:              make([]float64, 0, n),
+		Load15:             make([]float64, 0, n),
+		MemTotal:           make([]int64, 0, n),
+		MemUsed:            make([]int64, 0, n),
+		MemAvailable:       make([]int64, 0, n),
+		SwapTotal:          make([]int64, 0, n),
+		SwapUsed:           make([]int64, 0, n),
+		NetRx:              make([]float64, 0, n),
+		NetTx:              make([]float64, 0, n),
+		DiskRead:           make([]float64, 0, n),
+		DiskWrite:          make([]float64, 0, n),
+		DiskUsedPercentMax: make([]float64, 0, n),
+		Uptime:             make([]int64, 0, n),
+		Processes:          make([]int32, 0, n),
+	}
+	d := sqlc.InsertServerDiskMetricsParams{ServerID: serverID}
+	nt := sqlc.InsertServerNetMetricsParams{ServerID: serverID}
+	for _, v := range valid {
+		s := v.s
+		m.Times = append(m.Times, v.time)
+		m.Cpu = append(m.Cpu, v.cpu)
+		m.CpuIowait = append(m.CpuIowait, v.iowait)
+		m.CpuSteal = append(m.CpuSteal, v.steal)
+		m.Load1 = append(m.Load1, s.GetLoad1())
+		m.Load5 = append(m.Load5, s.GetLoad5())
+		m.Load15 = append(m.Load15, s.GetLoad15())
+		m.MemTotal = append(m.MemTotal, int64(s.GetMemTotalBytes()))
+		m.MemUsed = append(m.MemUsed, int64(s.GetMemUsedBytes()))
+		m.MemAvailable = append(m.MemAvailable, int64(s.GetMemAvailableBytes()))
+		m.SwapTotal = append(m.SwapTotal, int64(s.GetSwapTotalBytes()))
+		m.SwapUsed = append(m.SwapUsed, int64(s.GetSwapUsedBytes()))
+		m.NetRx = append(m.NetRx, v.netRx)
+		m.NetTx = append(m.NetTx, v.netTx)
+		m.DiskRead = append(m.DiskRead, s.GetDiskReadBytesPerSec())
+		m.DiskWrite = append(m.DiskWrite, s.GetDiskWriteBytesPerSec())
+		m.DiskUsedPercentMax = append(m.DiskUsedPercentMax, v.diskUsedPercentMax)
+		m.Uptime = append(m.Uptime, int64(s.GetUptimeSeconds()))
+		m.Processes = append(m.Processes, int32(s.GetProcessCount()))
+
+		for _, disk := range v.disks {
+			d.Times = append(d.Times, v.time)
+			d.Mountpoints = append(d.Mountpoints, disk.GetMountpoint())
+			d.Devices = append(d.Devices, disk.GetDevice())
+			d.Fstypes = append(d.Fstypes, disk.GetFstype())
+			d.Totals = append(d.Totals, int64(disk.GetTotalBytes()))
+			d.Used = append(d.Used, int64(disk.GetUsedBytes()))
+			d.InodesTotal = append(d.InodesTotal, int64(disk.GetInodesTotal()))
+			d.InodesUsed = append(d.InodesUsed, int64(disk.GetInodesUsed()))
+		}
+		for _, ni := range v.nets {
+			nt.Times = append(nt.Times, v.time)
+			nt.Interfaces = append(nt.Interfaces, ni.GetInterface())
+			nt.Rx = append(nt.Rx, ni.GetRxBytesPerSec())
+			nt.Tx = append(nt.Tx, ni.GetTxBytesPerSec())
+			nt.RxErrors = append(nt.RxErrors, int64(ni.GetRxErrors()))
+			nt.TxErrors = append(nt.TxErrors, int64(ni.GetTxErrors()))
+		}
+	}
+	return insertParams{metrics: m, disks: d, nets: nt}
+}

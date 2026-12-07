@@ -1,0 +1,81 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+import "zenitdeck/agent/v1/metrics.proto";
+
+// MetricsService exposes live values and history of server metrics.
+service MetricsService {
+  // GetLatest returns the most recent sample per requested server.
+  // Servers without any sample are omitted from the map.
+  rpc GetLatest(GetLatestRequest) returns (GetLatestResponse);
+  // QueryRange returns time series for one server. The panel picks raw data,
+  // the 1 min or the 1 h aggregate depending on range and step.
+  rpc QueryRange(QueryRangeRequest) returns (QueryRangeResponse);
+  // WatchLatest streams every new sample of the requested servers.
+  rpc WatchLatest(WatchLatestRequest) returns (stream WatchLatestResponse);
+}
+
+enum MetricField {
+  METRIC_FIELD_UNSPECIFIED = 0;
+  METRIC_FIELD_CPU = 1;
+  METRIC_FIELD_LOAD1 = 2;
+  METRIC_FIELD_LOAD5 = 3;
+  METRIC_FIELD_LOAD15 = 4;
+  METRIC_FIELD_MEM_USED = 5;
+  METRIC_FIELD_MEM_TOTAL = 6;
+  METRIC_FIELD_SWAP_USED = 7;
+  METRIC_FIELD_DISK_USED_PERCENT_MAX = 8;
+  METRIC_FIELD_NET_RX = 9;
+  METRIC_FIELD_NET_TX = 10;
+  METRIC_FIELD_DISK_READ = 11;
+  METRIC_FIELD_DISK_WRITE = 12;
+  METRIC_FIELD_UPTIME = 13;
+}
+
+message GetLatestRequest {
+  repeated string server_ids = 1;
+}
+
+message GetLatestResponse {
+  // Keyed by server id.
+  map<string, zenitdeck.agent.v1.MetricSample> latest = 1;
+}
+
+message QueryRangeRequest {
+  string server_id = 1;
+  google.protobuf.Timestamp from = 2;
+  google.protobuf.Timestamp to = 3;
+  // Bucket width in seconds; 0 lets the panel choose based on the range.
+  uint32 step_seconds = 4;
+  repeated MetricField fields = 5;
+  // Additionally return one used-percent series per mountpoint.
+  bool include_disks = 6;
+}
+
+message QueryRangeResponse {
+  repeated Series series = 1;
+}
+
+message Series {
+  // Metric name, e.g. "cpu" or "disk_used_percent{mountpoint=/}".
+  string name = 1;
+  // Unit, e.g. "percent", "bytes", "bytes_per_second", "seconds".
+  string unit = 2;
+  repeated Point points = 3;
+}
+
+message Point {
+  google.protobuf.Timestamp time = 1;
+  double value = 2;
+}
+
+message WatchLatestRequest {
+  repeated string server_ids = 1;
+}
+
+message WatchLatestResponse {
+  string server_id = 1;
+  zenitdeck.agent.v1.MetricSample sample = 2;
+}

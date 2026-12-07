@@ -52,9 +52,30 @@ func New(pool *pgxpool.Pool, log *slog.Logger) *Logger {
 
 var genesis = make([]byte, sha256.Size)
 
-// Write appends an entry. Failures are logged and returned; callers performing
-// security relevant actions should treat a failure as fatal for the request.
+// Write appends an entry in its own transaction. Failures are logged and returned;
+// callers performing security relevant actions should treat a failure as fatal for
+// the request (or use WriteTx to commit the entry atomically with the change).
 func (l *Logger) Write(ctx context.Context, e Entry) error {
+	err := pgx.BeginFunc(ctx, l.pool, func(tx pgx.Tx) error { return l.append(ctx, tx, e) })
+	if err != nil {
+		l.log.Error("audit write failed", "action", e.Action, "err", err)
+		return fmt.Errorf("audit: %w", err)
+	}
+	return nil
+}
+
+// WriteTx appends an entry inside the caller's transaction, so the audited change
+// and its audit record are committed (or rolled back) together. The audit chain
+// lock is held until tx ends; keep such transactions short.
+func (l *Logger) WriteTx(ctx context.Context, tx pgx.Tx, e Entry) error {
+	if err := l.append(ctx, tx, e); err != nil {
+		l.log.Error("audit write failed", "action", e.Action, "err", err)
+		return fmt.Errorf("audit: %w", err)
+	}
+	return nil
+}
+
+func (l *Logger) append(ctx context.Context, tx pgx.Tx, e Entry) error {
 	if e.Time.IsZero() {
 		e.Time = time.Now().UTC()
 	}
@@ -66,30 +87,23 @@ func (l *Logger) Write(ctx context.Context, e Entry) error {
 	if err != nil {
 		return fmt.Errorf("audit details: %w", err)
 	}
-	err = pgx.BeginFunc(ctx, l.pool, func(tx pgx.Tx) error {
-		q := sqlc.New(tx)
-		if err := q.LockAuditChain(ctx); err != nil {
-			return err
-		}
-		prev, err := q.LastAuditHash(ctx)
-		if errors.Is(err, pgx.ErrNoRows) {
-			prev = genesis
-		} else if err != nil {
-			return err
-		}
-		hash := Hash(prev, e, details)
-		_, err = q.InsertAudit(ctx, sqlc.InsertAuditParams{
-			Ts: e.Time, ActorUserID: e.ActorUserID, Actor: e.Actor, Ip: e.IP, Action: e.Action,
-			TargetKind: e.TargetKind, TargetID: e.TargetID, Details: details, Result: e.Result,
-			Error: e.Error, PrevHash: prev, Hash: hash,
-		})
+	q := sqlc.New(tx)
+	if err := q.LockAuditChain(ctx); err != nil {
 		return err
-	})
-	if err != nil {
-		l.log.Error("audit write failed", "action", e.Action, "err", err)
-		return fmt.Errorf("audit: %w", err)
 	}
-	return nil
+	prev, err := q.LastAuditHash(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		prev = genesis
+	} else if err != nil {
+		return err
+	}
+	hash := Hash(prev, e, details)
+	_, err = q.InsertAudit(ctx, sqlc.InsertAuditParams{
+		Ts: e.Time, ActorUserID: e.ActorUserID, Actor: e.Actor, Ip: e.IP, Action: e.Action,
+		TargetKind: e.TargetKind, TargetID: e.TargetID, Details: details, Result: e.Result,
+		Error: e.Error, PrevHash: prev, Hash: hash,
+	})
+	return err
 }
 
 // Hash computes the chain hash of an entry. details must be the exact JSON stored.

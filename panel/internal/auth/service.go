@@ -173,7 +173,8 @@ func (s *Service) recordFailure(ctx context.Context, u sqlc.User) error {
 	return err
 }
 
-// VerifyTOTP completes the login of a pending session.
+// VerifyTOTP completes the login of a pending session. On an already verified
+// session it refreshes the time of the last second factor verification.
 func (s *Service) VerifyTOTP(ctx context.Context, token, code string) (Principal, error) {
 	hash := hashToken(token)
 	sess, err := s.q.GetSession(ctx, hash)
@@ -208,7 +209,13 @@ func (s *Service) VerifyTOTP(ctx context.Context, token, code string) (Principal
 	if n == 0 {
 		return Principal{}, ErrInvalidCredentials
 	}
-	if err := s.q.MarkSessionMFA(ctx, sqlc.MarkSessionMFAParams{IDHash: hash, ExpiresAt: now.Add(s.opts.MaxAge)}); err != nil {
+	if sess.MfaAt != nil {
+		// Re-verification of a full session (fresh second factor for dangerous
+		// actions) must not extend the absolute session lifetime.
+		if err := s.q.RefreshSessionMFA(ctx, hash); err != nil {
+			return Principal{}, err
+		}
+	} else if err := s.q.MarkSessionMFA(ctx, sqlc.MarkSessionMFAParams{IDHash: hash, ExpiresAt: now.Add(s.opts.MaxAge)}); err != nil {
 		return Principal{}, err
 	}
 	if err := s.q.RecordLoginSuccess(ctx, sess.UserID); err != nil {

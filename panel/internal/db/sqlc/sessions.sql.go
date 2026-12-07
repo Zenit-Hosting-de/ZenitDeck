@@ -112,6 +112,15 @@ func (q *Queries) MarkSessionMFA(ctx context.Context, arg MarkSessionMFAParams) 
 	return err
 }
 
+const refreshSessionMFA = `-- name: RefreshSessionMFA :exec
+UPDATE sessions SET mfa_at = now() WHERE id_hash = $1 AND mfa_at IS NOT NULL
+`
+
+func (q *Queries) RefreshSessionMFA(ctx context.Context, idHash []byte) error {
+	_, err := q.db.Exec(ctx, refreshSessionMFA, idHash)
+	return err
+}
+
 const touchSession = `-- name: TouchSession :exec
 UPDATE sessions SET last_seen_at = now() WHERE id_hash = $1
 `

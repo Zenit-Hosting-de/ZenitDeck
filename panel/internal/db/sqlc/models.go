@@ -64,10 +64,120 @@ type Server struct {
 	CreatedAt    time.Time
 }
 
+type ServerDiskMetric struct {
+	Time        time.Time
+	ServerID    uuid.UUID
+	Mountpoint  string
+	Device      string
+	Fstype      string
+	Total       int64
+	Used        int64
+	InodesTotal int64
+	InodesUsed  int64
+}
+
+type ServerDiskMetrics1h struct {
+	Bucket         time.Time
+	ServerID       uuid.UUID
+	Mountpoint     string
+	Total          int64
+	Used           int64
+	UsedPercentMax float64
+}
+
 type ServerLabel struct {
 	ServerID uuid.UUID
 	Key      string
 	Value    string
+}
+
+type ServerMetric struct {
+	Time               time.Time
+	ServerID           uuid.UUID
+	Cpu                float64
+	CpuIowait          float64
+	CpuSteal           float64
+	Load1              float64
+	Load5              float64
+	Load15             float64
+	MemTotal           int64
+	MemUsed            int64
+	MemAvailable       int64
+	SwapTotal          int64
+	SwapUsed           int64
+	NetRx              float64
+	NetTx              float64
+	DiskRead           float64
+	DiskWrite          float64
+	DiskUsedPercentMax float64
+	Uptime             int64
+	Processes          int32
+}
+
+type ServerMetrics1h struct {
+	Bucket             time.Time
+	ServerID           uuid.UUID
+	Cpu                float64
+	CpuMax             float64
+	CpuIowait          float64
+	CpuSteal           float64
+	Load1              float64
+	Load5              float64
+	Load15             float64
+	MemTotal           int64
+	MemUsed            int64
+	MemUsedMax         int64
+	MemAvailable       int64
+	SwapTotal          int64
+	SwapUsed           int64
+	NetRx              float64
+	NetRxMax           float64
+	NetTx              float64
+	NetTxMax           float64
+	DiskRead           float64
+	DiskWrite          float64
+	DiskUsedPercentMax float64
+	Uptime             int64
+	Processes          int32
+	Samples            int64
+}
+
+type ServerMetrics1m struct {
+	Bucket             time.Time
+	ServerID           uuid.UUID
+	Cpu                float64
+	CpuMax             float64
+	CpuIowait          float64
+	CpuSteal           float64
+	Load1              float64
+	Load5              float64
+	Load15             float64
+	MemTotal           int64
+	MemUsed            int64
+	MemUsedMax         int64
+	MemAvailable       int64
+	SwapTotal          int64
+	SwapUsed           int64
+	NetRx              float64
+	NetRxMax           float64
+	NetTx              float64
+	NetTxMax           float64
+	DiskRead           float64
+	DiskWrite          float64
+	DiskUsedPercentMax float64
+	Uptime             int64
+	Processes          int32
+	Samples            int64
+}
+
+type ServerNetMetric struct {
+	Time      time.Time
+	ServerID  uuid.UUID
+	Interface string
+	Rx        float64
+	Tx        float64
+	RxErrors  int64
+	TxErrors  int64
 }
 
 type Session struct {

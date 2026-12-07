@@ -18,3 +18,6 @@ DELETE FROM sessions WHERE id_hash = $1;
 
 -- name: DeleteExpiredSessions :execrows
 DELETE FROM sessions WHERE expires_at < now();
+
+-- name: RefreshSessionMFA :exec
+UPDATE sessions SET mfa_at = now() WHERE id_hash = $1 AND mfa_at IS NOT NULL;

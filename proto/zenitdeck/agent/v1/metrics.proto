@@ -1,0 +1,64 @@
+syntax = "proto3";
+
+package zenitdeck.agent.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// MetricsBatch carries one or more metric samples from the agent to the panel.
+// Live samples are sent one per interval; after a reconnect the agent sends
+// buffered samples in batches (oldest first).
+message MetricsBatch {
+  repeated MetricSample samples = 1;
+}
+
+// MetricSample is a single point-in-time measurement of a host.
+// Rates are computed by the agent from the delta to the previous read.
+message MetricSample {
+  google.protobuf.Timestamp time = 1;
+
+  // CPU utilisation over the last interval, 0..100 (all cores combined).
+  double cpu_percent = 2;
+  double cpu_iowait_percent = 3;
+  double cpu_steal_percent = 4;
+
+  double load1 = 5;
+  double load5 = 6;
+  double load15 = 7;
+
+  uint64 mem_total_bytes = 8;
+  uint64 mem_used_bytes = 9;
+  uint64 mem_available_bytes = 10;
+  uint64 swap_total_bytes = 11;
+  uint64 swap_used_bytes = 12;
+
+  repeated DiskUsage disks = 13;
+  repeated NetCounters net = 14;
+
+  // Aggregate block I/O throughput of all physical disks.
+  double disk_read_bytes_per_sec = 15;
+  double disk_write_bytes_per_sec = 16;
+
+  uint64 uptime_seconds = 17;
+  uint32 process_count = 18;
+}
+
+// DiskUsage describes one mounted filesystem.
+message DiskUsage {
+  string mountpoint = 1;
+  string device = 2;
+  string fstype = 3;
+  uint64 total_bytes = 4;
+  uint64 used_bytes = 5;
+  uint64 inodes_total = 6;
+  uint64 inodes_used = 7;
+}
+
+// NetCounters describes throughput and error counters of one interface.
+message NetCounters {
+  string interface = 1;
+  double rx_bytes_per_sec = 2;
+  double tx_bytes_per_sec = 3;
+  // Cumulative error counters since boot.
+  uint64 rx_errors = 4;
+  uint64 tx_errors = 5;
+}

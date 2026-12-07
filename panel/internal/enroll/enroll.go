@@ -33,6 +33,9 @@ import (
 // TokenPrefix marks node enrollment tokens.
 const TokenPrefix = "zdt_"
 
+// ErrInvalidRequest wraps validation errors of CreateToken (caller errors, not internal ones).
+var ErrInvalidRequest = errors.New("invalid request")
+
 // Options configures the service.
 type Options struct {
 	PublicURL       string
@@ -40,6 +43,9 @@ type Options struct {
 	CertValidity    time.Duration
 	DefaultTTL      time.Duration
 	MaxTTL          time.Duration
+	// RateEvery and RateBurst limit registration attempts per client IP.
+	RateEvery time.Duration
+	RateBurst int
 }
 
 // Service creates tokens and handles registrations.
@@ -55,8 +61,14 @@ type Service struct {
 
 // NewService returns a service.
 func NewService(pool *pgxpool.Pool, ca *pki.CA, signer *keystore.Signer, al *audit.Logger, log *slog.Logger, opts Options) *Service {
+	if opts.RateEvery <= 0 {
+		opts.RateEvery = 6 * time.Second
+	}
+	if opts.RateBurst <= 0 {
+		opts.RateBurst = 10
+	}
 	return &Service{pool: pool, ca: ca, signer: signer, audit: al, log: log, opts: opts,
-		limiter: ratelimit.New(6*time.Second, 10)}
+		limiter: ratelimit.New(opts.RateEvery, opts.RateBurst)}
 }
 
 // Token is a freshly created enrollment token. The plain value is only available here.
@@ -67,21 +79,22 @@ type Token struct {
 	InstallCommand string
 }
 
-// CreateToken creates a one-time node enrollment token.
-func (s *Service) CreateToken(ctx context.Context, name string, labels map[string]string, ttl time.Duration, createdBy uuid.UUID) (Token, error) {
+// CreateToken creates a one-time node enrollment token using q, which may be bound
+// to the caller's transaction (so the token and its audit record commit together).
+func (s *Service) CreateToken(ctx context.Context, q *sqlc.Queries, name string, labels map[string]string, ttl time.Duration, createdBy uuid.UUID) (Token, error) {
 	if ttl <= 0 {
 		ttl = s.opts.DefaultTTL
 	}
 	if ttl > s.opts.MaxTTL {
-		return Token{}, fmt.Errorf("ttl exceeds maximum of %s", s.opts.MaxTTL)
+		return Token{}, fmt.Errorf("%w: ttl exceeds maximum of %s", ErrInvalidRequest, s.opts.MaxTTL)
 	}
 	if name != "" {
 		if err := ValidateName(name); err != nil {
-			return Token{}, err
+			return Token{}, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
 		}
 	}
 	if err := ValidateLabels(labels); err != nil {
-		return Token{}, err
+		return Token{}, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
 	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
@@ -96,7 +109,7 @@ func (s *Service) CreateToken(ctx context.Context, name string, labels map[strin
 	if err != nil {
 		return Token{}, err
 	}
-	rec, err := sqlc.New(s.pool).CreateEnrollToken(ctx, sqlc.CreateEnrollTokenParams{
+	rec, err := q.CreateEnrollToken(ctx, sqlc.CreateEnrollTokenParams{
 		ID: id, TokenHash: hashToken(value), Kind: pki.KindNode, Name: name, Labels: labelsJSON,
 		ExpiresAt: time.Now().Add(ttl), CreatedBy: uuid.NullUUID{UUID: createdBy, Valid: createdBy != uuid.Nil},
 	})
@@ -182,7 +195,14 @@ func (s *Service) Register(ctx context.Context, req *connect.Request[agentv1.Reg
 		if err != nil {
 			return err
 		}
-		return q.InsertAgentCert(ctx, sqlc.InsertAgentCertParams{Serial: issued.Serial, AgentID: serverID, AgentKind: pki.KindNode, NotAfter: issued.NotAfter})
+		if err := q.InsertAgentCert(ctx, sqlc.InsertAgentCertParams{Serial: issued.Serial, AgentID: serverID, AgentKind: pki.KindNode, NotAfter: issued.NotAfter}); err != nil {
+			return err
+		}
+		// The registration only commits together with its audit record.
+		return s.audit.WriteTx(ctx, tx, audit.Entry{
+			Actor: "agent:" + serverID.String(), IP: ip, Action: "agent.register", TargetKind: "server", TargetID: serverID.String(),
+			Details: map[string]any{"name": serverName, "hostname": inv.GetHostname(), "cert_serial": issued.Serial, "enroll_token_id": tok.ID.String()},
+		})
 	})
 	if errors.Is(err, errTokenInvalid) {
 		return nil, fail(connect.CodeUnauthenticated, "invalid or expired token", map[string]any{"hostname": inv.GetHostname()})
@@ -191,10 +211,6 @@ func (s *Service) Register(ctx context.Context, req *connect.Request[agentv1.Reg
 		s.log.Error("registration failed", "err", err)
 		return nil, connect.NewError(connect.CodeInternal, errors.New("registration failed"))
 	}
-	_ = s.audit.Write(ctx, audit.Entry{
-		Actor: "agent:" + serverID.String(), IP: ip, Action: "agent.register", TargetKind: "server", TargetID: serverID.String(),
-		Details: map[string]any{"name": serverName, "hostname": inv.GetHostname(), "cert_serial": issued.Serial},
-	})
 	s.log.Info("agent registered", "server_id", serverID, "name", serverName, "ip", ip)
 	return connect.NewResponse(&agentv1.RegisterResponse{
 		AgentId:         serverID.String(),
