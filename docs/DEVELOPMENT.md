@@ -229,6 +229,15 @@ make vuln         # govulncheck for all modules
 - Integration tests use testcontainers-go and need a running Docker daemon
   (PostgreSQL/TimescaleDB image `timescale/timescaledb:2.17.2-pg16`). They are skipped
   with `-short`.
+- `panel/internal/server` contains the end-to-end test `TestEndToEndRealAgent`: it
+  starts TimescaleDB, runs the panel in-process (public listener with an internal-CA
+  certificate, agent gateway on a second free port), builds the real agent from
+  `agent/cmd/zenitdeck-agent` and runs `enroll` and `run` as subprocesses with
+  temporary `--config`/`--state-dir`. It checks enrollment with CA pinning, ONLINE
+  with inventory, metrics (`GetLatest`, `WatchLatest`, `QueryRange`), `PingServer`,
+  OFFLINE after killing the agent, ONLINE after a restart, rejection after
+  `DeleteServer` and the audit chain. Run it alone with
+  `cd panel && go test -run TestEndToEndRealAgent ./internal/server/`.
 - Frontend unit tests run with the Angular test builder (Vitest); E2E tests with
   Playwright under `panel-frontend/e2e`.
 

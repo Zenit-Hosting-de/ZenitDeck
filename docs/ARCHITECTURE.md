@@ -98,6 +98,10 @@ Beispiel `agent.json`:
 }
 ```
 
+Optionaler Abschnitt `clock`: `max_correction_seconds` (Standard 600, 0 bis 86400) begrenzt, wie weit der Agent seine Zeitbasis für die Prüfung signierter Aktionen an die (nicht signierte) Panel-Zeit aus `Welcome` anpasst (siehe 3.4).
+
+Optionale Felder im Abschnitt `metrics` (fehlen sie, gelten die Standardwerte des Collectors): `batch_max_samples` (Proben pro `MetricsBatch` beim Nachliefern, Standard 60, max. 720), `fs_types` (gemeldete Dateisystemtypen), `net_exclude` (Glob-Muster ausgeschlossener Interfaces, Standard u. a. `lo`, `veth*`, `docker*`, `cni*`) und `disk_devices` (reguläre Ausdrücke für physische Platten, die in den Platten-Durchsatz eingehen).
+
 ### 2.3 Cluster-Agent (`/cluster-agent`)
 
 - Go, Container-Image (distroless, non-root, read-only Root-FS), Deployment mit 1 Replica im Namespace `zenitdeck-system`, eigener ServiceAccount `zenitdeck-cluster-agent`.
@@ -201,11 +205,14 @@ Panel → Agent (`PanelMessage`, `oneof`):
 
 | Nachricht | Inhalt |
 |---|---|
-| `Welcome` | Agent-ID, Serverzeit, Konfiguration (Intervalle), aktueller Signatur-Public-Key |
+| `Welcome` | Agent-ID, Serverzeit, Konfiguration (Intervalle), aktuelle Signatur-Public-Keys als `SignedKeySet` |
 | `SignedAction` | signierte, typisierte Aktion (siehe 3.4) |
 | `OpenStream` | Aufforderung, einen Daten-Stream mit `stream_id` zu öffnen; selbst eine `SignedAction` |
 | `Cancel` | Abbruch einer laufenden Aktion |
 | `CertRenewal` | neues Client-Zertifikat (Antwort auf CSR aus `Heartbeat`) |
+| `SigningKeysUpdate` | Schlüsselrotation im laufenden Betrieb, ebenfalls als `SignedKeySet` |
+
+Signatur-Schlüssel (`Welcome`, `SigningKeysUpdate`) werden nie ungeschützt über den TLS-Kanal übernommen (SECURITY.md 4.2): `SignedKeySet` enthält ein deterministisch serialisiertes `SigningKeySet{agent_id, issued_at, keys}` und eine Ed25519-Signatur mit einem Schlüssel, dem der Agent **bereits** vertraut (initial: Schlüssel aus der Registrierung). Auch die Registrierungsantwort liefert die Schlüssel nur als `SignedKeySet`, signiert mit dem Schlüssel der gepinnten CA (`key_id` = CA-Fingerprint): Der HTTPS-Kanal der Registrierung darf öffentlich vertrauenswürdig sein, die Vertrauensbasis für Aktionen hängt trotzdem nur am gepinnten Fingerprint. Der Agent verwirft Sätze mit unbekanntem Signaturschlüssel, fremder `agent_id` oder einem `issued_at`, das älter ist als der zuletzt akzeptierte Satz (Rollback-Schutz, `signing_keys_issued_at` in `identity.json`). Ein neuer Schlüssel wird also immer zuerst mit dem alten Schlüssel signiert ausgerollt; danach kann ein Satz nur mit dem neuen Schlüssel den alten entfernen.
 
 ### 3.4 Signierte Aktionen
 
@@ -246,8 +253,8 @@ Prüfung im Agent (in dieser Reihenfolge, Ablehnung → `ActionAck{rejected, rea
 
 1. Signatur gültig mit bekanntem `key_id`.
 2. `agent_id` = eigene ID.
-3. `issued_at - skew ≤ now ≤ expires_at + skew` (Skew 30 s; der Agent korrigiert seine Zeitbasis um den aus `Welcome` bekannten Offset und meldet große Abweichungen als Event).
-4. `nonce` noch nicht gesehen (Nonce-Cache bis `expires_at`, persistent über Neustarts).
+3. `issued_at - skew ≤ now ≤ expires_at + skew` (Skew 30 s; der Agent korrigiert seine Zeitbasis um den aus `Welcome` bekannten Offset und meldet große Abweichungen als Event `clock_skew`). `Welcome.panel_time` ist nicht signiert; für diese Prüfung wird der Offset daher nur bis `clock.max_correction_seconds` (agent.json, Standard 600, 0 = nie) angewendet. Bei größerer Abweichung prüft der Agent gegen seine lokale Uhr, Aktionen scheitern also, bis die Uhr korrigiert ist (fail closed). Zeitstempel von Metriken und Events nutzen immer die korrigierte Zeit.
+4. `nonce` noch nicht gesehen (Nonce-Cache bis `expires_at + skew`, persistent über Neustarts). Abgelaufene Einträge werden erst beim nächsten Eintrag mit derselben (korrigierten) Zeitbasis entfernt, nie beim Start mit der lokalen Uhr. Die späteste Ablaufzeit eines entfernten Eintrags bleibt als Untergrenze gespeichert (`pruned_until`); eine Nonce, deren Ablauf nicht danach liegt, wird als mögliches Replay abgelehnt, auch wenn die Zeitbasis zurückspringt.
 5. Aktion durch lokale Policy erlaubt.
 6. Parameter validiert (z. B. Pfad innerhalb `allowed_roots`, Unit-Name syntaktisch gültig).
 
@@ -264,7 +271,7 @@ Dasselbe Muster gilt für `LOG_FOLLOW`, `FILE_DOWNLOAD`, `FILE_UPLOAD` und `K8S_
 
 ### 3.6 Offline-Verhalten
 
-- Metriken werden lokal bis `buffer_max_minutes` gepuffert und nach Reconnect nachgeliefert.
+- Metriken werden lokal bis `buffer_max_minutes` gepuffert (Ringpuffer im Arbeitsspeicher; bei vollem Puffer werden die ältesten Proben verworfen und nach dem Reconnect als Event `metrics_dropped` gemeldet) und nach Reconnect direkt nach `Welcome` in Paketen zu höchstens `batch_max_samples` nachgeliefert. Das Panel ignoriert doppelt gesendete Proben (eindeutiger Index auf Server und Zeit) und Proben, die näher als `metrics.min_sample_spacing` (Standard 1 s) an der vorigen Probe desselben Pakets liegen. Pakete über `metrics.max_batch_bytes` (Standard 4 MiB) oder über dem Zeilenbudget des Servers (Token-Bucket `metrics.ingest_rows_per_minute`, Standard 3000, Burst `ingest_burst_rows`, Standard 100000; eine Zeile je Probe, Platte und Interface) werden verworfen. Hello-Inventar (64 KiB), Fähigkeiten (16 KiB, höchstens 64 `file_roots`) und Event-Texte sind ebenfalls begrenzt. Ein Neustart des Agents verwirft den Puffer.
 - Laufende Aktionen laufen weiter; das Ergebnis wird nach Reconnect gemeldet (Ergebnis-Outbox in `/var/lib/zenitdeck`).
 - Das Panel markiert einen Server nach 3 verpassten Heartbeats als `offline` (Alarmquelle).
 
@@ -568,7 +575,7 @@ type Step struct {
 
 - **Panel**: einzelnes Binary (Frontend eingebettet) und Docker-Image. Betrieb per systemd auf eigener VM (empfohlen, unabhängig von verwalteten Clustern) oder per Helm-Chart.
 - **Konfiguration**: `/etc/zenitdeck/panel.json`, jeder Wert per Env-Variable überschreibbar (`ZENITDECK_…`). Geheimnisse (Master-Key, DB-Passwort) nur per Env/Datei-Referenz/KMS, nie in der JSON-Datei selbst.
-- **Releases**: GitHub Actions bauen Agent (amd64/arm64), Cluster-Agent-Image und Panel; Signatur der Binaries mit einem **Release-Signaturschlüssel** (minisign/Ed25519) und der Images mit cosign. Das Panel spiegelt Agent-Releases und liefert sie samt Signatur an Agents und `install.sh` aus.
+- **Releases**: GitHub Actions bauen Agent (amd64/arm64), Cluster-Agent-Image und Panel; Signatur der Binaries mit einem **Release-Signaturschlüssel** (rohe Ed25519-Signaturen, 64 Byte, über `SHA256SUMS` und jedes Binary; erzeugt mit `zenitdeck-release-sign`, prüfbar mit `openssl pkeyutl -verify -pubin -rawin`, kein minisign) und der Images mit cosign. Layout und Ablauf: docs/RELEASES.md. Das Panel spiegelt Agent-Releases und liefert sie samt Signatur an Agents und `install.sh` aus.
 - **Selbst-Update des Agents**: Panel sendet `AgentUpdate{version, url, sha256}` → Agent lädt, prüft die Release-Signatur gegen den **im Binary eingebetteten** Release-Public-Key → legt neue Version neben die alte (`/usr/lib/zenitdeck/agent-<ver>`), setzt Symlink, startet neu → neue Version muss innerhalb von 120 s den Control-Stream aufbauen und `Hello` bestätigt bekommen, sonst setzt sie beim nächsten Start (Zähler in `update-state.json`, systemd `Restart=always`) den Symlink zurück. Zusätzlich `ExecStartPre`-Prüfung der Startversuche.
 - **Skalierung**: MVP = eine Panel-Instanz (internes Werkzeug, Agents reconnecten automatisch). Die Architektur hält HA offen (Verbindungsregister in Postgres, Weiterleitung zwischen Instanzen), wird aber nicht im MVP umgesetzt.
 
@@ -593,5 +600,5 @@ Bitte bestätigen oder korrigieren:
 5. **Node-Agent läuft als root** (für Pakete, Firewall, Benutzer nötig), begrenzt durch typisierte Aktionen, lokale Policy und systemd-Härtung – statt Aufteilung in unprivilegierten Agent + privilegierten Helper (mehr Komplexität). Siehe SECURITY.md.
 6. **Cluster-Agent `full`-Modus** ist faktisch cluster-admin-äquivalent (nötig für Helm/CRDs/RBAC-Verwaltung); Benutzeraktionen laufen impersoniert. Einverstanden?
 7. **Go-Modulpfad**: `github.com/zenit-hosting-de/zenitdeck/{proto,agent,cluster-agent,panel}`?
-8. **Release-Signatur**: minisign-Schlüssel als GitHub-Actions-Secret (oder lieber offline signieren / cosign keyless)?
+8. **Release-Signatur**: minisign-Schlüssel als GitHub-Actions-Secret (oder lieber offline signieren / cosign keyless)? *Umsetzung:* Ed25519-Schlüssel als GitHub-Actions-Secret, Signaturen im rohen Ed25519-Format statt minisign, damit `install.sh` nur `openssl` braucht (siehe Abschnitt 11 und docs/RELEASES.md).
 9. **Mail-Versand für Alarme**: SMTP mit eigener Konfiguration ausreichend?

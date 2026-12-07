@@ -59,7 +59,9 @@ Annahmen: Die Panel-VM und ihr Betriebssystem werden vom Admin-Team sicher betri
 - Jede Aktion an einen Agent ist mit Ed25519 signiert und enthält `agent_id`, `issued_at`, `expires_at` (≤ 60 s, bei Terminal-Öffnung ebenso), `nonce`.
 - Agent prüft Signatur, Ziel, Zeitfenster, Nonce-Eindeutigkeit (persistenter Cache) und lokale Policy, bevor er handelt.
 - Der Signaturschlüssel ist vom TLS-Schlüssel getrennt: Wer nur die TLS-Verbindung übernimmt (z. B. durch einen Fehler im TLS-Stack), kann trotzdem keine Aktionen ausführen.
-- Schlüsselrotation über `key_id`; Agents erhalten neue Public-Keys über den bestehenden, signierten Kanal (signiert mit dem alten Schlüssel).
+- Schlüsselrotation über `key_id`; Agents erhalten neue Public-Keys über den bestehenden, signierten Kanal (signiert mit dem alten Schlüssel). Umsetzung: `Welcome` und `SigningKeysUpdate` tragen ein `SignedKeySet` (an die `agent_id` gebunden, mit `issued_at` gegen Rollback); der Agent übernimmt es nur, wenn es mit einem bereits vertrauten Schlüssel signiert ist (ARCHITECTURE.md 3.3).
+- Die ersten Schlüssel aus der Registrierung sind mit dem Schlüssel der gepinnten CA signiert (`RegisterResponse.signed_signing_keys`), damit ein MITM mit öffentlich gültigem Zertifikat während der Registrierung keine eigenen Signaturschlüssel einschleusen kann.
+- Die Panel-Zeit aus `Welcome` ist nicht signiert. Der Agent wendet den daraus berechneten Uhren-Offset für das Zeitfenster signierter Aktionen nur bis `clock.max_correction_seconds` an (Standard 10 min) und lehnt Nonces ab, deren Ablauf nicht nach dem spätesten bereits entfernten Cache-Eintrag liegt. Wer nur den TLS-Kanal kontrolliert, kann so keine alte Aktion durch eine verstellte Zeit erneut ausführen lassen.
 - Dasselbe gilt für Tunnel-Header an den Cluster-Agent (Impersonation-Angaben sind signiert).
 
 ### 4.3 Begrenzung des Node-Agents
@@ -128,7 +130,9 @@ Das Backend prüft die Bestätigung (Name im Request), nicht nur das Frontend.
 - Rate-Limits (Token-Bucket, in-memory, pro IP und pro Benutzer): Login, 2FA, Enrollment, Import-YAML, kubeconfig-Proxy-Authentifizierung.
 - Konto-Sperre nach 5 Fehlversuchen (exponentiell wachsend), Benachrichtigung der Admins über die Alarm-Kanäle.
 - Sicherheitsheader: `Strict-Transport-Security`, `Content-Security-Policy` (`default-src 'self'`, keine Inline-Skripte, `frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`.
-- Eingabelimits (Request-Größe, Stream-Dauer, Anzahl gleichzeitiger Terminal-/Tunnel-Streams pro Benutzer).
+- Eingabelimits (Request-Größe, Stream-Dauer, Anzahl gleichzeitiger Terminal-/Tunnel-Streams pro Benutzer). Umsetzung für API-Streams (z. B. Live-Metriken): Die Sitzung wird alle `auth.stream_recheck_interval` (Standard 1 min) erneut geprüft, ohne sie als aktiv zu zählen; nach Logout, Sperre des Benutzers, Rollenentzug oder Ablauf endet der Stream mit `Unauthenticated`. Streams enden spätestens nach `auth.max_stream_duration` (Standard 1 h, der Client verbindet neu); höchstens `auth.max_streams_per_user` (Standard 16) gleichzeitig.
+- Kontosperre: Fehlversuche bei Passwort **und** zweitem Faktor zählen gemeinsam; die Sperrentscheidung fällt atomar in der Datenbank (parallele Fehlversuche können eine gesetzte Sperre nicht aufheben). Ein gesperrtes Konto nimmt auch über bereits offene, noch nicht bestätigte Sitzungen keinen Code an; diese Sitzungen werden beim Sperren gelöscht. Zusätzlich zum Limit pro IP gilt ein Limit für 2FA-Versuche pro Benutzer.
+- Metrik-Eingang pro Server begrenzt (Paketgröße, Mindestabstand der Proben, Zeilenbudget als Token-Bucket), damit ein kompromittierter Server die Datenbank nicht füllen kann (siehe 5.2).
 - Panel läuft als unprivilegierter Benutzer mit systemd-Härtung bzw. non-root-Container.
 - Abhängigkeiten: `govulncheck`, `npm audit`, Renovate/Dependabot, reproduzierbare Builds, SBOM pro Release.
 
