@@ -6,7 +6,7 @@ import { TEXTE } from '../../i18n/texte';
 
 /** The pages of one server that the tab bar links to. */
 export type ServerSection =
-  'uebersicht' | 'dienste' | 'updates' | 'benutzer' | 'firewall' | 'terminal';
+  'uebersicht' | 'dienste' | 'updates' | 'container' | 'benutzer' | 'firewall' | 'terminal';
 
 /** One tab of the server navigation. */
 export interface ServerTab {
@@ -17,8 +17,8 @@ export interface ServerTab {
 }
 
 /**
- * Tabs of the server pages for a role: overview, services, updates, users and
- * firewall for everyone (read-only users only look), the terminal from the
+ * Tabs of the server pages for a role: overview, services, updates,
+ * containers, users and firewall for everyone (read-only users only look), the terminal from the
  * operator role on (the panel still decides whether operators may open one,
  * see `terminal.min_role`).
  */
@@ -28,6 +28,7 @@ export function serverTabs(serverId: string, canOperate: boolean): ServerTab[] {
     { section: 'uebersicht', label: T.uebersicht, link: ['/servers', serverId] },
     { section: 'dienste', label: T.dienste, link: ['/servers', serverId, 'dienste'] },
     { section: 'updates', label: T.updates, link: ['/servers', serverId, 'updates'] },
+    { section: 'container', label: T.container, link: ['/servers', serverId, 'container'] },
     { section: 'benutzer', label: T.benutzer, link: ['/servers', serverId, 'accounts'] },
     { section: 'firewall', label: T.firewall, link: ['/servers', serverId, 'firewall'] },
   ];
@@ -39,7 +40,7 @@ export function serverTabs(serverId: string, canOperate: boolean): ServerTab[] {
 
 /**
  * Tab bar of the pages of one server (`/servers/:id`, `…/dienste`,
- * `…/updates`, `…/accounts`, `…/firewall`, `…/terminal`). Every tab is a link with its own URL; the page
+ * `…/updates`, `…/container`, `…/accounts`, `…/firewall`, `…/terminal`). Every tab is a link with its own URL; the page
  * that hosts the bar names itself through `active`.
  */
 @Component({

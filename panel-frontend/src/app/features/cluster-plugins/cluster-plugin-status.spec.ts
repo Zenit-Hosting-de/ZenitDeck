@@ -1,0 +1,211 @@
+import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { create } from '@bufbuild/protobuf';
+import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
+import { of } from 'rxjs';
+import { ZDialog, ZToast } from 'zenit-ui';
+import { Role, UserSchema } from '../../../gen/zenitdeck/api/v1/auth_pb';
+import {
+  CephOsdOp,
+  ClusterPluginService,
+  PluginHealthState,
+  type PluginStatus,
+} from '../../../gen/zenitdeck/api/v1/clusterplugins_pb';
+import { CONNECT_TRANSPORT } from '../../core/api/transport';
+import { SessionStore } from '../../core/auth/session-store';
+import { buttonByText, settle } from '../clusters/spec-helpers';
+import { ClusterPluginStatus } from './cluster-plugin-status';
+import {
+  CLUSTER_PLUGINS_SETTINGS,
+  DEFAULT_CLUSTER_PLUGINS_SETTINGS,
+} from './cluster-plugins-settings';
+import { OsdActionDialog } from './osd-action-dialog';
+import { PatroniSwitchoverDialog } from './patroni-switchover-dialog';
+import { RedisFailoverDialog } from './redis-failover-dialog';
+import { cephStatus, keepalivedStatus, patroniStatus, pveStatus, redisStatus } from './testing';
+import { TEXTE } from '../../i18n/texte';
+
+const T = TEXTE.clusterPlugins;
+
+interface Options {
+  role?: Role;
+  status?: PluginStatus;
+  fail?: ConnectError;
+  /** What the opened dialog closes with. */
+  dialogResult?: unknown;
+}
+
+async function setup(options: Options = {}) {
+  let loads = 0;
+  const transport = createRouterTransport((router) =>
+    router.service(ClusterPluginService, {
+      getPluginStatus: (req) => {
+        loads++;
+        if (options.fail) {
+          throw options.fail;
+        }
+        expect(req.clusterId).toBe('c1');
+        return { status: options.status ?? pveStatus() };
+      },
+    }),
+  );
+  const dialog = { open: vi.fn(() => ({ closed: of(options.dialogResult) })) };
+  const toast = { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() };
+  TestBed.configureTestingModule({
+    providers: [
+      provideRouter([]),
+      { provide: CONNECT_TRANSPORT, useValue: transport },
+      { provide: ZDialog, useValue: dialog },
+      { provide: ZToast, useValue: toast },
+      { provide: CLUSTER_PLUGINS_SETTINGS, useValue: { ...DEFAULT_CLUSTER_PLUGINS_SETTINGS, refreshMs: 0 } },
+    ],
+  });
+  TestBed.inject(SessionStore).set(create(UserSchema, { username: 'ada', role: options.role ?? Role.OPERATOR }));
+  const fixture = TestBed.createComponent(ClusterPluginStatus);
+  fixture.componentRef.setInput('clusterId', 'c1');
+  await settle(fixture, 6);
+  const el = fixture.nativeElement as HTMLElement;
+  const all = (testId: string) => [...el.querySelectorAll<HTMLElement>(`[data-testid="${testId}"]`)];
+  const text = (testId: string) => el.querySelector(`[data-testid="${testId}"]`)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+  const byLabel = (label: string) => el.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  return { fixture, el, dialog, toast, all, text, byLabel, loads: () => loads };
+}
+
+describe('ClusterPluginStatus', () => {
+  it('shows a load error with retry', async () => {
+    const { text } = await setup({ fail: new ConnectError('not a plugin type', Code.FailedPrecondition) });
+    expect(text('plugin-error')).toContain(T.ladeFehler);
+  });
+
+  it('shows state, reasons, observed time and member health', async () => {
+    const status = pveStatus({
+      state: PluginHealthState.DEGRADED,
+      reasons: ['node pve3 is offline'],
+      members: [
+        { serverId: 'srv-1', serverName: 'node-01', healthy: true },
+        { serverId: 'srv-3', serverName: 'node-03', healthy: false, reasons: ['offline'] },
+      ],
+    });
+    const { text, all } = await setup({ status });
+    expect(text('plugin-state')).toBe(T.zustand.beeintraechtigt);
+    expect(text('plugin-reasons')).toContain('node pve3 is offline');
+    expect(text('plugin-observed')).toContain('Stand');
+    const members = all('plugin-member');
+    expect(members[0].textContent).toContain('node-03');
+    expect(members[0].textContent).toContain(T.mitglieder.problem);
+  });
+
+  it('renders the Proxmox nodes and quorum', async () => {
+    const { all, text } = await setup({ status: pveStatus() });
+    expect(text('pve-quorum')).toBe(T.pve.quorate);
+    expect(text('pve-summary')).toContain('2 von 3');
+    const nodes = all('pve-node');
+    expect(nodes).toHaveLength(3);
+    expect(nodes[0].textContent).toContain('pve3');
+    expect(nodes[0].textContent).toContain(T.pve.offline);
+    expect(nodes[1].querySelector('a')?.getAttribute('href')).toBe('/servers/srv-1');
+  });
+
+  describe('Ceph', () => {
+    it('shows health, checks and the OSD table', async () => {
+      const { all, text } = await setup({ status: cephStatus() });
+      expect(text('ceph-summary')).toContain('HEALTH_WARN');
+      expect(text('ceph-summary')).toContain('3 von 3 im Quorum');
+      expect(all('ceph-check')[0].textContent).toContain('OSD_DOWN');
+      const osds = all('ceph-osd');
+      expect(osds.map((r) => r.querySelector('td')?.textContent?.trim())).toEqual(['osd.2', 'osd.0', 'osd.1']);
+    });
+
+    it.each([
+      ['readonly', Role.READONLY, false, false, false],
+      ['operator', Role.OPERATOR, true, true, false],
+      ['admin', Role.ADMIN, true, true, true],
+    ])('%s sees the allowed OSD actions', async (_n, role, out, inn, purge) => {
+      const { byLabel } = await setup({ status: cephStatus(), role });
+      expect(!!byLabel(T.ceph.aktionOut('osd.0'))).toBe(out);
+      expect(!!byLabel(T.ceph.aktionIn('osd.2'))).toBe(inn);
+      expect(!!byLabel(T.ceph.aktionPurge('osd.2'))).toBe(purge);
+      // Never on an OSD that is in.
+      expect(byLabel(T.ceph.aktionPurge('osd.0'))).toBeNull();
+      expect(byLabel(T.ceph.aktionIn('osd.0'))).toBeNull();
+    });
+
+    it('opens the purge dialog and reloads after success', async () => {
+      const { byLabel, dialog, toast, fixture, loads } = await setup({
+        status: cephStatus(),
+        role: Role.ADMIN,
+        dialogResult: { message: 'osd.2 purged', auditId: 'a1' },
+      });
+      const before = loads();
+      byLabel(T.ceph.aktionPurge('osd.2'))!.click();
+      await settle(fixture, 6);
+      expect(dialog.open).toHaveBeenCalledWith(OsdActionDialog, {
+        data: { clusterId: 'c1', osdId: 2, osdName: 'osd.2', op: CephOsdOp.PURGE, isOut: true },
+      });
+      expect(toast.success).toHaveBeenCalledWith('osd.2 purged');
+      expect(loads()).toBe(before + 1);
+    });
+
+    it('does not reload when the dialog is dismissed', async () => {
+      const { byLabel, fixture, loads, toast } = await setup({ status: cephStatus() });
+      const before = loads();
+      byLabel(T.ceph.aktionOut('osd.0'))!.click();
+      await settle(fixture, 6);
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(loads()).toBe(before);
+    });
+  });
+
+  it('renders the keepalived VIPs per member', async () => {
+    const { all } = await setup({ status: keepalivedStatus() });
+    const vips = all('keepalived-vip');
+    expect(vips[0].textContent).toContain('lb-01');
+    expect(vips[1].textContent).toContain(T.keepalived.keinHalter);
+    const members = all('keepalived-member');
+    expect(members[0].textContent).toContain('lb-01');
+    expect(members[0].textContent).toContain('10.0.0.100/24');
+  });
+
+  describe('Patroni', () => {
+    it('shows the leader first and opens the switchover dialog', async () => {
+      const { all, el, dialog, fixture } = await setup({ status: patroniStatus() });
+      const rows = all('patroni-member');
+      expect(rows[0].textContent).toContain('pg2');
+      buttonByText(el, T.patroni.switchover).click();
+      await settle(fixture);
+      expect(dialog.open).toHaveBeenCalledWith(PatroniSwitchoverDialog, {
+        data: { clusterId: 'c1', clusterName: 'prod-ha-patroni', candidates: ['pg1'], hasLeader: true },
+      });
+    });
+
+    it('offers a failover without leader and nothing to readonly', async () => {
+      const noLeader = patroniStatus();
+      if (noLeader.detail.case === 'patroni') {
+        noLeader.detail.value.leader = '';
+      }
+      const op = await setup({ status: noLeader });
+      expect(() => buttonByText(op.el, T.patroni.failover)).not.toThrow();
+      TestBed.resetTestingModule();
+      const ro = await setup({ status: patroniStatus(), role: Role.READONLY });
+      expect(() => buttonByText(ro.el, T.patroni.switchover)).toThrow();
+    });
+  });
+
+  describe('Redis Sentinel', () => {
+    it('shows masters and sentinels and opens the failover dialog', async () => {
+      const { all, byLabel, dialog, fixture } = await setup({ status: redisStatus() });
+      expect(all('redis-master')[0].textContent).toContain('10.0.0.21:6379');
+      expect(all('redis-sentinel')[2].textContent).toContain('agent not connected');
+      byLabel(T.redis.aktionFailover('mymaster'))!.click();
+      await settle(fixture);
+      expect(dialog.open).toHaveBeenCalledWith(RedisFailoverDialog, {
+        data: { clusterId: 'c1', clusterName: 'prod-ha-redis-sentinel', masterName: 'mymaster' },
+      });
+    });
+
+    it('hides the failover from readonly users', async () => {
+      const { byLabel } = await setup({ status: redisStatus(), role: Role.READONLY });
+      expect(byLabel(T.redis.aktionFailover('mymaster'))).toBeNull();
+    });
+  });
+});

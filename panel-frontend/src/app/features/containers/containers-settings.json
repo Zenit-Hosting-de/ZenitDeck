@@ -1,0 +1,26 @@
+{
+  "listRefreshMs": 15000,
+  "searchMaxLength": 128,
+  "stopTimeoutSeconds": 0,
+  "execMinRole": "ROLE_ADMIN",
+  "streams": {
+    "logsPath": "/ws/containers/logs",
+    "execPath": "/ws/containers/exec",
+    "tailOptions": [100, 500, 1000, 5000],
+    "defaultTail": 500,
+    "maxLines": 5000,
+    "timestamps": true
+  },
+  "exec": {
+    "commandOptions": ["/bin/sh", "/bin/bash", "/bin/ash"],
+    "defaultCommand": "/bin/sh",
+    "argumentPattern": "^[A-Za-z0-9_./:=@%+,-]{1,256}$",
+    "maxArguments": 16,
+    "userPattern": "^([a-z_][a-z0-9_-]{0,31}|[0-9]{1,10})(:([a-z_][a-z0-9_-]{0,31}|[0-9]{1,10}))?$"
+  },
+  "patterns": {
+    "containerRef": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
+    "imageRef": "^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*(?::[0-9]{1,5})?/)?[a-z0-9]+(?:(?:\\.|_|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:\\.|_|__|-+)[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[a-f0-9]{64})?$",
+    "imageRefMaxLength": 512
+  }
+}

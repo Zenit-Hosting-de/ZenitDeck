@@ -182,6 +182,12 @@
       }
     </z-tab-panel>
 
+    <z-tab-panel value="velero" [label]="TAB_VELERO">
+      @if (openedTabs().has('velero')) {
+        <app-velero-tab [clusterId]="id()" [readonly]="readonlyMode()" />
+      }
+    </z-tab-panel>
+
     @if (provisioned()) {
       <z-tab-panel value="provisioning" [label]="TAB_PROVISIONING">
         @if (openedTabs().has('provisioning')) {

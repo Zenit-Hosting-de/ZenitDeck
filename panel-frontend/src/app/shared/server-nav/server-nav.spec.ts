@@ -11,12 +11,12 @@ describe('serverTabs', () => {
     {
       name: 'read-only',
       canOperate: false,
-      want: ['uebersicht', 'dienste', 'updates', 'benutzer', 'firewall'],
+      want: ['uebersicht', 'dienste', 'updates', 'container', 'benutzer', 'firewall'],
     },
     {
       name: 'operator',
       canOperate: true,
-      want: ['uebersicht', 'dienste', 'updates', 'benutzer', 'firewall', 'terminal'],
+      want: ['uebersicht', 'dienste', 'updates', 'container', 'benutzer', 'firewall', 'terminal'],
     },
   ])('lists the pages for $name', ({ canOperate, want }) => {
     const tabs = serverTabs('srv-1', canOperate);
@@ -27,16 +27,21 @@ describe('serverTabs', () => {
       'srv-1',
       'accounts',
     ]);
+    expect(tabs.find((t) => t.section === 'container')?.link).toEqual([
+      '/servers',
+      'srv-1',
+      'container',
+    ]);
     expect(tabs.at(-1)?.link.at(-1)).toBe(canOperate ? 'terminal' : 'firewall');
   });
 });
 
 describe('ServerNav', () => {
   it.each<{ role: Role; active: ServerSection; links: number }>([
-    { role: Role.READONLY, active: 'dienste', links: 5 },
-    { role: Role.READONLY, active: 'firewall', links: 5 },
-    { role: Role.OPERATOR, active: 'terminal', links: 6 },
-    { role: Role.ADMIN, active: 'benutzer', links: 6 },
+    { role: Role.READONLY, active: 'dienste', links: 6 },
+    { role: Role.READONLY, active: 'container', links: 6 },
+    { role: Role.OPERATOR, active: 'terminal', links: 7 },
+    { role: Role.ADMIN, active: 'benutzer', links: 7 },
   ])('renders $links tabs for role $role and marks $active', ({ role, active, links }) => {
     TestBed.configureTestingModule({ providers: [provideRouter([])] });
     TestBed.inject(SessionStore).set(testUser(role));

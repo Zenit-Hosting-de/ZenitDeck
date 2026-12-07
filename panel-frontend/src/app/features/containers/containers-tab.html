@@ -1,0 +1,260 @@
+<div class="z-stack">
+  <z-panel
+    [title]="T.runtime.titel"
+    headingLevel="2"
+    [busy]="runtime.isLoading()"
+    data-testid="container-runtime"
+  >
+    <button
+      zPanelActions
+      zBtn="ghost"
+      iconOnly
+      size="sm"
+      type="button"
+      [attr.aria-label]="T.aktualisieren"
+      (click)="runtime.reload()"
+    >
+      <z-icon name="refresh" />
+    </button>
+    @if (policyDisabled()) {
+      <z-alert
+        status="info"
+        icon="block"
+        [title]="T.runtime.deaktiviertTitel"
+        data-testid="containers-policy"
+        >{{ T.runtime.deaktiviertText }}</z-alert
+      >
+    } @else if (runtime.hasValue()) {
+      @if (!runtime.value().connected) {
+        <z-alert status="warning" icon="cloud_off" [title]="T.runtime.offlineTitel">{{
+          T.runtime.offlineText
+        }}</z-alert>
+      } @else if (!hasRuntime()) {
+        <z-empty-state [title]="T.runtime.keineTitel">{{ T.runtime.keineText }}</z-empty-state>
+      } @else {
+        <z-spec-list [items]="runtimeFacts()" />
+      }
+    } @else if (runtime.isLoading()) {
+      <z-skeleton width="60%" [attr.aria-label]="T.runtime.laedt" />
+    }
+  </z-panel>
+
+  @if (loadError(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehlerTitel">
+      {{ error.message }}
+      @if (error.detail) {
+        <span class="mono-sm">{{ error.detail }}</span>
+      }
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="refresh()">
+        {{ T.erneutLaden }}
+      </button>
+    </z-alert>
+  }
+
+  @if (hasRuntime()) {
+    <z-tab-group [ariaLabel]="T.ansichten" [(value)]="view">
+      <z-tab-panel value="containers" [label]="T.tabs.container">
+        <div class="z-stack">
+          <div class="z-cluster">
+            <z-field
+              [label]="T.suche"
+              for="containers-search"
+              [hint]="T.sucheHinweis"
+              [error]="searchTooLong() ? T.sucheZuLang(settingsSearchMax) : ''"
+            >
+              <z-input-group icon="search">
+                <input
+                  zInput
+                  mono
+                  id="containers-search"
+                  type="search"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="nginx"
+                  [value]="search()"
+                  (input)="search.set($any($event.target).value)"
+                />
+              </z-input-group>
+            </z-field>
+            <z-checkbox [(checked)]="showAll">{{ T.alleAnzeigen }}</z-checkbox>
+            <span class="caption z-subtle" data-testid="containers-count">{{ countText() }}</span>
+          </div>
+
+          <z-panel [title]="T.tabelle" headingLevel="3" flush [busy]="containers.isLoading()">
+            <button
+              zPanelActions
+              zBtn="ghost"
+              iconOnly
+              size="sm"
+              type="button"
+              [attr.aria-label]="T.aktualisieren"
+              [zTooltip]="T.automatisch(refreshSeconds)"
+              (click)="refresh()"
+            >
+              <z-icon name="refresh" />
+            </button>
+
+            @if (loading()) {
+              <z-table-container [ariaLabel]="T.tabelleRegion">
+                <table zTable>
+                  <thead>
+                    <tr>
+                      <th>{{ T.spalten.name }}</th>
+                      <th>{{ T.spalten.image }}</th>
+                      <th>{{ T.spalten.zustand }}</th>
+                      <th>{{ T.spalten.status }}</th>
+                      <th>{{ T.spalten.ports }}</th>
+                      <th zNum>{{ T.spalten.erstellt }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (r of skeletonRows; track r) {
+                      <tr>
+                        <td><z-skeleton width="120px" /></td>
+                        <td><z-skeleton width="160px" /></td>
+                        <td><z-skeleton width="64px" /></td>
+                        <td><z-skeleton width="96px" /></td>
+                        <td><z-skeleton width="96px" /></td>
+                        <td><z-skeleton width="64px" /></td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </z-table-container>
+            } @else if (containers.hasValue() && rows().length === 0) {
+              @if (search().trim() !== '') {
+                <z-empty-state [title]="T.keinTrefferTitel">
+                  {{ T.keinTrefferText }}
+                  <button zEmptyAction zBtn="secondary" type="button" (click)="search.set('')">
+                    {{ T.sucheZuruecksetzen }}
+                  </button>
+                </z-empty-state>
+              } @else {
+                <z-empty-state [title]="T.leerTitel">{{ T.leerText }}</z-empty-state>
+              }
+            } @else if (rows().length > 0) {
+              <z-table-container [ariaLabel]="T.tabelleRegion">
+                <table zTable [(sort)]="sort">
+                  <thead>
+                    <tr>
+                      <th zSortHeader="name">{{ T.spalten.name }}</th>
+                      <th zSortHeader="image">{{ T.spalten.image }}</th>
+                      <th zSortHeader="state">{{ T.spalten.zustand }}</th>
+                      <th>{{ T.spalten.status }}</th>
+                      <th>{{ T.spalten.ports }}</th>
+                      <th zNum zSortHeader="created" sortStart="desc">{{ T.spalten.erstellt }}</th>
+                      @if (canWrite()) {
+                        <th>
+                          <span class="z-visually-hidden">{{ T.spalten.aktionen }}</span>
+                        </th>
+                      }
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (row of rows(); track row.id) {
+                      <tr [attr.aria-current]="selected()?.id === row.id ? 'true' : null">
+                        <td>
+                          <button
+                            zBtn="ghost"
+                            size="sm"
+                            type="button"
+                            class="z-mono"
+                            [attr.aria-label]="T.detailsOeffnen(row.name)"
+                            [attr.aria-expanded]="selected()?.id === row.id"
+                            (click)="select(row)"
+                          >
+                            {{ row.name }}
+                          </button>
+                          @if (row.compose) {
+                            <div class="caption z-subtle">{{ row.compose }}</div>
+                          }
+                        </td>
+                        <td class="z-mono">{{ row.image }}</td>
+                        <td>
+                          <z-badge [status]="row.state.badge" dot>{{ row.state.text }}</z-badge>
+                        </td>
+                        <td class="z-muted">{{ row.status }}</td>
+                        <td class="z-mono">{{ row.ports }}</td>
+                        <td zNum>
+                          @if (row.created) {
+                            <time
+                              [attr.datetime]="row.created.toISOString()"
+                              [title]="row.createdTitle"
+                              >{{ row.createdText }}</time
+                            >
+                          }
+                        </td>
+                        @if (canWrite()) {
+                          <td>
+                            @if (row.ops.length > 0) {
+                              <button
+                                zBtn="ghost"
+                                iconOnly
+                                size="sm"
+                                type="button"
+                                [attr.aria-label]="T.aktionenFuer(row.name)"
+                                [loading]="isBusy(row.id)"
+                                [cdkMenuTriggerFor]="menu"
+                                [cdkMenuTriggerData]="{ row }"
+                              >
+                                <z-icon name="more_vert" />
+                              </button>
+                            }
+                          </td>
+                        }
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </z-table-container>
+            }
+          </z-panel>
+
+          <ng-template #menu let-row="row">
+            <z-menu>
+              @for (op of safeOps(row); track op) {
+                <button zMenuItem [icon]="opIcon(op)" (triggered)="run(row, op)">
+                  {{ opLabel(op) }}
+                </button>
+              }
+              @if (destructiveOps(row).length > 0) {
+                <z-menu-separator />
+              }
+              @for (op of destructiveOps(row); track op) {
+                <button zMenuItem danger [icon]="opIcon(op)" (triggered)="run(row, op)">
+                  {{ opLabel(op) }}
+                </button>
+              }
+            </z-menu>
+          </ng-template>
+
+          @if (selected(); as sel) {
+            <app-container-detail
+              [serverId]="serverId()"
+              [containerId]="sel.id"
+              [containerName]="sel.name"
+              [canExec]="canExec()"
+              [revision]="detailRevision()"
+              (closed)="selected.set(undefined)"
+            />
+          }
+        </div>
+      </z-tab-panel>
+      <z-tab-panel value="images" [label]="T.tabs.images">
+        @if (view() === 'images') {
+          <app-container-images [serverId]="serverId()" [canWrite]="canWrite()" />
+        }
+      </z-tab-panel>
+      <z-tab-panel value="volumes" [label]="T.tabs.volumes">
+        @if (view() === 'volumes') {
+          <app-container-volumes [serverId]="serverId()" />
+        }
+      </z-tab-panel>
+      <z-tab-panel value="networks" [label]="T.tabs.netzwerke">
+        @if (view() === 'networks') {
+          <app-container-networks [serverId]="serverId()" />
+        }
+      </z-tab-panel>
+    </z-tab-group>
+  }
+</div>

@@ -37,6 +37,7 @@ import { Session } from '../../core/auth/session';
 import { formatDateTime, formatNumber, formatPercent, formatRelative, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
+import { CLUSTER_PLUGINS_SETTINGS, ClusterPluginStatus, isPluginClusterType } from '../cluster-plugins';
 import { apiError, apiErrorText } from '../rollouts/api-errors';
 import { RolloutList } from '../rollouts/rollout-list';
 import { rolloutName } from '../rollouts/rollout-view';
@@ -77,6 +78,7 @@ interface MetricView {
   selector: 'app-cluster-detail',
   imports: [
     CdkMenuTrigger,
+    ClusterPluginStatus,
     DriftPanel,
     RolloutList,
     RouterLink,
@@ -114,6 +116,7 @@ export class ClusterDetail {
   private readonly stepUp = inject(StepUp);
   private readonly session = inject(Session);
   private readonly settings = inject(CLUSTERS_SETTINGS);
+  private readonly pluginTypes = inject(CLUSTER_PLUGINS_SETTINGS).pluginTypes;
   private readonly locale = inject(APP_SETTINGS).locale;
 
   protected readonly T = TEXTE.cluster;
@@ -122,10 +125,13 @@ export class ClusterDetail {
   protected readonly canWrite = this.session.canWrite;
   protected readonly isAdmin = this.session.isAdmin;
   protected readonly startRolloutLabel = TEXTE.rollouts.start.button;
+  protected readonly pluginTab = TEXTE.clusterPlugins.tab;
+  /** True for cluster types with a plugin status view (Proxmox, Ceph, HA). */
+  protected readonly isPluginType = (type: string) => isPluginClusterType(type, this.pluginTypes);
   protected readonly tab = signal('members');
   /**
    * Tabs opened at least once. zenit-ui creates the components of hidden tab
-   * panels, so the drift report and the rollout list are only mounted (and
+   * panels, so the drift report, the rollout list and the plugin status are only mounted (and
    * load) once their tab was opened; afterwards they stay, so a running drift
    * check keeps its progress across tab changes.
    */

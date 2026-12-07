@@ -162,7 +162,7 @@ describe('K8sClusterDetail', () => {
   it.each([
     {
       origin: 'imported',
-      tabs: ['Übersicht', 'Nodes', 'Monitoring', 'Ressourcen', 'Helm', 'Zugang', 'RBAC'],
+      tabs: ['Übersicht', 'Nodes', 'Monitoring', 'Ressourcen', 'Helm', 'Velero', 'Zugang', 'RBAC'],
     },
     {
       origin: 'provisioned',
@@ -172,6 +172,7 @@ describe('K8sClusterDetail', () => {
         'Monitoring',
         'Ressourcen',
         'Helm',
+        'Velero',
         TEXTE.k8sProvisioning.verwaltung.titel,
         'Zugang',
         'RBAC',

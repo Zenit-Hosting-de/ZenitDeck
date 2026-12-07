@@ -36,6 +36,7 @@ import { Session } from '../../core/auth/session';
 import { formatDateTime, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
+import { VeleroTab } from '../backups/velero-tab';
 import { HelmReleasesTab } from '../helm/helm-releases-tab';
 import { K8sExplorerTab, type ExplorerFocus } from '../k8s-explorer/k8s-explorer-tab';
 import { typeKey } from '../k8s-explorer/resource-types';
@@ -96,6 +97,7 @@ export const NO_NAMESPACE_SEGMENT = '-';
     KubeconfigTokens,
     RbacPanel,
     RouterLink,
+    VeleroTab,
     ZAlert,
     ZAlertAction,
     ZBadge,
@@ -144,6 +146,7 @@ export class K8sClusterDetail {
   protected readonly TAB_MONITORING = TEXTE.k8sMonitoring.tab;
   protected readonly TAB_RESOURCES = TEXTE.k8sExplorer.tab;
   protected readonly TAB_HELM = TEXTE.helm.tab;
+  protected readonly TAB_VELERO = TEXTE.backups.velero.titel;
   protected readonly TAB_PROVISIONING = TEXTE.k8sProvisioning.verwaltung.titel;
 
   /** Object the explorer opens, from the deep link route. */

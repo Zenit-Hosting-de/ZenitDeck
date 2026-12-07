@@ -1,0 +1,7 @@
+{
+  "runsPageSize": 50,
+  "runsRefreshMs": 15000,
+  "definitionMaxLength": 262144,
+  "osFamilies": ["debian", "rhel", "suse", "arch", "alpine"],
+  "listItemsMax": 128
+}

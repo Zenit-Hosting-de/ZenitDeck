@@ -1,0 +1,13 @@
+{
+  "instanceNamePattern": "^[a-z]([a-z0-9-]{0,24}[a-z0-9])?$",
+  "versionPattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+  "forbiddenValueChars": "\"'`\\$%{}()[];<>|&=",
+  "minPort": 1024,
+  "maxPort": 65535,
+  "listRefreshMs": 15000,
+  "detailRefreshMs": 10000,
+  "consolePath": "/ws/gameservers/console",
+  "consoleTailLines": 200,
+  "consoleMaxLines": 1000,
+  "maxCommandBytes": 512
+}

@@ -22,12 +22,12 @@ import { TEXTE } from '../../i18n/texte';
 
 const T = TEXTE.cluster;
 
-async function setup(role = Role.OPERATOR) {
+async function setup(role = Role.OPERATOR, type = 'generic') {
   const calls: string[] = [];
   const transport = createRouterTransport((router) => {
     router.service(LogicalClusterService, {
       getCluster: () => ({
-        cluster: testCluster(),
+        cluster: testCluster({ type }),
         members: [
           testMember(),
           testMember({
@@ -110,6 +110,16 @@ async function setup(role = Role.OPERATOR) {
 const text = (el: Element | null) => el?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
 
 describe('ClusterDetail', () => {
+  it.each([
+    { type: 'generic', plugin: false },
+    { type: 'ceph', plugin: true },
+    { type: 'ha-patroni', plugin: true },
+  ])('shows the plugin tab for type $type: $plugin', async ({ type, plugin }) => {
+    const { el } = await setup(Role.READONLY, type);
+    const tabs = [...el.querySelectorAll('[role="tab"]')].map((t) => text(t));
+    expect(tabs.includes(TEXTE.clusterPlugins.tab)).toBe(plugin);
+  });
+
   it('shows health, metrics and members', async () => {
     const { el } = await setup();
     expect(text(el.querySelector('h1'))).toBe('web');

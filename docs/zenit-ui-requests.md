@@ -27,6 +27,8 @@ Jede Komponente steht hier genau einmal; neue Verwendungen werden bei ihr ergän
   - Kubernetes (`features/kubernetes/`): Import-Assistent (`kubectl apply`-Befehl und
     Manifest-Adresse), kubeconfig-Dialog (Token einzeilig, kubeconfig-YAML zehnzeilig) und Dialog
     „Cluster-Agent im Cluster entfernen“ (Aufräum-Befehl).
+  - API-Tokens (`features/api-tokens/create-token-dialog.ts`): Geheimnis eines neuen Tokens
+    einzeilig, nur direkt nach dem Anlegen sichtbar.
 - **Wünsche über den Platzhalter hinaus:**
   - Einzeilige Variante für kurze Werte wie den Fingerprint des Release-Keys (heute
     `input[zInput] mono readonly` in `z-field`, ohne Kopieren-Knopf), damit Werte zum
@@ -36,8 +38,8 @@ Jede Komponente steht hier genau einmal; neue Verwendungen werden bei ihr ergän
     „Kopieren“ einen Knopf „Herunterladen“ zeigt. Heute baut der kubeconfig-Dialog dafür einen
     eigenen Knopf (`features/kubernetes/download.ts`).
   - Geheimnis-Variante (`secret`): Kennzeichnung „nur jetzt sichtbar“, die den Wert maskiert
-    zeigt, bis er aufgedeckt oder kopiert wird. kubeconfig- und Import-Token stehen heute im
-    Klartext im Block, begleitet von einer Warnung.
+    zeigt, bis er aufgedeckt oder kopiert wird. kubeconfig-, Import- und API-Token stehen heute
+    im Klartext im Block, begleitet von einer Warnung.
 
 ### Zeitreihen-Diagramm
 
@@ -106,7 +108,7 @@ Jede Komponente steht hier genau einmal; neue Verwendungen werden bei ihr ergän
     dass Auftragsverläufe und Pod-Logs Pseudo-Prioritäten brauchen) oder eine Variante ganz ohne
     Stufenspalte, Virtualisierung (CDK virtual scroll) für mehr als 10 000 Zeilen,
     Treffer-Hervorhebung für einen Suchtext, Zeile kopieren, Zeitstempel relativ/absolut
-    umschaltbar.
+    umschaltbar, ANSI-Farben darstellen statt sie zu entfernen (Container-Logs).
 - **Verwendet in:**
   - `features/server-services/journal-view.html`: Unit-Details und Systemprotokoll auf der
     Seite „Dienste“ eines Servers (syslog-Prioritäten).
@@ -122,6 +124,8 @@ Jede Komponente steht hier genau einmal; neue Verwendungen werden bei ihr ergän
     Instanz. Pod-Logs haben keine Priorität; das Frontend leitet eine Pseudo-Stufe aus
     Schlüsselwörtern ab (`error`/`fatal` → 3 „fehler“, `warn` → 4 „warnung“, sonst 6 „log“) und
     blendet die Quelle aus.
+  - `features/containers/container-logs.ts`: Container-Logs live über `/ws/containers/logs`,
+    ohne Quellspalte und mit derselben aus dem Text geratenen Pseudo-Stufe wie die Pod-Logs.
 
 ### Terminal
 
@@ -161,8 +165,9 @@ Jede Komponente steht hier genau einmal; neue Verwendungen werden bei ihr ergän
     einstellbar, Fokusring und Cursor nach Tokens, sichtbarer Hinweis „Tastatur wird erfasst“.
 - **Verwendet in:** `features/terminal/terminal-panel.html` (Seite `servers/:id/terminal`),
   `features/terminal/replay-page.ts` (Wiedergabe unter `audit/terminal-sessions/:sessionId`,
-  `readonly`) und `features/k8s-explorer/pod-exec.ts` (Exec in einen Container über dieselben
-  Terminal-Bausteine, Ticket statt Server-Sitzung).
+  `readonly`), `features/k8s-explorer/pod-exec.ts` (Exec in einen Container über dieselben
+  Terminal-Bausteine, Ticket statt Server-Sitzung) und `features/containers/container-exec.ts`
+  (Exec in einen Docker-/Podman-Container über `/ws/containers/exec`).
 
 ### YAML-/Code-Editor
 
@@ -183,7 +188,10 @@ Jede Komponente steht hier genau einmal; neue Verwendungen werden bei ihr ergän
     `statusText: (zeilen, zeichen) => string` (deutscher Standard)
   - Two-way `value: string`; als `FormValueControl<string>` wünschenswert
   - Wünsche über den Platzhalter hinaus: Syntaxhervorhebung und Einklappen für YAML/JSON,
-    Zeilennummern, Fehler-Markierung einer Zeile (der Dry-Run meldet Zeile/Spalte), Suchen.
+    Zeilennummern, Fehler-Markierung einer Zeile (der Dry-Run meldet Zeile/Spalte), Suchen,
+    Validierung gegen ein JSON-Schema (Playbooks liefern es mit `ListPlaybooks.schema_json`),
+    Hervorhebung von `${VAR}`-Referenzen mit Hinweis auf Variablen, die in der Umgebung eines
+    Compose-Stacks fehlen.
 - **Verwendet in:**
   - `features/k8s-explorer/yaml-panel.ts`: YAML-Tab des Objekt-Details (Ansicht und Bearbeiten).
     Bei maskierten Secrets bleibt Bearbeiten abgeschaltet, damit die Maske nie als Wert
@@ -193,6 +201,9 @@ Jede Komponente steht hier genau einmal; neue Verwendungen werden bei ihr ergän
   - `features/helm/helm-chart-page.ts`, `features/helm/helm-release-detail.ts`: README (als
     Text, kein Markdown-Rendering), Standardwerte, Werte und Manifest eines Releases,
     schreibgeschützt.
+  - `features/compose/stack-editor.ts`: Compose-YAML eines Stacks (Grenze aus
+    `compose-settings.json`).
+  - `features/playbooks/playbook-editor.ts`: JSON-Ansicht eines Playbooks (Sprache `json`).
 
 ### Diff-Ansicht
 
@@ -257,7 +268,10 @@ Jede Komponente steht hier genau einmal; neue Verwendungen werden bei ihr ergän
   Filter und ein indeterminate „Alle auswählen“ (`features/clusters/add-members-dialog.ts`).
   Ebenso die zusätzlichen Gruppen eines Linux-Benutzers (`features/accounts/user-dialog.ts`,
   oft 30 bis 60 Gruppen je Server: Filterfeld plus Checkbox-Liste mit Zähler „n Gruppen
-  gewählt“). Bei vielen Einträgen wird der Dialog lang.
+  gewählt“). Ebenso die Zielserver eines Compose-Stacks und die Server im Ausrollen-Dialog
+  (`features/compose/stack-editor.ts`, `features/compose/deploy-dialog.ts`) sowie die Server im
+  Ausführungs-Assistenten der Playbooks (`features/playbooks/run-wizard.ts`), jeweils mit „Alle
+  auswählen“. Bei vielen Einträgen wird der Dialog lang.
 - **Vorgeschlagene API (`z-multi-select`):** Signal-Forms-fähig (`FormValueControl<string[]>`),
   `options: ZOption[]`, Suche ab n Einträgen, gewählte Einträge als entfernbare Tags,
   „Alle (gefilterten) auswählen“, gewählte Einträge oben anheften, Obergrenze
@@ -279,8 +293,11 @@ Jede Komponente steht hier genau einmal; neue Verwendungen werden bei ihr ergän
   ein `input[zInput][type=password]` mit Knopf „Beibehalten“
   (`features/alerts/channel-dialog.html`).
   Gleiches Muster für die Zugangsdaten von Helm-Repositories
-  (`features/helm/repository-dialog.ts`) und die S3-Schlüssel der etcd-Snapshots im
-  Provisionierungs-Assistenten.
+  (`features/helm/repository-dialog.ts`), die S3-Schlüssel der etcd-Snapshots im
+  Provisionierungs-Assistenten, die S3-Zugangsdaten der Backup-Ziele und Datenbank-Passwörter
+  der Backup-Jobs (`features/backups/target-dialog.ts`, `features/backups/job-editor-dialog.ts`)
+  sowie geheime Umgebungsvariablen eines Compose-Stacks (`features/compose/env-editor.ts`:
+  leer lassen behält den gespeicherten Wert).
 - **Vorgeschlagene API (`z-secret-field`):** Inputs `label`, `isSet: boolean`, `setLabel`
   („Gesetzt“), `replaceLabel`, `keepLabel`, `hint`, `error`; Two-way `replacing: boolean`;
   `FormValueControl<string>` für den neuen Wert; optional Sichtbar-Umschalter.
@@ -319,6 +336,9 @@ Jede Komponente steht hier genau einmal; neue Verwendungen werden bei ihr ergän
 - **Vorgeschlagene API (`z-progress`):** `value: number | null` (null = unbestimmt),
   `label: string` (Pflicht, Accessible Name), `role="progressbar"` mit `aria-valuenow`,
   neutrale Farbe, keine Animation außer unter `prefers-reduced-motion: no-preference`.
+- **Verwendet in:** Rollout-Detail und Ausführungs-Assistent der Playbooks
+  (`features/rollouts/rollout-detail.html`, `features/playbooks/run-wizard.ts`) zeigen den
+  Fortschritt bis dahin mit `z-metric` und `[percent]` („3 von 8 Schritten“).
 
 ### Schritt-/Batch-Fortschritt
 
@@ -434,6 +454,28 @@ Jede Komponente steht hier genau einmal; neue Verwendungen werden bei ihr ergän
   ihren Stream ähnlich.
 - **Wunsch (`z-live-indicator`):** Input `state` mit festen Varianten, damit alle Live-Ansichten
   gleich aussehen.
+
+### Umsortierbare Liste
+
+- **Zweck:** Schritte eines Playbooks ordnen (`features/playbooks/playbook-editor.ts`). Heute
+  Karten aus `z-panel` mit Knöpfen „nach oben“, „nach unten“ und „entfernen“.
+- **Vorgeschlagene API (`z-sortable-list`):** Einträge per Tastatur und Zeiger umsortieren,
+  Ansage der neuen Position über eine Live-Region, Two-way `order: string[]`.
+
+### Eingaben in Tabellenzellen
+
+- **Zweck:** Umgebungsvariablen eines Compose-Stacks (Name, Wert, Geheim-Schalter) in einer
+  Tabelle bearbeiten (`features/compose/env-editor.ts`). Heute `input[zInput]` in `table[zTable]`,
+  Fehler je Zeile als `z-badge status="danger"`.
+- **Wunsch:** kompaktes `z-field` ohne sichtbares Label (Accessible Name per Input), das den
+  Fehlertext unter der Eingabe in der Zelle zeigt.
+
+### Untertitel an `z-game-tile`
+
+- **Zweck:** Im Anlege-Assistenten der Gameserver (`features/gameservers/gameserver-create.ts`)
+  steht der empfohlene Arbeitsspeicher heute im Input `price`, weil die Kachel keine freie
+  Zusatzzeile hat.
+- **Wunsch:** Input `subtitle: string` (neutral formatiert, kein Preis-Stil).
 
 ## Hinweise zu Verhalten und Setup der Bibliothek
 

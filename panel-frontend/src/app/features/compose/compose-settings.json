@@ -1,0 +1,12 @@
+{
+  "stackNamePattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+  "envKeyPattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+  "maxEnvVars": 200,
+  "maxEnvValueBytes": 4096,
+  "maxComposeBytes": 262144,
+  "maxDescriptionLength": 512,
+  "editorRows": 22,
+  "deployPollMs": 2000,
+  "deployPollTimeoutMs": 600000,
+  "listRefreshMs": 15000
+}

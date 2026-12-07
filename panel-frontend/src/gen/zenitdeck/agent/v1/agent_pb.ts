@@ -6,10 +6,18 @@ import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobu
 import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
+import type { BackupAction, BackupEngineInfo, BackupPruneResult, BackupRestoreResult, BackupRestoreTestResult, BackupRunResult, BackupSnapshotList } from "./backups_pb";
+import { file_zenitdeck_agent_v1_backups } from "./backups_pb";
+import type { CephClusterStatus, CephOsdSafety, CephOsdTree, ClusterToolAction, ClusterToolCommandResult, KeepalivedRenderResult, KeepalivedState, PatroniClusterState, PveClusterStatus, RedisSentinelState } from "./clustertools_pb";
+import { file_zenitdeck_agent_v1_clustertools } from "./clustertools_pb";
 import type { PackageStateAction, PackageStates, SysctlAction, SysctlValues, TimeSyncAction, TimeSyncConfigure, TimeSyncStatus } from "./config_state_pb";
 import { file_zenitdeck_agent_v1_config_state } from "./config_state_pb";
+import type { ComposeProjectList, ComposeResult, ContainerAction, ContainerDetails, ContainerList, ContainerNetworkList, ContainerRuntimeInfo, ContainerStatsList, ContainerVolumeList, ImageList, ImageOperationResult } from "./containers_pb";
+import { file_zenitdeck_agent_v1_containers } from "./containers_pb";
 import type { FirewallAction, FirewallApplyResult, FirewallPlanResult, FirewallState } from "./firewall_pb";
 import { file_zenitdeck_agent_v1_firewall } from "./firewall_pb";
+import type { GameserverAction, GameserverBuildInfo, GameserverConsoleResult, GameserverInstance, GameserverInstanceList, GameserverOperationResult } from "./gameservers_pb";
+import { file_zenitdeck_agent_v1_gameservers } from "./gameservers_pb";
 import type { KubernetesAction, KubernetesEtcdRestoreResult, KubernetesEtcdSnapshots, KubernetesInstallResult, KubernetesJoinToken, KubernetesManifestApplyResult, KubernetesNodeStatus, KubernetesPreflightResult } from "./kubernetes_pb";
 import { file_zenitdeck_agent_v1_kubernetes } from "./kubernetes_pb";
 import type { MetricsBatch } from "./metrics_pb";
@@ -30,7 +38,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file zenitdeck/agent/v1/agent.proto.
  */
 export const file_zenitdeck_agent_v1_agent: GenFile = /*@__PURE__*/
-  fileDesc("Ch56ZW5pdGRlY2svYWdlbnQvdjEvYWdlbnQucHJvdG8SEnplbml0ZGVjay5hZ2VudC52MSKQAQoPUmVnaXN0ZXJSZXF1ZXN0Eg0KBXRva2VuGAEgASgJEg8KB2Nzcl9wZW0YAiABKAwSKwoEa2luZBgDIAEoDjIdLnplbml0ZGVjay5hZ2VudC52MS5BZ2VudEtpbmQSMAoJaW52ZW50b3J5GAQgASgLMh0uemVuaXRkZWNrLmFnZW50LnYxLkludmVudG9yeSLBAQoQUmVnaXN0ZXJSZXNwb25zZRIQCghhZ2VudF9pZBgBIAEoCRIXCg9jZXJ0aWZpY2F0ZV9wZW0YAiABKAwSFQoNY2FfYnVuZGxlX3BlbRgDIAEoDBIYChBnYXRld2F5X2VuZHBvaW50GAQgASgJEj0KE3NpZ25lZF9zaWduaW5nX2tleXMYBiABKAsyIC56ZW5pdGRlY2suYWdlbnQudjEuU2lnbmVkS2V5U2V0SgQIBRAGUgxzaWduaW5nX2tleXMiMAoKU2lnbmluZ0tleRIOCgZrZXlfaWQYASABKAkSEgoKcHVibGljX2tleRgCIAEoDCKABAoMQWdlbnRNZXNzYWdlEioKBWhlbGxvGAEgASgLMhkuemVuaXRkZWNrLmFnZW50LnYxLkhlbGxvSAASMgoJaGVhcnRiZWF0GAIgASgLMh0uemVuaXRkZWNrLmFnZW50LnYxLkhlYXJ0YmVhdEgAEjIKCWludmVudG9yeRgDIAEoCzIdLnplbml0ZGVjay5hZ2VudC52MS5JbnZlbnRvcnlIABIzCgphY3Rpb25fYWNrGAQgASgLMh0uemVuaXRkZWNrLmFnZW50LnYxLkFjdGlvbkFja0gAEj0KD2FjdGlvbl9wcm9ncmVzcxgFIAEoCzIiLnplbml0ZGVjay5hZ2VudC52MS5BY3Rpb25Qcm9ncmVzc0gAEjkKDWFjdGlvbl9yZXN1bHQYBiABKAsyIC56ZW5pdGRlY2suYWdlbnQudjEuQWN0aW9uUmVzdWx0SAASKgoFZXZlbnQYByABKAsyGS56ZW5pdGRlY2suYWdlbnQudjEuRXZlbnRIABJFChNjZXJ0aWZpY2F0ZV9yZXF1ZXN0GAggASgLMiYuemVuaXRkZWNrLmFnZW50LnYxLkNlcnRpZmljYXRlUmVxdWVzdEgAEjMKB21ldHJpY3MYCSABKAsyIC56ZW5pdGRlY2suYWdlbnQudjEuTWV0cmljc0JhdGNoSABCBQoDbXNnIusCCgxQYW5lbE1lc3NhZ2USLgoHd2VsY29tZRgBIAEoCzIbLnplbml0ZGVjay5hZ2VudC52MS5XZWxjb21lSAASMgoGYWN0aW9uGAIgASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLlNpZ25lZEFjdGlvbkgAEiwKBmNhbmNlbBgDIAEoCzIaLnplbml0ZGVjay5hZ2VudC52MS5DYW5jZWxIABJFChNjZXJ0aWZpY2F0ZV9yZW5ld2FsGAQgASgLMiYuemVuaXRkZWNrLmFnZW50LnYxLkNlcnRpZmljYXRlUmVuZXdhbEgAEkQKE3NpZ25pbmdfa2V5c191cGRhdGUYBSABKAsyJS56ZW5pdGRlY2suYWdlbnQudjEuU2lnbmluZ0tleXNVcGRhdGVIABI1CgtvcGVuX3N0cmVhbRgGIAEoCzIeLnplbml0ZGVjay5hZ2VudC52MS5PcGVuU3RyZWFtSABCBQoDbXNnIoQCCgVIZWxsbxIVCg1hZ2VudF92ZXJzaW9uGAEgASgJEjYKDGNhcGFiaWxpdGllcxgCIAEoCzIgLnplbml0ZGVjay5hZ2VudC52MS5DYXBhYmlsaXRpZXMSLgoKYWdlbnRfdGltZRgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASMAoJaW52ZW50b3J5GAQgASgLMh0uemVuaXRkZWNrLmFnZW50LnYxLkludmVudG9yeRIpChxjbG9ja19tYXhfY29ycmVjdGlvbl9zZWNvbmRzGAUgASgNSACIAQFCHwodX2Nsb2NrX21heF9jb3JyZWN0aW9uX3NlY29uZHMi3wEKDENhcGFiaWxpdGllcxIQCgh0ZXJtaW5hbBgBIAEoCBINCgVmaWxlcxgCIAEoCBIQCghmaXJld2FsbBgDIAEoCBIQCghwYWNrYWdlcxgEIAEoCBINCgV1c2VycxgFIAEoCBIQCghzZXJ2aWNlcxgGIAEoCBISCgprdWJlcm5ldGVzGAcgASgIEhIKCmZpbGVfcm9vdHMYCCADKAkSFwoPcGFja2FnZV9tYW5hZ2VyGAkgASgJEhgKEGZpcmV3YWxsX2JhY2tlbmQYCiABKAkSDgoGc3lzdGVtGAsgASgIIuQBCgdXZWxjb21lEhAKCGFnZW50X2lkGAEgASgJEi4KCnBhbmVsX3RpbWUYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEiIKGmhlYXJ0YmVhdF9pbnRlcnZhbF9zZWNvbmRzGAMgASgNEiAKGG1ldHJpY3NfaW50ZXJ2YWxfc2Vjb25kcxgEIAEoDRI9ChNzaWduZWRfc2lnbmluZ19rZXlzGAYgASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLlNpZ25lZEtleVNldEoECAUQBlIMc2lnbmluZ19rZXlzIkgKCUhlYXJ0YmVhdBILCgNzZXEYASABKAQSLgoKYWdlbnRfdGltZRgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAi/QIKCUludmVudG9yeRIQCghob3N0bmFtZRgBIAEoCRISCgptYWNoaW5lX2lkGAIgASgJEg0KBW9zX2lkGAMgASgJEg8KB29zX25hbWUYBCABKAkSEgoKb3NfdmVyc2lvbhgFIAEoCRIOCgZrZXJuZWwYBiABKAkSDAoEYXJjaBgHIAEoCRIRCgljcHVfY291bnQYCCABKA0SEQoJY3B1X21vZGVsGAkgASgJEhoKEm1lbW9yeV90b3RhbF9ieXRlcxgKIAEoBBI4CgppbnRlcmZhY2VzGAsgAygLMiQuemVuaXRkZWNrLmFnZW50LnYxLk5ldHdvcmtJbnRlcmZhY2USLQoJYm9vdF90aW1lGAwgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIWCg52aXJ0dWFsaXphdGlvbhgNIAEoCRIaChJpbnRlcmZhY2VzX29taXR0ZWQYDiABKA0SGQoRYWRkcmVzc2VzX29taXR0ZWQYDyABKA0iUgoQTmV0d29ya0ludGVyZmFjZRIMCgRuYW1lGAEgASgJEgsKA21hYxgCIAEoCRIRCglhZGRyZXNzZXMYAyADKAkSEAoIcGh5c2ljYWwYBCABKAgiwgEKBUV2ZW50EgwKBGtpbmQYASABKAkSDwoHbWVzc2FnZRgCIAEoCRI9CgphdHRyaWJ1dGVzGAMgAygLMikuemVuaXRkZWNrLmFnZW50LnYxLkV2ZW50LkF0dHJpYnV0ZXNFbnRyeRIoCgR0aW1lGAQgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBoxCg9BdHRyaWJ1dGVzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASIlChJDZXJ0aWZpY2F0ZVJlcXVlc3QSDwoHY3NyX3BlbRgBIAEoDCJEChJDZXJ0aWZpY2F0ZVJlbmV3YWwSFwoPY2VydGlmaWNhdGVfcGVtGAEgASgMEhUKDWNhX2J1bmRsZV9wZW0YAiABKAwiZgoRU2lnbmluZ0tleXNVcGRhdGUSPQoTc2lnbmVkX3NpZ25pbmdfa2V5cxgCIAEoCzIgLnplbml0ZGVjay5hZ2VudC52MS5TaWduZWRLZXlTZXRKBAgBEAJSDHNpZ25pbmdfa2V5cyJ+Cg1TaWduaW5nS2V5U2V0EhAKCGFnZW50X2lkGAEgASgJEi0KCWlzc3VlZF9hdBgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLAoEa2V5cxgDIAMoCzIeLnplbml0ZGVjay5hZ2VudC52MS5TaWduaW5nS2V5IkIKDFNpZ25lZEtleVNldBIPCgdwYXlsb2FkGAEgASgMEhEKCXNpZ25hdHVyZRgCIAEoDBIOCgZrZXlfaWQYAyABKAkijAEKCk9wZW5TdHJlYW0SEQoJc3RyZWFtX2lkGAEgASgJEjIKB3B1cnBvc2UYAiABKA4yIS56ZW5pdGRlY2suYWdlbnQudjEuU3RyZWFtUHVycG9zZRI3Cg1hdXRob3JpemF0aW9uGAMgASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLlNpZ25lZEFjdGlvbiIbCgZDYW5jZWwSEQoJYWN0aW9uX2lkGAEgASgJIkIKDFNpZ25lZEFjdGlvbhIPCgdwYXlsb2FkGAEgASgMEhEKCXNpZ25hdHVyZRgCIAEoDBIOCgZrZXlfaWQYAyABKAkiqAgKDkFjdGlvbkVudmVsb3BlEhEKCWFjdGlvbl9pZBgBIAEoCRIQCghhZ2VudF9pZBgCIAEoCRItCglpc3N1ZWRfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCmV4cGlyZXNfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEg0KBW5vbmNlGAUgASgMEhQKDHJlcXVlc3RlZF9ieRgGIAEoCRIQCghhdWRpdF9pZBgHIAEoCRIuCgRwaW5nGAogASgLMh4uemVuaXRkZWNrLmFnZW50LnYxLlBpbmdBY3Rpb25IABI4CglpbnZlbnRvcnkYCyABKAsyIy56ZW5pdGRlY2suYWdlbnQudjEuSW52ZW50b3J5QWN0aW9uSAASNAoHc2VydmljZRgMIAEoCzIhLnplbml0ZGVjay5hZ2VudC52MS5TZXJ2aWNlQWN0aW9uSAASMwoHam91cm5hbBgNIAEoCzIgLnplbml0ZGVjay5hZ2VudC52MS5Kb3VybmFsUXVlcnlIABI7Cg5qb3VybmFsX2ZvbGxvdxgOIAEoCzIhLnplbml0ZGVjay5hZ2VudC52MS5Kb3VybmFsRm9sbG93SAASNQoIcGFja2FnZXMYFCABKAsyIS56ZW5pdGRlY2suYWdlbnQudjEuUGFja2FnZUFjdGlvbkgAEjkKDXRlcm1pbmFsX29wZW4YHiABKAsyIC56ZW5pdGRlY2suYWdlbnQudjEuVGVybWluYWxPcGVuSAASMgoGc3lzY3RsGCggASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLlN5c2N0bEFjdGlvbkgAEjcKCXRpbWVfc3luYxgpIAEoCzIiLnplbml0ZGVjay5hZ2VudC52MS5UaW1lU3luY0FjdGlvbkgAEj8KDXBhY2thZ2Vfc3RhdGUYKiABKAsyJi56ZW5pdGRlY2suYWdlbnQudjEuUGFja2FnZVN0YXRlQWN0aW9uSAASRAoTdGltZV9zeW5jX2NvbmZpZ3VyZRgrIAEoCzIlLnplbml0ZGVjay5hZ2VudC52MS5UaW1lU3luY0NvbmZpZ3VyZUgAEi8KBXVzZXJzGDIgASgLMh4uemVuaXRkZWNrLmFnZW50LnYxLlVzZXJBY3Rpb25IABI0Cghzc2hfa2V5cxgzIAEoCzIgLnplbml0ZGVjay5hZ2VudC52MS5TU0hLZXlBY3Rpb25IABI2CghmaXJld2FsbBg8IAEoCzIiLnplbml0ZGVjay5hZ2VudC52MS5GaXJld2FsbEFjdGlvbkgAEjoKCmt1YmVybmV0ZXMYRiABKAsyJC56ZW5pdGRlY2suYWdlbnQudjEuS3ViZXJuZXRlc0FjdGlvbkgAQggKBmFjdGlvbiIdCgpQaW5nQWN0aW9uEg8KB3BheWxvYWQYASABKAkiEQoPSW52ZW50b3J5QWN0aW9uIl0KCUFjdGlvbkFjaxIRCglhY3Rpb25faWQYASABKAkSLQoGc3RhdHVzGAIgASgOMh0uemVuaXRkZWNrLmFnZW50LnYxLkFja1N0YXR1cxIOCgZyZWFzb24YAyABKAkiRQoOQWN0aW9uUHJvZ3Jlc3MSEQoJYWN0aW9uX2lkGAEgASgJEg8KB21lc3NhZ2UYAiABKAkSDwoHcGVyY2VudBgDIAEoDSLRDAoMQWN0aW9uUmVzdWx0EhEKCWFjdGlvbl9pZBgBIAEoCRIwCgZzdGF0dXMYAiABKA4yIC56ZW5pdGRlY2suYWdlbnQudjEuUmVzdWx0U3RhdHVzEg0KBWVycm9yGAMgASgJEi4KBHBpbmcYCiABKAsyHi56ZW5pdGRlY2suYWdlbnQudjEuUGluZ1Jlc3VsdEgAEjIKCWludmVudG9yeRgLIAEoCzIdLnplbml0ZGVjay5hZ2VudC52MS5JbnZlbnRvcnlIABItCgV1bml0cxgMIAEoCzIcLnplbml0ZGVjay5hZ2VudC52MS5Vbml0TGlzdEgAEigKBHVuaXQYDSABKAsyGC56ZW5pdGRlY2suYWdlbnQudjEuVW5pdEgAEjUKB2pvdXJuYWwYDiABKAsyIi56ZW5pdGRlY2suYWdlbnQudjEuSm91cm5hbEVudHJpZXNIABIzCgh1cGdyYWRlcxgUIAEoCzIfLnplbml0ZGVjay5hZ2VudC52MS5VcGdyYWRlTGlzdEgAEjsKDnVwZ3JhZGVfcmVwb3J0GBUgASgLMiEuemVuaXRkZWNrLmFnZW50LnYxLlVwZ3JhZGVSZXBvcnRIABI1CgtyZWJvb3RfaW5mbxgWIAEoCzIeLnplbml0ZGVjay5hZ2VudC52MS5SZWJvb3RJbmZvSAASOQoNc3lzY3RsX3ZhbHVlcxgoIAEoCzIgLnplbml0ZGVjay5hZ2VudC52MS5TeXNjdGxWYWx1ZXNIABI+ChB0aW1lX3N5bmNfc3RhdHVzGCkgASgLMiIuemVuaXRkZWNrLmFnZW50LnYxLlRpbWVTeW5jU3RhdHVzSAASOwoOcGFja2FnZV9zdGF0ZXMYKiABKAsyIS56ZW5pdGRlY2suYWdlbnQudjEuUGFja2FnZVN0YXRlc0gAEjEKCXVzZXJfbGlzdBgyIAEoCzIcLnplbml0ZGVjay5hZ2VudC52MS5Vc2VyTGlzdEgAEjMKCmdyb3VwX2xpc3QYMyABKAsyHS56ZW5pdGRlY2suYWdlbnQudjEuR3JvdXBMaXN0SAASPQoPYXV0aG9yaXplZF9rZXlzGDQgASgLMiIuemVuaXRkZWNrLmFnZW50LnYxLkF1dGhvcml6ZWRLZXlzSAASOwoOZmlyZXdhbGxfc3RhdGUYPCABKAsyIS56ZW5pdGRlY2suYWdlbnQudjEuRmlyZXdhbGxTdGF0ZUgAEkEKDmZpcmV3YWxsX2FwcGx5GD0gASgLMicuemVuaXRkZWNrLmFnZW50LnYxLkZpcmV3YWxsQXBwbHlSZXN1bHRIABI/Cg1maXJld2FsbF9wbGFuGD4gASgLMiYuemVuaXRkZWNrLmFnZW50LnYxLkZpcmV3YWxsUGxhblJlc3VsdEgAEk0KFGt1YmVybmV0ZXNfcHJlZmxpZ2h0GEYgASgLMi0uemVuaXRkZWNrLmFnZW50LnYxLkt1YmVybmV0ZXNQcmVmbGlnaHRSZXN1bHRIABJJChJrdWJlcm5ldGVzX2luc3RhbGwYRyABKAsyKy56ZW5pdGRlY2suYWdlbnQudjEuS3ViZXJuZXRlc0luc3RhbGxSZXN1bHRIABJIChVrdWJlcm5ldGVzX2pvaW5fdG9rZW4YSCABKAsyJy56ZW5pdGRlY2suYWdlbnQudjEuS3ViZXJuZXRlc0pvaW5Ub2tlbkgAEkoKFmt1YmVybmV0ZXNfbm9kZV9zdGF0dXMYSSABKAsyKC56ZW5pdGRlY2suYWdlbnQudjEuS3ViZXJuZXRlc05vZGVTdGF0dXNIABJQChlrdWJlcm5ldGVzX2V0Y2Rfc25hcHNob3RzGEogASgLMisuemVuaXRkZWNrLmFnZW50LnYxLkt1YmVybmV0ZXNFdGNkU25hcHNob3RzSAASUgoXa3ViZXJuZXRlc19ldGNkX3Jlc3RvcmUYSyABKAsyLy56ZW5pdGRlY2suYWdlbnQudjEuS3ViZXJuZXRlc0V0Y2RSZXN0b3JlUmVzdWx0SAASUAoTa3ViZXJuZXRlc19tYW5pZmVzdBhMIAEoCzIxLnplbml0ZGVjay5hZ2VudC52MS5LdWJlcm5ldGVzTWFuaWZlc3RBcHBseVJlc3VsdEgAQggKBnJlc3VsdCJNCgpQaW5nUmVzdWx0Eg8KB3BheWxvYWQYASABKAkSLgoKYWdlbnRfdGltZRgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAqVAoJQWdlbnRLaW5kEhoKFkFHRU5UX0tJTkRfVU5TUEVDSUZJRUQQABITCg9BR0VOVF9LSU5EX05PREUQARIWChJBR0VOVF9LSU5EX0NMVVNURVIQAipZCglBY2tTdGF0dXMSGgoWQUNLX1NUQVRVU19VTlNQRUNJRklFRBAAEhcKE0FDS19TVEFUVVNfQUNDRVBURUQQARIXChNBQ0tfU1RBVFVTX1JFSkVDVEVEEAIqeAoMUmVzdWx0U3RhdHVzEh0KGVJFU1VMVF9TVEFUVVNfVU5TUEVDSUZJRUQQABIUChBSRVNVTFRfU1RBVFVTX09LEAESFwoTUkVTVUxUX1NUQVRVU19FUlJPUhACEhoKFlJFU1VMVF9TVEFUVVNfQ0FOQ0VMRUQQAzK4AQoTQWdlbnRHYXRld2F5U2VydmljZRJRCgdDb250cm9sEiAuemVuaXRkZWNrLmFnZW50LnYxLkFnZW50TWVzc2FnZRogLnplbml0ZGVjay5hZ2VudC52MS5QYW5lbE1lc3NhZ2UoATABEk4KBlN0cmVhbRIfLnplbml0ZGVjay5hZ2VudC52MS5TdHJlYW1GcmFtZRofLnplbml0ZGVjay5hZ2VudC52MS5TdHJlYW1GcmFtZSgBMAEyagoRRW5yb2xsbWVudFNlcnZpY2USVQoIUmVnaXN0ZXISIy56ZW5pdGRlY2suYWdlbnQudjEuUmVnaXN0ZXJSZXF1ZXN0GiQuemVuaXRkZWNrLmFnZW50LnYxLlJlZ2lzdGVyUmVzcG9uc2ViBnByb3RvMw", [file_google_protobuf_timestamp, file_zenitdeck_agent_v1_config_state, file_zenitdeck_agent_v1_firewall, file_zenitdeck_agent_v1_kubernetes, file_zenitdeck_agent_v1_metrics, file_zenitdeck_agent_v1_packages, file_zenitdeck_agent_v1_services, file_zenitdeck_agent_v1_streams, file_zenitdeck_agent_v1_terminal, file_zenitdeck_agent_v1_users]);
+  fileDesc("Ch56ZW5pdGRlY2svYWdlbnQvdjEvYWdlbnQucHJvdG8SEnplbml0ZGVjay5hZ2VudC52MSKQAQoPUmVnaXN0ZXJSZXF1ZXN0Eg0KBXRva2VuGAEgASgJEg8KB2Nzcl9wZW0YAiABKAwSKwoEa2luZBgDIAEoDjIdLnplbml0ZGVjay5hZ2VudC52MS5BZ2VudEtpbmQSMAoJaW52ZW50b3J5GAQgASgLMh0uemVuaXRkZWNrLmFnZW50LnYxLkludmVudG9yeSLBAQoQUmVnaXN0ZXJSZXNwb25zZRIQCghhZ2VudF9pZBgBIAEoCRIXCg9jZXJ0aWZpY2F0ZV9wZW0YAiABKAwSFQoNY2FfYnVuZGxlX3BlbRgDIAEoDBIYChBnYXRld2F5X2VuZHBvaW50GAQgASgJEj0KE3NpZ25lZF9zaWduaW5nX2tleXMYBiABKAsyIC56ZW5pdGRlY2suYWdlbnQudjEuU2lnbmVkS2V5U2V0SgQIBRAGUgxzaWduaW5nX2tleXMiMAoKU2lnbmluZ0tleRIOCgZrZXlfaWQYASABKAkSEgoKcHVibGljX2tleRgCIAEoDCKABAoMQWdlbnRNZXNzYWdlEioKBWhlbGxvGAEgASgLMhkuemVuaXRkZWNrLmFnZW50LnYxLkhlbGxvSAASMgoJaGVhcnRiZWF0GAIgASgLMh0uemVuaXRkZWNrLmFnZW50LnYxLkhlYXJ0YmVhdEgAEjIKCWludmVudG9yeRgDIAEoCzIdLnplbml0ZGVjay5hZ2VudC52MS5JbnZlbnRvcnlIABIzCgphY3Rpb25fYWNrGAQgASgLMh0uemVuaXRkZWNrLmFnZW50LnYxLkFjdGlvbkFja0gAEj0KD2FjdGlvbl9wcm9ncmVzcxgFIAEoCzIiLnplbml0ZGVjay5hZ2VudC52MS5BY3Rpb25Qcm9ncmVzc0gAEjkKDWFjdGlvbl9yZXN1bHQYBiABKAsyIC56ZW5pdGRlY2suYWdlbnQudjEuQWN0aW9uUmVzdWx0SAASKgoFZXZlbnQYByABKAsyGS56ZW5pdGRlY2suYWdlbnQudjEuRXZlbnRIABJFChNjZXJ0aWZpY2F0ZV9yZXF1ZXN0GAggASgLMiYuemVuaXRkZWNrLmFnZW50LnYxLkNlcnRpZmljYXRlUmVxdWVzdEgAEjMKB21ldHJpY3MYCSABKAsyIC56ZW5pdGRlY2suYWdlbnQudjEuTWV0cmljc0JhdGNoSABCBQoDbXNnIusCCgxQYW5lbE1lc3NhZ2USLgoHd2VsY29tZRgBIAEoCzIbLnplbml0ZGVjay5hZ2VudC52MS5XZWxjb21lSAASMgoGYWN0aW9uGAIgASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLlNpZ25lZEFjdGlvbkgAEiwKBmNhbmNlbBgDIAEoCzIaLnplbml0ZGVjay5hZ2VudC52MS5DYW5jZWxIABJFChNjZXJ0aWZpY2F0ZV9yZW5ld2FsGAQgASgLMiYuemVuaXRkZWNrLmFnZW50LnYxLkNlcnRpZmljYXRlUmVuZXdhbEgAEkQKE3NpZ25pbmdfa2V5c191cGRhdGUYBSABKAsyJS56ZW5pdGRlY2suYWdlbnQudjEuU2lnbmluZ0tleXNVcGRhdGVIABI1CgtvcGVuX3N0cmVhbRgGIAEoCzIeLnplbml0ZGVjay5hZ2VudC52MS5PcGVuU3RyZWFtSABCBQoDbXNnIoQCCgVIZWxsbxIVCg1hZ2VudF92ZXJzaW9uGAEgASgJEjYKDGNhcGFiaWxpdGllcxgCIAEoCzIgLnplbml0ZGVjay5hZ2VudC52MS5DYXBhYmlsaXRpZXMSLgoKYWdlbnRfdGltZRgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASMAoJaW52ZW50b3J5GAQgASgLMh0uemVuaXRkZWNrLmFnZW50LnYxLkludmVudG9yeRIpChxjbG9ja19tYXhfY29ycmVjdGlvbl9zZWNvbmRzGAUgASgNSACIAQFCHwodX2Nsb2NrX21heF9jb3JyZWN0aW9uX3NlY29uZHMirwIKDENhcGFiaWxpdGllcxIQCgh0ZXJtaW5hbBgBIAEoCBINCgVmaWxlcxgCIAEoCBIQCghmaXJld2FsbBgDIAEoCBIQCghwYWNrYWdlcxgEIAEoCBINCgV1c2VycxgFIAEoCBIQCghzZXJ2aWNlcxgGIAEoCBISCgprdWJlcm5ldGVzGAcgASgIEhIKCmZpbGVfcm9vdHMYCCADKAkSFwoPcGFja2FnZV9tYW5hZ2VyGAkgASgJEhgKEGZpcmV3YWxsX2JhY2tlbmQYCiABKAkSDgoGc3lzdGVtGAsgASgIEhIKCmNvbnRhaW5lcnMYDCABKAgSEwoLZ2FtZXNlcnZlcnMYDSABKAgSDwoHYmFja3VwcxgOIAEoCBIUCgxjbHVzdGVydG9vbHMYDyABKAgi5AEKB1dlbGNvbWUSEAoIYWdlbnRfaWQYASABKAkSLgoKcGFuZWxfdGltZRgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASIgoaaGVhcnRiZWF0X2ludGVydmFsX3NlY29uZHMYAyABKA0SIAoYbWV0cmljc19pbnRlcnZhbF9zZWNvbmRzGAQgASgNEj0KE3NpZ25lZF9zaWduaW5nX2tleXMYBiABKAsyIC56ZW5pdGRlY2suYWdlbnQudjEuU2lnbmVkS2V5U2V0SgQIBRAGUgxzaWduaW5nX2tleXMiSAoJSGVhcnRiZWF0EgsKA3NlcRgBIAEoBBIuCgphZ2VudF90aW1lGAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCL9AgoJSW52ZW50b3J5EhAKCGhvc3RuYW1lGAEgASgJEhIKCm1hY2hpbmVfaWQYAiABKAkSDQoFb3NfaWQYAyABKAkSDwoHb3NfbmFtZRgEIAEoCRISCgpvc192ZXJzaW9uGAUgASgJEg4KBmtlcm5lbBgGIAEoCRIMCgRhcmNoGAcgASgJEhEKCWNwdV9jb3VudBgIIAEoDRIRCgljcHVfbW9kZWwYCSABKAkSGgoSbWVtb3J5X3RvdGFsX2J5dGVzGAogASgEEjgKCmludGVyZmFjZXMYCyADKAsyJC56ZW5pdGRlY2suYWdlbnQudjEuTmV0d29ya0ludGVyZmFjZRItCglib290X3RpbWUYDCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhYKDnZpcnR1YWxpemF0aW9uGA0gASgJEhoKEmludGVyZmFjZXNfb21pdHRlZBgOIAEoDRIZChFhZGRyZXNzZXNfb21pdHRlZBgPIAEoDSJSChBOZXR3b3JrSW50ZXJmYWNlEgwKBG5hbWUYASABKAkSCwoDbWFjGAIgASgJEhEKCWFkZHJlc3NlcxgDIAMoCRIQCghwaHlzaWNhbBgEIAEoCCLCAQoFRXZlbnQSDAoEa2luZBgBIAEoCRIPCgdtZXNzYWdlGAIgASgJEj0KCmF0dHJpYnV0ZXMYAyADKAsyKS56ZW5pdGRlY2suYWdlbnQudjEuRXZlbnQuQXR0cmlidXRlc0VudHJ5EigKBHRpbWUYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wGjEKD0F0dHJpYnV0ZXNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIiUKEkNlcnRpZmljYXRlUmVxdWVzdBIPCgdjc3JfcGVtGAEgASgMIkQKEkNlcnRpZmljYXRlUmVuZXdhbBIXCg9jZXJ0aWZpY2F0ZV9wZW0YASABKAwSFQoNY2FfYnVuZGxlX3BlbRgCIAEoDCJmChFTaWduaW5nS2V5c1VwZGF0ZRI9ChNzaWduZWRfc2lnbmluZ19rZXlzGAIgASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLlNpZ25lZEtleVNldEoECAEQAlIMc2lnbmluZ19rZXlzIn4KDVNpZ25pbmdLZXlTZXQSEAoIYWdlbnRfaWQYASABKAkSLQoJaXNzdWVkX2F0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIsCgRrZXlzGAMgAygLMh4uemVuaXRkZWNrLmFnZW50LnYxLlNpZ25pbmdLZXkiQgoMU2lnbmVkS2V5U2V0Eg8KB3BheWxvYWQYASABKAwSEQoJc2lnbmF0dXJlGAIgASgMEg4KBmtleV9pZBgDIAEoCSKMAQoKT3BlblN0cmVhbRIRCglzdHJlYW1faWQYASABKAkSMgoHcHVycG9zZRgCIAEoDjIhLnplbml0ZGVjay5hZ2VudC52MS5TdHJlYW1QdXJwb3NlEjcKDWF1dGhvcml6YXRpb24YAyABKAsyIC56ZW5pdGRlY2suYWdlbnQudjEuU2lnbmVkQWN0aW9uIhsKBkNhbmNlbBIRCglhY3Rpb25faWQYASABKAkiQgoMU2lnbmVkQWN0aW9uEg8KB3BheWxvYWQYASABKAwSEQoJc2lnbmF0dXJlGAIgASgMEg4KBmtleV9pZBgDIAEoCSKUCgoOQWN0aW9uRW52ZWxvcGUSEQoJYWN0aW9uX2lkGAEgASgJEhAKCGFnZW50X2lkGAIgASgJEi0KCWlzc3VlZF9hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLgoKZXhwaXJlc19hdBgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDQoFbm9uY2UYBSABKAwSFAoMcmVxdWVzdGVkX2J5GAYgASgJEhAKCGF1ZGl0X2lkGAcgASgJEi4KBHBpbmcYCiABKAsyHi56ZW5pdGRlY2suYWdlbnQudjEuUGluZ0FjdGlvbkgAEjgKCWludmVudG9yeRgLIAEoCzIjLnplbml0ZGVjay5hZ2VudC52MS5JbnZlbnRvcnlBY3Rpb25IABI0CgdzZXJ2aWNlGAwgASgLMiEuemVuaXRkZWNrLmFnZW50LnYxLlNlcnZpY2VBY3Rpb25IABIzCgdqb3VybmFsGA0gASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLkpvdXJuYWxRdWVyeUgAEjsKDmpvdXJuYWxfZm9sbG93GA4gASgLMiEuemVuaXRkZWNrLmFnZW50LnYxLkpvdXJuYWxGb2xsb3dIABI1CghwYWNrYWdlcxgUIAEoCzIhLnplbml0ZGVjay5hZ2VudC52MS5QYWNrYWdlQWN0aW9uSAASOQoNdGVybWluYWxfb3BlbhgeIAEoCzIgLnplbml0ZGVjay5hZ2VudC52MS5UZXJtaW5hbE9wZW5IABIyCgZzeXNjdGwYKCABKAsyIC56ZW5pdGRlY2suYWdlbnQudjEuU3lzY3RsQWN0aW9uSAASNwoJdGltZV9zeW5jGCkgASgLMiIuemVuaXRkZWNrLmFnZW50LnYxLlRpbWVTeW5jQWN0aW9uSAASPwoNcGFja2FnZV9zdGF0ZRgqIAEoCzImLnplbml0ZGVjay5hZ2VudC52MS5QYWNrYWdlU3RhdGVBY3Rpb25IABJEChN0aW1lX3N5bmNfY29uZmlndXJlGCsgASgLMiUuemVuaXRkZWNrLmFnZW50LnYxLlRpbWVTeW5jQ29uZmlndXJlSAASLwoFdXNlcnMYMiABKAsyHi56ZW5pdGRlY2suYWdlbnQudjEuVXNlckFjdGlvbkgAEjQKCHNzaF9rZXlzGDMgASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLlNTSEtleUFjdGlvbkgAEjYKCGZpcmV3YWxsGDwgASgLMiIuemVuaXRkZWNrLmFnZW50LnYxLkZpcmV3YWxsQWN0aW9uSAASOgoKa3ViZXJuZXRlcxhGIAEoCzIkLnplbml0ZGVjay5hZ2VudC52MS5LdWJlcm5ldGVzQWN0aW9uSAASOQoKY29udGFpbmVycxhQIAEoCzIjLnplbml0ZGVjay5hZ2VudC52MS5Db250YWluZXJBY3Rpb25IABI7CgtnYW1lc2VydmVycxhaIAEoCzIkLnplbml0ZGVjay5hZ2VudC52MS5HYW1lc2VydmVyQWN0aW9uSAASMwoHYmFja3VwcxhkIAEoCzIgLnplbml0ZGVjay5hZ2VudC52MS5CYWNrdXBBY3Rpb25IABI9CgxjbHVzdGVydG9vbHMYbiABKAsyJS56ZW5pdGRlY2suYWdlbnQudjEuQ2x1c3RlclRvb2xBY3Rpb25IAEIICgZhY3Rpb24iHQoKUGluZ0FjdGlvbhIPCgdwYXlsb2FkGAEgASgJIhEKD0ludmVudG9yeUFjdGlvbiJdCglBY3Rpb25BY2sSEQoJYWN0aW9uX2lkGAEgASgJEi0KBnN0YXR1cxgCIAEoDjIdLnplbml0ZGVjay5hZ2VudC52MS5BY2tTdGF0dXMSDgoGcmVhc29uGAMgASgJIkUKDkFjdGlvblByb2dyZXNzEhEKCWFjdGlvbl9pZBgBIAEoCRIPCgdtZXNzYWdlGAIgASgJEg8KB3BlcmNlbnQYAyABKA0i0RwKDEFjdGlvblJlc3VsdBIRCglhY3Rpb25faWQYASABKAkSMAoGc3RhdHVzGAIgASgOMiAuemVuaXRkZWNrLmFnZW50LnYxLlJlc3VsdFN0YXR1cxINCgVlcnJvchgDIAEoCRIuCgRwaW5nGAogASgLMh4uemVuaXRkZWNrLmFnZW50LnYxLlBpbmdSZXN1bHRIABIyCglpbnZlbnRvcnkYCyABKAsyHS56ZW5pdGRlY2suYWdlbnQudjEuSW52ZW50b3J5SAASLQoFdW5pdHMYDCABKAsyHC56ZW5pdGRlY2suYWdlbnQudjEuVW5pdExpc3RIABIoCgR1bml0GA0gASgLMhguemVuaXRkZWNrLmFnZW50LnYxLlVuaXRIABI1Cgdqb3VybmFsGA4gASgLMiIuemVuaXRkZWNrLmFnZW50LnYxLkpvdXJuYWxFbnRyaWVzSAASMwoIdXBncmFkZXMYFCABKAsyHy56ZW5pdGRlY2suYWdlbnQudjEuVXBncmFkZUxpc3RIABI7Cg51cGdyYWRlX3JlcG9ydBgVIAEoCzIhLnplbml0ZGVjay5hZ2VudC52MS5VcGdyYWRlUmVwb3J0SAASNQoLcmVib290X2luZm8YFiABKAsyHi56ZW5pdGRlY2suYWdlbnQudjEuUmVib290SW5mb0gAEjkKDXN5c2N0bF92YWx1ZXMYKCABKAsyIC56ZW5pdGRlY2suYWdlbnQudjEuU3lzY3RsVmFsdWVzSAASPgoQdGltZV9zeW5jX3N0YXR1cxgpIAEoCzIiLnplbml0ZGVjay5hZ2VudC52MS5UaW1lU3luY1N0YXR1c0gAEjsKDnBhY2thZ2Vfc3RhdGVzGCogASgLMiEuemVuaXRkZWNrLmFnZW50LnYxLlBhY2thZ2VTdGF0ZXNIABIxCgl1c2VyX2xpc3QYMiABKAsyHC56ZW5pdGRlY2suYWdlbnQudjEuVXNlckxpc3RIABIzCgpncm91cF9saXN0GDMgASgLMh0uemVuaXRkZWNrLmFnZW50LnYxLkdyb3VwTGlzdEgAEj0KD2F1dGhvcml6ZWRfa2V5cxg0IAEoCzIiLnplbml0ZGVjay5hZ2VudC52MS5BdXRob3JpemVkS2V5c0gAEjsKDmZpcmV3YWxsX3N0YXRlGDwgASgLMiEuemVuaXRkZWNrLmFnZW50LnYxLkZpcmV3YWxsU3RhdGVIABJBCg5maXJld2FsbF9hcHBseRg9IAEoCzInLnplbml0ZGVjay5hZ2VudC52MS5GaXJld2FsbEFwcGx5UmVzdWx0SAASPwoNZmlyZXdhbGxfcGxhbhg+IAEoCzImLnplbml0ZGVjay5hZ2VudC52MS5GaXJld2FsbFBsYW5SZXN1bHRIABJNChRrdWJlcm5ldGVzX3ByZWZsaWdodBhGIAEoCzItLnplbml0ZGVjay5hZ2VudC52MS5LdWJlcm5ldGVzUHJlZmxpZ2h0UmVzdWx0SAASSQoSa3ViZXJuZXRlc19pbnN0YWxsGEcgASgLMisuemVuaXRkZWNrLmFnZW50LnYxLkt1YmVybmV0ZXNJbnN0YWxsUmVzdWx0SAASSAoVa3ViZXJuZXRlc19qb2luX3Rva2VuGEggASgLMicuemVuaXRkZWNrLmFnZW50LnYxLkt1YmVybmV0ZXNKb2luVG9rZW5IABJKChZrdWJlcm5ldGVzX25vZGVfc3RhdHVzGEkgASgLMiguemVuaXRkZWNrLmFnZW50LnYxLkt1YmVybmV0ZXNOb2RlU3RhdHVzSAASUAoZa3ViZXJuZXRlc19ldGNkX3NuYXBzaG90cxhKIAEoCzIrLnplbml0ZGVjay5hZ2VudC52MS5LdWJlcm5ldGVzRXRjZFNuYXBzaG90c0gAElIKF2t1YmVybmV0ZXNfZXRjZF9yZXN0b3JlGEsgASgLMi8uemVuaXRkZWNrLmFnZW50LnYxLkt1YmVybmV0ZXNFdGNkUmVzdG9yZVJlc3VsdEgAElAKE2t1YmVybmV0ZXNfbWFuaWZlc3QYTCABKAsyMS56ZW5pdGRlY2suYWdlbnQudjEuS3ViZXJuZXRlc01hbmlmZXN0QXBwbHlSZXN1bHRIABJFChFjb250YWluZXJfcnVudGltZRhQIAEoCzIoLnplbml0ZGVjay5hZ2VudC52MS5Db250YWluZXJSdW50aW1lSW5mb0gAEjsKDmNvbnRhaW5lcl9saXN0GFEgASgLMiEuemVuaXRkZWNrLmFnZW50LnYxLkNvbnRhaW5lckxpc3RIABJBChFjb250YWluZXJfZGV0YWlscxhSIAEoCzIkLnplbml0ZGVjay5hZ2VudC52MS5Db250YWluZXJEZXRhaWxzSAASMwoKaW1hZ2VfbGlzdBhTIAEoCzIdLnplbml0ZGVjay5hZ2VudC52MS5JbWFnZUxpc3RIABJDCg9pbWFnZV9vcGVyYXRpb24YVCABKAsyKC56ZW5pdGRlY2suYWdlbnQudjEuSW1hZ2VPcGVyYXRpb25SZXN1bHRIABJGChJjb250YWluZXJfbmV0d29ya3MYVSABKAsyKC56ZW5pdGRlY2suYWdlbnQudjEuQ29udGFpbmVyTmV0d29ya0xpc3RIABJEChFjb250YWluZXJfdm9sdW1lcxhWIAEoCzInLnplbml0ZGVjay5hZ2VudC52MS5Db250YWluZXJWb2x1bWVMaXN0SAASQgoQY29tcG9zZV9wcm9qZWN0cxhXIAEoCzImLnplbml0ZGVjay5hZ2VudC52MS5Db21wb3NlUHJvamVjdExpc3RIABI7Cg5jb21wb3NlX3Jlc3VsdBhYIAEoCzIhLnplbml0ZGVjay5hZ2VudC52MS5Db21wb3NlUmVzdWx0SAASQQoPY29udGFpbmVyX3N0YXRzGFkgASgLMiYuemVuaXRkZWNrLmFnZW50LnYxLkNvbnRhaW5lclN0YXRzTGlzdEgAEkUKE2dhbWVzZXJ2ZXJfaW5zdGFuY2UYWiABKAsyJi56ZW5pdGRlY2suYWdlbnQudjEuR2FtZXNlcnZlckluc3RhbmNlSAASSgoUZ2FtZXNlcnZlcl9pbnN0YW5jZXMYWyABKAsyKi56ZW5pdGRlY2suYWdlbnQudjEuR2FtZXNlcnZlckluc3RhbmNlTGlzdEgAEk0KFGdhbWVzZXJ2ZXJfb3BlcmF0aW9uGFwgASgLMi0uemVuaXRkZWNrLmFnZW50LnYxLkdhbWVzZXJ2ZXJPcGVyYXRpb25SZXN1bHRIABJJChJnYW1lc2VydmVyX2NvbnNvbGUYXSABKAsyKy56ZW5pdGRlY2suYWdlbnQudjEuR2FtZXNlcnZlckNvbnNvbGVSZXN1bHRIABJIChVnYW1lc2VydmVyX2J1aWxkX2luZm8YXiABKAsyJy56ZW5pdGRlY2suYWdlbnQudjEuR2FtZXNlcnZlckJ1aWxkSW5mb0gAEjsKC2JhY2t1cF9pbmZvGGQgASgLMiQuemVuaXRkZWNrLmFnZW50LnYxLkJhY2t1cEVuZ2luZUluZm9IABI5CgpiYWNrdXBfcnVuGGUgASgLMiMuemVuaXRkZWNrLmFnZW50LnYxLkJhY2t1cFJ1blJlc3VsdEgAEkIKEGJhY2t1cF9zbmFwc2hvdHMYZiABKAsyJi56ZW5pdGRlY2suYWdlbnQudjEuQmFja3VwU25hcHNob3RMaXN0SAASQQoOYmFja3VwX3Jlc3RvcmUYZyABKAsyJy56ZW5pdGRlY2suYWdlbnQudjEuQmFja3VwUmVzdG9yZVJlc3VsdEgAEkoKE2JhY2t1cF9yZXN0b3JlX3Rlc3QYaCABKAsyKy56ZW5pdGRlY2suYWdlbnQudjEuQmFja3VwUmVzdG9yZVRlc3RSZXN1bHRIABI9CgxiYWNrdXBfcHJ1bmUYaSABKAsyJS56ZW5pdGRlY2suYWdlbnQudjEuQmFja3VwUHJ1bmVSZXN1bHRIABJMChRjbHVzdGVyX3Rvb2xfY29tbWFuZBhuIAEoCzIsLnplbml0ZGVjay5hZ2VudC52MS5DbHVzdGVyVG9vbENvbW1hbmRSZXN1bHRIABJCChJwdmVfY2x1c3Rlcl9zdGF0dXMYbyABKAsyJC56ZW5pdGRlY2suYWdlbnQudjEuUHZlQ2x1c3RlclN0YXR1c0gAEkQKE2NlcGhfY2x1c3Rlcl9zdGF0dXMYcCABKAsyJS56ZW5pdGRlY2suYWdlbnQudjEuQ2VwaENsdXN0ZXJTdGF0dXNIABI4Cg1jZXBoX29zZF90cmVlGHEgASgLMh8uemVuaXRkZWNrLmFnZW50LnYxLkNlcGhPc2RUcmVlSAASPAoPY2VwaF9vc2Rfc2FmZXR5GHIgASgLMiEuemVuaXRkZWNrLmFnZW50LnYxLkNlcGhPc2RTYWZldHlIABJHChFrZWVwYWxpdmVkX3JlbmRlchhzIAEoCzIqLnplbml0ZGVjay5hZ2VudC52MS5LZWVwYWxpdmVkUmVuZGVyUmVzdWx0SAASPwoQa2VlcGFsaXZlZF9zdGF0ZRh0IAEoCzIjLnplbml0ZGVjay5hZ2VudC52MS5LZWVwYWxpdmVkU3RhdGVIABJIChVwYXRyb25pX2NsdXN0ZXJfc3RhdGUYdSABKAsyJy56ZW5pdGRlY2suYWdlbnQudjEuUGF0cm9uaUNsdXN0ZXJTdGF0ZUgAEkYKFHJlZGlzX3NlbnRpbmVsX3N0YXRlGHYgASgLMiYuemVuaXRkZWNrLmFnZW50LnYxLlJlZGlzU2VudGluZWxTdGF0ZUgAQggKBnJlc3VsdCJNCgpQaW5nUmVzdWx0Eg8KB3BheWxvYWQYASABKAkSLgoKYWdlbnRfdGltZRgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAqVAoJQWdlbnRLaW5kEhoKFkFHRU5UX0tJTkRfVU5TUEVDSUZJRUQQABITCg9BR0VOVF9LSU5EX05PREUQARIWChJBR0VOVF9LSU5EX0NMVVNURVIQAipZCglBY2tTdGF0dXMSGgoWQUNLX1NUQVRVU19VTlNQRUNJRklFRBAAEhcKE0FDS19TVEFUVVNfQUNDRVBURUQQARIXChNBQ0tfU1RBVFVTX1JFSkVDVEVEEAIqeAoMUmVzdWx0U3RhdHVzEh0KGVJFU1VMVF9TVEFUVVNfVU5TUEVDSUZJRUQQABIUChBSRVNVTFRfU1RBVFVTX09LEAESFwoTUkVTVUxUX1NUQVRVU19FUlJPUhACEhoKFlJFU1VMVF9TVEFUVVNfQ0FOQ0VMRUQQAzK4AQoTQWdlbnRHYXRld2F5U2VydmljZRJRCgdDb250cm9sEiAuemVuaXRkZWNrLmFnZW50LnYxLkFnZW50TWVzc2FnZRogLnplbml0ZGVjay5hZ2VudC52MS5QYW5lbE1lc3NhZ2UoATABEk4KBlN0cmVhbRIfLnplbml0ZGVjay5hZ2VudC52MS5TdHJlYW1GcmFtZRofLnplbml0ZGVjay5hZ2VudC52MS5TdHJlYW1GcmFtZSgBMAEyagoRRW5yb2xsbWVudFNlcnZpY2USVQoIUmVnaXN0ZXISIy56ZW5pdGRlY2suYWdlbnQudjEuUmVnaXN0ZXJSZXF1ZXN0GiQuemVuaXRkZWNrLmFnZW50LnYxLlJlZ2lzdGVyUmVzcG9uc2ViBnByb3RvMw", [file_google_protobuf_timestamp, file_zenitdeck_agent_v1_backups, file_zenitdeck_agent_v1_clustertools, file_zenitdeck_agent_v1_config_state, file_zenitdeck_agent_v1_containers, file_zenitdeck_agent_v1_firewall, file_zenitdeck_agent_v1_gameservers, file_zenitdeck_agent_v1_kubernetes, file_zenitdeck_agent_v1_metrics, file_zenitdeck_agent_v1_packages, file_zenitdeck_agent_v1_services, file_zenitdeck_agent_v1_streams, file_zenitdeck_agent_v1_terminal, file_zenitdeck_agent_v1_users]);
 
 /**
  * @generated from message zenitdeck.agent.v1.RegisterRequest
@@ -369,6 +377,35 @@ export type Capabilities = Message<"zenitdeck.agent.v1.Capabilities"> & {
    * @generated from field: bool system = 11;
    */
   system: boolean;
+
+  /**
+   * Docker/Podman containers and Compose stacks (policy.containers).
+   *
+   * @generated from field: bool containers = 12;
+   */
+  containers: boolean;
+
+  /**
+   * Gameserver instances (policy.gameservers).
+   *
+   * @generated from field: bool gameservers = 13;
+   */
+  gameservers: boolean;
+
+  /**
+   * File and database backups (policy.backups).
+   *
+   * @generated from field: bool backups = 14;
+   */
+  backups: boolean;
+
+  /**
+   * Cluster tools: Proxmox VE, Ceph, keepalived, Patroni, Redis Sentinel
+   * (policy.clustertools).
+   *
+   * @generated from field: bool clustertools = 15;
+   */
+  clustertools: boolean;
 };
 
 /**
@@ -945,6 +982,39 @@ export type ActionEnvelope = Message<"zenitdeck.agent.v1.ActionEnvelope"> & {
      */
     value: KubernetesAction;
     case: "kubernetes";
+  } | {
+    /**
+     * Containers: Docker/Podman (containers.proto), field 80 (80-89 reserved).
+     *
+     * @generated from field: zenitdeck.agent.v1.ContainerAction containers = 80;
+     */
+    value: ContainerAction;
+    case: "containers";
+  } | {
+    /**
+     * Gameservers (gameservers.proto), field 90 (90-99 reserved).
+     *
+     * @generated from field: zenitdeck.agent.v1.GameserverAction gameservers = 90;
+     */
+    value: GameserverAction;
+    case: "gameservers";
+  } | {
+    /**
+     * Backups (backups.proto), field 100 (100-109 reserved).
+     *
+     * @generated from field: zenitdeck.agent.v1.BackupAction backups = 100;
+     */
+    value: BackupAction;
+    case: "backups";
+  } | {
+    /**
+     * Cluster tools: Proxmox VE, Ceph, keepalived, Patroni, Redis Sentinel
+     * (clustertools.proto), field 110 (110-119 reserved).
+     *
+     * @generated from field: zenitdeck.agent.v1.ClusterToolAction clustertools = 110;
+     */
+    value: ClusterToolAction;
+    case: "clustertools";
   } | { case: undefined; value?: undefined };
 };
 
@@ -1213,6 +1283,194 @@ export type ActionResult = Message<"zenitdeck.agent.v1.ActionResult"> & {
      */
     value: KubernetesManifestApplyResult;
     case: "kubernetesManifest";
+  } | {
+    /**
+     * Containers (containers.proto), fields 80-89.
+     *
+     * @generated from field: zenitdeck.agent.v1.ContainerRuntimeInfo container_runtime = 80;
+     */
+    value: ContainerRuntimeInfo;
+    case: "containerRuntime";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.ContainerList container_list = 81;
+     */
+    value: ContainerList;
+    case: "containerList";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.ContainerDetails container_details = 82;
+     */
+    value: ContainerDetails;
+    case: "containerDetails";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.ImageList image_list = 83;
+     */
+    value: ImageList;
+    case: "imageList";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.ImageOperationResult image_operation = 84;
+     */
+    value: ImageOperationResult;
+    case: "imageOperation";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.ContainerNetworkList container_networks = 85;
+     */
+    value: ContainerNetworkList;
+    case: "containerNetworks";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.ContainerVolumeList container_volumes = 86;
+     */
+    value: ContainerVolumeList;
+    case: "containerVolumes";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.ComposeProjectList compose_projects = 87;
+     */
+    value: ComposeProjectList;
+    case: "composeProjects";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.ComposeResult compose_result = 88;
+     */
+    value: ComposeResult;
+    case: "composeResult";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.ContainerStatsList container_stats = 89;
+     */
+    value: ContainerStatsList;
+    case: "containerStats";
+  } | {
+    /**
+     * Gameservers (gameservers.proto), fields 90-99.
+     *
+     * @generated from field: zenitdeck.agent.v1.GameserverInstance gameserver_instance = 90;
+     */
+    value: GameserverInstance;
+    case: "gameserverInstance";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.GameserverInstanceList gameserver_instances = 91;
+     */
+    value: GameserverInstanceList;
+    case: "gameserverInstances";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.GameserverOperationResult gameserver_operation = 92;
+     */
+    value: GameserverOperationResult;
+    case: "gameserverOperation";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.GameserverConsoleResult gameserver_console = 93;
+     */
+    value: GameserverConsoleResult;
+    case: "gameserverConsole";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.GameserverBuildInfo gameserver_build_info = 94;
+     */
+    value: GameserverBuildInfo;
+    case: "gameserverBuildInfo";
+  } | {
+    /**
+     * Backups (backups.proto), fields 100-109.
+     *
+     * @generated from field: zenitdeck.agent.v1.BackupEngineInfo backup_info = 100;
+     */
+    value: BackupEngineInfo;
+    case: "backupInfo";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.BackupRunResult backup_run = 101;
+     */
+    value: BackupRunResult;
+    case: "backupRun";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.BackupSnapshotList backup_snapshots = 102;
+     */
+    value: BackupSnapshotList;
+    case: "backupSnapshots";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.BackupRestoreResult backup_restore = 103;
+     */
+    value: BackupRestoreResult;
+    case: "backupRestore";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.BackupRestoreTestResult backup_restore_test = 104;
+     */
+    value: BackupRestoreTestResult;
+    case: "backupRestoreTest";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.BackupPruneResult backup_prune = 105;
+     */
+    value: BackupPruneResult;
+    case: "backupPrune";
+  } | {
+    /**
+     * Cluster tools (clustertools.proto), fields 110-119.
+     *
+     * @generated from field: zenitdeck.agent.v1.ClusterToolCommandResult cluster_tool_command = 110;
+     */
+    value: ClusterToolCommandResult;
+    case: "clusterToolCommand";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.PveClusterStatus pve_cluster_status = 111;
+     */
+    value: PveClusterStatus;
+    case: "pveClusterStatus";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.CephClusterStatus ceph_cluster_status = 112;
+     */
+    value: CephClusterStatus;
+    case: "cephClusterStatus";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.CephOsdTree ceph_osd_tree = 113;
+     */
+    value: CephOsdTree;
+    case: "cephOsdTree";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.CephOsdSafety ceph_osd_safety = 114;
+     */
+    value: CephOsdSafety;
+    case: "cephOsdSafety";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.KeepalivedRenderResult keepalived_render = 115;
+     */
+    value: KeepalivedRenderResult;
+    case: "keepalivedRender";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.KeepalivedState keepalived_state = 116;
+     */
+    value: KeepalivedState;
+    case: "keepalivedState";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.PatroniClusterState patroni_cluster_state = 117;
+     */
+    value: PatroniClusterState;
+    case: "patroniClusterState";
+  } | {
+    /**
+     * @generated from field: zenitdeck.agent.v1.RedisSentinelState redis_sentinel_state = 118;
+     */
+    value: RedisSentinelState;
+    case: "redisSentinelState";
   } | { case: undefined; value?: undefined };
 };
 

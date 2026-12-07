@@ -47,11 +47,16 @@ test('main navigation links the built areas and marks the planned ones', async (
     ['Updates', '/updates'],
     ['Cluster', '/clusters'],
     ['Rollouts', '/rollouts'],
+    ['Playbooks', '/playbooks'],
+    ['Compose', '/compose'],
+    ['Gameserver', '/gameservers'],
+    ['Backups', '/backups'],
     ['SSH-Schlüssel', '/ssh-keys'],
     ['Firewall-Vorlagen', '/firewall-templates'],
     ['Kubernetes', '/kubernetes'],
     ['Helm', '/helm'],
     ['Alarme', '/alerts'],
+    ['API-Tokens', '/api-tokens'],
   ]) {
     const link = nav.getByRole('link', { name, exact: true });
     await expect(link).toHaveAttribute('href', path);
@@ -74,6 +79,7 @@ test('server pages share one tab bar and the detail page starts maintenance', as
     'Übersicht',
     'Dienste',
     'Updates',
+    'Container',
     'Benutzer',
     'Firewall',
     'Terminal',
@@ -96,6 +102,7 @@ test('server pages share one tab bar and the detail page starts maintenance', as
   for (const [name, path, heading] of [
     ['Dienste', /\/servers\/srv-1\/dienste$/, 'Dienste'],
     ['Updates', /\/servers\/srv-1\/updates$/, 'Updates'],
+    ['Container', /\/servers\/srv-1\/container$/, 'Container'],
     ['Benutzer', /\/servers\/srv-1\/accounts$/, 'Benutzer'],
     ['Firewall', /\/servers\/srv-1\/firewall$/, 'Firewall'],
     ['Terminal', /\/servers\/srv-1\/terminal$/, 'Terminal'],
@@ -119,6 +126,7 @@ test('read-only users get no terminal tab and no maintenance actions', async ({ 
     'Übersicht',
     'Dienste',
     'Updates',
+    'Container',
     'Benutzer',
     'Firewall',
   ]);
@@ -171,6 +179,7 @@ test('cluster detail shows all Kubernetes tabs and links problems into the explo
     'Monitoring',
     'Ressourcen',
     'Helm',
+    'Velero',
     'Zugang',
     'RBAC',
   ]);

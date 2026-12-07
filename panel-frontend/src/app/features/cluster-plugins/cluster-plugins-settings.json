@@ -1,0 +1,7 @@
+{
+  "refreshMs": 30000,
+  "pluginTypes": ["proxmox", "ceph", "ha-keepalived", "ha-patroni", "ha-redis-sentinel"],
+  "patroniMemberPattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$",
+  "redisMasterPattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+  "patroniLagWarnBytes": 16777216
+}

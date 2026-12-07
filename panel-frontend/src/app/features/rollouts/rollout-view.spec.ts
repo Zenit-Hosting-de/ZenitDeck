@@ -129,6 +129,12 @@ describe('actionText and rebootsServers', () => {
       text: T.aktion.neustart,
       reboot: true,
     },
+    {
+      name: 'playbook',
+      action: action({ action: { case: 'playbook', value: { runId: 'run-1' } } }),
+      text: T.aktion.playbook,
+      reboot: false,
+    },
     { name: 'none', action: undefined, text: T.aktion.unbekannt, reboot: false },
   ])('$name', ({ action: a, text, reboot }) => {
     expect(actionText(a)).toBe(text);

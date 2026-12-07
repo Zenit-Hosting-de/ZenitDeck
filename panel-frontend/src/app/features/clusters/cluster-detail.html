@@ -297,5 +297,15 @@
         <app-rollout-list [clusterId]="id()" [title]="T.tab.rollouts" />
       }
     </z-tab-panel>
+
+    @if (info(); as c) {
+      @if (isPluginType(c.type)) {
+        <z-tab-panel value="plugin" [label]="pluginTab">
+          @if (openedTabs().has('plugin')) {
+            <app-cluster-plugin-status [clusterId]="id()" />
+          }
+        </z-tab-panel>
+      }
+    }
   </z-tab-group>
 </div>

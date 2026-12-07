@@ -139,6 +139,8 @@ export function actionText(action: RolloutAction | undefined): string {
       return T.aktion.angleichen(a.value.itemIds.length);
     case 'reboot':
       return T.aktion.neustart;
+    case 'playbook':
+      return T.aktion.playbook;
     default:
       return T.aktion.unbekannt;
   }

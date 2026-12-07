@@ -1,0 +1,50 @@
+{
+  "namePattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+  "endpointPattern": "^https?://[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?/?$",
+  "bucketPattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
+  "prefixPattern": "^[A-Za-z0-9!_.*'()-]+(/[A-Za-z0-9!_.*'()-]+)*$",
+  "regionPattern": "^[a-z0-9-]{1,32}$",
+  "labelPattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127}$",
+  "dbNamePattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$",
+  "dbIdentifierPattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+  "dbUserPattern": "^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,62}$",
+  "rolePattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+  "maxSources": 32,
+  "maxPatterns": 64,
+  "defaultTimezone": "Europe/Berlin",
+  "timezones": [
+    "UTC",
+    "Europe/Berlin",
+    "Europe/Vienna",
+    "Europe/Zurich",
+    "Europe/London",
+    "America/New_York"
+  ],
+  "schedulePresets": [
+    { "key": "manuell", "cron": "" },
+    { "key": "stuendlich", "cron": "0 * * * *" },
+    { "key": "taeglich", "cron": "0 3 * * *" },
+    { "key": "woechentlich", "cron": "0 3 * * 0" },
+    { "key": "monatlich", "cron": "0 3 1 * *" }
+  ],
+  "restoreTestPresets": [
+    { "key": "manuell", "cron": "" },
+    { "key": "woechentlichTest", "cron": "0 5 * * 0" },
+    { "key": "monatlichTest", "cron": "0 5 1 * *" }
+  ],
+  "defaultRetention": {
+    "keepLast": 7,
+    "keepDaily": 7,
+    "keepWeekly": 4,
+    "keepMonthly": 6,
+    "keepYearly": 0
+  },
+  "retentionMax": 10000,
+  "restoreRoot": "/var/restore",
+  "runsPageSize": 50,
+  "snapshotLimit": 100,
+  "listRefreshMs": 15000,
+  "veleroNamePattern": "^[a-z0-9]([-a-z0-9.]{0,61}[a-z0-9])?$",
+  "veleroNamespacePattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+  "veleroDefaultTtlHours": 720
+}

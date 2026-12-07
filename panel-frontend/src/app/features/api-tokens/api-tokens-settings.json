@@ -1,0 +1,10 @@
+{
+  "refreshMs": 60000,
+  "nameMaxLength": 64,
+  "namePattern": "^[\\p{L}\\p{N} ._:@-]{1,64}$",
+  "ttlHours": [24, 168, 720, 2160, 8760],
+  "defaultTtlHours": 720,
+  "dangerousTtlHours": [1, 8, 24],
+  "defaultDangerousTtlHours": 8,
+  "expiringSoonDays": 7
+}
