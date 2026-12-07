@@ -1,0 +1,5 @@
+curl-minimal.x86_64 7.76.1-40.el9
+expat.x86_64 2.5.0-5.el9_7.1
+vim-minimal.x86_64 2:8.2.2637-21.el9
+kernel-core.x86_64 5.14.0-611.5.1.el9_9
+kernel-core.x86_64 5.14.0-611.9.1.el9_9

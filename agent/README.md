@@ -164,6 +164,62 @@ All files are written atomically (temporary file, fsync, rename, directory fsync
   result or the rejection reason. Under systemd (`JOURNAL_STREAM` set),
   timestamps are left out because journald adds them.
 
+### Features and local policy
+
+The `policy` section of `agent.json` decides which action kinds the agent
+accepts; the panel cannot change it. Each flag is reported in
+`Hello.capabilities` so the UI can hide what a server does not allow.
+
+| Policy key       | Default  | Actions                                                       |
+|------------------|----------|---------------------------------------------------------------|
+| `services`       | `true`   | `service` (list/get/start/stop/restart/reload/enable/disable units), `journal`, `journal_follow` |
+| `packages`       | `true`   | `packages` (refresh, list and install updates, reboot), `package_state` |
+| `system`         | `true`   | `sysctl`, `time_sync`, `time_sync_configure`                   |
+| `terminal`       | `true`   | `terminal_open` (web terminal, data stream)                   |
+| `terminal_users` | `["root"]` | local accounts a terminal may log in as; empty denies all   |
+
+`services` and `system` were added after the first release. Their default
+`true` only applies to a configuration without a `policy` section. An
+existing `policy` section that does not name them (for example one written by
+an older agent or a pre-seeded restrictive policy) keeps them **off**; the agent
+logs `capability disabled` at start until the key is set explicitly. An agent
+update therefore never widens an existing local policy.
+
+Settings of the features (all optional; missing keys keep their default):
+
+- `services.systemd`: `protected_units` (default `["zenitdeck-agent.service"]`,
+  never stopped, restarted or disabled through the panel; the refusal is
+  reported as `invalid parameters`), `job_timeout_seconds` (90),
+  `failed_poll_seconds` (10, interval of the `unit_failed` events). systemd
+  is reached over D-Bus and dialed lazily, so the agent starts without it;
+  unit actions then fail with `connect to systemd: ...` (the panel maps this
+  to `FailedPrecondition`).
+- `services.journal`: `journalctl_path`, `default_limit`, `max_limit`,
+  `grep_scan_limit`, `query_timeout_seconds`, `follow_max_lines_per_second`,
+  `follow_batch_max_entries`, `follow_batch_interval_ms`, `max_backlog`.
+- `services.streams`: `max_concurrent` data streams and
+  `close_timeout_seconds`.
+- `services.terminal`: `idle_timeout_seconds`, `max_duration_seconds`,
+  `kill_grace_seconds`, `output_chunk_bytes`, `flush_millis`, `path`,
+  `default_term` and the account database paths. The shell is the login
+  shell of the user (must be listed in `/etc/shells`); the agent must run as
+  root to start shells for other users.
+- `packages`: `manager` (`auto`, `apt`, `dnf`, `pacman` or `none`),
+  `exec_mode`, timeouts, `reboot_method` and per-manager settings. With no
+  package manager, package actions are rejected; `reboot_status` and `reboot`
+  still work.
+- `sysctl`: `deny` (keys and subtrees never read or written, by default the
+  ones that make the kernel execute a program, e.g. `kernel.modprobe`,
+  `kernel.core_pattern`) and `drop_in_path`
+  (`/etc/sysctl.d/90-zenitdeck.conf`).
+- `time_sync`: chrony, systemd-timesyncd and ntpd configuration paths, the
+  drop-in files the agent writes and `command_timeout_seconds`.
+
+Data streams (`journal_follow`, `terminal_open`) are opened on request of the
+panel (`PanelMessage.open_stream`): the authorization is a signed action that
+passes the same checks as any other action, then the agent opens
+`AgentGatewayService.Stream` and answers with `ActionAck`.
+
 ### Adding actions
 
 Implement `actions.Handler` (`Capability`, `Validate`, `Execute`) and register

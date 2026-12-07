@@ -1,0 +1,5 @@
+NetworkManager.x86_64                                1:1.54.3-1.fc43           updates
+curl.x86_64                                          8.15.0-4.fc43             updates
+golang-github-prometheus-client-golang-devel.noarch
+                                                     1.23.2-1.fc43             updates
+kernel-core.x86_64                                   6.17.10-300.fc43          updates

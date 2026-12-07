@@ -17,10 +17,18 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/fsutil"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/journal"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/pkgmgr"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/streams"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/sysctl"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/systemd"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/terminal/termconfig"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/timesync"
 )
 
 // Default file system locations.
@@ -37,8 +45,32 @@ type Config struct {
 	Outbox  Outbox  `json:"outbox"`
 	// Inventory bounds the network part of the inventory sent to the panel.
 	Inventory Inventory `json:"inventory"`
-	Policy    Policy    `json:"policy"`
-	Log       Log       `json:"log"`
+	// Services configures systemd unit management, journal access, data
+	// streams and the web terminal. Zero values take the package defaults.
+	Services Services `json:"services"`
+	// Packages configures the package manager backend (updates, package
+	// state).
+	Packages pkgmgr.Config `json:"packages"`
+	// Sysctl configures kernel parameter management.
+	Sysctl sysctl.Config `json:"sysctl"`
+	// TimeSync configures time synchronization management.
+	TimeSync timesync.Config `json:"time_sync"`
+	Policy   Policy          `json:"policy"`
+	Log      Log             `json:"log"`
+
+	// policyNotices lists capabilities that were switched off because an
+	// existing "policy" section predates them (see failClosedPolicy).
+	policyNotices []string
+}
+
+// Services groups the configuration of the service, log and stream features
+// (agent.json "services"). Every field is optional; zero values take the
+// defaults of the respective package.
+type Services struct {
+	Systemd  systemd.Config    `json:"systemd"`
+	Journal  journal.Config    `json:"journal"`
+	Streams  streams.Config    `json:"streams"`
+	Terminal termconfig.Config `json:"terminal"`
 }
 
 // Clock configures how far the agent follows the panel clock.
@@ -134,7 +166,16 @@ const (
 
 // Policy is the local capability policy.
 type Policy struct {
-	Terminal   bool        `json:"terminal"`
+	Terminal bool `json:"terminal"`
+	// TerminalUsers are the local accounts a web terminal may log in as.
+	// An empty list denies every terminal.
+	TerminalUsers []string `json:"terminal_users"`
+	// Services allows listing, inspecting and controlling systemd units and
+	// reading the journal.
+	Services bool `json:"services"`
+	// System allows reading and changing kernel parameters (sysctl) and the
+	// time synchronization configuration.
+	System     bool        `json:"system"`
 	Files      FilesPolicy `json:"files"`
 	Firewall   bool        `json:"firewall"`
 	Packages   bool        `json:"packages"`
@@ -169,13 +210,19 @@ func Default() Config {
 			MaxInterfaces:            DefaultInventoryMaxInterfaces,
 			MaxAddressesPerInterface: DefaultInventoryMaxAddressesPerInterface,
 		},
+		Packages: pkgmgr.DefaultConfig(),
+		Sysctl:   sysctl.DefaultConfig(),
+		TimeSync: timesync.DefaultConfig(),
 		Policy: Policy{
-			Terminal:   true,
-			Files:      FilesPolicy{Enabled: true, AllowedRoots: []string{"/etc", "/srv", "/var/log", "/home"}},
-			Firewall:   true,
-			Packages:   true,
-			Users:      true,
-			Kubernetes: true,
+			Terminal:      true,
+			TerminalUsers: termconfig.DefaultAllowedUsers(),
+			Services:      true,
+			System:        true,
+			Files:         FilesPolicy{Enabled: true, AllowedRoots: []string{"/etc", "/srv", "/var/log", "/home"}},
+			Firewall:      true,
+			Packages:      true,
+			Users:         true,
+			Kubernetes:    true,
 		},
 		Log: Log{Level: "info"},
 	}
@@ -194,14 +241,9 @@ func Load(path string) (Config, error) {
 
 // Parse decodes and validates configuration JSON.
 func Parse(data []byte) (Config, error) {
-	cfg := Default()
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
-		return Config{}, fmt.Errorf("parse config: %w", err)
-	}
-	if dec.More() {
-		return Config{}, errors.New("parse config: trailing data after JSON object")
+	cfg, err := decode(data)
+	if err != nil {
+		return Config{}, err
 	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -222,13 +264,65 @@ func LoadForUpdate(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("read config: %w", err)
 	}
+	return decode(data)
+}
+
+// decode decodes configuration JSON on top of Default() without validating it.
+func decode(data []byte) (Config, error) {
+	cfg := Default()
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config: %w", err)
 	}
+	if dec.More() {
+		return Config{}, errors.New("parse config: trailing data after JSON object")
+	}
+	if err := cfg.failClosedPolicy(data); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
 }
+
+// laterCapabilities are policy keys added after the first agent release. The
+// permissive default of Default() only applies to a configuration without a
+// "policy" section (a new installation). An existing policy section that does
+// not mention one of them was written before the capability existed; an
+// administrator may have restricted it deliberately, and an agent update must
+// not widen it (SECURITY.md 4.2). Such capabilities stay off until the key is
+// set explicitly.
+var laterCapabilities = []struct {
+	key string
+	set func(*Policy)
+}{
+	{key: "services", set: func(p *Policy) { p.Services = false }},
+	{key: "system", set: func(p *Policy) { p.System = false }},
+}
+
+func (c *Config) failClosedPolicy(data []byte) error {
+	var raw struct {
+		Policy map[string]json.RawMessage `json:"policy"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return fmt.Errorf("parse config: %w", err)
+	}
+	if raw.Policy == nil {
+		return nil
+	}
+	c.policyNotices = nil
+	for _, lc := range laterCapabilities {
+		if _, ok := raw.Policy[lc.key]; !ok {
+			lc.set(&c.Policy)
+			c.policyNotices = append(c.policyNotices, lc.key)
+		}
+	}
+	return nil
+}
+
+// PolicyNotices returns the capabilities that are off only because the
+// existing "policy" section of agent.json does not mention them. The agent
+// logs them so that the administrator can decide explicitly.
+func (c Config) PolicyNotices() []string { return slices.Clone(c.policyNotices) }
 
 // Save validates cfg and writes it atomically to path (mode 0644; the file
 // contains no secrets). Parent directories are created if needed.
@@ -345,6 +439,23 @@ func (c Config) Validate() error {
 			add(fmt.Sprintf("policy.files.allowed_roots[%d]", i), fmt.Errorf("%q must be an absolute, clean path", r))
 		}
 	}
+	add("services.systemd", c.Services.Systemd.WithDefaults().Validate())
+	add("services.journal", c.Services.Journal.WithDefaults().Validate())
+	add("services.streams", c.Services.Streams.WithDefaults().Validate())
+	add("services.terminal", c.Services.Terminal.WithDefaults().Validate())
+	// The package, sysctl and time sync errors carry their section prefix.
+	if err := c.Packages.Validate(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := c.Sysctl.Validate(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := c.TimeSync.Validate(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := termconfig.ValidateAllowedUsers(c.Policy.TerminalUsers); err != nil {
+		errs = append(errs, err)
+	}
 	if _, err := ParseLevel(c.Log.Level); err != nil {
 		add("log.level", err)
 	}
@@ -379,6 +490,8 @@ const (
 	CapabilityPackages   Capability = "packages"
 	CapabilityUsers      Capability = "users"
 	CapabilityKubernetes Capability = "kubernetes"
+	CapabilityServices   Capability = "services"
+	CapabilitySystem     Capability = "system"
 )
 
 // Allows reports whether the policy permits the capability.
@@ -398,6 +511,10 @@ func (p Policy) Allows(c Capability) bool {
 		return p.Users
 	case CapabilityKubernetes:
 		return p.Kubernetes
+	case CapabilityServices:
+		return p.Services
+	case CapabilitySystem:
+		return p.System
 	}
 	// Unknown capabilities are denied (fail closed).
 	return false

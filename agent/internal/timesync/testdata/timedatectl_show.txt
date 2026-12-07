@@ -1,0 +1,2 @@
+NTPSynchronized=yes
+Timezone=Europe/Berlin

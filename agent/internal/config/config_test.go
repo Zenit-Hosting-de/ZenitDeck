@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -107,6 +108,28 @@ func TestParse(t *testing.T) {
 		{name: "inventory too many addresses", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "inventory": {"max_addresses_per_interface": 257}}`, wantErr: "inventory.max_addresses_per_interface"},
 		{name: "outbox without entries", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "outbox": {"max_entries": 0}}`, wantErr: "outbox.max_entries"},
 		{name: "outbox too small", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "outbox": {"max_bytes": 1024}}`, wantErr: "outbox.max_bytes"},
+		{name: "services defaults", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}}`,
+			check: func(t *testing.T, c Config) {
+				if !c.Policy.Services || !c.Policy.System || len(c.Policy.TerminalUsers) != 1 || c.Policy.TerminalUsers[0] != "root" {
+					t.Fatalf("policy defaults %+v", c.Policy)
+				}
+				if c.Packages.Manager == "" || c.Sysctl.DropInPath == "" {
+					t.Fatalf("package/sysctl defaults %+v %+v", c.Packages, c.Sysctl)
+				}
+			}},
+		{name: "services overrides", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "services": {"systemd": {"protected_units": [], "job_timeout_seconds": 60}, "journal": {"max_limit": 1000}, "streams": {"max_concurrent": 4}, "terminal": {"idle_timeout_seconds": 60}}, "policy": {"terminal_users": []}}`,
+			check: func(t *testing.T, c Config) {
+				if c.Services.Streams.MaxConcurrent != 4 || c.Services.Terminal.IdleTimeoutSeconds != 60 || len(c.Policy.TerminalUsers) != 0 {
+					t.Fatalf("unexpected services %+v policy %+v", c.Services, c.Policy)
+				}
+			}},
+		{name: "bad streams", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "services": {"streams": {"max_concurrent": 5000}}}`, wantErr: "services.streams"},
+		{name: "bad journal", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "services": {"journal": {"default_limit": -1}}}`, wantErr: "services.journal"},
+		{name: "bad terminal", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "services": {"terminal": {"flush_millis": 5000}}}`, wantErr: "services.terminal"},
+		{name: "bad terminal user", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "policy": {"terminal_users": ["Root"]}}`, wantErr: "policy.terminal_users[0]"},
+		{name: "bad package manager", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "packages": {"manager": "yum"}}`, wantErr: "packages.manager"},
+		{name: "bad sysctl deny", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "sysctl": {"deny": ["../x"]}}`, wantErr: "sysctl.deny[0]"},
+		{name: "bad time sync", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "time_sync": {"chrony_configs": []}}`, wantErr: "time_sync.chrony_configs"},
 		{name: "bad level", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "log": {"level": "loud"}}`, wantErr: "log.level"},
 		{name: "trailing data", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}} {}`, wantErr: "trailing"},
 		{name: "not json", json: `nope`, wantErr: "parse config"},
@@ -154,7 +177,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 }
 
 func TestPolicyAllows(t *testing.T) {
-	p := Policy{Terminal: false, Files: FilesPolicy{Enabled: true}, Firewall: true}
+	p := Policy{Terminal: false, Files: FilesPolicy{Enabled: true}, Firewall: true, Services: true, System: false}
 	tests := []struct {
 		c    Capability
 		want bool
@@ -166,6 +189,8 @@ func TestPolicyAllows(t *testing.T) {
 		{CapabilityPackages, false},
 		{CapabilityUsers, false},
 		{CapabilityKubernetes, false},
+		{CapabilityServices, true},
+		{CapabilitySystem, false},
 		{Capability("bogus"), false},
 	}
 	for _, tt := range tests {
@@ -240,5 +265,72 @@ func TestAgentExample(t *testing.T) {
 	exp, _ := json.Marshal(want)
 	if string(got) != string(exp) {
 		t.Fatalf("agent.example.json differs from the defaults:\n got %s\nwant %s", got, exp)
+	}
+}
+
+// TestPolicyLaterCapabilities: capabilities added after the first release are
+// only on by default for a configuration without a policy section; an
+// existing policy that does not mention them keeps them off (SECURITY.md 4.2).
+func TestPolicyLaterCapabilities(t *testing.T) {
+	panel := `"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}`
+	tests := []struct {
+		name                 string
+		json                 string
+		wantServices, wantSy bool
+		wantNotices          []string
+	}{
+		{name: "no policy section", json: `{` + panel + `}`, wantServices: true, wantSy: true},
+		{
+			name:        "old restrictive policy",
+			json:        `{` + panel + `, "policy": {"terminal": false, "firewall": false, "packages": false, "users": false}}`,
+			wantNotices: []string{"services", "system"},
+		},
+		{
+			name:        "old permissive policy written by enrollment",
+			json:        `{` + panel + `, "policy": {"terminal": true, "files": {"enabled": true}, "firewall": true, "packages": true, "users": true, "kubernetes": true}}`,
+			wantNotices: []string{"services", "system"},
+		},
+		{
+			name:         "explicit keys",
+			json:         `{` + panel + `, "policy": {"services": true, "system": false}}`,
+			wantServices: true,
+		},
+		{
+			name:        "only one key set",
+			json:        `{` + panel + `, "policy": {"system": true}}`,
+			wantSy:      true,
+			wantNotices: []string{"services"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := Parse([]byte(tt.json))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Policy.Services != tt.wantServices || c.Policy.System != tt.wantSy {
+				t.Fatalf("services = %v, system = %v", c.Policy.Services, c.Policy.System)
+			}
+			if got := c.PolicyNotices(); !slices.Equal(got, tt.wantNotices) {
+				t.Fatalf("notices = %v, want %v", got, tt.wantNotices)
+			}
+			// LoadForUpdate (enrollment) applies the same rule, and the saved
+			// file then names the keys explicitly.
+			path := filepath.Join(t.TempDir(), "agent.json")
+			if err := os.WriteFile(path, []byte(tt.json), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			u, err := LoadForUpdate(path)
+			if err != nil || u.Policy.Services != tt.wantServices || u.Policy.System != tt.wantSy {
+				t.Fatalf("LoadForUpdate = %+v, %v", u.Policy, err)
+			}
+			if err := Save(path, u); err != nil {
+				t.Fatal(err)
+			}
+			r, err := Load(path)
+			if err != nil || r.Policy.Services != tt.wantServices || r.Policy.System != tt.wantSy || len(r.PolicyNotices()) != 0 {
+				t.Fatalf("reloaded = %+v (%v), %v", r.Policy, r.PolicyNotices(), err)
+			}
+		})
 	}
 }

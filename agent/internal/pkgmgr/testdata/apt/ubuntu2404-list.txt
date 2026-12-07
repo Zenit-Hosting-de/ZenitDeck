@@ -1,0 +1,9 @@
+Listing...
+bsdutils/noble-updates,noble-security 1:2.39.3-9ubuntu6.7 amd64 [upgradable from: 1:2.39.3-9ubuntu6.6]
+libblkid1/noble-updates,noble-security 2.39.3-9ubuntu6.7 amd64 [upgradable from: 2.39.3-9ubuntu6.6]
+libmount1/noble-updates,noble-security 2.39.3-9ubuntu6.7 amd64 [upgradable from: 2.39.3-9ubuntu6.6]
+libsmartcols1/noble-updates,noble-security 2.39.3-9ubuntu6.7 amd64 [upgradable from: 2.39.3-9ubuntu6.6]
+libssl3t64/noble-updates,noble-security 3.0.13-0ubuntu3.18 amd64 [upgradable from: 3.0.13-0ubuntu3.16]
+libuuid1/noble-updates,noble-security 2.39.3-9ubuntu6.7 amd64 [upgradable from: 2.39.3-9ubuntu6.6]
+mount/noble-updates,noble-security 2.39.3-9ubuntu6.7 amd64 [upgradable from: 2.39.3-9ubuntu6.6]
+util-linux/noble-updates,noble-security 2.39.3-9ubuntu6.7 amd64 [upgradable from: 2.39.3-9ubuntu6.6]

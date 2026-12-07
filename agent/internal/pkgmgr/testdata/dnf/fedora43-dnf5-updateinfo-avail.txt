@@ -1,0 +1,4 @@
+Name                   Type     Severity                                           Package              Issued
+FEDORA-2026-7a1b2c3d4e security Moderate                                 curl-8.15.0-4.fc43.x86_64 2026-11-30 01:12:09
+FEDORA-2026-0f9e8d7c6b security None                              kernel-core-6.17.10-300.fc43.x86_64 2026-12-01 02:33:41
+FEDORA-2026-1122334455 security Important                         kernel-core-6.17.10-300.fc43.x86_64 2026-12-02 03:01:00

@@ -1,0 +1,13 @@
+       Server: 192.0.2.53 (192.0.2.53)
+Poll interval: 34min 8s (min: 32s; max 34min 8s)
+         Leap: normal
+      Version: 4
+      Stratum: 2
+    Reference: 4FF33FF
+    Precision: 1us (-24)
+Root distance: 1.235ms (max: 5s)
+       Offset: -1.264ms
+        Delay: 30.567ms
+       Jitter: 1.102ms
+ Packet count: 51
+    Frequency: +10.384ppm

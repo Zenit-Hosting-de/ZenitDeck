@@ -22,6 +22,9 @@
   },
   "policy": {
     "terminal": true,
+    "terminal_users": ["root"],
+    "services": true,
+    "system": true,
     "files": {
       "enabled": true,
       "allowed_roots": ["/etc", "/srv", "/var/log", "/home"]

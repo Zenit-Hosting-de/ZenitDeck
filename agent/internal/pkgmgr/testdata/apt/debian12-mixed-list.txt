@@ -1,0 +1,6 @@
+Listing...
+base-files/oldstable 12.4+deb12u12 amd64 [upgradable from: 12.4+deb12u11]
+libssl3/oldstable-security 3.0.17-1~deb12u3 amd64 [upgradable from: 3.0.17-1~deb12u2]
+linux-image-amd64/oldstable-security 6.1.158-1 amd64 [upgradable from: 6.1.153-1]
+libc6/oldstable 2.36-9+deb12u13 i386 [upgradable from: 2.36-9+deb12u10]
+tzdata/oldstable-updates 2025b-0+deb12u2 all [upgradable from: 2025b-0+deb12u1]

@@ -37,6 +37,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/identity"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/metrics"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/nonce"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/streams"
 	"github.com/zenit-hosting-de/zenitdeck/proto/security"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
@@ -89,6 +90,10 @@ type Options struct {
 	// Outbox stores results that could not be delivered because the control
 	// stream was down. Nil drops (and logs) such results.
 	Outbox *Outbox
+
+	// Streams serves data streams requested with PanelMessage.open_stream
+	// (log follow, terminal). Nil rejects every stream request.
+	Streams *streams.Manager
 
 	// Backoff overrides the reconnect backoff (tests).
 	Backoff *Backoff
@@ -180,9 +185,8 @@ func CapabilitiesFromPolicy(p config.Policy) *agentv1.Capabilities {
 		Packages:   p.Packages,
 		Users:      p.Users,
 		Kubernetes: p.Kubernetes,
-		// Typed service actions (start/stop/status of systemd units) have no
-		// policy switch in agent.json; they are always available.
-		Services: true,
+		Services:   p.Services,
+		System:     p.System,
 	}
 	if p.Files.Enabled {
 		caps.FileRoots = append([]string(nil), p.Files.AllowedRoots...)
@@ -305,6 +309,7 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 	}
 	s := &session{
 		client: c,
+		cc:     cc,
 		stream: stream,
 		ctx:    ctx,
 		cancel: cancel,
@@ -490,6 +495,9 @@ func signingKeysEqual(a, b []*agentv1.SigningKey) bool {
 // session holds the per-connection state.
 type session struct {
 	client *Client
+	// cc is the connection of the control stream; data streams are opened
+	// on it and end with the session.
+	cc     *grpc.ClientConn
 	stream agentv1.AgentGatewayService_ControlClient
 	ctx    context.Context
 	cancel context.CancelCauseFunc
@@ -759,6 +767,8 @@ func (s *session) readLoop() error {
 			}
 		case *agentv1.PanelMessage_SigningKeysUpdate:
 			s.client.updateSigningKeys(m.SigningKeysUpdate.GetSignedSigningKeys(), "signing_keys_update")
+		case *agentv1.PanelMessage_OpenStream:
+			s.handleOpenStream(m.OpenStream)
 		case *agentv1.PanelMessage_Welcome:
 			s.client.log.Warn("ignoring unexpected second welcome")
 		default:
@@ -828,6 +838,60 @@ func (s *session) handleAction(sa *agentv1.SignedAction) {
 		}
 		c.deliver(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionResult{ActionResult: res}})
 	}()
+}
+
+// handleOpenStream verifies the stream authorization synchronously (so nonce
+// bookkeeping stays ordered, as in handleAction) and opens the data stream on
+// the session's connection. The ActionAck for the authorization action goes
+// out on the control stream; data streams end with the session.
+func (s *session) handleOpenStream(req *agentv1.OpenStream) {
+	c := s.client
+	if c.opts.Streams == nil {
+		// The envelope is decoded unverified only to reference the action
+		// in the rejection.
+		var env agentv1.ActionEnvelope
+		actionID := ""
+		if err := proto.Unmarshal(req.GetAuthorization().GetPayload(), &env); err == nil {
+			actionID = env.GetActionId()
+		}
+		s.send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionAck{ActionAck: &agentv1.ActionAck{
+			ActionId: actionID, Status: agentv1.AckStatus_ACK_STATUS_REJECTED, Reason: "data streams not supported",
+		}}})
+		return
+	}
+	verify := func(sa *agentv1.SignedAction) (*agentv1.ActionEnvelope, error) {
+		acc, env, err := c.verifier.Verify(sa)
+		if err != nil {
+			var re *actions.RejectError
+			if errors.As(err, &re) {
+				return env, errors.New(re.Reason)
+			}
+			return env, err
+		}
+		return acc.Envelope, nil
+	}
+	ack, err := c.opts.Streams.Open(s.ctx, s.cc, req, verify)
+	if err != nil {
+		c.log.Warn("stream rejected", "stream_id", req.GetStreamId(), "purpose", req.GetPurpose().String(),
+			"action_id", ack.GetActionId(), "err", err)
+	} else {
+		c.log.Info("stream opened", "stream_id", req.GetStreamId(), "purpose", req.GetPurpose().String(),
+			"action_id", ack.GetActionId())
+	}
+	s.send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionAck{ActionAck: ack}})
+}
+
+// SendEvent queues an agent event on the current control stream. It reports
+// false (and drops the event) while the panel is unreachable; events are
+// observations, not results, and are not stored in the outbox.
+func (c *Client) SendEvent(ev *agentv1.Event) bool {
+	if ev.GetTime() == nil {
+		ev.Time = timestamppb.New(c.clock.Now())
+	}
+	c.deliverMu.RLock()
+	defer c.deliverMu.RUnlock()
+	s := c.cur
+	return s != nil && s.send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_Event{Event: ev}})
 }
 
 func kindOf(env *agentv1.ActionEnvelope) string {

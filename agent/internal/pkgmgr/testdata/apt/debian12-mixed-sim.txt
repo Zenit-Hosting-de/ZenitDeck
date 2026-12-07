@@ -1,0 +1,17 @@
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Calculating upgrade...
+The following NEW packages will be installed:
+  linux-image-6.1.0-41-amd64
+The following packages will be upgraded:
+  base-files libc6:i386 libssl3 linux-image-amd64 tzdata
+5 upgraded, 1 newly installed, 0 to remove and 0 not upgraded.
+Inst base-files [12.4+deb12u11] (12.4+deb12u12 Debian:12.12/oldstable [amd64])
+Conf base-files (12.4+deb12u12 Debian:12.12/oldstable [amd64])
+Inst libc6:i386 [2.36-9+deb12u10] (2.36-9+deb12u13 Debian:12.12/oldstable [i386])
+Inst libssl3 [3.0.17-1~deb12u2] (3.0.17-1~deb12u3 Debian-Security:12/oldstable-security [amd64])
+Inst linux-image-6.1.0-41-amd64 (6.1.158-1 Debian-Security:12/oldstable-security [amd64])
+Inst linux-image-amd64 [6.1.153-1] (6.1.158-1 Debian-Security:12/oldstable-security [amd64])
+Inst tzdata [2025b-0+deb12u1] (2025b-0+deb12u2 Debian:12.12/oldstable-updates [all])
+Conf libssl3 (3.0.17-1~deb12u3 Debian-Security:12/oldstable-security [amd64])

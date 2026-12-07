@@ -25,15 +25,30 @@ import (
 	"syscall"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions/configstate"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions/packages"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions/services"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/config"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/conn"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/enroll"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/identity"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/inventory"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/journal"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/metrics"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/nonce"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/pkgmgr"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/pkgstate"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/streams"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/sysctl"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/systemd"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/terminal"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/timesync"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/version"
+
+	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
 
 // EnvToken may carry the enrollment token instead of --token, which keeps it
@@ -184,6 +199,10 @@ func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
 	level, _ := config.ParseLevel(cfg.Log.Level)
 	log := newLogger(stderr, level)
 	slog.SetDefault(log)
+	for _, key := range cfg.PolicyNotices() {
+		log.Warn("capability disabled: the policy in agent.json predates it; set it explicitly to enable it",
+			"key", "policy."+key, "config", *cfgPath)
+	}
 
 	store, err := identity.NewStore(*stateDir)
 	if err != nil {
@@ -201,6 +220,11 @@ func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
 	collector := inventory.Collector{Limits: inventoryLimits(cfg.Inventory)}
 	dispatcher := actions.NewDispatcher()
 	actions.RegisterBuiltin(dispatcher, clock.Now, collector.Collect)
+	feat, err := registerFeatures(cfg, *stateDir, dispatcher, log)
+	if err != nil {
+		return err
+	}
+	defer feat.close()
 
 	// Metrics are collected for the whole process lifetime, not per
 	// connection, so samples keep buffering while the panel is unreachable.
@@ -236,6 +260,8 @@ func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
 		MetricsInterval: metricsInterval,
 		MetricsBatchMax: cfg.Metrics.BatchMaxSamples,
 		Outbox:          outbox,
+		Capabilities:    feat.caps,
+		Streams:         feat.streams,
 	})
 	if err != nil {
 		return err
@@ -248,6 +274,9 @@ func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
 	defer cancel()
 	metricsDone := make(chan error, 1)
 	go func() { metricsDone <- metricsCollector.Run(ctx, metricsInterval, metricsBuf.Push) }()
+	if cfg.Policy.Services {
+		go reportFailedUnits(ctx, feat.units, client, log)
+	}
 
 	err = client.Run(ctx)
 	cancel()
@@ -256,6 +285,107 @@ func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	log.Info("zenitdeck-agent stopped")
 	return err
+}
+
+// features holds the action and stream backends beyond the builtin actions.
+type features struct {
+	units   *systemd.Manager
+	streams *streams.Manager
+	caps    *agentv1.Capabilities
+}
+
+func (f *features) close() {
+	f.streams.CloseAll()
+	f.units.Close()
+}
+
+// registerFeatures creates the service, journal, package, configuration
+// state and terminal backends and registers their action and stream
+// handlers. Backends connect lazily (D-Bus, package manager runs), so a host
+// without systemd or a package manager still starts; the affected actions
+// fail with an error result.
+func registerFeatures(cfg config.Config, stateDir string, d *actions.Dispatcher, log *slog.Logger) (*features, error) {
+	units, err := systemd.New(cfg.Services.Systemd, nil)
+	if err != nil {
+		return nil, fmt.Errorf("services.systemd: %w", err)
+	}
+	jr, err := journal.New(cfg.Services.Journal, nil)
+	if err != nil {
+		units.Close()
+		return nil, fmt.Errorf("services.journal: %w", err)
+	}
+	services.Register(d, units, jr)
+
+	streamMgr, err := streams.NewManager(cfg.Services.Streams, log.With("component", "streams"))
+	if err != nil {
+		units.Close()
+		return nil, fmt.Errorf("services.streams: %w", err)
+	}
+	streamMgr.Register(agentv1.StreamPurpose_STREAM_PURPOSE_LOG_FOLLOW, streams.LogFollowHandler{Journal: jr})
+	f := &features{units: units, streams: streamMgr}
+
+	term, err := terminal.New(cfg.Services.Terminal, cfg.Policy.TerminalUsers, log.With("component", "terminal"))
+	if err != nil {
+		f.close()
+		return nil, fmt.Errorf("services.terminal: %w", err)
+	}
+	term.Register(d, streamMgr)
+
+	pkgCfg := cfg.Packages
+	if pkgCfg.Pacman.DBPath == pkgmgr.DefaultConfig().Pacman.DBPath && stateDir != config.DefaultStateDir {
+		pkgCfg.Pacman.DBPath = filepath.Join(stateDir, "pacman-db")
+	}
+	pkgHandler, err := packages.New(pkgCfg, nil)
+	if err != nil {
+		f.close()
+		return nil, fmt.Errorf("packages: %w", err)
+	}
+	packages.Register(d, pkgHandler)
+
+	sc, err := sysctl.New("/", cfg.Sysctl)
+	if err != nil {
+		f.close()
+		return nil, fmt.Errorf("sysctl: %w", err)
+	}
+	ts, err := timesync.New(nil, cfg.TimeSync)
+	if err != nil {
+		f.close()
+		return nil, fmt.Errorf("time_sync: %w", err)
+	}
+	// The package state service shares the guard of the packages handler,
+	// so Ensure and upgrades exclude each other.
+	ps, err := pkgstate.New(pkgCfg, pkgHandler.Sys, pkgHandler.Rebooter.Guard, pkgHandler.Manager)
+	if err != nil {
+		f.close()
+		return nil, fmt.Errorf("package state: %w", err)
+	}
+	configstate.Register(d, sc, ts, ps, pkgCfg)
+
+	f.caps = conn.CapabilitiesFromPolicy(cfg.Policy)
+	f.caps.PackageManager = pkgHandler.ManagerName()
+	log.Info("features", "package_manager", f.caps.GetPackageManager(),
+		"services", cfg.Policy.Services, "terminal", cfg.Policy.Terminal, "system", cfg.Policy.System)
+	return f, nil
+}
+
+// reportFailedUnits sends a unit_failed event for every unit that enters the
+// failed state (alert condition "unit failed"). Events while the panel is
+// unreachable are dropped; the unit stays visible in the unit list. Without
+// the services capability the caller does not start it.
+func reportFailedUnits(ctx context.Context, units *systemd.Manager, client *conn.Client, log *slog.Logger) {
+	for ev := range units.WatchFailed(ctx) {
+		msg := ev.Unit + " entered the failed state"
+		if ev.Description != "" {
+			msg += " (" + ev.Description + ")"
+		}
+		sent := client.SendEvent(&agentv1.Event{
+			Kind:       "unit_failed",
+			Message:    msg,
+			Attributes: map[string]string{"unit": ev.Unit, "sub_state": ev.SubState},
+			Time:       timestamppb.New(client.Clock().Now()),
+		})
+		log.Warn("unit failed", "unit", ev.Unit, "sub_state", ev.SubState, "reported", sent)
+	}
 }
 
 // inventoryLimits converts the inventory section; values outside the valid

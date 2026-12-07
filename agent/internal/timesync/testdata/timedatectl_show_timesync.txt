@@ -1,0 +1,3 @@
+SystemNTPServers=
+LinkNTPServers=192.0.2.53
+FallbackNTPServers=ntp.ubuntu.com

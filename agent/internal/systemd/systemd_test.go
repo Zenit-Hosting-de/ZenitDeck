@@ -1,0 +1,433 @@
+package systemd
+
+import (
+	"context"
+	"errors"
+	"math"
+	"path"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coreos/go-systemd/v22/dbus"
+
+	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
+)
+
+type fakeBus struct {
+	mu        sync.Mutex
+	units     []dbus.UnitStatus
+	files     []dbus.UnitFile
+	props     map[string]map[string]any
+	typeProps map[string]map[string]any
+	jobResult string // "" = never completes
+	jobErr    error
+	calls     []string
+	closed    bool
+}
+
+func (f *fakeBus) record(s string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, s)
+}
+
+func (f *fakeBus) Connected() bool { return !f.closed }
+func (f *fakeBus) Close()          { f.closed = true }
+
+func (f *fakeBus) ListUnitsByPatternsContext(_ context.Context, states, patterns []string) ([]dbus.UnitStatus, error) {
+	f.record("list " + strings.Join(states, ",") + " " + strings.Join(patterns, ","))
+	var out []dbus.UnitStatus
+	for _, u := range f.units {
+		match := false
+		for _, p := range patterns {
+			if ok, _ := path.Match(p, u.Name); ok {
+				match = true
+			}
+		}
+		if !match {
+			continue
+		}
+		if len(states) > 0 {
+			ok := false
+			for _, s := range states {
+				if s == u.ActiveState || s == u.SubState || s == u.LoadState {
+					ok = true
+				}
+			}
+			if !ok {
+				continue
+			}
+		}
+		out = append(out, u)
+	}
+	return out, nil
+}
+
+func (f *fakeBus) ListUnitFilesByPatternsContext(context.Context, []string, []string) ([]dbus.UnitFile, error) {
+	return f.files, nil
+}
+
+func (f *fakeBus) GetUnitPropertiesContext(_ context.Context, unit string) (map[string]any, error) {
+	p, ok := f.props[unit]
+	if !ok {
+		return map[string]any{"Id": unit, "LoadState": "not-found", "ActiveState": "inactive", "SubState": "dead"}, nil
+	}
+	return p, nil
+}
+
+func (f *fakeBus) GetUnitTypePropertiesContext(_ context.Context, unit, typ string) (map[string]any, error) {
+	f.record("typeprops " + unit + " " + typ)
+	return f.typeProps[unit], nil
+}
+
+func (f *fakeBus) job(name, op string, ch chan<- string) (int, error) {
+	f.record(op + " " + name)
+	if f.jobErr != nil {
+		return 0, f.jobErr
+	}
+	if f.jobResult != "" {
+		ch <- f.jobResult
+	}
+	return 1, nil
+}
+
+func (f *fakeBus) StartUnitContext(_ context.Context, n, mode string, ch chan<- string) (int, error) {
+	return f.job(n, "start/"+mode, ch)
+}
+func (f *fakeBus) StopUnitContext(_ context.Context, n, mode string, ch chan<- string) (int, error) {
+	return f.job(n, "stop/"+mode, ch)
+}
+func (f *fakeBus) RestartUnitContext(_ context.Context, n, mode string, ch chan<- string) (int, error) {
+	return f.job(n, "restart/"+mode, ch)
+}
+func (f *fakeBus) ReloadUnitContext(_ context.Context, n, mode string, ch chan<- string) (int, error) {
+	return f.job(n, "reload/"+mode, ch)
+}
+func (f *fakeBus) EnableUnitFilesContext(_ context.Context, files []string, runtime, force bool) (bool, []dbus.EnableUnitFileChange, error) {
+	f.record("enable " + strings.Join(files, ","))
+	return true, nil, nil
+}
+func (f *fakeBus) DisableUnitFilesContext(_ context.Context, files []string, runtime bool) ([]dbus.DisableUnitFileChange, error) {
+	f.record("disable " + strings.Join(files, ","))
+	return nil, nil
+}
+func (f *fakeBus) ReloadContext(context.Context) error {
+	f.record("daemon-reload")
+	return nil
+}
+
+func newFake() *fakeBus {
+	return &fakeBus{
+		units: []dbus.UnitStatus{
+			{Name: "nginx.service", Description: "nginx", LoadState: "loaded", ActiveState: "active", SubState: "running"},
+			{Name: "cron.service", Description: "cron", LoadState: "loaded", ActiveState: "failed", SubState: "failed"},
+			{Name: "dev-sda1.device", LoadState: "loaded", ActiveState: "active", SubState: "plugged"},
+			{Name: "logrotate.timer", LoadState: "loaded", ActiveState: "active", SubState: "waiting"},
+		},
+		files: []dbus.UnitFile{
+			{Path: "/lib/systemd/system/nginx.service", Type: "enabled"},
+			{Path: "/lib/systemd/system/cron.service", Type: "disabled"},
+		},
+		props: map[string]map[string]any{
+			"nginx.service": {
+				"Id": "nginx.service", "Description": "nginx", "LoadState": "loaded", "ActiveState": "active",
+				"SubState": "running", "UnitFileState": "enabled", "StateChangeTimestamp": uint64(1_700_000_000_000_000),
+			},
+			"logrotate.timer": {"Id": "logrotate.timer", "LoadState": "loaded", "ActiveState": "active", "SubState": "waiting"},
+		},
+		typeProps: map[string]map[string]any{
+			"nginx.service": {"MainPID": uint32(1234), "NRestarts": uint32(2), "MemoryCurrent": uint64(4096), "CPUUsageNSec": uint64(math.MaxUint64)},
+		},
+		jobResult: "done",
+	}
+}
+
+func newManager(t *testing.T, bus *fakeBus, cfg Config) *Manager {
+	t.Helper()
+	m, err := New(cfg, func(context.Context) (Bus, error) { return bus, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestValidateUnitName(t *testing.T) {
+	tests := []struct {
+		name string
+		ok   bool
+	}{
+		{"nginx.service", true},
+		{"getty@tty1.service", true},
+		{"foo@.service", true},
+		{"systemd-fsck@dev-disk-by\\x2duuid-1234.service", true},
+		{"srv-data.mount", true},
+		{"multi-user.target", true},
+		{"a:b_c.socket", true},
+		{"backup.timer", true},
+		{"x.path", true},
+		{"", false},
+		{"nginx", false},
+		{"dev-sda.device", false},
+		{"-rf.service", false},
+		{".hidden.service", false},
+		{"a b.service", false},
+		{"a;b.service", false},
+		{"a/b.service", false},
+		{"a@b@c.service", false},
+		{"ngïnx.service", false},
+		{"a\n.service", false},
+		{strings.Repeat("a", 250) + ".service", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := ValidateUnitName(tt.name); (err == nil) != tt.ok {
+				t.Fatalf("ValidateUnitName(%q) = %v, want ok=%v", tt.name, err, tt.ok)
+			}
+		})
+	}
+}
+
+func TestValidatePatternsStates(t *testing.T) {
+	tests := []struct {
+		name     string
+		patterns []string
+		states   []string
+		ok       bool
+	}{
+		{"empty", nil, nil, true},
+		{"globs", []string{"nginx*", "*.service", "getty@*.service", "[ab]*.timer"}, []string{"active", "not-found"}, true},
+		{"option-like", []string{"--all"}, nil, false},
+		{"space", []string{"a b"}, nil, false},
+		{"bad glob", []string{"[a"}, nil, false},
+		{"empty pattern", []string{""}, nil, false},
+		{"too many", make([]string, MaxPatterns+1), nil, false},
+		{"bad state", nil, []string{"Active"}, false},
+		{"state injection", nil, []string{"active;rm"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := errors.Join(ValidatePatterns(tt.patterns), ValidateStates(tt.states))
+			if (err == nil) != tt.ok {
+				t.Fatalf("err = %v, want ok=%v", err, tt.ok)
+			}
+		})
+	}
+}
+
+func TestListUnits(t *testing.T) {
+	tests := []struct {
+		name     string
+		patterns []string
+		states   []string
+		want     []string
+	}{
+		{"all allowed types", nil, nil, []string{"cron.service", "logrotate.timer", "nginx.service"}},
+		{"pattern", []string{"ng*"}, nil, []string{"nginx.service"}},
+		{"device filtered by suffix", []string{"dev-*"}, nil, nil},
+		{"state", nil, []string{"failed"}, []string{"cron.service"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newManager(t, newFake(), Config{})
+			got, err := m.ListUnits(context.Background(), tt.patterns, tt.states)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, u := range got {
+				names = append(names, u.GetName())
+			}
+			if strings.Join(names, ",") != strings.Join(tt.want, ",") {
+				t.Fatalf("units = %v, want %v", names, tt.want)
+			}
+			for _, u := range got {
+				if u.GetName() == "nginx.service" && u.GetUnitFileState() != "enabled" {
+					t.Fatalf("unit file state %q", u.GetUnitFileState())
+				}
+			}
+		})
+	}
+}
+
+func TestUnitStatus(t *testing.T) {
+	m := newManager(t, newFake(), Config{})
+	tests := []struct {
+		name  string
+		unit  string
+		check func(t *testing.T, u *agentv1.Unit)
+		err   bool
+	}{
+		{"service with accounting", "nginx.service", func(t *testing.T, u *agentv1.Unit) {
+			if u.GetMainPid() != 1234 || u.GetRestarts() != 2 || u.GetMemoryBytes() != 4096 {
+				t.Fatalf("unit %v", u)
+			}
+			if u.CpuNsec != nil {
+				t.Fatal("cpu_nsec must be unset for (uint64)-1")
+			}
+			if !u.GetSince().AsTime().Equal(time.UnixMicro(1_700_000_000_000_000)) {
+				t.Fatalf("since %v", u.GetSince().AsTime())
+			}
+		}, false},
+		{"timer without type props", "logrotate.timer", func(t *testing.T, u *agentv1.Unit) {
+			if u.MemoryBytes != nil || u.GetSubState() != "waiting" {
+				t.Fatalf("unit %v", u)
+			}
+		}, false},
+		{"not found", "missing.service", func(t *testing.T, u *agentv1.Unit) {
+			if u.GetLoadState() != "not-found" {
+				t.Fatalf("unit %v", u)
+			}
+		}, false},
+		{"invalid", "../x.service", nil, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u, err := m.UnitStatus(context.Background(), tt.unit)
+			if (err != nil) != tt.err {
+				t.Fatalf("err = %v", err)
+			}
+			if tt.check != nil {
+				tt.check(t, u)
+			}
+		})
+	}
+}
+
+func TestControlUnit(t *testing.T) {
+	tests := []struct {
+		name      string
+		unit      string
+		op        agentv1.UnitOperation
+		cfg       Config
+		bus       func(*fakeBus)
+		wantCalls []string
+		wantErr   error
+		anyErr    bool
+	}{
+		{name: "start", unit: "nginx.service", op: agentv1.UnitOperation_UNIT_OPERATION_START, wantCalls: []string{"start/replace nginx.service"}},
+		{name: "stop", unit: "nginx.service", op: agentv1.UnitOperation_UNIT_OPERATION_STOP, wantCalls: []string{"stop/replace nginx.service"}},
+		{name: "restart", unit: "nginx.service", op: agentv1.UnitOperation_UNIT_OPERATION_RESTART, wantCalls: []string{"restart/replace nginx.service"}},
+		{name: "reload", unit: "nginx.service", op: agentv1.UnitOperation_UNIT_OPERATION_RELOAD, wantCalls: []string{"reload/replace nginx.service"}},
+		{name: "enable", unit: "nginx.service", op: agentv1.UnitOperation_UNIT_OPERATION_ENABLE, wantCalls: []string{"enable nginx.service", "daemon-reload"}},
+		{name: "disable", unit: "nginx.service", op: agentv1.UnitOperation_UNIT_OPERATION_DISABLE, wantCalls: []string{"disable nginx.service", "daemon-reload"}},
+		{name: "stop agent refused", unit: AgentUnit, op: agentv1.UnitOperation_UNIT_OPERATION_STOP, wantErr: ErrProtected},
+		{name: "restart agent refused", unit: AgentUnit, op: agentv1.UnitOperation_UNIT_OPERATION_RESTART, wantErr: ErrProtected},
+		{name: "disable agent refused", unit: AgentUnit, op: agentv1.UnitOperation_UNIT_OPERATION_DISABLE, wantErr: ErrProtected},
+		{name: "reload agent allowed", unit: AgentUnit, op: agentv1.UnitOperation_UNIT_OPERATION_RELOAD, wantCalls: []string{"reload/replace " + AgentUnit}},
+		{name: "configured protected", unit: "sshd.service", op: agentv1.UnitOperation_UNIT_OPERATION_STOP,
+			cfg: Config{ProtectedUnits: []string{"sshd.service"}}, wantErr: ErrProtected},
+		{name: "protection disabled explicitly", unit: AgentUnit, op: agentv1.UnitOperation_UNIT_OPERATION_STOP,
+			cfg: Config{ProtectedUnits: []string{}}, wantCalls: []string{"stop/replace " + AgentUnit}},
+		{name: "job failed", unit: "nginx.service", op: agentv1.UnitOperation_UNIT_OPERATION_START,
+			bus: func(b *fakeBus) { b.jobResult = "failed" }, wantErr: ErrJobFailed},
+		{name: "job timeout", unit: "nginx.service", op: agentv1.UnitOperation_UNIT_OPERATION_START,
+			cfg: Config{JobTimeoutSeconds: 1}, bus: func(b *fakeBus) { b.jobResult = "" }, wantErr: ErrJobFailed},
+		{name: "bus error", unit: "nginx.service", op: agentv1.UnitOperation_UNIT_OPERATION_START,
+			bus: func(b *fakeBus) { b.jobErr = errors.New("access denied") }, anyErr: true},
+		{name: "unspecified op", unit: "nginx.service", op: agentv1.UnitOperation_UNIT_OPERATION_UNSPECIFIED, anyErr: true},
+		{name: "invalid unit", unit: "nginx", op: agentv1.UnitOperation_UNIT_OPERATION_START, anyErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bus := newFake()
+			if tt.bus != nil {
+				tt.bus(bus)
+			}
+			m := newManager(t, bus, tt.cfg)
+			u, err := m.ControlUnit(context.Background(), tt.unit, tt.op)
+			switch {
+			case tt.wantErr != nil:
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tt.wantErr)
+				}
+				return
+			case tt.anyErr:
+				if err == nil {
+					t.Fatal("expected error")
+				}
+				return
+			case err != nil:
+				t.Fatal(err)
+			}
+			if u.GetName() != tt.unit {
+				t.Fatalf("status %v", u)
+			}
+			var got []string
+			for _, c := range bus.calls {
+				if !strings.HasPrefix(c, "typeprops") {
+					got = append(got, c)
+				}
+			}
+			if strings.Join(got, "|") != strings.Join(tt.wantCalls, "|") {
+				t.Fatalf("calls = %v, want %v", got, tt.wantCalls)
+			}
+		})
+	}
+}
+
+func TestReconnect(t *testing.T) {
+	dials := 0
+	m, err := New(Config{}, func(context.Context) (Bus, error) {
+		dials++
+		return newFake(), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := m.ListUnits(ctx, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ListUnits(ctx, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	m.bus.(*fakeBus).closed = true
+	if _, err := m.ListUnits(ctx, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if dials != 2 {
+		t.Fatalf("dials = %d", dials)
+	}
+	m.Close()
+}
+
+func TestConfigValidate(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  Config
+		ok   bool
+	}{
+		{"defaults", Config{}, true},
+		{"bad unit", Config{ProtectedUnits: []string{"x"}}, false},
+		{"timeout", Config{JobTimeoutSeconds: 1000}, false},
+		{"poll", Config{FailedPollSeconds: -1}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.cfg.WithDefaults().Validate(); (err == nil) != tt.ok {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+}
+
+func TestWatchFailed(t *testing.T) {
+	bus := newFake()
+	m := newManager(t, bus, Config{FailedPollSeconds: 1})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := m.WatchFailed(ctx)
+	select {
+	case ev := <-ch:
+		if ev.Unit != "cron.service" {
+			t.Fatalf("event %v", ev)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no event")
+	}
+	cancel()
+	for range ch {
+	}
+}
