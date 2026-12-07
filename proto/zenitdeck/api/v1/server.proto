@@ -1,0 +1,91 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+import "zenitdeck/agent/v1/agent.proto";
+
+// ServerService manages registered servers and enrollment tokens.
+service ServerService {
+  rpc CreateEnrollToken(CreateEnrollTokenRequest) returns (CreateEnrollTokenResponse);
+  rpc ListServers(ListServersRequest) returns (ListServersResponse);
+  rpc GetServer(GetServerRequest) returns (GetServerResponse);
+  rpc UpdateServerLabels(UpdateServerLabelsRequest) returns (UpdateServerLabelsResponse);
+  // DeleteServer revokes the agent certificate and removes the server.
+  // confirm_name must equal the server name.
+  rpc DeleteServer(DeleteServerRequest) returns (DeleteServerResponse);
+  rpc PingServer(PingServerRequest) returns (PingServerResponse);
+}
+
+enum ServerStatus {
+  SERVER_STATUS_UNSPECIFIED = 0;
+  SERVER_STATUS_ONLINE = 1;
+  SERVER_STATUS_OFFLINE = 2;
+}
+
+message Server {
+  string id = 1;
+  string name = 2;
+  ServerStatus status = 3;
+  map<string, string> labels = 4;
+  string agent_version = 5;
+  google.protobuf.Timestamp last_seen_at = 6;
+  google.protobuf.Timestamp created_at = 7;
+  zenitdeck.agent.v1.Inventory inventory = 8;
+  zenitdeck.agent.v1.Capabilities capabilities = 9;
+}
+
+message CreateEnrollTokenRequest {
+  // Server name to assign. Defaults to the agent hostname when empty.
+  string name = 1;
+  map<string, string> labels = 2;
+  // Lifetime in seconds; 0 uses the configured default.
+  uint32 ttl_seconds = 3;
+}
+
+message CreateEnrollTokenResponse {
+  string token = 1;
+  google.protobuf.Timestamp expires_at = 2;
+  string install_command = 3;
+}
+
+message ListServersRequest {
+  // Label selector, e.g. {"env": "prod"}; all entries must match.
+  map<string, string> labels = 1;
+}
+
+message ListServersResponse {
+  repeated Server servers = 1;
+}
+
+message GetServerRequest {
+  string id = 1;
+}
+
+message GetServerResponse {
+  Server server = 1;
+}
+
+message UpdateServerLabelsRequest {
+  string id = 1;
+  map<string, string> labels = 2;
+}
+
+message UpdateServerLabelsResponse {
+  Server server = 1;
+}
+
+message DeleteServerRequest {
+  string id = 1;
+  string confirm_name = 2;
+}
+
+message DeleteServerResponse {}
+
+message PingServerRequest {
+  string id = 1;
+}
+
+message PingServerResponse {
+  uint32 round_trip_ms = 1;
+}

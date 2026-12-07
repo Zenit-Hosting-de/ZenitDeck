@@ -1,0 +1,57 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// AuthService handles panel login. Sessions are carried in an HttpOnly cookie.
+service AuthService {
+  // Login checks username and password. On success the session is pending until
+  // the second factor is verified with VerifyTotp.
+  rpc Login(LoginRequest) returns (LoginResponse);
+  rpc VerifyTotp(VerifyTotpRequest) returns (VerifyTotpResponse);
+  rpc Logout(LogoutRequest) returns (LogoutResponse);
+  rpc Me(MeRequest) returns (MeResponse);
+}
+
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_READONLY = 1;
+  ROLE_OPERATOR = 2;
+  ROLE_ADMIN = 3;
+}
+
+message User {
+  string id = 1;
+  string username = 2;
+  string display_name = 3;
+  Role role = 4;
+  google.protobuf.Timestamp last_login_at = 5;
+}
+
+message LoginRequest {
+  string username = 1;
+  string password = 2;
+}
+
+message LoginResponse {
+  bool mfa_required = 1;
+}
+
+message VerifyTotpRequest {
+  string code = 1;
+}
+
+message VerifyTotpResponse {
+  User user = 1;
+}
+
+message LogoutRequest {}
+
+message LogoutResponse {}
+
+message MeRequest {}
+
+message MeResponse {
+  User user = 1;
+}

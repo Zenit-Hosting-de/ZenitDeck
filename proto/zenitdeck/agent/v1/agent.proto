@@ -1,0 +1,230 @@
+syntax = "proto3";
+
+package zenitdeck.agent.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// AgentGateway is served by the panel on the dedicated mTLS listener.
+// Every call requires a client certificate issued by the ZenitDeck CA.
+service AgentGatewayService {
+  // Control is the single long-lived control stream of an agent.
+  // The agent opens it and keeps it open; the first message must be Hello.
+  rpc Control(stream AgentMessage) returns (stream PanelMessage);
+}
+
+// Enrollment is served on the public HTTPS listener without client certificate.
+service EnrollmentService {
+  // Register exchanges a one-time enrollment token and a CSR for a client certificate.
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+}
+
+enum AgentKind {
+  AGENT_KIND_UNSPECIFIED = 0;
+  AGENT_KIND_NODE = 1;
+  AGENT_KIND_CLUSTER = 2;
+}
+
+message RegisterRequest {
+  string token = 1;
+  // PEM encoded PKCS#10 certificate signing request. The private key never leaves the agent.
+  bytes csr_pem = 2;
+  AgentKind kind = 3;
+  Inventory inventory = 4;
+}
+
+message RegisterResponse {
+  string agent_id = 1;
+  // PEM encoded client certificate.
+  bytes certificate_pem = 2;
+  // PEM encoded CA bundle the agent must pin for the gateway connection.
+  bytes ca_bundle_pem = 3;
+  // host:port of the agent gateway.
+  string gateway_endpoint = 4;
+  // Public keys the panel signs actions with.
+  repeated SigningKey signing_keys = 5;
+}
+
+message SigningKey {
+  string key_id = 1;
+  // Raw 32 byte Ed25519 public key.
+  bytes public_key = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Control stream
+// ---------------------------------------------------------------------------
+
+message AgentMessage {
+  oneof msg {
+    Hello hello = 1;
+    Heartbeat heartbeat = 2;
+    Inventory inventory = 3;
+    ActionAck action_ack = 4;
+    ActionProgress action_progress = 5;
+    ActionResult action_result = 6;
+    Event event = 7;
+    CertificateRequest certificate_request = 8;
+  }
+}
+
+message PanelMessage {
+  oneof msg {
+    Welcome welcome = 1;
+    SignedAction action = 2;
+    Cancel cancel = 3;
+    CertificateRenewal certificate_renewal = 4;
+    SigningKeysUpdate signing_keys_update = 5;
+  }
+}
+
+message Hello {
+  string agent_version = 1;
+  Capabilities capabilities = 2;
+  google.protobuf.Timestamp agent_time = 3;
+  Inventory inventory = 4;
+}
+
+// Capabilities reflect the local policy of the agent. The panel cannot change them.
+message Capabilities {
+  bool terminal = 1;
+  bool files = 2;
+  bool firewall = 3;
+  bool packages = 4;
+  bool users = 5;
+  bool services = 6;
+  bool kubernetes = 7;
+  repeated string file_roots = 8;
+  string package_manager = 9;
+  string firewall_backend = 10;
+}
+
+message Welcome {
+  string agent_id = 1;
+  google.protobuf.Timestamp panel_time = 2;
+  uint32 heartbeat_interval_seconds = 3;
+  uint32 metrics_interval_seconds = 4;
+  repeated SigningKey signing_keys = 5;
+}
+
+message Heartbeat {
+  uint64 seq = 1;
+  google.protobuf.Timestamp agent_time = 2;
+}
+
+message Inventory {
+  string hostname = 1;
+  string machine_id = 2;
+  string os_id = 3;
+  string os_name = 4;
+  string os_version = 5;
+  string kernel = 6;
+  string arch = 7;
+  uint32 cpu_count = 8;
+  string cpu_model = 9;
+  uint64 memory_total_bytes = 10;
+  repeated NetworkInterface interfaces = 11;
+  google.protobuf.Timestamp boot_time = 12;
+  string virtualization = 13;
+}
+
+message NetworkInterface {
+  string name = 1;
+  string mac = 2;
+  repeated string addresses = 3;
+}
+
+message Event {
+  string kind = 1;
+  string message = 2;
+  map<string, string> attributes = 3;
+  google.protobuf.Timestamp time = 4;
+}
+
+message CertificateRequest {
+  bytes csr_pem = 1;
+}
+
+message CertificateRenewal {
+  bytes certificate_pem = 1;
+  bytes ca_bundle_pem = 2;
+}
+
+message SigningKeysUpdate {
+  repeated SigningKey signing_keys = 1;
+}
+
+message Cancel {
+  string action_id = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------
+
+// SignedAction carries a serialized ActionEnvelope and an Ed25519 signature over it.
+message SignedAction {
+  bytes payload = 1;
+  bytes signature = 2;
+  string key_id = 3;
+}
+
+message ActionEnvelope {
+  string action_id = 1;
+  string agent_id = 2;
+  google.protobuf.Timestamp issued_at = 3;
+  google.protobuf.Timestamp expires_at = 4;
+  bytes nonce = 5;
+  string requested_by = 6;
+  string audit_id = 7;
+
+  oneof action {
+    PingAction ping = 10;
+    InventoryAction inventory = 11;
+  }
+}
+
+message PingAction {
+  string payload = 1;
+}
+
+message InventoryAction {}
+
+enum AckStatus {
+  ACK_STATUS_UNSPECIFIED = 0;
+  ACK_STATUS_ACCEPTED = 1;
+  ACK_STATUS_REJECTED = 2;
+}
+
+message ActionAck {
+  string action_id = 1;
+  AckStatus status = 2;
+  string reason = 3;
+}
+
+message ActionProgress {
+  string action_id = 1;
+  string message = 2;
+  uint32 percent = 3;
+}
+
+enum ResultStatus {
+  RESULT_STATUS_UNSPECIFIED = 0;
+  RESULT_STATUS_OK = 1;
+  RESULT_STATUS_ERROR = 2;
+  RESULT_STATUS_CANCELED = 3;
+}
+
+message ActionResult {
+  string action_id = 1;
+  ResultStatus status = 2;
+  string error = 3;
+  oneof result {
+    PingResult ping = 10;
+    Inventory inventory = 11;
+  }
+}
+
+message PingResult {
+  string payload = 1;
+  google.protobuf.Timestamp agent_time = 2;
+}

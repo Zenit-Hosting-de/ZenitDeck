@@ -1,0 +1,12 @@
+/bin/
+/dist/
+*.test
+*.out
+coverage.*
+/panel/internal/web/dist/*
+!/panel/internal/web/dist/.gitkeep
+node_modules/
+/panel-frontend/dist/
+/panel-frontend/.angular/
+.env
+*.local.json

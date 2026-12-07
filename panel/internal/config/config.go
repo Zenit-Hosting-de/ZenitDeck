@@ -1,0 +1,241 @@
+// Package config loads the panel configuration from a JSON file with
+// environment variable overrides for every secret and deployment specific value.
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+)
+
+// Config is the panel configuration.
+type Config struct {
+	// PublicURL is the externally reachable base URL of the panel, e.g. https://deck.example.org.
+	PublicURL string `json:"public_url"`
+
+	HTTP    HTTPConfig    `json:"http"`
+	Agent   AgentConfig   `json:"agent"`
+	DB      DBConfig      `json:"database"`
+	Secrets SecretsConfig `json:"secrets"`
+	Auth    AuthConfig    `json:"auth"`
+	Enroll  EnrollConfig  `json:"enroll"`
+
+	// ReleasesDir holds mirrored, signed agent releases served to agents and install.sh.
+	ReleasesDir string `json:"releases_dir"`
+	// AgentVersion is the agent release install.sh installs by default.
+	AgentVersion string `json:"agent_version"`
+
+	Log LogConfig `json:"log"`
+}
+
+// HTTPConfig configures the public HTTPS listener (UI, API, enrollment).
+type HTTPConfig struct {
+	Listen string `json:"listen"`
+	// TLSCertFile and TLSKeyFile point to the public certificate. When both are empty the
+	// panel issues a certificate from its internal CA (agents accept it through CA pinning,
+	// browsers will warn). TLS may also be terminated by a reverse proxy, see Insecure.
+	TLSCertFile string `json:"tls_cert_file"`
+	TLSKeyFile  string `json:"tls_key_file"`
+	// Insecure serves plain HTTP. Only for setups where a reverse proxy terminates TLS
+	// on the same host. Cookies are still marked Secure.
+	Insecure bool `json:"insecure"`
+	// TrustedProxies lists proxy addresses whose X-Forwarded-For header is honored.
+	TrustedProxies []string `json:"trusted_proxies"`
+}
+
+// AgentConfig configures the mTLS agent gateway.
+type AgentConfig struct {
+	Listen string `json:"listen"`
+	// Endpoint is host:port agents dial. Defaults to the host of PublicURL and the listen port.
+	Endpoint string `json:"endpoint"`
+	// Hostnames are the DNS names / IPs placed in the gateway server certificate.
+	Hostnames                []string `json:"hostnames"`
+	HeartbeatIntervalSeconds uint32   `json:"heartbeat_interval_seconds"`
+	MetricsIntervalSeconds   uint32   `json:"metrics_interval_seconds"`
+	// OfflineAfterMissedHeartbeats marks a server offline after that many missed heartbeats.
+	OfflineAfterMissedHeartbeats uint32   `json:"offline_after_missed_heartbeats"`
+	CertValidity                 Duration `json:"cert_validity"`
+	ActionTTL                    Duration `json:"action_ttl"`
+}
+
+// DBConfig configures PostgreSQL.
+type DBConfig struct {
+	// URL is a libpq connection string. Prefer setting ZENITDECK_DATABASE_URL.
+	URL      string `json:"url"`
+	MaxConns int32  `json:"max_conns"`
+}
+
+// SecretsConfig configures the key encryption key.
+type SecretsConfig struct {
+	// MasterKeyFile is read when ZENITDECK_MASTER_KEY is not set.
+	MasterKeyFile string `json:"master_key_file"`
+	// MasterKey is only populated from the environment, never from the JSON file.
+	MasterKey string `json:"-"`
+}
+
+// AuthConfig configures login and sessions.
+type AuthConfig struct {
+	SessionIdleTimeout Duration `json:"session_idle_timeout"`
+	SessionMaxAge      Duration `json:"session_max_age"`
+	// PendingMFATimeout is how long a password-verified session waits for the second factor.
+	PendingMFATimeout Duration `json:"pending_mfa_timeout"`
+	MaxFailedLogins   int      `json:"max_failed_logins"`
+	LockoutBase       Duration `json:"lockout_base"`
+}
+
+// EnrollConfig configures enrollment tokens.
+type EnrollConfig struct {
+	TokenTTL    Duration `json:"token_ttl"`
+	MaxTokenTTL Duration `json:"max_token_ttl"`
+}
+
+// LogConfig configures logging.
+type LogConfig struct {
+	Level  string `json:"level"`
+	Format string `json:"format"`
+}
+
+// Duration is a time.Duration encoded as a Go duration string in JSON ("15m").
+type Duration struct{ time.Duration }
+
+// MarshalJSON implements json.Marshaler.
+func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(d.String()) }
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("duration must be a string like \"15m\": %w", err)
+	}
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		return err
+	}
+	d.Duration = v
+	return nil
+}
+
+// Default returns the configuration defaults.
+func Default() Config {
+	return Config{
+		PublicURL: "https://localhost:8080",
+		HTTP:      HTTPConfig{Listen: ":8080"},
+		Agent: AgentConfig{
+			Listen:                       ":8443",
+			HeartbeatIntervalSeconds:     15,
+			MetricsIntervalSeconds:       10,
+			OfflineAfterMissedHeartbeats: 3,
+			CertValidity:                 Duration{90 * 24 * time.Hour},
+			ActionTTL:                    Duration{60 * time.Second},
+		},
+		DB: DBConfig{MaxConns: 20},
+		Auth: AuthConfig{
+			SessionIdleTimeout: Duration{30 * time.Minute},
+			SessionMaxAge:      Duration{12 * time.Hour},
+			PendingMFATimeout:  Duration{5 * time.Minute},
+			MaxFailedLogins:    5,
+			LockoutBase:        Duration{time.Minute},
+		},
+		Enroll: EnrollConfig{
+			TokenTTL:    Duration{time.Hour},
+			MaxTokenTTL: Duration{24 * time.Hour},
+		},
+		ReleasesDir:  "/var/lib/zenitdeck/releases",
+		AgentVersion: "latest",
+		Log:          LogConfig{Level: "info", Format: "json"},
+	}
+}
+
+// Load reads the JSON file at path (optional when empty) and applies environment overrides.
+func Load(path string, getenv func(string) string) (Config, error) {
+	cfg := Default()
+	if path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return cfg, fmt.Errorf("read config: %w", err)
+		}
+		dec := json.NewDecoder(strings.NewReader(string(data)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&cfg); err != nil {
+			return cfg, fmt.Errorf("parse config %s: %w", path, err)
+		}
+	}
+	applyEnv(&cfg, getenv)
+	if err := cfg.finalize(); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+func applyEnv(cfg *Config, getenv func(string) string) {
+	set := func(dst *string, key string) {
+		if v := getenv(key); v != "" {
+			*dst = v
+		}
+	}
+	set(&cfg.PublicURL, "ZENITDECK_PUBLIC_URL")
+	set(&cfg.HTTP.Listen, "ZENITDECK_HTTP_LISTEN")
+	set(&cfg.HTTP.TLSCertFile, "ZENITDECK_TLS_CERT_FILE")
+	set(&cfg.HTTP.TLSKeyFile, "ZENITDECK_TLS_KEY_FILE")
+	set(&cfg.Agent.Listen, "ZENITDECK_AGENT_LISTEN")
+	set(&cfg.Agent.Endpoint, "ZENITDECK_AGENT_ENDPOINT")
+	set(&cfg.DB.URL, "ZENITDECK_DATABASE_URL")
+	set(&cfg.Secrets.MasterKeyFile, "ZENITDECK_MASTER_KEY_FILE")
+	set(&cfg.Secrets.MasterKey, "ZENITDECK_MASTER_KEY")
+	set(&cfg.ReleasesDir, "ZENITDECK_RELEASES_DIR")
+	set(&cfg.AgentVersion, "ZENITDECK_AGENT_VERSION")
+	set(&cfg.Log.Level, "ZENITDECK_LOG_LEVEL")
+	set(&cfg.Log.Format, "ZENITDECK_LOG_FORMAT")
+	if v := getenv("ZENITDECK_AGENT_HOSTNAMES"); v != "" {
+		cfg.Agent.Hostnames = splitList(v)
+	}
+	if v := getenv("ZENITDECK_HTTP_INSECURE"); v == "true" || v == "1" {
+		cfg.HTTP.Insecure = true
+	}
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (c *Config) finalize() error {
+	u, err := url.Parse(c.PublicURL)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return fmt.Errorf("public_url %q must be an absolute http(s) URL", c.PublicURL)
+	}
+	c.PublicURL = strings.TrimRight(c.PublicURL, "/")
+	if c.DB.URL == "" {
+		return errors.New("database url missing (set ZENITDECK_DATABASE_URL)")
+	}
+	if c.Agent.Endpoint == "" {
+		port := "8443"
+		if i := strings.LastIndex(c.Agent.Listen, ":"); i >= 0 && i < len(c.Agent.Listen)-1 {
+			port = c.Agent.Listen[i+1:]
+		}
+		c.Agent.Endpoint = u.Hostname() + ":" + port
+	}
+	if len(c.Agent.Hostnames) == 0 {
+		host := c.Agent.Endpoint
+		if i := strings.LastIndex(host, ":"); i >= 0 {
+			host = host[:i]
+		}
+		c.Agent.Hostnames = []string{strings.Trim(host, "[]")}
+	}
+	if c.Enroll.TokenTTL.Duration > c.Enroll.MaxTokenTTL.Duration {
+		return errors.New("enroll.token_ttl exceeds enroll.max_token_ttl")
+	}
+	if c.Agent.ActionTTL.Duration <= 0 || c.Agent.ActionTTL.Duration > 10*time.Minute {
+		return errors.New("agent.action_ttl must be between 0 and 10m")
+	}
+	return nil
+}

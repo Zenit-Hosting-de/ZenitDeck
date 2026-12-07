@@ -1,0 +1,301 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/pquerna/otp"
+	"github.com/pquerna/otp/totp"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/crypto"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+)
+
+// Errors returned by the service. ErrInvalidCredentials is deliberately generic.
+var (
+	ErrInvalidCredentials = errors.New("invalid credentials")
+	ErrUnauthenticated    = errors.New("not authenticated")
+	ErrMFARequired        = errors.New("second factor required")
+)
+
+// Principal is the authenticated user of a request.
+type Principal struct {
+	UserID      uuid.UUID
+	Username    string
+	DisplayName string
+	Role        Role
+	// MFA is true once the second factor has been verified for the session.
+	MFA   bool
+	MFAAt time.Time
+}
+
+// Options configures the service.
+type Options struct {
+	IdleTimeout       time.Duration
+	MaxAge            time.Duration
+	PendingMFATimeout time.Duration
+	MaxFailedLogins   int
+	LockoutBase       time.Duration
+	Argon2            Argon2Params
+	Issuer            string // shown in authenticator apps
+}
+
+// Service implements login, second factor and sessions.
+type Service struct {
+	q      *sqlc.Queries
+	sealer *crypto.Sealer
+	opts   Options
+	now    func() time.Time
+	dummy  string
+}
+
+// NewService returns a service.
+func NewService(q *sqlc.Queries, sealer *crypto.Sealer, opts Options) (*Service, error) {
+	if opts.Issuer == "" {
+		opts.Issuer = "ZenitDeck"
+	}
+	if opts.Argon2 == (Argon2Params{}) {
+		opts.Argon2 = DefaultArgon2
+	}
+	dummy, err := HashPassword("dummy-password-for-timing", opts.Argon2)
+	if err != nil {
+		return nil, err
+	}
+	return &Service{q: q, sealer: sealer, opts: opts, now: time.Now, dummy: dummy}, nil
+}
+
+// CreateUserResult is returned by CreateUser.
+type CreateUserResult struct {
+	User       sqlc.User
+	TOTPURL    string
+	TOTPSecret string
+}
+
+// CreateUser creates a user with a fresh TOTP secret. Every local account has TOTP.
+func (s *Service) CreateUser(ctx context.Context, username, displayName, password string, role Role) (CreateUserResult, error) {
+	username = strings.TrimSpace(username)
+	if username == "" || len(username) > 64 {
+		return CreateUserResult{}, errors.New("invalid username")
+	}
+	if err := ValidateNewPassword(password); err != nil {
+		return CreateUserResult{}, err
+	}
+	if role == RoleNone {
+		return CreateUserResult{}, errors.New("role required")
+	}
+	hash, err := HashPassword(password, s.opts.Argon2)
+	if err != nil {
+		return CreateUserResult{}, err
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return CreateUserResult{}, err
+	}
+	u, err := s.q.CreateUser(ctx, sqlc.CreateUserParams{ID: id, Username: username, DisplayName: displayName, PasswordHash: hash, Role: role.String()})
+	if err != nil {
+		return CreateUserResult{}, fmt.Errorf("create user: %w", err)
+	}
+	key, err := totp.Generate(totp.GenerateOpts{Issuer: s.opts.Issuer, AccountName: username})
+	if err != nil {
+		return CreateUserResult{}, err
+	}
+	sealed, err := s.sealer.Seal([]byte(key.Secret()), totpAAD(id))
+	if err != nil {
+		return CreateUserResult{}, err
+	}
+	now := s.now()
+	if err := s.q.UpsertUserTOTP(ctx, sqlc.UpsertUserTOTPParams{UserID: id, SecretEnc: sealed, ConfirmedAt: &now}); err != nil {
+		return CreateUserResult{}, err
+	}
+	return CreateUserResult{User: u, TOTPURL: key.URL(), TOTPSecret: key.Secret()}, nil
+}
+
+func totpAAD(id uuid.UUID) []byte { return []byte("user_totp:" + id.String()) }
+
+// Login verifies username and password and returns a new session token whose
+// session still needs the second factor.
+func (s *Service) Login(ctx context.Context, username, password, ip, userAgent string) (string, sqlc.User, error) {
+	u, err := s.q.GetUserByUsername(ctx, username)
+	if errors.Is(err, pgx.ErrNoRows) {
+		_, _ = VerifyPassword(password, s.dummy) // equalize timing
+		return "", sqlc.User{}, ErrInvalidCredentials
+	}
+	if err != nil {
+		return "", sqlc.User{}, err
+	}
+	now := s.now()
+	if u.Disabled || (u.LockedUntil != nil && u.LockedUntil.After(now)) {
+		_, _ = VerifyPassword(password, s.dummy)
+		return "", u, ErrInvalidCredentials
+	}
+	ok, err := VerifyPassword(password, u.PasswordHash)
+	if err != nil {
+		return "", u, err
+	}
+	if !ok {
+		if err := s.recordFailure(ctx, u); err != nil {
+			return "", u, err
+		}
+		return "", u, ErrInvalidCredentials
+	}
+	token, hash, err := newToken()
+	if err != nil {
+		return "", u, err
+	}
+	if err := s.q.CreateSession(ctx, sqlc.CreateSessionParams{
+		IDHash: hash, UserID: u.ID, ExpiresAt: now.Add(s.opts.PendingMFATimeout), Ip: ip, UserAgent: truncate(userAgent, 256),
+	}); err != nil {
+		return "", u, err
+	}
+	return token, u, nil
+}
+
+func (s *Service) recordFailure(ctx context.Context, u sqlc.User) error {
+	var lockedUntil *time.Time
+	next := int(u.FailedLogins) + 1
+	if s.opts.MaxFailedLogins > 0 && next >= s.opts.MaxFailedLogins {
+		exp := next - s.opts.MaxFailedLogins
+		if exp > 10 {
+			exp = 10
+		}
+		t := s.now().Add(s.opts.LockoutBase * time.Duration(1<<exp))
+		lockedUntil = &t
+	}
+	_, err := s.q.RecordLoginFailure(ctx, sqlc.RecordLoginFailureParams{ID: u.ID, LockedUntil: lockedUntil})
+	return err
+}
+
+// VerifyTOTP completes the login of a pending session.
+func (s *Service) VerifyTOTP(ctx context.Context, token, code string) (Principal, error) {
+	hash := hashToken(token)
+	sess, err := s.q.GetSession(ctx, hash)
+	if err != nil {
+		return Principal{}, ErrUnauthenticated
+	}
+	now := s.now()
+	if sess.ExpiresAt.Before(now) || sess.Disabled {
+		return Principal{}, ErrUnauthenticated
+	}
+	rec, err := s.q.GetUserTOTP(ctx, sess.UserID)
+	if err != nil {
+		return Principal{}, ErrInvalidCredentials
+	}
+	secret, err := s.sealer.Open(rec.SecretEnc, totpAAD(sess.UserID))
+	if err != nil {
+		return Principal{}, err
+	}
+	step, ok := validateTOTP(string(secret), strings.TrimSpace(code), now)
+	if !ok {
+		u, err := s.q.GetUser(ctx, sess.UserID)
+		if err == nil {
+			_ = s.recordFailure(ctx, u)
+		}
+		return Principal{}, ErrInvalidCredentials
+	}
+	// Reject reuse of the same or an older time step (replay).
+	n, err := s.q.MarkTOTPStepUsed(ctx, sqlc.MarkTOTPStepUsedParams{UserID: sess.UserID, LastUsedStep: step})
+	if err != nil {
+		return Principal{}, err
+	}
+	if n == 0 {
+		return Principal{}, ErrInvalidCredentials
+	}
+	if err := s.q.MarkSessionMFA(ctx, sqlc.MarkSessionMFAParams{IDHash: hash, ExpiresAt: now.Add(s.opts.MaxAge)}); err != nil {
+		return Principal{}, err
+	}
+	if err := s.q.RecordLoginSuccess(ctx, sess.UserID); err != nil {
+		return Principal{}, err
+	}
+	return s.Authenticate(ctx, token)
+}
+
+// validateTOTP accepts the current step and one step of skew and returns the matched step.
+func validateTOTP(secret, code string, now time.Time) (int64, bool) {
+	for _, skew := range []int64{0, -1, 1} {
+		t := now.Add(time.Duration(skew*30) * time.Second)
+		want, err := totp.GenerateCodeCustom(secret, t, totp.ValidateOpts{Period: 30, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1})
+		if err == nil && len(code) == 6 && constantTimeEqual(want, code) {
+			return t.Unix() / 30, true
+		}
+	}
+	return 0, false
+}
+
+// Authenticate resolves a session token. Pending sessions return a principal with MFA=false.
+func (s *Service) Authenticate(ctx context.Context, token string) (Principal, error) {
+	if token == "" {
+		return Principal{}, ErrUnauthenticated
+	}
+	hash := hashToken(token)
+	sess, err := s.q.GetSession(ctx, hash)
+	if err != nil {
+		return Principal{}, ErrUnauthenticated
+	}
+	now := s.now()
+	if sess.Disabled || sess.ExpiresAt.Before(now) {
+		_ = s.q.DeleteSession(ctx, hash)
+		return Principal{}, ErrUnauthenticated
+	}
+	if sess.MfaAt != nil && sess.LastSeenAt.Add(s.opts.IdleTimeout).Before(now) {
+		_ = s.q.DeleteSession(ctx, hash)
+		return Principal{}, ErrUnauthenticated
+	}
+	role, err := ParseRole(sess.Role)
+	if err != nil {
+		return Principal{}, err
+	}
+	p := Principal{UserID: sess.UserID, Username: sess.Username, DisplayName: sess.DisplayName, Role: role}
+	if sess.MfaAt != nil {
+		p.MFA = true
+		p.MFAAt = *sess.MfaAt
+		if sess.LastSeenAt.Add(time.Minute).Before(now) {
+			_ = s.q.TouchSession(ctx, hash)
+		}
+	}
+	return p, nil
+}
+
+// Logout deletes the session.
+func (s *Service) Logout(ctx context.Context, token string) error {
+	return s.q.DeleteSession(ctx, hashToken(token))
+}
+
+func newToken() (string, []byte, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", nil, err
+	}
+	t := base64.RawURLEncoding.EncodeToString(b)
+	return t, hashToken(t), nil
+}
+
+func hashToken(t string) []byte {
+	sum := sha256.Sum256([]byte(t))
+	return sum[:]
+}
+
+func constantTimeEqual(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	var v byte
+	for i := 0; i < len(a); i++ {
+		v |= a[i] ^ b[i]
+	}
+	return v == 0
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
