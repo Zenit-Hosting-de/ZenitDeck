@@ -8,6 +8,12 @@ import "zenitdeck/agent/v1/agent.proto";
 // ServerService manages registered servers and enrollment tokens.
 service ServerService {
   rpc CreateEnrollToken(CreateEnrollTokenRequest) returns (CreateEnrollTokenResponse);
+  // ListEnrollTokens lists the open enrollment tokens (neither used nor
+  // expired). The token value and its hash are never returned.
+  rpc ListEnrollTokens(ListEnrollTokensRequest) returns (ListEnrollTokensResponse);
+  // RevokeEnrollToken deletes an open enrollment token; a registration with
+  // it then fails like one with an unknown token.
+  rpc RevokeEnrollToken(RevokeEnrollTokenRequest) returns (RevokeEnrollTokenResponse);
   rpc ListServers(ListServersRequest) returns (ListServersResponse);
   rpc GetServer(GetServerRequest) returns (GetServerResponse);
   rpc UpdateServerLabels(UpdateServerLabelsRequest) returns (UpdateServerLabelsResponse);
@@ -46,8 +52,44 @@ message CreateEnrollTokenRequest {
 message CreateEnrollTokenResponse {
   string token = 1;
   google.protobuf.Timestamp expires_at = 2;
+  // One-liner: curl <panel>/install.sh | sudo bash -s -- --token ... --ca ...
   string install_command = 3;
+  // Id of the token (ListEnrollTokens, RevokeEnrollToken).
+  string id = 4;
+  // "sha256:<hex>" of the DER encoded release public key (releases_dir/
+  // release.pub) that install.sh verifies the agent with. Empty when no
+  // release key is available.
+  string release_key_fingerprint = 5;
+  // Alternative to install_command for operators who do not pipe a script
+  // from the panel into a shell: download install.sh to a file, compare the
+  // release key fingerprint it prints with release_key_fingerprint, then run
+  // it with the token in ZENITDECK_ENROLL_TOKEN (docs/RELEASES.md).
+  string verified_install_command = 6;
 }
+
+// EnrollToken describes an open enrollment token (never its value).
+message EnrollToken {
+  string id = 1;
+  // Server name assigned at registration (empty: the agent hostname).
+  string name = 2;
+  map<string, string> labels = 3;
+  // Username of the creator; empty when the user was deleted.
+  string created_by = 4;
+  google.protobuf.Timestamp created_at = 5;
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+message ListEnrollTokensRequest {}
+
+message ListEnrollTokensResponse {
+  repeated EnrollToken tokens = 1;
+}
+
+message RevokeEnrollTokenRequest {
+  string id = 1;
+}
+
+message RevokeEnrollTokenResponse {}
 
 message ListServersRequest {
   // Label selector, e.g. {"env": "prod"}; all entries must match.

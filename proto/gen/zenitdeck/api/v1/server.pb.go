@@ -243,12 +243,24 @@ func (x *CreateEnrollTokenRequest) GetTtlSeconds() uint32 {
 }
 
 type CreateEnrollTokenResponse struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Token          string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
-	ExpiresAt      *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
-	InstallCommand string                 `protobuf:"bytes,3,opt,name=install_command,json=installCommand,proto3" json:"install_command,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Token     string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	// One-liner: curl <panel>/install.sh | sudo bash -s -- --token ... --ca ...
+	InstallCommand string `protobuf:"bytes,3,opt,name=install_command,json=installCommand,proto3" json:"install_command,omitempty"`
+	// Id of the token (ListEnrollTokens, RevokeEnrollToken).
+	Id string `protobuf:"bytes,4,opt,name=id,proto3" json:"id,omitempty"`
+	// "sha256:<hex>" of the DER encoded release public key (releases_dir/
+	// release.pub) that install.sh verifies the agent with. Empty when no
+	// release key is available.
+	ReleaseKeyFingerprint string `protobuf:"bytes,5,opt,name=release_key_fingerprint,json=releaseKeyFingerprint,proto3" json:"release_key_fingerprint,omitempty"`
+	// Alternative to install_command for operators who do not pipe a script
+	// from the panel into a shell: download install.sh to a file, compare the
+	// release key fingerprint it prints with release_key_fingerprint, then run
+	// it with the token in ZENITDECK_ENROLL_TOKEN (docs/RELEASES.md).
+	VerifiedInstallCommand string `protobuf:"bytes,6,opt,name=verified_install_command,json=verifiedInstallCommand,proto3" json:"verified_install_command,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *CreateEnrollTokenResponse) Reset() {
@@ -302,6 +314,274 @@ func (x *CreateEnrollTokenResponse) GetInstallCommand() string {
 	return ""
 }
 
+func (x *CreateEnrollTokenResponse) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *CreateEnrollTokenResponse) GetReleaseKeyFingerprint() string {
+	if x != nil {
+		return x.ReleaseKeyFingerprint
+	}
+	return ""
+}
+
+func (x *CreateEnrollTokenResponse) GetVerifiedInstallCommand() string {
+	if x != nil {
+		return x.VerifiedInstallCommand
+	}
+	return ""
+}
+
+// EnrollToken describes an open enrollment token (never its value).
+type EnrollToken struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	// Server name assigned at registration (empty: the agent hostname).
+	Name   string            `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Labels map[string]string `protobuf:"bytes,3,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Username of the creator; empty when the user was deleted.
+	CreatedBy     string                 `protobuf:"bytes,4,opt,name=created_by,json=createdBy,proto3" json:"created_by,omitempty"`
+	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EnrollToken) Reset() {
+	*x = EnrollToken{}
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EnrollToken) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EnrollToken) ProtoMessage() {}
+
+func (x *EnrollToken) ProtoReflect() protoreflect.Message {
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EnrollToken.ProtoReflect.Descriptor instead.
+func (*EnrollToken) Descriptor() ([]byte, []int) {
+	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *EnrollToken) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *EnrollToken) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *EnrollToken) GetLabels() map[string]string {
+	if x != nil {
+		return x.Labels
+	}
+	return nil
+}
+
+func (x *EnrollToken) GetCreatedBy() string {
+	if x != nil {
+		return x.CreatedBy
+	}
+	return ""
+}
+
+func (x *EnrollToken) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *EnrollToken) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
+type ListEnrollTokensRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListEnrollTokensRequest) Reset() {
+	*x = ListEnrollTokensRequest{}
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListEnrollTokensRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListEnrollTokensRequest) ProtoMessage() {}
+
+func (x *ListEnrollTokensRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListEnrollTokensRequest.ProtoReflect.Descriptor instead.
+func (*ListEnrollTokensRequest) Descriptor() ([]byte, []int) {
+	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{4}
+}
+
+type ListEnrollTokensResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Tokens        []*EnrollToken         `protobuf:"bytes,1,rep,name=tokens,proto3" json:"tokens,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListEnrollTokensResponse) Reset() {
+	*x = ListEnrollTokensResponse{}
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListEnrollTokensResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListEnrollTokensResponse) ProtoMessage() {}
+
+func (x *ListEnrollTokensResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListEnrollTokensResponse.ProtoReflect.Descriptor instead.
+func (*ListEnrollTokensResponse) Descriptor() ([]byte, []int) {
+	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *ListEnrollTokensResponse) GetTokens() []*EnrollToken {
+	if x != nil {
+		return x.Tokens
+	}
+	return nil
+}
+
+type RevokeEnrollTokenRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeEnrollTokenRequest) Reset() {
+	*x = RevokeEnrollTokenRequest{}
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeEnrollTokenRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeEnrollTokenRequest) ProtoMessage() {}
+
+func (x *RevokeEnrollTokenRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeEnrollTokenRequest.ProtoReflect.Descriptor instead.
+func (*RevokeEnrollTokenRequest) Descriptor() ([]byte, []int) {
+	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *RevokeEnrollTokenRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+type RevokeEnrollTokenResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeEnrollTokenResponse) Reset() {
+	*x = RevokeEnrollTokenResponse{}
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeEnrollTokenResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeEnrollTokenResponse) ProtoMessage() {}
+
+func (x *RevokeEnrollTokenResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeEnrollTokenResponse.ProtoReflect.Descriptor instead.
+func (*RevokeEnrollTokenResponse) Descriptor() ([]byte, []int) {
+	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{7}
+}
+
 type ListServersRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Label selector, e.g. {"env": "prod"}; all entries must match.
@@ -312,7 +592,7 @@ type ListServersRequest struct {
 
 func (x *ListServersRequest) Reset() {
 	*x = ListServersRequest{}
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[3]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -324,7 +604,7 @@ func (x *ListServersRequest) String() string {
 func (*ListServersRequest) ProtoMessage() {}
 
 func (x *ListServersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[3]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -337,7 +617,7 @@ func (x *ListServersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListServersRequest.ProtoReflect.Descriptor instead.
 func (*ListServersRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{3}
+	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ListServersRequest) GetLabels() map[string]string {
@@ -356,7 +636,7 @@ type ListServersResponse struct {
 
 func (x *ListServersResponse) Reset() {
 	*x = ListServersResponse{}
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[4]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -368,7 +648,7 @@ func (x *ListServersResponse) String() string {
 func (*ListServersResponse) ProtoMessage() {}
 
 func (x *ListServersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[4]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -381,7 +661,7 @@ func (x *ListServersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListServersResponse.ProtoReflect.Descriptor instead.
 func (*ListServersResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{4}
+	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ListServersResponse) GetServers() []*Server {
@@ -400,7 +680,7 @@ type GetServerRequest struct {
 
 func (x *GetServerRequest) Reset() {
 	*x = GetServerRequest{}
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[5]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -412,7 +692,7 @@ func (x *GetServerRequest) String() string {
 func (*GetServerRequest) ProtoMessage() {}
 
 func (x *GetServerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[5]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -425,7 +705,7 @@ func (x *GetServerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetServerRequest.ProtoReflect.Descriptor instead.
 func (*GetServerRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{5}
+	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *GetServerRequest) GetId() string {
@@ -444,7 +724,7 @@ type GetServerResponse struct {
 
 func (x *GetServerResponse) Reset() {
 	*x = GetServerResponse{}
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[6]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -456,7 +736,7 @@ func (x *GetServerResponse) String() string {
 func (*GetServerResponse) ProtoMessage() {}
 
 func (x *GetServerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[6]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -469,7 +749,7 @@ func (x *GetServerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetServerResponse.ProtoReflect.Descriptor instead.
 func (*GetServerResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{6}
+	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *GetServerResponse) GetServer() *Server {
@@ -489,7 +769,7 @@ type UpdateServerLabelsRequest struct {
 
 func (x *UpdateServerLabelsRequest) Reset() {
 	*x = UpdateServerLabelsRequest{}
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[7]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -501,7 +781,7 @@ func (x *UpdateServerLabelsRequest) String() string {
 func (*UpdateServerLabelsRequest) ProtoMessage() {}
 
 func (x *UpdateServerLabelsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[7]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -514,7 +794,7 @@ func (x *UpdateServerLabelsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateServerLabelsRequest.ProtoReflect.Descriptor instead.
 func (*UpdateServerLabelsRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{7}
+	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *UpdateServerLabelsRequest) GetId() string {
@@ -540,7 +820,7 @@ type UpdateServerLabelsResponse struct {
 
 func (x *UpdateServerLabelsResponse) Reset() {
 	*x = UpdateServerLabelsResponse{}
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[8]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -552,7 +832,7 @@ func (x *UpdateServerLabelsResponse) String() string {
 func (*UpdateServerLabelsResponse) ProtoMessage() {}
 
 func (x *UpdateServerLabelsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[8]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -565,7 +845,7 @@ func (x *UpdateServerLabelsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateServerLabelsResponse.ProtoReflect.Descriptor instead.
 func (*UpdateServerLabelsResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{8}
+	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *UpdateServerLabelsResponse) GetServer() *Server {
@@ -585,7 +865,7 @@ type DeleteServerRequest struct {
 
 func (x *DeleteServerRequest) Reset() {
 	*x = DeleteServerRequest{}
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[9]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -597,7 +877,7 @@ func (x *DeleteServerRequest) String() string {
 func (*DeleteServerRequest) ProtoMessage() {}
 
 func (x *DeleteServerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[9]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -610,7 +890,7 @@ func (x *DeleteServerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteServerRequest.ProtoReflect.Descriptor instead.
 func (*DeleteServerRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{9}
+	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *DeleteServerRequest) GetId() string {
@@ -635,7 +915,7 @@ type DeleteServerResponse struct {
 
 func (x *DeleteServerResponse) Reset() {
 	*x = DeleteServerResponse{}
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[10]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -647,7 +927,7 @@ func (x *DeleteServerResponse) String() string {
 func (*DeleteServerResponse) ProtoMessage() {}
 
 func (x *DeleteServerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[10]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -660,7 +940,7 @@ func (x *DeleteServerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteServerResponse.ProtoReflect.Descriptor instead.
 func (*DeleteServerResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{10}
+	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{15}
 }
 
 type PingServerRequest struct {
@@ -672,7 +952,7 @@ type PingServerRequest struct {
 
 func (x *PingServerRequest) Reset() {
 	*x = PingServerRequest{}
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[11]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -684,7 +964,7 @@ func (x *PingServerRequest) String() string {
 func (*PingServerRequest) ProtoMessage() {}
 
 func (x *PingServerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[11]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -697,7 +977,7 @@ func (x *PingServerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PingServerRequest.ProtoReflect.Descriptor instead.
 func (*PingServerRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{11}
+	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *PingServerRequest) GetId() string {
@@ -716,7 +996,7 @@ type PingServerResponse struct {
 
 func (x *PingServerResponse) Reset() {
 	*x = PingServerResponse{}
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[12]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -728,7 +1008,7 @@ func (x *PingServerResponse) String() string {
 func (*PingServerResponse) ProtoMessage() {}
 
 func (x *PingServerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[12]
+	mi := &file_zenitdeck_api_v1_server_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -741,7 +1021,7 @@ func (x *PingServerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PingServerResponse.ProtoReflect.Descriptor instead.
 func (*PingServerResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{12}
+	return file_zenitdeck_api_v1_server_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *PingServerResponse) GetRoundTripMs() uint32 {
@@ -778,12 +1058,34 @@ const file_zenitdeck_api_v1_server_proto_rawDesc = "" +
 	"ttlSeconds\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x95\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x97\x02\n" +
 	"\x19CreateEnrollTokenResponse\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x129\n" +
 	"\n" +
 	"expires_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12'\n" +
-	"\x0finstall_command\x18\x03 \x01(\tR\x0einstallCommand\"\x99\x01\n" +
+	"\x0finstall_command\x18\x03 \x01(\tR\x0einstallCommand\x12\x0e\n" +
+	"\x02id\x18\x04 \x01(\tR\x02id\x126\n" +
+	"\x17release_key_fingerprint\x18\x05 \x01(\tR\x15releaseKeyFingerprint\x128\n" +
+	"\x18verified_install_command\x18\x06 \x01(\tR\x16verifiedInstallCommand\"\xc4\x02\n" +
+	"\vEnrollToken\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12A\n" +
+	"\x06labels\x18\x03 \x03(\v2).zenitdeck.api.v1.EnrollToken.LabelsEntryR\x06labels\x12\x1d\n" +
+	"\n" +
+	"created_by\x18\x04 \x01(\tR\tcreatedBy\x129\n" +
+	"\n" +
+	"created_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
+	"\n" +
+	"expires_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x1a9\n" +
+	"\vLabelsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x19\n" +
+	"\x17ListEnrollTokensRequest\"Q\n" +
+	"\x18ListEnrollTokensResponse\x125\n" +
+	"\x06tokens\x18\x01 \x03(\v2\x1d.zenitdeck.api.v1.EnrollTokenR\x06tokens\"*\n" +
+	"\x18RevokeEnrollTokenRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"\x1b\n" +
+	"\x19RevokeEnrollTokenResponse\"\x99\x01\n" +
 	"\x12ListServersRequest\x12H\n" +
 	"\x06labels\x18\x01 \x03(\v20.zenitdeck.api.v1.ListServersRequest.LabelsEntryR\x06labels\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
@@ -814,9 +1116,11 @@ const file_zenitdeck_api_v1_server_proto_rawDesc = "" +
 	"\fServerStatus\x12\x1d\n" +
 	"\x19SERVER_STATUS_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14SERVER_STATUS_ONLINE\x10\x01\x12\x19\n" +
-	"\x15SERVER_STATUS_OFFLINE\x10\x022\xd8\x04\n" +
+	"\x15SERVER_STATUS_OFFLINE\x10\x022\xb1\x06\n" +
 	"\rServerService\x12l\n" +
-	"\x11CreateEnrollToken\x12*.zenitdeck.api.v1.CreateEnrollTokenRequest\x1a+.zenitdeck.api.v1.CreateEnrollTokenResponse\x12Z\n" +
+	"\x11CreateEnrollToken\x12*.zenitdeck.api.v1.CreateEnrollTokenRequest\x1a+.zenitdeck.api.v1.CreateEnrollTokenResponse\x12i\n" +
+	"\x10ListEnrollTokens\x12).zenitdeck.api.v1.ListEnrollTokensRequest\x1a*.zenitdeck.api.v1.ListEnrollTokensResponse\x12l\n" +
+	"\x11RevokeEnrollToken\x12*.zenitdeck.api.v1.RevokeEnrollTokenRequest\x1a+.zenitdeck.api.v1.RevokeEnrollTokenResponse\x12Z\n" +
 	"\vListServers\x12$.zenitdeck.api.v1.ListServersRequest\x1a%.zenitdeck.api.v1.ListServersResponse\x12T\n" +
 	"\tGetServer\x12\".zenitdeck.api.v1.GetServerRequest\x1a#.zenitdeck.api.v1.GetServerResponse\x12o\n" +
 	"\x12UpdateServerLabels\x12+.zenitdeck.api.v1.UpdateServerLabelsRequest\x1a,.zenitdeck.api.v1.UpdateServerLabelsResponse\x12]\n" +
@@ -838,61 +1142,75 @@ func file_zenitdeck_api_v1_server_proto_rawDescGZIP() []byte {
 }
 
 var file_zenitdeck_api_v1_server_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_zenitdeck_api_v1_server_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_zenitdeck_api_v1_server_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_zenitdeck_api_v1_server_proto_goTypes = []any{
 	(ServerStatus)(0),                  // 0: zenitdeck.api.v1.ServerStatus
 	(*Server)(nil),                     // 1: zenitdeck.api.v1.Server
 	(*CreateEnrollTokenRequest)(nil),   // 2: zenitdeck.api.v1.CreateEnrollTokenRequest
 	(*CreateEnrollTokenResponse)(nil),  // 3: zenitdeck.api.v1.CreateEnrollTokenResponse
-	(*ListServersRequest)(nil),         // 4: zenitdeck.api.v1.ListServersRequest
-	(*ListServersResponse)(nil),        // 5: zenitdeck.api.v1.ListServersResponse
-	(*GetServerRequest)(nil),           // 6: zenitdeck.api.v1.GetServerRequest
-	(*GetServerResponse)(nil),          // 7: zenitdeck.api.v1.GetServerResponse
-	(*UpdateServerLabelsRequest)(nil),  // 8: zenitdeck.api.v1.UpdateServerLabelsRequest
-	(*UpdateServerLabelsResponse)(nil), // 9: zenitdeck.api.v1.UpdateServerLabelsResponse
-	(*DeleteServerRequest)(nil),        // 10: zenitdeck.api.v1.DeleteServerRequest
-	(*DeleteServerResponse)(nil),       // 11: zenitdeck.api.v1.DeleteServerResponse
-	(*PingServerRequest)(nil),          // 12: zenitdeck.api.v1.PingServerRequest
-	(*PingServerResponse)(nil),         // 13: zenitdeck.api.v1.PingServerResponse
-	nil,                                // 14: zenitdeck.api.v1.Server.LabelsEntry
-	nil,                                // 15: zenitdeck.api.v1.CreateEnrollTokenRequest.LabelsEntry
-	nil,                                // 16: zenitdeck.api.v1.ListServersRequest.LabelsEntry
-	nil,                                // 17: zenitdeck.api.v1.UpdateServerLabelsRequest.LabelsEntry
-	(*timestamppb.Timestamp)(nil),      // 18: google.protobuf.Timestamp
-	(*v1.Inventory)(nil),               // 19: zenitdeck.agent.v1.Inventory
-	(*v1.Capabilities)(nil),            // 20: zenitdeck.agent.v1.Capabilities
+	(*EnrollToken)(nil),                // 4: zenitdeck.api.v1.EnrollToken
+	(*ListEnrollTokensRequest)(nil),    // 5: zenitdeck.api.v1.ListEnrollTokensRequest
+	(*ListEnrollTokensResponse)(nil),   // 6: zenitdeck.api.v1.ListEnrollTokensResponse
+	(*RevokeEnrollTokenRequest)(nil),   // 7: zenitdeck.api.v1.RevokeEnrollTokenRequest
+	(*RevokeEnrollTokenResponse)(nil),  // 8: zenitdeck.api.v1.RevokeEnrollTokenResponse
+	(*ListServersRequest)(nil),         // 9: zenitdeck.api.v1.ListServersRequest
+	(*ListServersResponse)(nil),        // 10: zenitdeck.api.v1.ListServersResponse
+	(*GetServerRequest)(nil),           // 11: zenitdeck.api.v1.GetServerRequest
+	(*GetServerResponse)(nil),          // 12: zenitdeck.api.v1.GetServerResponse
+	(*UpdateServerLabelsRequest)(nil),  // 13: zenitdeck.api.v1.UpdateServerLabelsRequest
+	(*UpdateServerLabelsResponse)(nil), // 14: zenitdeck.api.v1.UpdateServerLabelsResponse
+	(*DeleteServerRequest)(nil),        // 15: zenitdeck.api.v1.DeleteServerRequest
+	(*DeleteServerResponse)(nil),       // 16: zenitdeck.api.v1.DeleteServerResponse
+	(*PingServerRequest)(nil),          // 17: zenitdeck.api.v1.PingServerRequest
+	(*PingServerResponse)(nil),         // 18: zenitdeck.api.v1.PingServerResponse
+	nil,                                // 19: zenitdeck.api.v1.Server.LabelsEntry
+	nil,                                // 20: zenitdeck.api.v1.CreateEnrollTokenRequest.LabelsEntry
+	nil,                                // 21: zenitdeck.api.v1.EnrollToken.LabelsEntry
+	nil,                                // 22: zenitdeck.api.v1.ListServersRequest.LabelsEntry
+	nil,                                // 23: zenitdeck.api.v1.UpdateServerLabelsRequest.LabelsEntry
+	(*timestamppb.Timestamp)(nil),      // 24: google.protobuf.Timestamp
+	(*v1.Inventory)(nil),               // 25: zenitdeck.agent.v1.Inventory
+	(*v1.Capabilities)(nil),            // 26: zenitdeck.agent.v1.Capabilities
 }
 var file_zenitdeck_api_v1_server_proto_depIdxs = []int32{
 	0,  // 0: zenitdeck.api.v1.Server.status:type_name -> zenitdeck.api.v1.ServerStatus
-	14, // 1: zenitdeck.api.v1.Server.labels:type_name -> zenitdeck.api.v1.Server.LabelsEntry
-	18, // 2: zenitdeck.api.v1.Server.last_seen_at:type_name -> google.protobuf.Timestamp
-	18, // 3: zenitdeck.api.v1.Server.created_at:type_name -> google.protobuf.Timestamp
-	19, // 4: zenitdeck.api.v1.Server.inventory:type_name -> zenitdeck.agent.v1.Inventory
-	20, // 5: zenitdeck.api.v1.Server.capabilities:type_name -> zenitdeck.agent.v1.Capabilities
-	15, // 6: zenitdeck.api.v1.CreateEnrollTokenRequest.labels:type_name -> zenitdeck.api.v1.CreateEnrollTokenRequest.LabelsEntry
-	18, // 7: zenitdeck.api.v1.CreateEnrollTokenResponse.expires_at:type_name -> google.protobuf.Timestamp
-	16, // 8: zenitdeck.api.v1.ListServersRequest.labels:type_name -> zenitdeck.api.v1.ListServersRequest.LabelsEntry
-	1,  // 9: zenitdeck.api.v1.ListServersResponse.servers:type_name -> zenitdeck.api.v1.Server
-	1,  // 10: zenitdeck.api.v1.GetServerResponse.server:type_name -> zenitdeck.api.v1.Server
-	17, // 11: zenitdeck.api.v1.UpdateServerLabelsRequest.labels:type_name -> zenitdeck.api.v1.UpdateServerLabelsRequest.LabelsEntry
-	1,  // 12: zenitdeck.api.v1.UpdateServerLabelsResponse.server:type_name -> zenitdeck.api.v1.Server
-	2,  // 13: zenitdeck.api.v1.ServerService.CreateEnrollToken:input_type -> zenitdeck.api.v1.CreateEnrollTokenRequest
-	4,  // 14: zenitdeck.api.v1.ServerService.ListServers:input_type -> zenitdeck.api.v1.ListServersRequest
-	6,  // 15: zenitdeck.api.v1.ServerService.GetServer:input_type -> zenitdeck.api.v1.GetServerRequest
-	8,  // 16: zenitdeck.api.v1.ServerService.UpdateServerLabels:input_type -> zenitdeck.api.v1.UpdateServerLabelsRequest
-	10, // 17: zenitdeck.api.v1.ServerService.DeleteServer:input_type -> zenitdeck.api.v1.DeleteServerRequest
-	12, // 18: zenitdeck.api.v1.ServerService.PingServer:input_type -> zenitdeck.api.v1.PingServerRequest
-	3,  // 19: zenitdeck.api.v1.ServerService.CreateEnrollToken:output_type -> zenitdeck.api.v1.CreateEnrollTokenResponse
-	5,  // 20: zenitdeck.api.v1.ServerService.ListServers:output_type -> zenitdeck.api.v1.ListServersResponse
-	7,  // 21: zenitdeck.api.v1.ServerService.GetServer:output_type -> zenitdeck.api.v1.GetServerResponse
-	9,  // 22: zenitdeck.api.v1.ServerService.UpdateServerLabels:output_type -> zenitdeck.api.v1.UpdateServerLabelsResponse
-	11, // 23: zenitdeck.api.v1.ServerService.DeleteServer:output_type -> zenitdeck.api.v1.DeleteServerResponse
-	13, // 24: zenitdeck.api.v1.ServerService.PingServer:output_type -> zenitdeck.api.v1.PingServerResponse
-	19, // [19:25] is the sub-list for method output_type
-	13, // [13:19] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	19, // 1: zenitdeck.api.v1.Server.labels:type_name -> zenitdeck.api.v1.Server.LabelsEntry
+	24, // 2: zenitdeck.api.v1.Server.last_seen_at:type_name -> google.protobuf.Timestamp
+	24, // 3: zenitdeck.api.v1.Server.created_at:type_name -> google.protobuf.Timestamp
+	25, // 4: zenitdeck.api.v1.Server.inventory:type_name -> zenitdeck.agent.v1.Inventory
+	26, // 5: zenitdeck.api.v1.Server.capabilities:type_name -> zenitdeck.agent.v1.Capabilities
+	20, // 6: zenitdeck.api.v1.CreateEnrollTokenRequest.labels:type_name -> zenitdeck.api.v1.CreateEnrollTokenRequest.LabelsEntry
+	24, // 7: zenitdeck.api.v1.CreateEnrollTokenResponse.expires_at:type_name -> google.protobuf.Timestamp
+	21, // 8: zenitdeck.api.v1.EnrollToken.labels:type_name -> zenitdeck.api.v1.EnrollToken.LabelsEntry
+	24, // 9: zenitdeck.api.v1.EnrollToken.created_at:type_name -> google.protobuf.Timestamp
+	24, // 10: zenitdeck.api.v1.EnrollToken.expires_at:type_name -> google.protobuf.Timestamp
+	4,  // 11: zenitdeck.api.v1.ListEnrollTokensResponse.tokens:type_name -> zenitdeck.api.v1.EnrollToken
+	22, // 12: zenitdeck.api.v1.ListServersRequest.labels:type_name -> zenitdeck.api.v1.ListServersRequest.LabelsEntry
+	1,  // 13: zenitdeck.api.v1.ListServersResponse.servers:type_name -> zenitdeck.api.v1.Server
+	1,  // 14: zenitdeck.api.v1.GetServerResponse.server:type_name -> zenitdeck.api.v1.Server
+	23, // 15: zenitdeck.api.v1.UpdateServerLabelsRequest.labels:type_name -> zenitdeck.api.v1.UpdateServerLabelsRequest.LabelsEntry
+	1,  // 16: zenitdeck.api.v1.UpdateServerLabelsResponse.server:type_name -> zenitdeck.api.v1.Server
+	2,  // 17: zenitdeck.api.v1.ServerService.CreateEnrollToken:input_type -> zenitdeck.api.v1.CreateEnrollTokenRequest
+	5,  // 18: zenitdeck.api.v1.ServerService.ListEnrollTokens:input_type -> zenitdeck.api.v1.ListEnrollTokensRequest
+	7,  // 19: zenitdeck.api.v1.ServerService.RevokeEnrollToken:input_type -> zenitdeck.api.v1.RevokeEnrollTokenRequest
+	9,  // 20: zenitdeck.api.v1.ServerService.ListServers:input_type -> zenitdeck.api.v1.ListServersRequest
+	11, // 21: zenitdeck.api.v1.ServerService.GetServer:input_type -> zenitdeck.api.v1.GetServerRequest
+	13, // 22: zenitdeck.api.v1.ServerService.UpdateServerLabels:input_type -> zenitdeck.api.v1.UpdateServerLabelsRequest
+	15, // 23: zenitdeck.api.v1.ServerService.DeleteServer:input_type -> zenitdeck.api.v1.DeleteServerRequest
+	17, // 24: zenitdeck.api.v1.ServerService.PingServer:input_type -> zenitdeck.api.v1.PingServerRequest
+	3,  // 25: zenitdeck.api.v1.ServerService.CreateEnrollToken:output_type -> zenitdeck.api.v1.CreateEnrollTokenResponse
+	6,  // 26: zenitdeck.api.v1.ServerService.ListEnrollTokens:output_type -> zenitdeck.api.v1.ListEnrollTokensResponse
+	8,  // 27: zenitdeck.api.v1.ServerService.RevokeEnrollToken:output_type -> zenitdeck.api.v1.RevokeEnrollTokenResponse
+	10, // 28: zenitdeck.api.v1.ServerService.ListServers:output_type -> zenitdeck.api.v1.ListServersResponse
+	12, // 29: zenitdeck.api.v1.ServerService.GetServer:output_type -> zenitdeck.api.v1.GetServerResponse
+	14, // 30: zenitdeck.api.v1.ServerService.UpdateServerLabels:output_type -> zenitdeck.api.v1.UpdateServerLabelsResponse
+	16, // 31: zenitdeck.api.v1.ServerService.DeleteServer:output_type -> zenitdeck.api.v1.DeleteServerResponse
+	18, // 32: zenitdeck.api.v1.ServerService.PingServer:output_type -> zenitdeck.api.v1.PingServerResponse
+	25, // [25:33] is the sub-list for method output_type
+	17, // [17:25] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_zenitdeck_api_v1_server_proto_init() }
@@ -906,7 +1224,7 @@ func file_zenitdeck_api_v1_server_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_zenitdeck_api_v1_server_proto_rawDesc), len(file_zenitdeck_api_v1_server_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   17,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

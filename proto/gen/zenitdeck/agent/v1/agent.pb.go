@@ -1031,6 +1031,13 @@ type Inventory struct {
 	Interfaces       []*NetworkInterface    `protobuf:"bytes,11,rep,name=interfaces,proto3" json:"interfaces,omitempty"`
 	BootTime         *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=boot_time,json=bootTime,proto3" json:"boot_time,omitempty"`
 	Virtualization   string                 `protobuf:"bytes,13,opt,name=virtualization,proto3" json:"virtualization,omitempty"`
+	// Number of network interfaces left out because the inventory exceeded a
+	// size limit (agent: inventory.max_interfaces; panel: MaxInventoryBytes).
+	// Physical interfaces and interfaces with global addresses are kept first.
+	InterfacesOmitted uint32 `protobuf:"varint,14,opt,name=interfaces_omitted,json=interfacesOmitted,proto3" json:"interfaces_omitted,omitempty"`
+	// Number of addresses left out of the listed interfaces
+	// (agent: inventory.max_addresses_per_interface).
+	AddressesOmitted uint32 `protobuf:"varint,15,opt,name=addresses_omitted,json=addressesOmitted,proto3" json:"addresses_omitted,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -1156,11 +1163,28 @@ func (x *Inventory) GetVirtualization() string {
 	return ""
 }
 
+func (x *Inventory) GetInterfacesOmitted() uint32 {
+	if x != nil {
+		return x.InterfacesOmitted
+	}
+	return 0
+}
+
+func (x *Inventory) GetAddressesOmitted() uint32 {
+	if x != nil {
+		return x.AddressesOmitted
+	}
+	return 0
+}
+
 type NetworkInterface struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	Mac           string                 `protobuf:"bytes,2,opt,name=mac,proto3" json:"mac,omitempty"`
-	Addresses     []string               `protobuf:"bytes,3,rep,name=addresses,proto3" json:"addresses,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Name      string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Mac       string                 `protobuf:"bytes,2,opt,name=mac,proto3" json:"mac,omitempty"`
+	Addresses []string               `protobuf:"bytes,3,rep,name=addresses,proto3" json:"addresses,omitempty"`
+	// Backed by a device (/sys/class/net/<name>/device), i.e. not a bridge,
+	// veth, tunnel or other virtual interface.
+	Physical      bool `protobuf:"varint,4,opt,name=physical,proto3" json:"physical,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1214,6 +1238,13 @@ func (x *NetworkInterface) GetAddresses() []string {
 		return x.Addresses
 	}
 	return nil
+}
+
+func (x *NetworkInterface) GetPhysical() bool {
+	if x != nil {
+		return x.Physical
+	}
+	return false
 }
 
 type Event struct {
@@ -2223,7 +2254,7 @@ const file_zenitdeck_agent_v1_agent_proto_rawDesc = "" +
 	"\tHeartbeat\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x129\n" +
 	"\n" +
-	"agent_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\tagentTime\"\xce\x03\n" +
+	"agent_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\tagentTime\"\xaa\x04\n" +
 	"\tInventory\x12\x1a\n" +
 	"\bhostname\x18\x01 \x01(\tR\bhostname\x12\x1d\n" +
 	"\n" +
@@ -2242,11 +2273,14 @@ const file_zenitdeck_agent_v1_agent_proto_rawDesc = "" +
 	"interfaces\x18\v \x03(\v2$.zenitdeck.agent.v1.NetworkInterfaceR\n" +
 	"interfaces\x127\n" +
 	"\tboot_time\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\bbootTime\x12&\n" +
-	"\x0evirtualization\x18\r \x01(\tR\x0evirtualization\"V\n" +
+	"\x0evirtualization\x18\r \x01(\tR\x0evirtualization\x12-\n" +
+	"\x12interfaces_omitted\x18\x0e \x01(\rR\x11interfacesOmitted\x12+\n" +
+	"\x11addresses_omitted\x18\x0f \x01(\rR\x10addressesOmitted\"r\n" +
 	"\x10NetworkInterface\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
 	"\x03mac\x18\x02 \x01(\tR\x03mac\x12\x1c\n" +
-	"\taddresses\x18\x03 \x03(\tR\taddresses\"\xef\x01\n" +
+	"\taddresses\x18\x03 \x03(\tR\taddresses\x12\x1a\n" +
+	"\bphysical\x18\x04 \x01(\bR\bphysical\"\xef\x01\n" +
 	"\x05Event\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12I\n" +

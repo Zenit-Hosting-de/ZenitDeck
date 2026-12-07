@@ -138,12 +138,22 @@ message Inventory {
   repeated NetworkInterface interfaces = 11;
   google.protobuf.Timestamp boot_time = 12;
   string virtualization = 13;
+  // Number of network interfaces left out because the inventory exceeded a
+  // size limit (agent: inventory.max_interfaces; panel: MaxInventoryBytes).
+  // Physical interfaces and interfaces with global addresses are kept first.
+  uint32 interfaces_omitted = 14;
+  // Number of addresses left out of the listed interfaces
+  // (agent: inventory.max_addresses_per_interface).
+  uint32 addresses_omitted = 15;
 }
 
 message NetworkInterface {
   string name = 1;
   string mac = 2;
   repeated string addresses = 3;
+  // Backed by a device (/sys/class/net/<name>/device), i.e. not a bridge,
+  // veth, tunnel or other virtual interface.
+  bool physical = 4;
 }
 
 message Event {

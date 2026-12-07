@@ -36,6 +36,12 @@ const (
 	// ServerServiceCreateEnrollTokenProcedure is the fully-qualified name of the ServerService's
 	// CreateEnrollToken RPC.
 	ServerServiceCreateEnrollTokenProcedure = "/zenitdeck.api.v1.ServerService/CreateEnrollToken"
+	// ServerServiceListEnrollTokensProcedure is the fully-qualified name of the ServerService's
+	// ListEnrollTokens RPC.
+	ServerServiceListEnrollTokensProcedure = "/zenitdeck.api.v1.ServerService/ListEnrollTokens"
+	// ServerServiceRevokeEnrollTokenProcedure is the fully-qualified name of the ServerService's
+	// RevokeEnrollToken RPC.
+	ServerServiceRevokeEnrollTokenProcedure = "/zenitdeck.api.v1.ServerService/RevokeEnrollToken"
 	// ServerServiceListServersProcedure is the fully-qualified name of the ServerService's ListServers
 	// RPC.
 	ServerServiceListServersProcedure = "/zenitdeck.api.v1.ServerService/ListServers"
@@ -55,6 +61,12 @@ const (
 // ServerServiceClient is a client for the zenitdeck.api.v1.ServerService service.
 type ServerServiceClient interface {
 	CreateEnrollToken(context.Context, *connect.Request[v1.CreateEnrollTokenRequest]) (*connect.Response[v1.CreateEnrollTokenResponse], error)
+	// ListEnrollTokens lists the open enrollment tokens (neither used nor
+	// expired). The token value and its hash are never returned.
+	ListEnrollTokens(context.Context, *connect.Request[v1.ListEnrollTokensRequest]) (*connect.Response[v1.ListEnrollTokensResponse], error)
+	// RevokeEnrollToken deletes an open enrollment token; a registration with
+	// it then fails like one with an unknown token.
+	RevokeEnrollToken(context.Context, *connect.Request[v1.RevokeEnrollTokenRequest]) (*connect.Response[v1.RevokeEnrollTokenResponse], error)
 	ListServers(context.Context, *connect.Request[v1.ListServersRequest]) (*connect.Response[v1.ListServersResponse], error)
 	GetServer(context.Context, *connect.Request[v1.GetServerRequest]) (*connect.Response[v1.GetServerResponse], error)
 	UpdateServerLabels(context.Context, *connect.Request[v1.UpdateServerLabelsRequest]) (*connect.Response[v1.UpdateServerLabelsResponse], error)
@@ -79,6 +91,18 @@ func NewServerServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			httpClient,
 			baseURL+ServerServiceCreateEnrollTokenProcedure,
 			connect.WithSchema(serverServiceMethods.ByName("CreateEnrollToken")),
+			connect.WithClientOptions(opts...),
+		),
+		listEnrollTokens: connect.NewClient[v1.ListEnrollTokensRequest, v1.ListEnrollTokensResponse](
+			httpClient,
+			baseURL+ServerServiceListEnrollTokensProcedure,
+			connect.WithSchema(serverServiceMethods.ByName("ListEnrollTokens")),
+			connect.WithClientOptions(opts...),
+		),
+		revokeEnrollToken: connect.NewClient[v1.RevokeEnrollTokenRequest, v1.RevokeEnrollTokenResponse](
+			httpClient,
+			baseURL+ServerServiceRevokeEnrollTokenProcedure,
+			connect.WithSchema(serverServiceMethods.ByName("RevokeEnrollToken")),
 			connect.WithClientOptions(opts...),
 		),
 		listServers: connect.NewClient[v1.ListServersRequest, v1.ListServersResponse](
@@ -117,6 +141,8 @@ func NewServerServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 // serverServiceClient implements ServerServiceClient.
 type serverServiceClient struct {
 	createEnrollToken  *connect.Client[v1.CreateEnrollTokenRequest, v1.CreateEnrollTokenResponse]
+	listEnrollTokens   *connect.Client[v1.ListEnrollTokensRequest, v1.ListEnrollTokensResponse]
+	revokeEnrollToken  *connect.Client[v1.RevokeEnrollTokenRequest, v1.RevokeEnrollTokenResponse]
 	listServers        *connect.Client[v1.ListServersRequest, v1.ListServersResponse]
 	getServer          *connect.Client[v1.GetServerRequest, v1.GetServerResponse]
 	updateServerLabels *connect.Client[v1.UpdateServerLabelsRequest, v1.UpdateServerLabelsResponse]
@@ -127,6 +153,16 @@ type serverServiceClient struct {
 // CreateEnrollToken calls zenitdeck.api.v1.ServerService.CreateEnrollToken.
 func (c *serverServiceClient) CreateEnrollToken(ctx context.Context, req *connect.Request[v1.CreateEnrollTokenRequest]) (*connect.Response[v1.CreateEnrollTokenResponse], error) {
 	return c.createEnrollToken.CallUnary(ctx, req)
+}
+
+// ListEnrollTokens calls zenitdeck.api.v1.ServerService.ListEnrollTokens.
+func (c *serverServiceClient) ListEnrollTokens(ctx context.Context, req *connect.Request[v1.ListEnrollTokensRequest]) (*connect.Response[v1.ListEnrollTokensResponse], error) {
+	return c.listEnrollTokens.CallUnary(ctx, req)
+}
+
+// RevokeEnrollToken calls zenitdeck.api.v1.ServerService.RevokeEnrollToken.
+func (c *serverServiceClient) RevokeEnrollToken(ctx context.Context, req *connect.Request[v1.RevokeEnrollTokenRequest]) (*connect.Response[v1.RevokeEnrollTokenResponse], error) {
+	return c.revokeEnrollToken.CallUnary(ctx, req)
 }
 
 // ListServers calls zenitdeck.api.v1.ServerService.ListServers.
@@ -157,6 +193,12 @@ func (c *serverServiceClient) PingServer(ctx context.Context, req *connect.Reque
 // ServerServiceHandler is an implementation of the zenitdeck.api.v1.ServerService service.
 type ServerServiceHandler interface {
 	CreateEnrollToken(context.Context, *connect.Request[v1.CreateEnrollTokenRequest]) (*connect.Response[v1.CreateEnrollTokenResponse], error)
+	// ListEnrollTokens lists the open enrollment tokens (neither used nor
+	// expired). The token value and its hash are never returned.
+	ListEnrollTokens(context.Context, *connect.Request[v1.ListEnrollTokensRequest]) (*connect.Response[v1.ListEnrollTokensResponse], error)
+	// RevokeEnrollToken deletes an open enrollment token; a registration with
+	// it then fails like one with an unknown token.
+	RevokeEnrollToken(context.Context, *connect.Request[v1.RevokeEnrollTokenRequest]) (*connect.Response[v1.RevokeEnrollTokenResponse], error)
 	ListServers(context.Context, *connect.Request[v1.ListServersRequest]) (*connect.Response[v1.ListServersResponse], error)
 	GetServer(context.Context, *connect.Request[v1.GetServerRequest]) (*connect.Response[v1.GetServerResponse], error)
 	UpdateServerLabels(context.Context, *connect.Request[v1.UpdateServerLabelsRequest]) (*connect.Response[v1.UpdateServerLabelsResponse], error)
@@ -177,6 +219,18 @@ func NewServerServiceHandler(svc ServerServiceHandler, opts ...connect.HandlerOp
 		ServerServiceCreateEnrollTokenProcedure,
 		svc.CreateEnrollToken,
 		connect.WithSchema(serverServiceMethods.ByName("CreateEnrollToken")),
+		connect.WithHandlerOptions(opts...),
+	)
+	serverServiceListEnrollTokensHandler := connect.NewUnaryHandler(
+		ServerServiceListEnrollTokensProcedure,
+		svc.ListEnrollTokens,
+		connect.WithSchema(serverServiceMethods.ByName("ListEnrollTokens")),
+		connect.WithHandlerOptions(opts...),
+	)
+	serverServiceRevokeEnrollTokenHandler := connect.NewUnaryHandler(
+		ServerServiceRevokeEnrollTokenProcedure,
+		svc.RevokeEnrollToken,
+		connect.WithSchema(serverServiceMethods.ByName("RevokeEnrollToken")),
 		connect.WithHandlerOptions(opts...),
 	)
 	serverServiceListServersHandler := connect.NewUnaryHandler(
@@ -213,6 +267,10 @@ func NewServerServiceHandler(svc ServerServiceHandler, opts ...connect.HandlerOp
 		switch r.URL.Path {
 		case ServerServiceCreateEnrollTokenProcedure:
 			serverServiceCreateEnrollTokenHandler.ServeHTTP(w, r)
+		case ServerServiceListEnrollTokensProcedure:
+			serverServiceListEnrollTokensHandler.ServeHTTP(w, r)
+		case ServerServiceRevokeEnrollTokenProcedure:
+			serverServiceRevokeEnrollTokenHandler.ServeHTTP(w, r)
 		case ServerServiceListServersProcedure:
 			serverServiceListServersHandler.ServeHTTP(w, r)
 		case ServerServiceGetServerProcedure:
@@ -234,6 +292,14 @@ type UnimplementedServerServiceHandler struct{}
 
 func (UnimplementedServerServiceHandler) CreateEnrollToken(context.Context, *connect.Request[v1.CreateEnrollTokenRequest]) (*connect.Response[v1.CreateEnrollTokenResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("zenitdeck.api.v1.ServerService.CreateEnrollToken is not implemented"))
+}
+
+func (UnimplementedServerServiceHandler) ListEnrollTokens(context.Context, *connect.Request[v1.ListEnrollTokensRequest]) (*connect.Response[v1.ListEnrollTokensResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("zenitdeck.api.v1.ServerService.ListEnrollTokens is not implemented"))
+}
+
+func (UnimplementedServerServiceHandler) RevokeEnrollToken(context.Context, *connect.Request[v1.RevokeEnrollTokenRequest]) (*connect.Response[v1.RevokeEnrollTokenResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("zenitdeck.api.v1.ServerService.RevokeEnrollToken is not implemented"))
 }
 
 func (UnimplementedServerServiceHandler) ListServers(context.Context, *connect.Request[v1.ListServersRequest]) (*connect.Response[v1.ListServersResponse], error) {

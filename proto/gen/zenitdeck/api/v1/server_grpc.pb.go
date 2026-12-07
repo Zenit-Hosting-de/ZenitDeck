@@ -20,6 +20,8 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	ServerService_CreateEnrollToken_FullMethodName  = "/zenitdeck.api.v1.ServerService/CreateEnrollToken"
+	ServerService_ListEnrollTokens_FullMethodName   = "/zenitdeck.api.v1.ServerService/ListEnrollTokens"
+	ServerService_RevokeEnrollToken_FullMethodName  = "/zenitdeck.api.v1.ServerService/RevokeEnrollToken"
 	ServerService_ListServers_FullMethodName        = "/zenitdeck.api.v1.ServerService/ListServers"
 	ServerService_GetServer_FullMethodName          = "/zenitdeck.api.v1.ServerService/GetServer"
 	ServerService_UpdateServerLabels_FullMethodName = "/zenitdeck.api.v1.ServerService/UpdateServerLabels"
@@ -34,6 +36,12 @@ const (
 // ServerService manages registered servers and enrollment tokens.
 type ServerServiceClient interface {
 	CreateEnrollToken(ctx context.Context, in *CreateEnrollTokenRequest, opts ...grpc.CallOption) (*CreateEnrollTokenResponse, error)
+	// ListEnrollTokens lists the open enrollment tokens (neither used nor
+	// expired). The token value and its hash are never returned.
+	ListEnrollTokens(ctx context.Context, in *ListEnrollTokensRequest, opts ...grpc.CallOption) (*ListEnrollTokensResponse, error)
+	// RevokeEnrollToken deletes an open enrollment token; a registration with
+	// it then fails like one with an unknown token.
+	RevokeEnrollToken(ctx context.Context, in *RevokeEnrollTokenRequest, opts ...grpc.CallOption) (*RevokeEnrollTokenResponse, error)
 	ListServers(ctx context.Context, in *ListServersRequest, opts ...grpc.CallOption) (*ListServersResponse, error)
 	GetServer(ctx context.Context, in *GetServerRequest, opts ...grpc.CallOption) (*GetServerResponse, error)
 	UpdateServerLabels(ctx context.Context, in *UpdateServerLabelsRequest, opts ...grpc.CallOption) (*UpdateServerLabelsResponse, error)
@@ -55,6 +63,26 @@ func (c *serverServiceClient) CreateEnrollToken(ctx context.Context, in *CreateE
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CreateEnrollTokenResponse)
 	err := c.cc.Invoke(ctx, ServerService_CreateEnrollToken_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *serverServiceClient) ListEnrollTokens(ctx context.Context, in *ListEnrollTokensRequest, opts ...grpc.CallOption) (*ListEnrollTokensResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListEnrollTokensResponse)
+	err := c.cc.Invoke(ctx, ServerService_ListEnrollTokens_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *serverServiceClient) RevokeEnrollToken(ctx context.Context, in *RevokeEnrollTokenRequest, opts ...grpc.CallOption) (*RevokeEnrollTokenResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RevokeEnrollTokenResponse)
+	err := c.cc.Invoke(ctx, ServerService_RevokeEnrollToken_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +146,12 @@ func (c *serverServiceClient) PingServer(ctx context.Context, in *PingServerRequ
 // ServerService manages registered servers and enrollment tokens.
 type ServerServiceServer interface {
 	CreateEnrollToken(context.Context, *CreateEnrollTokenRequest) (*CreateEnrollTokenResponse, error)
+	// ListEnrollTokens lists the open enrollment tokens (neither used nor
+	// expired). The token value and its hash are never returned.
+	ListEnrollTokens(context.Context, *ListEnrollTokensRequest) (*ListEnrollTokensResponse, error)
+	// RevokeEnrollToken deletes an open enrollment token; a registration with
+	// it then fails like one with an unknown token.
+	RevokeEnrollToken(context.Context, *RevokeEnrollTokenRequest) (*RevokeEnrollTokenResponse, error)
 	ListServers(context.Context, *ListServersRequest) (*ListServersResponse, error)
 	GetServer(context.Context, *GetServerRequest) (*GetServerResponse, error)
 	UpdateServerLabels(context.Context, *UpdateServerLabelsRequest) (*UpdateServerLabelsResponse, error)
@@ -137,6 +171,12 @@ type UnimplementedServerServiceServer struct{}
 
 func (UnimplementedServerServiceServer) CreateEnrollToken(context.Context, *CreateEnrollTokenRequest) (*CreateEnrollTokenResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreateEnrollToken not implemented")
+}
+func (UnimplementedServerServiceServer) ListEnrollTokens(context.Context, *ListEnrollTokensRequest) (*ListEnrollTokensResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListEnrollTokens not implemented")
+}
+func (UnimplementedServerServiceServer) RevokeEnrollToken(context.Context, *RevokeEnrollTokenRequest) (*RevokeEnrollTokenResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RevokeEnrollToken not implemented")
 }
 func (UnimplementedServerServiceServer) ListServers(context.Context, *ListServersRequest) (*ListServersResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListServers not implemented")
@@ -188,6 +228,42 @@ func _ServerService_CreateEnrollToken_Handler(srv interface{}, ctx context.Conte
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ServerServiceServer).CreateEnrollToken(ctx, req.(*CreateEnrollTokenRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ServerService_ListEnrollTokens_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListEnrollTokensRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ServerServiceServer).ListEnrollTokens(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ServerService_ListEnrollTokens_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ServerServiceServer).ListEnrollTokens(ctx, req.(*ListEnrollTokensRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ServerService_RevokeEnrollToken_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeEnrollTokenRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ServerServiceServer).RevokeEnrollToken(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ServerService_RevokeEnrollToken_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ServerServiceServer).RevokeEnrollToken(ctx, req.(*RevokeEnrollTokenRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -292,6 +368,14 @@ var ServerService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CreateEnrollToken",
 			Handler:    _ServerService_CreateEnrollToken_Handler,
+		},
+		{
+			MethodName: "ListEnrollTokens",
+			Handler:    _ServerService_ListEnrollTokens_Handler,
+		},
+		{
+			MethodName: "RevokeEnrollToken",
+			Handler:    _ServerService_RevokeEnrollToken_Handler,
 		},
 		{
 			MethodName: "ListServers",
