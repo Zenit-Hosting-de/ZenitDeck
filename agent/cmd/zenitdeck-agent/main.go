@@ -5,6 +5,7 @@
 //	zenitdeck-agent enroll --panel <url> --token <tok> --ca <sha256:...> [--config path] [--state-dir dir] [--force]
 //	zenitdeck-agent run [--config path] [--state-dir dir]
 //	zenitdeck-agent status [--config path] [--state-dir dir] [--json]
+//	zenitdeck-agent firewall-rollback --apply-id <id> [--config path] [--state-dir dir]
 //	zenitdeck-agent version
 //
 // Defaults: --config /etc/zenitdeck/agent.json, --state-dir /var/lib/zenitdeck.
@@ -24,21 +25,29 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/accounts"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions"
+	actionsaccounts "github.com/zenit-hosting-de/zenitdeck/agent/internal/actions/accounts"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions/configstate"
+	fwactions "github.com/zenit-hosting-de/zenitdeck/agent/internal/actions/firewall"
+	k8sactions "github.com/zenit-hosting-de/zenitdeck/agent/internal/actions/k8sprov"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions/packages"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions/services"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/config"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/conn"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/conngen"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/enroll"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/firewall"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/identity"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/inventory"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/journal"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/k8sprov"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/metrics"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/nonce"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/pkgmgr"
@@ -72,12 +81,15 @@ func usage(w io.Writer) {
   zenitdeck-agent enroll --panel <url> --token <token> --ca <sha256:...> [--config path] [--state-dir dir] [--force]
   zenitdeck-agent run [--config path] [--state-dir dir]
   zenitdeck-agent status [--config path] [--state-dir dir] [--json]
+  zenitdeck-agent firewall-rollback --apply-id <id> [--config path] [--state-dir dir]
   zenitdeck-agent version
 
 defaults: --config %s --state-dir %s
 the token may also be passed in $%s
 status reads only local files (no network, no changes) and exits non-zero
 when the agent has no identity or its certificate has expired
+firewall-rollback is started by the fallback timer of a firewall change; it
+restores the previous rules if the change is still unconfirmed
 `, config.DefaultPath, config.DefaultStateDir, EnvToken)
 }
 
@@ -93,6 +105,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return cmdRun(ctx, args[1:], stderr)
 	case "status":
 		return cmdStatus(args[1:], stdout, stderr, time.Now)
+	case firewall.RollbackCommand:
+		return cmdFirewallRollback(ctx, args[1:], stderr)
 	case "version", "--version":
 		fmt.Fprintln(stdout, "zenitdeck-agent", version.String())
 		return nil
@@ -222,7 +236,9 @@ func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
 	collector := inventory.Collector{Limits: inventoryLimits(cfg.Inventory)}
 	dispatcher := actions.NewDispatcher()
 	actions.RegisterBuiltin(dispatcher, clock.Now, collector.Collect)
-	feat, err := registerFeatures(cfg, *stateDir, dispatcher, log)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	feat, err := registerFeatures(ctx, cfg, *cfgPath, *stateDir, dispatcher, log)
 	if err != nil {
 		return err
 	}
@@ -264,16 +280,16 @@ func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
 		Outbox:          outbox,
 		Capabilities:    feat.caps,
 		Streams:         feat.streams,
+		Generations:     feat.gens,
 	})
 	if err != nil {
 		return err
 	}
+	feat.events.client.Store(client)
 	log.Info("zenitdeck-agent starting", "version", version.Version, "commit", version.Commit,
 		"endpoint", cfg.Panel.AgentEndpoint, "actions", dispatcher.Kinds(),
 		"metrics_interval", metricsInterval, "metrics_buffer", metricsBuf.Cap())
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	metricsDone := make(chan error, 1)
 	go func() { metricsDone <- metricsCollector.Run(ctx, metricsInterval, metricsBuf.Push) }()
 	if cfg.Policy.Services {
@@ -299,11 +315,34 @@ type features struct {
 	caps    *agentv1.Capabilities
 	// rebootStatus is nil when the host has no supported package manager.
 	rebootStatus pkgmgr.RebootStatusFunc
+	// gens numbers the control sessions (shared with the firewall guard).
+	gens *conngen.Counter
+	// events forwards backend events to the control client once it exists.
+	events *eventSink
+	// firewall is nil when policy.firewall is off.
+	firewall *firewall.Manager
 }
 
 func (f *features) close() {
+	if f.firewall != nil {
+		f.firewall.Close()
+	}
 	f.streams.CloseAll()
 	f.units.Close()
+}
+
+// eventSink forwards events of backends that are created before the control
+// client (firewall rollbacks). Events raised before the client exists or
+// while the panel is unreachable are logged only.
+type eventSink struct {
+	client atomic.Pointer[conn.Client]
+	log    *slog.Logger
+}
+
+func (e *eventSink) send(kind, message string, attrs map[string]string) {
+	c := e.client.Load()
+	ok := c != nil && c.SendEvent(&agentv1.Event{Kind: kind, Message: message, Attributes: attrs})
+	e.log.Info("event", "kind", kind, "message", message, "attributes", attrs, "reported", ok)
 }
 
 // registerFeatures creates the service, journal, package, configuration
@@ -311,7 +350,7 @@ func (f *features) close() {
 // handlers. Backends connect lazily (D-Bus, package manager runs), so a host
 // without systemd or a package manager still starts; the affected actions
 // fail with an error result.
-func registerFeatures(cfg config.Config, stateDir string, d *actions.Dispatcher, log *slog.Logger) (*features, error) {
+func registerFeatures(ctx context.Context, cfg config.Config, cfgPath, stateDir string, d *actions.Dispatcher, log *slog.Logger) (*features, error) {
 	units, err := systemd.New(cfg.Services.Systemd, nil)
 	if err != nil {
 		return nil, fmt.Errorf("services.systemd: %w", err)
@@ -329,7 +368,7 @@ func registerFeatures(cfg config.Config, stateDir string, d *actions.Dispatcher,
 		return nil, fmt.Errorf("services.streams: %w", err)
 	}
 	streamMgr.Register(agentv1.StreamPurpose_STREAM_PURPOSE_LOG_FOLLOW, streams.LogFollowHandler{Journal: jr})
-	f := &features{units: units, streams: streamMgr}
+	f := &features{units: units, streams: streamMgr, gens: &conngen.Counter{}, events: &eventSink{log: log.With("component", "events")}}
 
 	term, err := terminal.New(cfg.Services.Terminal, cfg.Policy.TerminalUsers, log.With("component", "terminal"))
 	if err != nil {
@@ -371,11 +410,132 @@ func registerFeatures(cfg config.Config, stateDir string, d *actions.Dispatcher,
 	}
 	configstate.Register(d, sc, ts, ps, pkgCfg)
 
+	// Users, sudo and SSH keys: the verifier's policy check (policy.users)
+	// gates both action kinds.
+	acctMgr, err := accounts.New(cfg.Accounts, accounts.Options{})
+	if err != nil {
+		f.close()
+		return nil, fmt.Errorf("accounts: %w", err)
+	}
+	actionsaccounts.Register(d, acctMgr)
+
+	// k3s/RKE2 provisioning runs with the plain host runner: the systemd-run
+	// runner would put the S3 credentials of etcd snapshots on its command
+	// line.
+	k8sCfg := cfg.Kubernetes
+	if k8sCfg.StateDir == k8sprov.DefaultConfig().StateDir && stateDir != config.DefaultStateDir {
+		k8sCfg.StateDir = filepath.Join(stateDir, "k8sprov")
+	}
+	k8sMgr, err := k8sprov.New(k8sCfg, nil)
+	if err != nil {
+		f.close()
+		return nil, fmt.Errorf("kubernetes: %w", err)
+	}
+	k8sactions.Register(d, k8sMgr)
+
 	f.caps = conn.CapabilitiesFromPolicy(cfg.Policy)
 	f.caps.PackageManager = pkgHandler.ManagerName()
-	log.Info("features", "package_manager", f.caps.GetPackageManager(),
-		"services", cfg.Policy.Services, "terminal", cfg.Policy.Terminal, "system", cfg.Policy.System)
+	if cfg.Policy.Firewall {
+		if err := f.registerFirewall(ctx, cfg, cfgPath, stateDir, pkgCfg, d, log); err != nil {
+			f.close()
+			return nil, err
+		}
+	}
+	log.Info("features", "package_manager", f.caps.GetPackageManager(), "firewall_backend", f.caps.GetFirewallBackend(),
+		"services", cfg.Policy.Services, "terminal", cfg.Policy.Terminal, "system", cfg.Policy.System,
+		"users", cfg.Policy.Users, "kubernetes", cfg.Policy.Kubernetes)
 	return f, nil
+}
+
+// registerFirewall creates the firewall backend and its rollback guard and
+// registers the firewall actions. A change still pending from before a
+// restart is rolled back at once (SECURITY.md 4.3).
+func (f *features) registerFirewall(ctx context.Context, cfg config.Config, cfgPath, stateDir string, pkgCfg pkgmgr.Config,
+	d *actions.Dispatcher, log *slog.Logger,
+) error {
+	// Mutating firewall commands run outside the agent sandbox (systemd-run)
+	// when the agent runs as a hardened service.
+	sys, err := pkgmgr.HostSystemFor(pkgCfg)
+	if err != nil {
+		return fmt.Errorf("firewall: %w", err)
+	}
+	backend, err := firewall.New(ctx, cfg.Firewall, sys, firewall.WorkDir(stateDir))
+	if err != nil {
+		return fmt.Errorf("firewall: %w", err)
+	}
+	flog := log.With("component", "firewall")
+	var fb firewall.Fallback
+	if cfg.Firewall.FallbackTimer {
+		absCfg, err := filepath.Abs(cfgPath)
+		if err != nil {
+			return fmt.Errorf("firewall: %w", err)
+		}
+		absState, err := filepath.Abs(stateDir)
+		if err != nil {
+			return fmt.Errorf("firewall: %w", err)
+		}
+		if sf, err := firewall.NewSystemdFallback(sys, cfg.Firewall.AgentBinary, absCfg, absState); err == nil {
+			fb = sf
+		} else {
+			flog.Warn("firewall fallback timer unavailable; only the in-process rollback guards changes", "err", err)
+		}
+	}
+	probe := firewall.NewEnvProbe(cfg.Firewall, sys, cfg.Panel.AgentEndpoint)
+	mgr, err := firewall.NewManager(firewall.Options{
+		Backend:     backend,
+		Config:      cfg.Firewall,
+		StateDir:    stateDir,
+		Generations: f.gens,
+		Env:         probe.Collect,
+		Fallback:    fb,
+		OnEvent:     f.events.send,
+		Logger:      flog,
+	})
+	if err != nil {
+		return fmt.Errorf("firewall: %w", err)
+	}
+	if err := mgr.Start(ctx); err != nil {
+		flog.Error("rollback of a firewall change pending from before the restart failed", "err", err)
+	}
+	f.firewall = mgr
+	fwactions.Register(d, mgr)
+	f.caps.FirewallBackend = backend.Name()
+	return nil
+}
+
+// cmdFirewallRollback runs inside the transient fallback unit of a firewall
+// change (outside the agent sandbox). It is a no-op when the change was
+// confirmed or rolled back already.
+func cmdFirewallRollback(ctx context.Context, args []string, stderr io.Writer) error {
+	fs := flag.NewFlagSet(firewall.RollbackCommand, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cfgPath := fs.String("config", config.DefaultPath, "path of agent.json")
+	stateDir := fs.String("state-dir", config.DefaultStateDir, "state directory")
+	applyID := fs.String("apply-id", "", "apply id of the pending change")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("%s: unexpected arguments %v", firewall.RollbackCommand, fs.Args())
+	}
+	if err := firewall.ValidateApplyID(*applyID); err != nil {
+		return fmt.Errorf("%s: --apply-id: %w", firewall.RollbackCommand, err)
+	}
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	log := newLogger(stderr, slog.LevelInfo)
+	done, err := firewall.RunRollbackCLI(ctx, cfg.Firewall, nil, *stateDir, *applyID, log)
+	if err != nil {
+		return fmt.Errorf("%s: %w", firewall.RollbackCommand, err)
+	}
+	if done {
+		log.Warn("firewall change rolled back by the fallback timer", "apply_id", *applyID)
+	} else {
+		log.Info("nothing to roll back: the firewall change was confirmed or rolled back already", "apply_id", *applyID)
+	}
+	return nil
 }
 
 // reportFailedUnits sends a unit_failed event for every unit that enters the

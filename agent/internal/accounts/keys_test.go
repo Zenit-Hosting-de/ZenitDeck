@@ -280,7 +280,10 @@ func TestSetEmptyKeysWithoutFileCreatesNothing(t *testing.T) {
 func TestRestoreconOnSELinux(t *testing.T) {
 	root := newTestRoot(t)
 	writeFile(t, filepath.Join(root, "sys/fs/selinux/enforce"), "1", 0o644)
-	m, fr := newTestManager(t, root, func(c *Config) { c.Distro = DistroRHEL; c.Commands = map[string]string{CmdRestorecon: "/usr/sbin/restorecon"} })
+	m, fr := newTestManager(t, root, func(c *Config) {
+		c.Distro = DistroRHEL
+		c.Commands = map[string]string{CmdRestorecon: "/usr/sbin/restorecon"}
+	})
 	if _, err := m.DoSSHKeyAction(context.Background(), setKeys("alice", protoKey(ed25519Key(t), "k"))); err != nil {
 		t.Fatal(err)
 	}

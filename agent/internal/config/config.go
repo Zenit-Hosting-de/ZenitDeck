@@ -21,8 +21,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/accounts"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/firewall"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/fsutil"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/journal"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/k8sprov"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/pkgmgr"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/streams"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/sysctl"
@@ -55,8 +58,17 @@ type Config struct {
 	Sysctl sysctl.Config `json:"sysctl"`
 	// TimeSync configures time synchronization management.
 	TimeSync timesync.Config `json:"time_sync"`
-	Policy   Policy          `json:"policy"`
-	Log      Log             `json:"log"`
+	// Accounts narrows local user, sudo and SSH key management
+	// (policy.users switches it on or off).
+	Accounts accounts.Config `json:"accounts"`
+	// Firewall configures the firewall backend and its rollback guard
+	// (policy.firewall switches it on or off).
+	Firewall firewall.Config `json:"firewall"`
+	// Kubernetes configures k3s/RKE2 provisioning (policy.kubernetes
+	// switches it on or off).
+	Kubernetes k8sprov.Config `json:"kubernetes"`
+	Policy     Policy         `json:"policy"`
+	Log        Log            `json:"log"`
 
 	// policyNotices lists capabilities that were switched off because an
 	// existing "policy" section predates them (see failClosedPolicy).
@@ -210,9 +222,12 @@ func Default() Config {
 			MaxInterfaces:            DefaultInventoryMaxInterfaces,
 			MaxAddressesPerInterface: DefaultInventoryMaxAddressesPerInterface,
 		},
-		Packages: pkgmgr.DefaultConfig(),
-		Sysctl:   sysctl.DefaultConfig(),
-		TimeSync: timesync.DefaultConfig(),
+		Packages:   pkgmgr.DefaultConfig(),
+		Sysctl:     sysctl.DefaultConfig(),
+		TimeSync:   timesync.DefaultConfig(),
+		Accounts:   accounts.DefaultConfig(),
+		Firewall:   firewall.DefaultConfig(),
+		Kubernetes: k8sprov.DefaultConfig(),
 		Policy: Policy{
 			Terminal:      true,
 			TerminalUsers: termconfig.DefaultAllowedUsers(),
@@ -451,6 +466,15 @@ func (c Config) Validate() error {
 		errs = append(errs, err)
 	}
 	if err := c.TimeSync.Validate(); err != nil {
+		errs = append(errs, err)
+	}
+	// The accounts errors are relative to their section; the firewall and
+	// kubernetes errors carry their prefix.
+	add("accounts", c.Accounts.Validate())
+	if err := c.Firewall.Validate(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := c.Kubernetes.Validate(); err != nil {
 		errs = append(errs, err)
 	}
 	if err := termconfig.ValidateAllowedUsers(c.Policy.TerminalUsers); err != nil {

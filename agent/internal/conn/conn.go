@@ -34,6 +34,7 @@ import (
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/config"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/conngen"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/identity"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/metrics"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/nonce"
@@ -95,6 +96,12 @@ type Options struct {
 	// (log follow, terminal). Nil rejects every stream request.
 	Streams *streams.Manager
 
+	// Generations numbers the control sessions; every accepted action
+	// carries the generation of the session it arrived on in its context
+	// (package conngen). The firewall confirmation relies on it. Nil
+	// creates a private counter.
+	Generations *conngen.Counter
+
 	// Backoff overrides the reconnect backoff (tests).
 	Backoff *Backoff
 	// WelcomeTimeout overrides DefaultWelcomeTimeout (tests).
@@ -110,6 +117,7 @@ type Client struct {
 	clock    *Clock
 	keys     *security.Verifier
 	verifier *actions.Verifier
+	gens     *conngen.Counter
 
 	mu          sync.Mutex
 	identity    identity.Identity
@@ -152,7 +160,12 @@ func New(opts Options) (*Client, error) {
 	if clock == nil {
 		clock = &Clock{}
 	}
+	gens := opts.Generations
+	if gens == nil {
+		gens = &conngen.Counter{}
+	}
 	c := &Client{
+		gens:     gens,
 		opts:     opts,
 		log:      log,
 		clock:    clock,
@@ -314,6 +327,7 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 		ctx:    ctx,
 		cancel: cancel,
 		out:    make(chan *agentv1.AgentMessage, 64),
+		gen:    c.gens.Next(),
 	}
 	interval := s.applyWelcome(welcome)
 
@@ -504,6 +518,8 @@ type session struct {
 	out    chan *agentv1.AgentMessage
 	// failed is the message whose Send failed (written by writeLoop only).
 	failed *agentv1.AgentMessage
+	// gen is the connection generation of this session (package conngen).
+	gen uint64
 }
 
 // flushOutbox sends the stored results directly on the stream and removes
@@ -800,8 +816,9 @@ func (s *session) handleAction(sa *agentv1.SignedAction) {
 	log := c.log.With("action_id", e.GetActionId(), "kind", acc.Kind, "requested_by", e.GetRequestedBy(), "audit_id", e.GetAuditId())
 
 	// The action outlives the connection; its result is delivered over the
-	// session that is up when it finishes, or stored in the outbox.
-	actx, acancel := context.WithCancel(c.runCtx)
+	// session that is up when it finishes, or stored in the outbox. The
+	// context carries the generation of the session the action arrived on.
+	actx, acancel := context.WithCancel(conngen.WithGeneration(c.runCtx, s.gen))
 	c.mu.Lock()
 	c.running[e.GetActionId()] = acancel
 	c.mu.Unlock()

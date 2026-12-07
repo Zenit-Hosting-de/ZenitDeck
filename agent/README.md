@@ -12,6 +12,7 @@ executes typed, Ed25519-signed actions that pass the local policy. See
 zenitdeck-agent enroll --panel <url> --token <token> --ca <sha256:...> [--config path] [--state-dir dir] [--force]
 zenitdeck-agent run [--config path] [--state-dir dir]
 zenitdeck-agent status [--config path] [--state-dir dir] [--json]
+zenitdeck-agent firewall-rollback --apply-id <id> [--config path] [--state-dir dir]
 zenitdeck-agent version
 ```
 
@@ -21,6 +22,12 @@ zenitdeck-agent version
 | `--state-dir` | `/var/lib/zenitdeck`        |
 
 With custom paths the agent works without root (that is how the tests use it).
+
+`firewall-rollback` is not meant to be run by hand: when a firewall change is
+applied, the agent arms a transient systemd timer (`systemd-run`) that calls it
+after the rollback deadline. It restores the saved ruleset of that apply unless
+the panel confirmed it in the meantime, so a ruleset that cuts the agent off is
+undone even if the agent process itself hangs or is restarted.
 You can pass the token in `ZENITDECK_ENROLL_TOKEN` instead of `--token` to keep
 it out of the process list.
 
@@ -177,6 +184,9 @@ accepts; the panel cannot change it. Each flag is reported in
 | `system`         | `true`   | `sysctl`, `time_sync`, `time_sync_configure`                   |
 | `terminal`       | `true`   | `terminal_open` (web terminal, data stream)                   |
 | `terminal_users` | `["root"]` | local accounts a terminal may log in as; empty denies all   |
+| `users`          | `true`   | `users` (local users, groups, sudo drop-ins), `ssh_keys` (managed `authorized_keys` block) |
+| `firewall`       | `true`   | `firewall` (get, plan, apply with automatic rollback, confirm, rollback) |
+| `kubernetes`     | `true`   | `kubernetes` (k3s/RKE2 preflight, install, join, upgrade, etcd snapshots and restore, uninstall) |
 
 `services` and `system` were added after the first release. Their default
 `true` only applies to a configuration without a `policy` section. An
@@ -214,6 +224,36 @@ Settings of the features (all optional; missing keys keep their default):
   (`/etc/sysctl.d/90-zenitdeck.conf`).
 - `time_sync`: chrony, systemd-timesyncd and ntpd configuration paths, the
   drop-in files the agent writes and `command_timeout_seconds`.
+- `accounts`: distribution (`auto`, `debian`, `rhel`, `arch`), program paths
+  (`commands`, empty = per-distribution defaults), `protected_users` and
+  `protected_groups` (root, every uid 0 account and the agent's own
+  `service_user` are always protected), groups that may never be assigned,
+  allowed home roots and shells, the sudoers directory, allowed SSH key types,
+  `min_rsa_bits` (3072), key and file size limits and whether `command=` key
+  options are allowed. System accounts need `allow_system_accounts` and the
+  explicit `system` flag of the action. Sudo rights are a drop-in
+  `/etc/sudoers.d/zenitdeck-<user>` checked with `visudo -c` before it is
+  renamed into place; `authorized_keys` changes only touch the block between
+  the ZenitDeck markers, through `O_NOFOLLOW` directory handles (symlinks,
+  hard links and foreign owners are refused).
+- `firewall`: `backend` (`auto`, `nftables`, `ufw`, `firewalld`),
+  `default_rollback_seconds`, `command_timeout_seconds`, `raw_max_bytes`,
+  `firewalld_zone`, the SSH ports the lockout check protects (`ssh_ports`,
+  empty = detected with `sshd -T` or `sshd_configs`; the panel endpoint comes from
+  `panel.endpoint`), `kubernetes_ports` and `kubernetes_detect` (Kubernetes
+  node detection), the rollback fallback timer (`fallback_timer`,
+  `fallback_grace_seconds`, `agent_binary`) and `reconnect_delay_seconds`.
+  An apply is rolled back automatically unless the panel confirms it over a
+  **new** connection (the panel disconnects the agent after the apply result),
+  which proves that the agent can still reach the panel.
+- `kubernetes`: `artifact_base_url` with `{version}` (point it at a mirror),
+  `allowed_versions` (exact versions or prefixes like `v1.31.`),
+  `pinned_sha256` and `require_pins`, allowlists for disabled components,
+  CNIs and flannel backends, `server_ports`/`agent_ports`, `remove_paths`
+  (only below the k3s/RKE2 data directories), `cleanup_interfaces`, timeouts,
+  `max_manifest_bytes` (default 1 MiB, hard limit 8 MiB) and the supported
+  OS, kernel and resource minimums. `state_dir` defaults to `k8sprov` below
+  the agent state directory.
 
 Data streams (`journal_follow`, `terminal_open`) are opened on request of the
 panel (`PanelMessage.open_stream`): the authorization is a signed action that

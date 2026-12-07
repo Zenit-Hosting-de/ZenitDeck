@@ -67,7 +67,7 @@ func (ExecRunner) Run(ctx context.Context, c Command) (Result, error) {
 	if !filepath.IsAbs(c.Path) {
 		return Result{}, errors.New("accounts: command path must be absolute")
 	}
-	cmd := exec.CommandContext(ctx, c.Path, c.Args...)
+	cmd := exec.CommandContext(ctx, c.Path, c.Args...) //nolint:gosec // G204: absolute program path and validated argument array, no shell
 	cmd.Env = commandEnv
 	cmd.Dir = "/"
 	cmd.Stdin = nil

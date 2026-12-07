@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -299,15 +300,39 @@ func jsonKeys(t reflect.Type, prefix string) []string {
 	return keys
 }
 
+// mapKeys lists the dotted keys of the map-typed fields of t; their JSON
+// objects are free-form and count as one leaf.
+func mapKeys(t reflect.Type, prefix string) map[string]bool {
+	out := map[string]bool{}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if !f.IsExported() || name == "-" {
+			continue
+		}
+		if name == "" {
+			name = f.Name
+		}
+		switch f.Type.Kind() {
+		case reflect.Struct:
+			maps.Copy(out, mapKeys(f.Type, prefix+name+"."))
+		case reflect.Map:
+			out[prefix+name] = true
+		}
+	}
+	return out
+}
+
 // docKeys lists the dotted keys of all leaves of a decoded JSON document.
-func docKeys(v any, prefix string) []string {
+// Objects at a key in leaves are reported as one leaf.
+func docKeys(v any, prefix string, leaves map[string]bool) []string {
 	m, ok := v.(map[string]any)
-	if !ok {
+	if !ok || leaves[strings.TrimSuffix(prefix, ".")] {
 		return []string{strings.TrimSuffix(prefix, ".")}
 	}
 	var keys []string
 	for k, sub := range m {
-		keys = append(keys, docKeys(sub, prefix+k+".")...)
+		keys = append(keys, docKeys(sub, prefix+k+".", leaves)...)
 	}
 	return keys
 }
@@ -328,7 +353,7 @@ func TestAgentExampleIsComplete(t *testing.T) {
 	if len(want) < 60 {
 		t.Fatalf("only %d keys found by reflection: %v", len(want), want)
 	}
-	got := docKeys(doc, "")
+	got := docKeys(doc, "", mapKeys(reflect.TypeFor[Config](), ""))
 	tests := []struct {
 		name     string
 		from, in []string

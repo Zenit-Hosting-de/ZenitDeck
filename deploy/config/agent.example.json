@@ -92,6 +92,135 @@
     "ntp_configs": ["/etc/ntpsec/ntp.conf", "/etc/ntp.conf"],
     "command_timeout_seconds": 30
   },
+  "accounts": {
+    "distro": "auto",
+    "commands": {},
+    "protected_users": ["root"],
+    "protected_groups": ["root", "sudo", "wheel", "adm", "admin"],
+    "deny_member_groups": ["root", "shadow", "disk"],
+    "allow_system_accounts": false,
+    "service_user": "",
+    "home_roots": ["/home"],
+    "default_shell": "/bin/bash",
+    "extra_shells": ["/usr/sbin/nologin", "/sbin/nologin", "/bin/false", "/usr/bin/false"],
+    "sudoers_dir": "/etc/sudoers.d",
+    "lock_expires_account": true,
+    "ssh_dir": ".ssh",
+    "authorized_keys_file": "authorized_keys",
+    "allowed_key_types": ["ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa", "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com"],
+    "min_rsa_bits": 3072,
+    "max_keys": 100,
+    "max_authorized_keys_bytes": 1048576,
+    "allow_command_option": false,
+    "command_timeout_seconds": 60
+  },
+  "firewall": {
+    "backend": "auto",
+    "default_rollback_seconds": 60,
+    "command_timeout_seconds": 30,
+    "raw_max_bytes": 262144,
+    "firewalld_zone": "",
+    "ssh_ports": [],
+    "sshd_configs": ["/etc/ssh/sshd_config"],
+    "kubernetes_ports": [
+      {"port": 6443, "protocol": "tcp"},
+      {
+        "port": 9345,
+        "protocol": "tcp",
+        "distros": ["rke2"]
+      },
+      {"port": 10250, "protocol": "tcp"},
+      {"port": 2379, "to": 2380, "protocol": "tcp"},
+      {"port": 8472, "protocol": "udp"},
+      {"port": 51820, "to": 51821, "protocol": "udp"},
+      {"port": 4789, "protocol": "udp"},
+      {"port": 179, "protocol": "tcp"}
+    ],
+    "kubernetes_detect": {
+      "k3s": ["/usr/local/bin/k3s", "/usr/bin/k3s", "/etc/systemd/system/k3s.service", "/etc/systemd/system/k3s-agent.service"],
+      "rke2": ["/usr/local/bin/rke2", "/usr/bin/rke2", "/opt/rke2/bin/rke2", "/usr/local/lib/systemd/system/rke2-server.service", "/usr/local/lib/systemd/system/rke2-agent.service", "/usr/lib/systemd/system/rke2-server.service", "/usr/lib/systemd/system/rke2-agent.service", "/etc/systemd/system/rke2-server.service", "/etc/systemd/system/rke2-agent.service"]
+    },
+    "fallback_timer": true,
+    "fallback_grace_seconds": 15,
+    "agent_binary": "",
+    "reconnect_delay_seconds": 2
+  },
+  "kubernetes": {
+    "k3s": {
+      "artifact_base_url": "https://github.com/k3s-io/k3s/releases/download/{version}",
+      "allowed_versions": ["v1."],
+      "pinned_sha256": {},
+      "require_pins": false,
+      "install_dir": "/usr/local",
+      "config_dir": "/etc/rancher/k3s",
+      "data_dir": "/var/lib/rancher/k3s",
+      "unit_dir": "/etc/systemd/system",
+      "disable": ["coredns", "servicelb", "traefik", "local-storage", "metrics-server", "runtimes"],
+      "cni": ["flannel", "none"],
+      "flannel_backends": ["vxlan", "host-gw", "wireguard-native"],
+      "server_ports": [
+        {"port": 6443, "protocol": "tcp"},
+        {"port": 10250, "protocol": "tcp"},
+        {"port": 2379, "to": 2380, "protocol": "tcp"},
+        {"port": 8472, "protocol": "udp"}
+      ],
+      "agent_ports": [
+        {"port": 10250, "protocol": "tcp"},
+        {"port": 8472, "protocol": "udp"}
+      ],
+      "remove_paths": ["/var/lib/kubelet", "/run/k3s", "/var/lib/cni", "/run/flannel"]
+    },
+    "rke2": {
+      "artifact_base_url": "https://github.com/rancher/rke2/releases/download/{version}",
+      "allowed_versions": ["v1."],
+      "pinned_sha256": {},
+      "require_pins": false,
+      "install_dir": "/usr/local",
+      "config_dir": "/etc/rancher/rke2",
+      "data_dir": "/var/lib/rancher/rke2",
+      "unit_dir": "/etc/systemd/system",
+      "disable": ["rke2-coredns", "rke2-ingress-nginx", "rke2-metrics-server", "rke2-snapshot-controller", "rke2-snapshot-controller-crd", "rke2-snapshot-validation-webhook", "rke2-runtimeclasses", "rke2-traefik"],
+      "cni": ["canal", "calico", "cilium", "flannel", "none"],
+      "flannel_backends": [],
+      "server_ports": [
+        {"port": 6443, "protocol": "tcp"},
+        {"port": 9345, "protocol": "tcp"},
+        {"port": 10250, "protocol": "tcp"},
+        {"port": 2379, "to": 2381, "protocol": "tcp"},
+        {"port": 8472, "protocol": "udp"}
+      ],
+      "agent_ports": [
+        {"port": 10250, "protocol": "tcp"},
+        {"port": 8472, "protocol": "udp"}
+      ],
+      "remove_paths": ["/var/lib/kubelet", "/run/k3s", "/var/lib/cni", "/run/flannel", "/var/lib/rancher/rke2-images"]
+    },
+    "state_dir": "/var/lib/zenitdeck/k8sprov",
+    "ca_bundle": "",
+    "download_timeout_seconds": 1800,
+    "max_artifact_bytes": 2147483648,
+    "command_timeout_seconds": 60,
+    "start_timeout_seconds": 900,
+    "snapshot_timeout_seconds": 600,
+    "restore_timeout_seconds": 1800,
+    "max_manifest_bytes": 1048576,
+    "supported_os": ["ubuntu", "debian", "rhel", "centos", "rocky", "almalinux", "ol", "fedora", "sles", "opensuse-leap", "suse"],
+    "min_kernel": "4.15",
+    "server": {
+      "min_cpu": 2,
+      "min_memory_mib": 2048,
+      "min_disk_mib": 10240
+    },
+    "agent": {
+      "min_cpu": 1,
+      "min_memory_mib": 512,
+      "min_disk_mib": 5120
+    },
+    "cgroup_controllers": ["cpu", "memory", "pids"],
+    "swap_fails": true,
+    "time_sync_fails": true,
+    "cleanup_interfaces": ["cni0", "flannel.1", "flannel-v6.1", "flannel-wg", "flannel-wg-v6", "kube-ipvs0", "cilium_host", "cilium_net", "cilium_vxlan", "vxlan.calico", "vxlan-v6.calico"]
+  },
   "policy": {
     "terminal": true,
     "terminal_users": ["root"],

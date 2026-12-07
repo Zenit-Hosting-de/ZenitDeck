@@ -26,6 +26,7 @@ import (
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/config"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/conngen"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/identity"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/nonce"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/testpki"
@@ -114,6 +115,18 @@ func (g *fakeGateway) Control(stream agentv1.AgentGatewayService_ControlServer) 
 	}
 }
 
+// genHandler answers firewall actions with the connection generation found
+// in the action context (as the firewall confirmation reads it), encoded in
+// the error text of the result.
+type genHandler struct{}
+
+func (genHandler) Capability() config.Capability          { return config.CapabilityNone }
+func (genHandler) Validate(*agentv1.ActionEnvelope) error { return nil }
+func (genHandler) Execute(ctx context.Context, _ *agentv1.ActionEnvelope, _ actions.ProgressFunc) (*agentv1.ActionResult, error) {
+	gen, ok := conngen.FromContext(ctx)
+	return nil, fmt.Errorf("generation=%d ok=%v", gen, ok)
+}
+
 // nextConn waits for the next control stream.
 func nextConn(t *testing.T, gw *fakeGateway) *fakeConn {
 	t.Helper()
@@ -193,11 +206,14 @@ func TestClientEndToEnd(t *testing.T) {
 	d := actions.NewDispatcher()
 	inv := func(context.Context) *agentv1.Inventory { return &agentv1.Inventory{Hostname: "srv1"} }
 	actions.RegisterBuiltin(d, clock.Now, inv)
+	d.Register("firewall", genHandler{})
+	gens := &conngen.Counter{}
 
 	client, err := New(Options{
 		Config: cfg, Store: store, Dispatcher: d, Nonces: nc, Clock: clock, Inventory: inv,
 		Version: "test", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Backoff: &Backoff{Min: 10 * time.Millisecond, Max: 50 * time.Millisecond},
+		Backoff:     &Backoff{Min: 10 * time.Millisecond, Max: 50 * time.Millisecond},
+		Generations: gens,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -273,6 +289,13 @@ func TestClientEndToEnd(t *testing.T) {
 		{name: "replay rejected", action: ping, wantStatus: agentv1.AckStatus_ACK_STATUS_REJECTED, wantReason: actions.ReasonReplay},
 		{name: "wrong agent rejected", action: newEnv("a2", func(e *agentv1.ActionEnvelope) { e.AgentId = "other" }),
 			wantStatus: agentv1.AckStatus_ACK_STATUS_REJECTED, wantReason: actions.ReasonWrongAgent},
+		{name: "action carries the session generation", action: newEnv("g1", func(e *agentv1.ActionEnvelope) {
+			e.Action = &agentv1.ActionEnvelope_Firewall{Firewall: &agentv1.FirewallAction{}}
+		}), wantStatus: agentv1.AckStatus_ACK_STATUS_ACCEPTED, check: func(t *testing.T, r *agentv1.ActionResult) {
+			if want := fmt.Sprintf("generation=%d ok=true", gens.Current()); gens.Current() != 1 || !strings.Contains(r.GetError(), want) {
+				t.Fatalf("result %v, want %q (first session)", r, want)
+			}
+		}},
 		{name: "inventory accepted", action: newEnv("a3", func(e *agentv1.ActionEnvelope) {
 			e.Action = &agentv1.ActionEnvelope_Inventory{Inventory: &agentv1.InventoryAction{}}
 		}), wantStatus: agentv1.AckStatus_ACK_STATUS_ACCEPTED, check: func(t *testing.T, r *agentv1.ActionResult) {
@@ -400,6 +423,25 @@ func TestClientEndToEnd(t *testing.T) {
 		AgentId: agentID, PanelTime: timestamppb.Now(), HeartbeatIntervalSeconds: 1,
 	}}}
 	conn2.expect(t, "heartbeat after reconnect", func(m *agentv1.AgentMessage) bool { return m.GetHeartbeat() != nil })
+	// Every session has a new generation (initial, after renewal, now).
+	t.Run("action after reconnect carries the new generation", func(t *testing.T) {
+		n := make([]byte, 16)
+		_, _ = rand.Read(n)
+		e := &agentv1.ActionEnvelope{
+			ActionId: "g2", AgentId: agentID, Nonce: n,
+			IssuedAt: timestamppb.Now(), ExpiresAt: timestamppb.New(time.Now().Add(time.Minute)),
+			Action: &agentv1.ActionEnvelope_Firewall{Firewall: &agentv1.FirewallAction{}},
+		}
+		sa, err := security.SignAction(newPriv, "k2", e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn2.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Action{Action: sa}}
+		res := conn2.expect(t, "result", func(m *agentv1.AgentMessage) bool { return m.GetActionResult().GetActionId() == "g2" }).GetActionResult()
+		if !strings.Contains(res.GetError(), "generation=3 ok=true") || gens.Current() != 3 {
+			t.Fatalf("result %v, generation counter %d, want 3", res, gens.Current())
+		}
+	})
 
 	// panel_time is not authenticated: an offset beyond the maximum correction
 	// is reported but not applied to signed actions, so an old (captured)

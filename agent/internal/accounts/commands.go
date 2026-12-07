@@ -13,18 +13,18 @@ import (
 // RHEL keep the shadow tools in /usr/sbin, Arch (merged sbin) in /usr/bin.
 // restorecon is only used on RHEL-like systems (SELinux).
 var distroPaths = map[string]map[string]string{
-	DistroDebian: {
+	DistroDebian: { //nolint:gosec // G101: program paths, not credentials
 		CmdUseradd: "/usr/sbin/useradd", CmdUsermod: "/usr/sbin/usermod", CmdUserdel: "/usr/sbin/userdel",
 		CmdGroupadd: "/usr/sbin/groupadd", CmdGroupdel: "/usr/sbin/groupdel",
 		CmdChage: "/usr/bin/chage", CmdPasswd: "/usr/bin/passwd", CmdVisudo: "/usr/sbin/visudo",
 	},
-	DistroRHEL: {
+	DistroRHEL: { //nolint:gosec // G101: program paths, not credentials
 		CmdUseradd: "/usr/sbin/useradd", CmdUsermod: "/usr/sbin/usermod", CmdUserdel: "/usr/sbin/userdel",
 		CmdGroupadd: "/usr/sbin/groupadd", CmdGroupdel: "/usr/sbin/groupdel",
 		CmdChage: "/usr/bin/chage", CmdPasswd: "/usr/bin/passwd", CmdVisudo: "/usr/sbin/visudo",
 		CmdRestorecon: "/usr/sbin/restorecon",
 	},
-	DistroArch: {
+	DistroArch: { //nolint:gosec // G101: program paths, not credentials
 		CmdUseradd: "/usr/bin/useradd", CmdUsermod: "/usr/bin/usermod", CmdUserdel: "/usr/bin/userdel",
 		CmdGroupadd: "/usr/bin/groupadd", CmdGroupdel: "/usr/bin/groupdel",
 		CmdChage: "/usr/bin/chage", CmdPasswd: "/usr/bin/passwd", CmdVisudo: "/usr/bin/visudo",

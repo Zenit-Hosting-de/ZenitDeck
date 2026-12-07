@@ -127,7 +127,7 @@ func (m *Manager) installSudo(ctx context.Context, user, content string) error {
 		return err
 	}
 	tmp := filepath.Join(m.sudoersDir(), "."+SudoFilePrefix+user+".tmp-"+hex.EncodeToString(rnd[:]))
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o440)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o440) //nolint:gosec // G302: sudoers drop-ins must be 0440
 	if err != nil {
 		return fmt.Errorf("create sudo drop-in: %w", err)
 	}

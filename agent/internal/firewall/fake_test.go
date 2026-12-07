@@ -166,16 +166,4 @@ func (c *fakeClock) Advance(d time.Duration) {
 	}
 }
 
-func (c *fakeClock) active() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	n := 0
-	for _, t := range c.timers {
-		if !t.stopped && !t.fired {
-			n++
-		}
-	}
-	return n
-}
-
 var _ = fmt.Sprintf

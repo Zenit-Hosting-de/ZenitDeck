@@ -377,10 +377,10 @@ func nftTokenize(line string) []nftTok {
 	i := 0
 	for i < len(line) {
 		c := line[i]
-		switch {
-		case c == ' ' || c == '\t':
+		switch c {
+		case ' ', '\t':
 			i++
-		case c == '"':
+		case '"':
 			j := strings.IndexByte(line[i+1:], '"')
 			if j < 0 {
 				toks = append(toks, nftTok{word: line[i+1:]})
@@ -388,7 +388,7 @@ func nftTokenize(line string) []nftTok {
 			}
 			toks = append(toks, nftTok{word: line[i+1 : i+1+j]})
 			i += j + 2
-		case c == '{':
+		case '{':
 			j := strings.IndexByte(line[i:], '}')
 			if j < 0 {
 				j = len(line) - i

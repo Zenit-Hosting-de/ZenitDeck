@@ -20,9 +20,9 @@ func ValidateName(n string) error {
 	return nil
 }
 
-func validateNames(field string, names []string, max int) error {
-	if len(names) > max {
-		return fmt.Errorf("%s: at most %d entries", field, max)
+func validateNames(field string, names []string, limit int) error {
+	if len(names) > limit {
+		return fmt.Errorf("%s: at most %d entries", field, limit)
 	}
 	seen := map[string]bool{}
 	for _, n := range names {

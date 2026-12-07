@@ -140,8 +140,8 @@ func (l *keyLocation) ensureSSHDir() error {
 
 // read returns the content of the key file; exists is false if it is missing.
 // The file must be a regular file with a single link, owned by the user or
-// root (a hard link to e.g. /etc/shadow is refused) and not larger than max.
-func (l *keyLocation) read(max int) (data []byte, exists bool, err error) {
+// root (a hard link to e.g. /etc/shadow is refused) and not larger than limit.
+func (l *keyLocation) read(limit int) (data []byte, exists bool, err error) {
 	if l.sshFD < 0 {
 		return nil, false, nil
 	}
@@ -167,12 +167,12 @@ func (l *keyLocation) read(max int) (data []byte, exists bool, err error) {
 	if err := checkOwner(&st, l.uid, l.file); err != nil {
 		return nil, false, err
 	}
-	data, err = io.ReadAll(io.LimitReader(f, int64(max)+1))
+	data, err = io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil {
 		return nil, false, err
 	}
-	if len(data) > max {
-		return nil, false, fmt.Errorf("%s is larger than %d bytes", l.file, max)
+	if len(data) > limit {
+		return nil, false, fmt.Errorf("%s is larger than %d bytes", l.file, limit)
 	}
 	return data, true, nil
 }

@@ -430,7 +430,7 @@ func (m *Manager) Apply(ctx context.Context, req *agentv1.FirewallApply) (*agent
 		m.pending = p
 		if rerr := m.restoreLocked(ctx, p, ReasonFailed); rerr != nil {
 			m.scheduleRetryLocked(p.ApplyID)
-			return nil, fmt.Errorf("apply failed: %w; restoring the previous state failed too: %v", err, rerr)
+			return nil, fmt.Errorf("apply failed: %w; restoring the previous state failed too: %w", err, rerr)
 		}
 		return nil, fmt.Errorf("apply failed, previous state restored: %w", err)
 	}
