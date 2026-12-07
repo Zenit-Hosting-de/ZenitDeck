@@ -151,11 +151,22 @@ Weitere Serien des Metrik-Listeners:
 - `zenitdeck_rpc_requests_total{procedure,code}` und `zenitdeck_rpc_duration_seconds{procedure}` (Histogramm; bei Streams bis zum Ende des Streams) für jede Connect-RPC der UI-/CLI-API und der Registrierung. `procedure` ist der volle Prozedurname (`/zenitdeck.api.v1.ServerService/ListServers`); er wird aus den registrierten Diensten abgeleitet, jeder andere Wert wird als `other` gezählt. `code` ist `ok` oder der Connect-Fehlercode. Damit bleibt die Label-Menge begrenzt, gleich was Clients senden.
 - Datenbank-Pool (pgxpool, beim Scrape gelesen): `zenitdeck_db_pool_acquired_connections`, `…_idle_connections`, `…_total_connections`, `…_constructing_connections`, `…_max_connections` (`database.max_conns`), `zenitdeck_db_pool_acquires_total`, `zenitdeck_db_pool_acquire_waits_total` (Anforderungen, die warten mussten, weil der Pool leer war: Hinweis auf Pool-Erschöpfung), `zenitdeck_db_pool_canceled_acquires_total`, `zenitdeck_db_pool_acquire_duration_seconds_total` und `zenitdeck_db_pool_acquire_wait_duration_seconds_total`.
 - `zenitdeck_build_info{version,commit}` mit dem Wert 1.
+- `zenitdeck_agent_db_errors_total{op}` mit `op` = `online`, `offline`, `touch`, `inventory`, `retire`, `event`: gescheiterte Datenbankzugriffe des Agent-Gateways.
+- `zenitdeck_agent_messages_dropped_total{kind}` mit `kind` = `inventory`, `certificate_request`, `event`: Agent-Nachrichten, die wegen der Mindestabstände pro Verbindung bzw. des Event-Budgets ohne Datenbankzugriff verworfen wurden (SECURITY.md 4.8).
+- `zenitdeck_agent_tcp_connections`: offene TCP-Verbindungen am Agent-Listener (einschließlich laufender Handshakes, Grenze `agent.max_connections`).
+- `zenitdeck_audit_write_failures_total`: Audit-Einträge, die nicht geschrieben werden konnten.
+- `zenitdeck_tls_reload_errors_total`: gescheiterte Neuladeversuche des konfigurierten öffentlichen Zertifikats.
+- `zenitdeck_certificate_not_after_timestamp_seconds{cert}` mit `cert` = `public_tls` (Zertifikat des HTTPS-Listeners), `internal_ca` (interne CA) und `agent_gateway` (Serverzertifikat des Agent-Listeners): Ablaufzeitpunkt als Unix-Zeit, z. B. für einen Alarm `… - time() < 14*86400`.
+
+Alle Zähler mit festen Label-Werten sind ab dem Start mit 0 vorhanden, damit `rate()` und Alarme ohne vorheriges Ereignis funktionieren.
+
+Öffentliches TLS-Zertifikat: Ist `http.tls_cert_file`/`http.tls_key_file` gesetzt, prüft das Panel höchstens alle `http.tls_reload_interval` (Standard 1 min) beim TLS-Handshake Änderungszeit und Größe beider Dateien und lädt sie bei einer Änderung neu (z. B. nach einer Erneuerung durch certbot, ohne Neustart). Eine ungültige Ersetzung (halb geschrieben, Schlüssel passt nicht, Datei fehlt) behält das bisherige Zertifikat, wird als Fehler protokolliert und in `zenitdeck_tls_reload_errors_total` gezählt; derselbe fehlerhafte Dateistand wird nur einmal gemeldet. Ohne Dateien stellt die interne CA ein Zertifikat für den Host von `public_url` aus (365 Tage, erneuert 30 Tage vor Ablauf). Das Serverzertifikat des Agent-Listeners gilt `agent.server_cert_validity` (Standard 365 Tage) und wird `agent.server_cert_renew_before` (Standard 30 Tage) vor Ablauf erneuert.
 
 Gründe in `zenitdeck_agent_disconnects_total{reason}`: `heartbeat_timeout`, `replaced`, `stream_closed`, `shutdown`, `revoked`, `panic` und `cert_expired` (das Client-Zertifikat der Verbindung ist während der Verbindung abgelaufen; die Liveness-Prüfung trennt sie, siehe 4.1).
 
 Robustheit der API: Jede RPC und jeder Stream erzeugt genau einen strukturierten Log-Eintrag `rpc` (`procedure`, `code`, `duration_ms`, `user`, `client_ip`; Erfolg auf Debug, Client-Fehler auf Info, `unavailable`/`deadline_exceeded` auf Warn, `internal`/`unknown` auf Error). Panics in Handlern werden mit Stack geloggt und als `internal` beantwortet, der Server läuft weiter; im Agent-Gateway trennt eine Panic nur die betroffene Agent-Verbindung. Beim Herunterfahren beendet das Panel offene Server-Streams (z. B. `WatchLatest`) sofort mit `unavailable`, damit der HTTP-Server ohne Wartezeit stoppt und Clients neu verbinden.
-Datenbankzugriffe des Agent-Gateways (Identitätsprüfung, Inventar, Heartbeat, Online-Status, Zertifikatserneuerung) sind mit `agent.db_timeout` (Standard 5 s, 100 ms–1 min) begrenzt, damit eine hängende Datenbank keine Stream-Goroutinen festhält. Scheitert die Identitätsprüfung an der Datenbank (nicht am Zertifikat), antwortet das Gateway mit `unavailable` („panel temporarily unavailable, retry later“, gezählt als `zenitdeck_agent_connections_rejected_total{reason="internal"}`) statt mit `permission_denied`; der Agent zeigt den Hinweis zur Neuregistrierung nur bei `permission_denied`. Nachrichten an einen Agent werden nur so lange in die Sendewarteschlange gestellt, wie der Kontext des Aufrufers lebt; eine volle Warteschlange blockiert keine API-Anfrage über ihr Timeout hinaus.
+Das Verbindungsregister des Gateways hält während Datenbankzugriffen keine globale Sperre: Online- und Offline-Schreibvorgänge eines Agents werden pro Agent serialisiert (eine Sperre je Agent, nur solange jemand sie hält oder auf sie wartet). Eine gesperrte oder langsame Zeile eines Agents verzögert daher weder `IsConnected`, Aktionen noch Verbindungen anderer Agents. Scheitert der Online-Schreibvorgang (auch durch Zeitüberschreitung), wird die Verbindung mit `unavailable` abgelehnt; der Agent verbindet neu.
+Datenbankzugriffe des Agent-Gateways (Identitätsprüfung, Inventar, Heartbeat, Online-/Offline-Status, Zertifikatserneuerung, Events) sind mit `agent.db_timeout` (Standard 5 s, 100 ms–1 min) begrenzt, damit eine hängende Datenbank keine Stream-Goroutinen festhält. Scheitert die Identitätsprüfung an der Datenbank (nicht am Zertifikat), antwortet das Gateway mit `unavailable` („panel temporarily unavailable, retry later“, gezählt als `zenitdeck_agent_connections_rejected_total{reason="internal"}`) statt mit `permission_denied`; der Agent zeigt den Hinweis zur Neuregistrierung nur bei `permission_denied`. Nachrichten an einen Agent werden nur so lange in die Sendewarteschlange gestellt, wie der Kontext des Aufrufers lebt; eine volle Warteschlange blockiert keine API-Anfrage über ihr Timeout hinaus.
 
 Der Agent-Listener darf **nicht** hinter einem TLS-terminierenden Reverse-Proxy liegen (nur TCP-/SNI-Passthrough), sonst funktioniert mTLS nicht.
 
@@ -180,7 +191,10 @@ Nutzt dieselbe Connect-API mit API-Tokens. Liegt im Panel-Modul unter `cmd/zenit
 
 - gRPC über HTTP/2 mit TLS 1.3 und mTLS (Client-Zertifikat aus der internen ZenitDeck-CA).
 - Der Agent prüft das Panel-Zertifikat gegen die bei der Registrierung gespeicherte CA (Pinning, kein System-Truststore).
-- gRPC-Keepalive (30 s) erkennt tote Verbindungen auch hinter NAT.
+- gRPC-Keepalive (`agent.keepalive_time`, Standard 30 s, Antwort innerhalb `agent.keepalive_timeout`) erkennt tote Verbindungen auch hinter NAT.
+- Grenzen des Agent-Listeners: höchstens `agent.max_connections` offene TCP-Verbindungen (Standard 10 000; weitere warten im Kernel-Backlog), TLS-Handshake innerhalb `agent.handshake_timeout` (Standard 10 s), höchstens `agent.max_streams_per_connection` gleichzeitige Streams pro Verbindung (Standard 16, HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS`), eingehende Nachrichten höchstens `agent.max_message_bytes` (Standard 8 MiB, mindestens `metrics.max_batch_bytes`).
+- Mindestabstände pro Verbindung für Nachrichten mit Datenbankschreibung: `Inventory` höchstens alle `agent.inventory_min_interval` (Standard 30 s), `CertificateRequest` höchstens alle `agent.cert_request_min_interval` (Standard 1 min); häufigere werden verworfen und gezählt.
+- `Hello` enthält `clock_max_correction_seconds` des Agents. Das Panel bildet daraus und aus der Uhrzeit des `Hello` die Uhrenabweichung und ob der Agent signierte Aktionen bei dieser Abweichung annimmt; die API liefert beides im `Server` (`clock_offset_ms`, `actions_clock_ok`), zusammen mit dem aktiven Agent-Zertifikat (`certificate`: Seriennummer, Ausstellung, Ablauf, Erneuerungszeitpunkt).
 
 ### 3.2 Dienste
 
@@ -211,7 +225,7 @@ Agent → Panel (`AgentMessage`, `oneof`):
 | `Heartbeat` | alle 15 s, Sequenznummer |
 | `MetricsBatch` | Messpunkte (auch gepufferte nach Verbindungsabbruch) |
 | `Inventory` | Systeminfo, bei Änderung oder auf Anfrage |
-| `Event` | Dienst gestorben, Neustart nötig, Firewall-Rollback ausgelöst, … |
+| `Event` | Dienst gestorben, Neustart nötig, Firewall-Rollback ausgelöst, …; innerhalb des Event-Budgets in `agent_events` gespeichert (pro Server die neuesten `agent.events_keep`, Standard 100), abrufbar über `ListServerEvents` (Rolle readonly) |
 | `ActionAck` | Aktion angenommen / abgelehnt (Signatur, Policy, Replay) |
 | `ActionProgress` | Fortschritt langlaufender Aktionen (z. B. Update-Ausgabe) |
 | `ActionResult` | Endergebnis mit Status, Exit-Code, strukturierter Antwort |
@@ -331,6 +345,8 @@ Admin (UI)            Panel                         Zielserver
 - Fehlversuche mit ungültigen Tokens sind rate-limitiert (pro IP) und landen im Audit-Log.
 - Zertifikatserneuerung: ab 2/3 der Laufzeit sendet der Agent im Heartbeat eine neue CSR; das Panel liefert `CertRenewal`. Das Panel stellt nur aus, wenn die CSR denselben öffentlichen Schlüssel wie das verbundene Zertifikat trägt, das Zertifikat im Erneuerungsfenster liegt (`agent.renewal_fraction`, Standard 2/3, abzüglich `agent.renewal_slack`, Standard 1 h, für Uhrenabweichungen) und seit der letzten Ausstellung für diesen Agent (`agent_certs`, auch über Neustarts hinweg) mindestens `agent.renewal_min_interval` (Standard 1 h) vergangen ist. Das neue Zertifikat und der Audit-Eintrag `agent.cert_renew` (alte/neue Seriennummer und Ablaufdaten) werden in einer Transaktion geschrieben; abgelehnte Anfragen zählt `zenitdeck_agent_cert_renewals_total{result}` und protokolliert das Panel gedrosselt.
 - Nach einer gespeicherten Erneuerung beendet der Agent die laufende Verbindung und verbindet sich sofort (ohne Backoff) mit dem neuen Zertifikat neu. Sobald das Panel eine Verbindung mit einem Zertifikat annimmt, widerruft es in einer Transaktion alle älteren, noch nicht widerrufenen Zertifikate desselben Agents (Audit `agent.cert_retire` mit `cert_serial` und `retired_serials`). Ein gestohlenes Vorgänger-Zertifikat ist damit wertlos, sobald der Agent mit dem neuen verbunden war.
+- Widerruf: `RevokeAgentCertificates` (Admin, frische 2FA, Name des Servers) widerruft alle Zertifikate eines Agents in einer Transaktion mit dem Audit-Eintrag `agent.cert_revoke` und trennt die Verbindung; der Server bleibt erhalten.
+- Neu-Enrollment: `CreateEnrollToken` mit `server_id` (Admin, frische 2FA, Audit `enroll_token.create_reenroll`; `name` und `labels` müssen leer sein) erzeugt ein an den Server gebundenes Token (`enroll_tokens.server_id`, in `ListEnrollTokens` mit `server_id`/`server_name`). `Register` damit übernimmt in einer Transaktion den bestehenden Server: ID, Name, Labels und Metriken bleiben, alle bisherigen Zertifikate werden widerrufen, das neue Zertifikat wird für die bestehende ID ausgestellt (CN = ID), das Inventar ersetzt und `agent.reenroll` auditiert; eine noch offene Verbindung des alten Agents wird getrennt. Existiert der Server nicht mehr, antwortet `Register` mit `failed_precondition`, und das Token bleibt unverbraucht.
 - Die Liveness-Prüfung des Gateways trennt Verbindungen, deren Client-Zertifikat während der Verbindung abläuft (`cert_expired`); der Agent kann mit einem abgelaufenen Zertifikat ohnehin nicht neu verbinden und muss neu registriert werden (`zenitdeck-agent status` zeigt das an, `agent/README.md`).
 
 ### 4.2 Bestehenden Kubernetes-Cluster importieren
@@ -418,7 +434,9 @@ servers(id, name, hostname, agent_id, status, os, kernel, arch, agent_version,
 server_labels(server_id, key, value)                       -- Tags/Labels
 agent_certs(serial, server_id|cluster_agent_id, not_after, revoked_at)
 enroll_tokens(id, token_hash, kind[node|cluster], expires_at, used_at,
-              preset jsonb, created_by)
+              preset jsonb, created_by, server_id)   -- server_id: Neu-Enrollment
+agent_events(id, server_id, time, kind, message, details jsonb)
+              -- neueste agent.events_keep pro Server
 
 logical_clusters(id, name, type, description, config jsonb, created_at)
               -- type = 'generic' | später 'proxmox' | 'ceph' | 'ha-…'
