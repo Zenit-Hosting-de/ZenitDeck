@@ -52,7 +52,7 @@ it out of the process list.
 | `agent.key`     | Ed25519 private key (PKCS#8 PEM)                | 0600 |
 | `agent.crt`     | client certificate (renewed automatically)      | 0644 |
 | `ca.pem`        | CA bundle from the panel                        | 0644 |
-| `identity.json` | `agent_id` and the panel's action signing keys  | 0600 |
+| `identity.json` | `agent_id`, the panel's action signing keys and the `issued_at` of the last accepted key set | 0600 |
 | `nonces.json`   | replay cache (nonce, expiry)                    | 0600 |
 
 All files are written atomically (temporary file, fsync, rename, directory fsync).
@@ -67,12 +67,40 @@ All files are written atomically (temporary file, fsync, rename, directory fsync
 - `Hello` carries the version, the capabilities from the local policy, the
   agent time and the inventory. `Welcome` provides the heartbeat interval, the
   panel time (used for the clock offset; an offset above 30 s is reported as a
-  `clock_skew` event) and the signing keys.
+  `clock_skew` event), the metrics interval and the signing keys as a
+  `SignedKeySet`.
+- Signing keys (in `Welcome` and `SigningKeysUpdate`) are only installed if the
+  `SignedKeySet` is signed by a key the agent already trusts, is addressed to
+  this `agent_id` and is not older than the last accepted set (SECURITY.md
+  4.2). Anything else is logged and ignored, so a party controlling only the
+  TLS channel cannot install its own action signing key.
+- Metrics: `run` starts the collector (`internal/metrics`) once per process,
+  independent of the connection, every `metrics.interval_seconds`. Samples go
+  into an in-memory ring buffer sized for `metrics.buffer_max_minutes`. After
+  every `Welcome` the backlog is sent in `MetricsBatch` messages of at most
+  `metrics.batch_max_samples` samples, then the buffer is flushed every
+  `Welcome.metrics_interval_seconds` (local interval if unset). Samples that
+  could not be handed to the transport are put back for the next connection.
+  Samples dropped because the buffer was full are reported once as a
+  `metrics_dropped` event. Optional `metrics.fs_types`, `metrics.net_exclude`
+  and `metrics.disk_devices` override the collector defaults.
+- If the panel refuses the certificate (server deleted, certificate revoked),
+  the agent logs `PermissionDenied` with a hint to re-enroll and keeps
+  retrying with backoff.
 - Every `SignedAction` goes through these checks, in this order: signature
   with a known `key_id`, `agent_id` equals our own, then
   `issued_at-30s <= now+offset <= expires_at+30s` with a lifetime of at most
   10 min, then the nonce is unseen (16-64 bytes), then the local policy, then
-  the parameters. Each action is answered with `ActionAck` ACCEPTED/REJECTED
+  the parameters. The offset comes from the unsigned `Welcome.panel_time` and
+  is only applied up to `clock.max_correction_seconds` (default 600); beyond
+  that actions are checked against the local clock (fail closed). The nonce
+  cache keeps the latest expiry it ever pruned and rejects nonces that do not
+  expire after it, so moving the clock backwards cannot reopen the window.
+  Metric sample times always use the corrected clock (rates use local
+  monotonic deltas); a counter that decreases is treated as a reset (no rate
+  for that interval), a 32-bit wrap only on 32-bit platforms.
+- Enrollment accepts the action signing keys only as a key set signed by the
+  pinned CA. Each action is answered with `ActionAck` ACCEPTED/REJECTED
   (with a reason) and, when accepted, `ActionResult`. `Cancel` cancels the
   action's context.
 - Certificate renewal starts at 2/3 of the certificate lifetime. The agent

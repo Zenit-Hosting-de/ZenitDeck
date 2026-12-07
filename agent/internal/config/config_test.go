@@ -52,6 +52,30 @@ func TestParse(t *testing.T) {
 		{name: "relative root", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "policy": {"files": {"enabled": true, "allowed_roots": ["etc"]}}}`, wantErr: "allowed_roots[0]"},
 		{name: "unclean root", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "policy": {"files": {"enabled": true, "allowed_roots": ["/etc/../root"]}}}`, wantErr: "allowed_roots[0]"},
 		{name: "bad interval", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "metrics": {"interval_seconds": 0}}`, wantErr: "metrics.interval_seconds"},
+		{name: "metrics overrides", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "metrics": {"batch_max_samples": 30, "fs_types": ["ext4"], "net_exclude": ["lo", "veth*"], "disk_devices": ["^sd[a-z]+$"]}}`,
+			check: func(t *testing.T, c Config) {
+				if c.Metrics.BatchMaxSamples != 30 || len(c.Metrics.FSTypes) != 1 || len(c.Metrics.NetExclude) != 2 || c.Metrics.IntervalSeconds != 10 {
+					t.Fatalf("metrics %+v", c.Metrics)
+				}
+			}},
+		{name: "bad batch size", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "metrics": {"batch_max_samples": 721}}`, wantErr: "metrics.batch_max_samples"},
+		{name: "bad fs type", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "metrics": {"fs_types": ["a b"]}}`, wantErr: "metrics.fs_types[0]"},
+		{name: "bad net glob", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "metrics": {"net_exclude": ["["]}}`, wantErr: "metrics.net_exclude[0]"},
+		{name: "bad disk regexp", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "metrics": {"disk_devices": ["("]}}`, wantErr: "metrics.disk_devices[0]"},
+		{name: "clock correction", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "clock": {"max_correction_seconds": 0}}`,
+			check: func(t *testing.T, c Config) {
+				if c.Clock.MaxCorrectionSeconds != 0 {
+					t.Fatalf("clock %+v", c.Clock)
+				}
+			}},
+		{name: "clock default", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}}`,
+			check: func(t *testing.T, c Config) {
+				if c.Clock.MaxCorrectionSeconds != DefaultClockMaxCorrectionSeconds {
+					t.Fatalf("clock %+v", c.Clock)
+				}
+			}},
+		{name: "negative clock correction", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "clock": {"max_correction_seconds": -1}}`, wantErr: "clock.max_correction_seconds"},
+		{name: "too large clock correction", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "clock": {"max_correction_seconds": 86401}}`, wantErr: "clock.max_correction_seconds"},
 		{name: "bad level", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "log": {"level": "loud"}}`, wantErr: "log.level"},
 		{name: "trailing data", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}} {}`, wantErr: "trailing"},
 		{name: "not json", json: `nope`, wantErr: "parse config"},

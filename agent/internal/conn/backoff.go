@@ -54,12 +54,65 @@ func (b *Backoff) Reset() { b.attempt = 0 }
 
 // Clock is the agent's view of the panel time: local time corrected by the
 // offset learned from Welcome.panel_time. It is safe for concurrent use.
+//
+// Welcome.panel_time is not signed, so whoever controls the TLS channel can
+// choose the offset. Now (used for timestamps of metrics and events) always
+// applies it; ActionNow (used for the validity window of signed actions)
+// applies it only up to the configured maximum correction.
 type Clock struct {
 	offset atomic.Int64
+	// maxCorrection is the bound for ActionNow; negative means not set
+	// (DefaultMaxCorrection). Stored as nanoseconds.
+	maxCorrection atomic.Int64
+	limitSet      atomic.Bool
+}
+
+// DefaultMaxCorrection is the bound for ActionNow when none was set.
+const DefaultMaxCorrection = 10 * time.Minute
+
+// NewClock returns a clock whose ActionNow applies offsets up to maxCorrection
+// (0: never).
+func NewClock(maxCorrection time.Duration) *Clock {
+	c := &Clock{}
+	c.SetMaxCorrection(maxCorrection)
+	return c
 }
 
 // Now returns the corrected time.
 func (c *Clock) Now() time.Time { return time.Now().Add(c.Offset()) }
+
+// ActionNow returns the time signed actions are checked against: the
+// corrected time if the offset is within the maximum correction, else the
+// local time.
+func (c *Clock) ActionNow() time.Time {
+	if c.ActionCorrected() {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+// ActionCorrected reports whether ActionNow applies the current offset.
+func (c *Clock) ActionCorrected() bool {
+	off := c.Offset()
+	if off < 0 {
+		off = -off
+	}
+	return off <= c.MaxCorrection()
+}
+
+// MaxCorrection returns the bound for ActionNow.
+func (c *Clock) MaxCorrection() time.Duration {
+	if !c.limitSet.Load() {
+		return DefaultMaxCorrection
+	}
+	return time.Duration(c.maxCorrection.Load())
+}
+
+// SetMaxCorrection sets the bound for ActionNow (negative values count as 0).
+func (c *Clock) SetMaxCorrection(d time.Duration) {
+	c.maxCorrection.Store(int64(max(d, 0)))
+	c.limitSet.Store(true)
+}
 
 // Offset returns the current offset (panel time - local time).
 func (c *Clock) Offset() time.Duration { return time.Duration(c.offset.Load()) }

@@ -34,11 +34,11 @@ type panel struct {
 func (p *panel) Register(_ context.Context, req *connect.Request[agentv1.RegisterRequest]) (*connect.Response[agentv1.RegisterResponse], error) {
 	const id = "0193a1b2-0000-7000-8000-0000000000aa"
 	return connect.NewResponse(&agentv1.RegisterResponse{
-		AgentId:         id,
-		CertificatePem:  p.ca.SignCSR(p.t, req.Msg.GetCsrPem(), id, time.Now().Add(-time.Minute), 90*24*time.Hour),
-		CaBundlePem:     p.ca.PEM(),
-		GatewayEndpoint: "deck.example.org:8443",
-		SigningKeys:     []*agentv1.SigningKey{{KeyId: "k1", PublicKey: p.pub}},
+		AgentId:           id,
+		CertificatePem:    p.ca.SignCSR(p.t, req.Msg.GetCsrPem(), id, time.Now().Add(-time.Minute), 90*24*time.Hour),
+		CaBundlePem:       p.ca.PEM(),
+		GatewayEndpoint:   "deck.example.org:8443",
+		SignedSigningKeys: p.ca.SignKeySet(p.t, id, &agentv1.SigningKey{KeyId: "k1", PublicKey: p.pub}),
 	}), nil
 }
 

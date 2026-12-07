@@ -43,11 +43,11 @@ func (f *fakePanel) Register(_ context.Context, req *connect.Request[agentv1.Reg
 	}
 	const id = "0193a1b2-0000-7000-8000-000000000001"
 	return connect.NewResponse(&agentv1.RegisterResponse{
-		AgentId:         id,
-		CertificatePem:  f.agentCA.SignCSR(f.t, req.Msg.GetCsrPem(), id, time.Now().Add(-time.Minute), 90*24*time.Hour),
-		CaBundlePem:     f.bundle,
-		GatewayEndpoint: f.endpoint,
-		SigningKeys:     []*agentv1.SigningKey{{KeyId: "k1", PublicKey: f.pub}},
+		AgentId:           id,
+		CertificatePem:    f.agentCA.SignCSR(f.t, req.Msg.GetCsrPem(), id, time.Now().Add(-time.Minute), 90*24*time.Hour),
+		CaBundlePem:       f.bundle,
+		GatewayEndpoint:   f.endpoint,
+		SignedSigningKeys: f.agentCA.SignKeySet(f.t, id, &agentv1.SigningKey{KeyId: "k1", PublicKey: f.pub}),
 	}), nil
 }
 
@@ -159,11 +159,11 @@ func TestCheckResponse(t *testing.T) {
 	const id = "agent-1"
 	good := func() *agentv1.RegisterResponse {
 		return &agentv1.RegisterResponse{
-			AgentId:         id,
-			CertificatePem:  ca.Issue(t, key.Public(), id, time.Now().Add(-time.Minute), time.Hour),
-			CaBundlePem:     ca.PEM(),
-			GatewayEndpoint: "deck:8443",
-			SigningKeys:     []*agentv1.SigningKey{{KeyId: "k1", PublicKey: pub}},
+			AgentId:           id,
+			CertificatePem:    ca.Issue(t, key.Public(), id, time.Now().Add(-time.Minute), time.Hour),
+			CaBundlePem:       ca.PEM(),
+			GatewayEndpoint:   "deck:8443",
+			SignedSigningKeys: ca.SignKeySet(t, id, &agentv1.SigningKey{KeyId: "k1", PublicKey: pub}),
 		}
 	}
 	tests := []struct {
@@ -186,10 +186,28 @@ func TestCheckResponse(t *testing.T) {
 		{name: "bundle with pinned CA among others", mod: func(r *agentv1.RegisterResponse) {
 			r.CaBundlePem = append(other.PEM(), ca.PEM()...)
 		}},
-		{name: "no signing keys", mod: func(r *agentv1.RegisterResponse) { r.SigningKeys = nil }, wantErr: "signing keys"},
+		{name: "no signing keys", mod: func(r *agentv1.RegisterResponse) { r.SignedSigningKeys = nil }, wantErr: "signing keys"},
 		{name: "bad signing key", mod: func(r *agentv1.RegisterResponse) {
-			r.SigningKeys = []*agentv1.SigningKey{{KeyId: "k1", PublicKey: []byte{1, 2}}}
+			r.SignedSigningKeys = ca.SignKeySet(t, id, &agentv1.SigningKey{KeyId: "k1", PublicKey: []byte{1, 2}})
 		}, wantErr: "signing keys"},
+		{name: "empty key set", mod: func(r *agentv1.RegisterResponse) { r.SignedSigningKeys = ca.SignKeySet(t, id) }, wantErr: "signing keys"},
+		// A MITM with a publicly trusted certificate passes through the real
+		// certificate and bundle but replaces the signing keys.
+		{name: "key set signed by another CA", mod: func(r *agentv1.RegisterResponse) {
+			r.SignedSigningKeys = other.SignKeySet(t, id, &agentv1.SigningKey{KeyId: "k1", PublicKey: pub})
+		}, wantErr: "not by the pinned CA"},
+		{name: "key set signed by another key under the CA key id", mod: func(r *agentv1.RegisterResponse) {
+			sk := other.SignKeySet(t, id, &agentv1.SigningKey{KeyId: "k1", PublicKey: pub})
+			sk.KeyId = ca.Fingerprint()
+			r.SignedSigningKeys = sk
+		}, wantErr: "signature"},
+		{name: "keys replaced in signed payload", mod: func(r *agentv1.RegisterResponse) {
+			evil := other.SignKeySet(t, id, &agentv1.SigningKey{KeyId: "k1", PublicKey: pub})
+			r.SignedSigningKeys.Payload = evil.GetPayload()
+		}, wantErr: "signature"},
+		{name: "key set for another agent", mod: func(r *agentv1.RegisterResponse) {
+			r.SignedSigningKeys = ca.SignKeySet(t, "agent-2", &agentv1.SigningKey{KeyId: "k1", PublicKey: pub})
+		}, wantErr: "another agent"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

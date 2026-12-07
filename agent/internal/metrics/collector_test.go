@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -181,7 +182,7 @@ func TestCollectorCollect(t *testing.T) {
 		},
 		Net: []*agentv1.NetCounters{
 			{Interface: "eth0", RxBytesPerSec: 1000, TxBytesPerSec: 500, RxErrors: 4, TxErrors: 5},
-			{Interface: "eth1", RxBytesPerSec: 100, TxBytesPerSec: 100}, // rx wrapped at 32 bit, tx reset
+			{Interface: "eth1"}, // counters reset (64-bit kernel): no bogus rate for this interval
 			{Interface: "eth2"}, // new interface: no rate yet
 		},
 	}
@@ -189,6 +190,9 @@ func TestCollectorCollect(t *testing.T) {
 		t.Errorf("time = %v", s.GetTime().AsTime())
 	}
 	s.Time = nil
+	if strconv.IntSize == 32 {
+		want.Net[1] = &agentv1.NetCounters{Interface: "eth1", RxBytesPerSec: 100} // rx wrapped at 32 bit
+	}
 	if !proto.Equal(s, want) {
 		t.Errorf("sample mismatch\n got: %v\nwant: %v", s, want)
 	}
@@ -277,18 +281,23 @@ func TestCounterDelta(t *testing.T) {
 	tests := []struct {
 		name      string
 		prev, cur uint64
+		bits      int
 		want      uint64
 	}{
-		{name: "increase", prev: 10, cur: 25, want: 15},
-		{name: "unchanged", prev: 10, cur: 10, want: 0},
-		{name: "32 bit wrap", prev: math.MaxUint32 - 9, cur: 5, want: 15},
-		{name: "64 bit reset", prev: 1 << 40, cur: 7, want: 7},
-		{name: "reset to large value", prev: 1 << 40, cur: 1 << 33, want: 1 << 33},
+		{name: "increase", prev: 10, cur: 25, bits: 64, want: 15},
+		{name: "unchanged", prev: 10, cur: 10, bits: 64, want: 0},
+		{name: "64 bit reset below 4 GiB is not a wrap", prev: 200_000_000, cur: 0, bits: 64, want: 0},
+		{name: "64 bit reset near 32 bit max is not a wrap", prev: math.MaxUint32 - 9, cur: 5, bits: 64, want: 0},
+		{name: "64 bit reset", prev: 1 << 40, cur: 7, bits: 64, want: 0},
+		{name: "reset to large value", prev: 1 << 40, cur: 1 << 33, bits: 64, want: 0},
+		{name: "32 bit wrap", prev: math.MaxUint32 - 9, cur: 5, bits: 32, want: 15},
+		{name: "32 bit reset from lower half", prev: 200_000_000, cur: 3, bits: 32, want: 0},
+		{name: "32 bit increase", prev: 1, cur: 4, bits: 32, want: 3},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := CounterDelta(tt.prev, tt.cur); got != tt.want {
-				t.Errorf("CounterDelta(%d, %d) = %d, want %d", tt.prev, tt.cur, got, tt.want)
+			if got := counterDelta(tt.prev, tt.cur, tt.bits); got != tt.want {
+				t.Errorf("counterDelta(%d, %d, %d) = %d, want %d", tt.prev, tt.cur, tt.bits, got, tt.want)
 			}
 		})
 	}
@@ -420,5 +429,53 @@ func TestCollectorRealProc(t *testing.T) {
 	}
 	if s.MemTotalBytes == 0 || s.ProcessCount == 0 || s.CpuPercent < 0 || s.CpuPercent > 100 {
 		t.Errorf("implausible sample %v (err %v)", s, err)
+	}
+}
+
+// TestCollectorSampleTimeOffset checks that the sample time follows the panel
+// clock offset while rates keep using local time deltas.
+func TestCollectorSampleTimeOffset(t *testing.T) {
+	tests := []struct {
+		name    string
+		offsets []time.Duration // offset at the priming read and at the sample
+	}{
+		{"no offset", []time.Duration{0, 0}},
+		{"local clock 6 minutes fast", []time.Duration{-6 * time.Minute, -6 * time.Minute}},
+		{"offset learned between reads", []time.Duration{0, 2 * time.Hour}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := newFixtureProc(t)
+			t0 := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+			clk := &fakeClock{t: t0}
+			opts := DefaultOptions()
+			opts.ProcRoot = root
+			opts.Statfs = fakeStatfs
+			opts.Now = clk.Now
+			opts.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+			var offset time.Duration
+			opts.Offset = func() time.Duration { return offset }
+			c, err := New(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			offset = tt.offsets[0]
+			if _, err := c.Collect(); !errors.Is(err, ErrNotReady) {
+				t.Fatalf("prime: %v", err)
+			}
+			writeProc(t, root, read2)
+			clk.Add(10 * time.Second)
+			offset = tt.offsets[1]
+			s, _ := c.Collect()
+			if s == nil {
+				t.Fatal("no sample")
+			}
+			if want := t0.Add(10 * time.Second).Add(tt.offsets[1]); !s.GetTime().AsTime().Equal(want) {
+				t.Errorf("time = %v, want %v", s.GetTime().AsTime(), want)
+			}
+			if s.GetNet()[0].GetRxBytesPerSec() != 1000 {
+				t.Errorf("rate = %v, want 1000 (local delta of 10 s)", s.GetNet()[0].GetRxBytesPerSec())
+			}
+		})
 	}
 }

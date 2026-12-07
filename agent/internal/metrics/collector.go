@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -112,7 +113,12 @@ func (c *Collector) Collect() (*agentv1.MetricSample, error) {
 		return nil, ErrNotReady
 	}
 
-	sample := &agentv1.MetricSample{Time: timestamppb.New(now)}
+	stamp := now
+	if c.opts.Offset != nil {
+		// Sample times follow the panel clock; rates use local deltas.
+		stamp = now.Add(c.opts.Offset())
+	}
+	sample := &agentv1.MetricSample{Time: timestamppb.New(stamp)}
 	dt := now.Sub(prev.time).Seconds()
 
 	sample.CpuPercent, sample.CpuIowaitPercent, sample.CpuStealPercent = cpuPercent(prev.cpu, cur.cpu)
@@ -230,17 +236,27 @@ func clampPct(v float64) float64 {
 	return math.Max(0, math.Min(100, v))
 }
 
-// CounterDelta returns the increase of a monotonic counter. If the counter
-// decreased it is assumed to have wrapped at 32 bits when the previous value
-// fit into 32 bits (older/32-bit kernels), otherwise to have been reset to 0.
+// CounterDelta returns the increase of a monotonic kernel counter between
+// two reads (see counterDelta), for counters of the native word size.
 func CounterDelta(prev, cur uint64) uint64 {
+	return counterDelta(prev, cur, strconv.IntSize)
+}
+
+// counterDelta returns the increase of a monotonic counter of the given
+// width in bits. The counters in /proc/net/dev and /proc/diskstats are
+// "unsigned long": 64 bits on 64-bit kernels, where a decrease means the
+// counter was reset (interface re-created, driver reloaded, device
+// re-attached), not that it wrapped. A reset yields 0 for that interval
+// instead of a bogus rate. Only for 32-bit counters is a decrease from the
+// upper half of the range taken as a wrap.
+func counterDelta(prev, cur uint64, bits int) uint64 {
 	if cur >= prev {
 		return cur - prev
 	}
-	if prev <= math.MaxUint32 && cur <= math.MaxUint32 {
+	if bits == 32 && prev > math.MaxUint32/2 && prev <= math.MaxUint32 && cur <= math.MaxUint32 {
 		return (math.MaxUint32 - prev) + cur + 1
 	}
-	return cur
+	return 0
 }
 
 func rate(prev, cur uint64, dt float64) float64 {

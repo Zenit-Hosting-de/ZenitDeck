@@ -120,7 +120,7 @@ func systemdDetectVirt(ctx context.Context) string {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, _ := exec.CommandContext(ctx, path).Output()
+	out, _ := exec.CommandContext(ctx, path).Output() // #nosec G204 -- fixed binary resolved via PATH, no arguments
 	return ParseDetectVirt(string(out))
 }
 
@@ -277,7 +277,7 @@ func ParseMachineID(content string) string {
 		return ""
 	}
 	for _, r := range id {
-		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
 			return ""
 		}
 	}

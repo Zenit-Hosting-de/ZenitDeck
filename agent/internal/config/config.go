@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -32,9 +33,27 @@ const (
 type Config struct {
 	Panel   Panel   `json:"panel"`
 	Metrics Metrics `json:"metrics"`
+	Clock   Clock   `json:"clock"`
 	Policy  Policy  `json:"policy"`
 	Log     Log     `json:"log"`
 }
+
+// Clock configures how far the agent follows the panel clock.
+type Clock struct {
+	// MaxCorrectionSeconds bounds the offset between the local clock and the
+	// panel time (from Welcome.panel_time) that is applied when signed actions
+	// are checked against their validity window. A larger deviation is
+	// reported (clock_skew event) but not applied, so actions are checked
+	// against the local clock and fail closed until the local clock is fixed.
+	// 0 never corrects. Metric timestamps always use the corrected time.
+	MaxCorrectionSeconds int `json:"max_correction_seconds"`
+}
+
+// Defaults and limits for the clock section.
+const (
+	DefaultClockMaxCorrectionSeconds = 600
+	MaxClockMaxCorrectionSeconds     = 86400
+)
 
 // Panel describes how to reach and authenticate the panel.
 type Panel struct {
@@ -48,9 +67,30 @@ type Panel struct {
 
 // Metrics configures local metric collection.
 type Metrics struct {
-	IntervalSeconds  int `json:"interval_seconds"`
+	// IntervalSeconds is the local collection interval.
+	IntervalSeconds int `json:"interval_seconds"`
+	// BufferMaxMinutes is how much data is kept in memory while the panel is
+	// unreachable; older samples are dropped.
 	BufferMaxMinutes int `json:"buffer_max_minutes"`
+	// BatchMaxSamples caps the number of samples per message when the buffer
+	// is flushed after a reconnect (keeps messages well below gRPC limits).
+	BatchMaxSamples int `json:"batch_max_samples,omitempty"`
+	// FSTypes overrides the filesystem types reported as disks.
+	FSTypes []string `json:"fs_types,omitempty"`
+	// NetExclude overrides the interface name globs (path.Match) not reported.
+	NetExclude []string `json:"net_exclude,omitempty"`
+	// DiskDevices overrides the regular expressions selecting the physical
+	// disks (names in /proc/diskstats) counted for disk throughput.
+	DiskDevices []string `json:"disk_devices,omitempty"`
 }
+
+// Defaults for the metrics section.
+const (
+	DefaultMetricsIntervalSeconds  = 10
+	DefaultMetricsBufferMaxMinutes = 60
+	DefaultMetricsBatchMaxSamples  = 60
+	MaxMetricsBatchSamples         = 720
+)
 
 // Policy is the local capability policy.
 type Policy struct {
@@ -78,7 +118,12 @@ type Log struct {
 // panel section (filled in by enrollment).
 func Default() Config {
 	return Config{
-		Metrics: Metrics{IntervalSeconds: 10, BufferMaxMinutes: 60},
+		Metrics: Metrics{
+			IntervalSeconds:  DefaultMetricsIntervalSeconds,
+			BufferMaxMinutes: DefaultMetricsBufferMaxMinutes,
+			BatchMaxSamples:  DefaultMetricsBatchMaxSamples,
+		},
+		Clock: Clock{MaxCorrectionSeconds: DefaultClockMaxCorrectionSeconds},
 		Policy: Policy{
 			Terminal:   true,
 			Files:      FilesPolicy{Enabled: true, AllowedRoots: []string{"/etc", "/srv", "/var/log", "/home"}},
@@ -150,7 +195,7 @@ func Save(path string, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return fmt.Errorf("create config directory: %w", err)
 	}
 	return fsutil.WriteFileAtomic(path, append(data, '\n'), 0o644)
@@ -216,6 +261,27 @@ func (c Config) Validate() error {
 	}
 	if c.Metrics.BufferMaxMinutes < 0 || c.Metrics.BufferMaxMinutes > 7*24*60 {
 		add("metrics.buffer_max_minutes", errors.New("must be between 0 and 10080"))
+	}
+	if c.Metrics.BatchMaxSamples < 1 || c.Metrics.BatchMaxSamples > MaxMetricsBatchSamples {
+		add("metrics.batch_max_samples", fmt.Errorf("must be between 1 and %d", MaxMetricsBatchSamples))
+	}
+	for i, t := range c.Metrics.FSTypes {
+		if t == "" || strings.ContainsAny(t, " \t\n/") {
+			add(fmt.Sprintf("metrics.fs_types[%d]", i), fmt.Errorf("invalid filesystem type %q", t))
+		}
+	}
+	for i, p := range c.Metrics.NetExclude {
+		if _, err := path.Match(p, ""); err != nil || p == "" {
+			add(fmt.Sprintf("metrics.net_exclude[%d]", i), fmt.Errorf("invalid glob %q", p))
+		}
+	}
+	for i, p := range c.Metrics.DiskDevices {
+		if _, err := regexp.Compile(p); err != nil || p == "" {
+			add(fmt.Sprintf("metrics.disk_devices[%d]", i), fmt.Errorf("invalid regular expression %q", p))
+		}
+	}
+	if c.Clock.MaxCorrectionSeconds < 0 || c.Clock.MaxCorrectionSeconds > MaxClockMaxCorrectionSeconds {
+		add("clock.max_correction_seconds", fmt.Errorf("must be between 0 and %d", MaxClockMaxCorrectionSeconds))
 	}
 	for i, r := range c.Policy.Files.AllowedRoots {
 		if !filepath.IsAbs(r) || filepath.Clean(r) != r {

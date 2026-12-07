@@ -61,6 +61,10 @@ type Result struct {
 	AgentID         string
 	GatewayEndpoint string
 	CertNotAfter    time.Time
+	// SigningKeys are the action signing keys from the CA-signed key set.
+	SigningKeys []*agentv1.SigningKey
+	// SigningKeysIssuedAt is the issued_at of that set (rollback protection).
+	SigningKeysIssuedAt time.Time
 }
 
 // Enroll performs the registration. Nothing is written to the state
@@ -128,8 +132,9 @@ func Enroll(ctx context.Context, opts Options) (*Result, error) {
 		return nil, err
 	}
 	if err := st.SaveIdentity(identity.Identity{
-		AgentID:     resp.Msg.GetAgentId(),
-		SigningKeys: identity.SigningKeysFromProto(resp.Msg.GetSigningKeys()),
+		AgentID:             resp.Msg.GetAgentId(),
+		SigningKeys:         identity.SigningKeysFromProto(checked.SigningKeys),
+		SigningKeysIssuedAt: checked.SigningKeysIssuedAt,
 	}); err != nil {
 		return nil, err
 	}
@@ -141,7 +146,10 @@ func Enroll(ctx context.Context, opts Options) (*Result, error) {
 //   - the client certificate belongs to key, chains to the pinned CA, is valid
 //     for client authentication and is issued for the returned agent_id,
 //   - the gateway endpoint has the form host:port,
-//   - at least one valid signing key is present.
+//   - the action signing key set is signed with the key of the pinned CA,
+//     addressed to agent_id and holds at least one valid key. The HTTPS
+//     channel of the enrollment may be only publicly trusted, so the agent's
+//     root of trust for actions must not depend on it (SECURITY.md 4.1/4.2).
 func CheckResponse(resp *agentv1.RegisterResponse, key ed25519.PrivateKey, fingerprint string) (*Result, error) {
 	if resp.GetAgentId() == "" {
 		return nil, errors.New("panel response without agent id")
@@ -167,13 +175,40 @@ func CheckResponse(resp *agentv1.RegisterResponse, key ed25519.PrivateKey, finge
 	if err := config.ValidateEndpoint(resp.GetGatewayEndpoint()); err != nil {
 		return nil, fmt.Errorf("gateway endpoint %q: %w", resp.GetGatewayEndpoint(), err)
 	}
-	if len(resp.GetSigningKeys()) == 0 {
-		return nil, errors.New("panel response without signing keys")
-	}
-	if _, err := security.NewVerifier(resp.GetSigningKeys()); err != nil {
+	set, err := verifyCAKeySet(bundle, fingerprint, resp.GetSignedSigningKeys(), resp.GetAgentId())
+	if err != nil {
 		return nil, fmt.Errorf("signing keys: %w", err)
 	}
-	return &Result{AgentID: resp.GetAgentId(), GatewayEndpoint: resp.GetGatewayEndpoint(), CertNotAfter: cert.NotAfter}, nil
+	return &Result{
+		AgentID: resp.GetAgentId(), GatewayEndpoint: resp.GetGatewayEndpoint(), CertNotAfter: cert.NotAfter,
+		SigningKeys: set.GetKeys(), SigningKeysIssuedAt: set.GetIssuedAt().AsTime(),
+	}, nil
+}
+
+// verifyCAKeySet verifies a signing key set signed with the key of the CA
+// certificate in bundle that matches the pinned fingerprint.
+func verifyCAKeySet(bundle []*x509.Certificate, fingerprint string, sk *agentv1.SignedKeySet, agentID string) (*agentv1.SigningKeySet, error) {
+	if sk == nil {
+		return nil, errors.New("panel response without signed signing keys")
+	}
+	for _, c := range bundle {
+		if !security.FingerprintMatches(c.Raw, fingerprint) {
+			continue
+		}
+		pub, ok := c.PublicKey.(ed25519.PublicKey)
+		if !ok {
+			return nil, errors.New("pinned CA does not use an Ed25519 key")
+		}
+		v, err := security.NewVerifier([]*agentv1.SigningKey{{KeyId: sk.GetKeyId(), PublicKey: pub}})
+		if err != nil {
+			return nil, err
+		}
+		if !security.FingerprintMatches(c.Raw, sk.GetKeyId()) {
+			return nil, fmt.Errorf("key set signed by %q, not by the pinned CA", sk.GetKeyId())
+		}
+		return v.VerifyKeySet(sk, agentID)
+	}
+	return nil, fmt.Errorf("no certificate in CA bundle matches pinned fingerprint %s", fingerprint)
 }
 
 // NewHTTPClient returns an HTTP client for the panel's public endpoint that
@@ -230,13 +265,12 @@ func VerifyPeer(chain []*x509.Certificate, host, fingerprint string, systemRoots
 		pinned := x509.NewCertPool()
 		pinned.AddCert(c)
 		opts.Roots = pinned
-		if _, err := leaf.Verify(opts); err == nil {
-			return nil
-		} else {
+		if _, err := leaf.Verify(opts); err != nil {
 			return fmt.Errorf("server certificate does not verify against the pinned CA: %w", err)
 		}
+		return nil
 	}
-	return fmt.Errorf("server certificate is neither publicly trusted (%v) nor issued by the pinned CA %s", sysErr, fingerprint)
+	return fmt.Errorf("server certificate is neither publicly trusted (%w) nor issued by the pinned CA %s", sysErr, fingerprint)
 }
 
 func firstNonEmpty(v ...string) string {

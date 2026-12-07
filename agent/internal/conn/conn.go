@@ -16,17 +16,21 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strconv"
 	"sync"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/config"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/identity"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/metrics"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/nonce"
 	"github.com/zenit-hosting-de/zenitdeck/proto/security"
 
@@ -62,6 +66,16 @@ type Options struct {
 	Version      string
 	Logger       *slog.Logger
 
+	// Metrics is the sample buffer filled by the metrics collector. Buffered
+	// samples are sent after every Welcome and then once per metrics interval.
+	// Nil disables metric reporting.
+	Metrics *metrics.Buffer
+	// MetricsInterval is the send period used when the Welcome message does
+	// not announce one.
+	MetricsInterval time.Duration
+	// MetricsBatchMax caps the number of samples per MetricsBatch message.
+	MetricsBatchMax int
+
 	// Backoff overrides the reconnect backoff (tests).
 	Backoff *Backoff
 	// WelcomeTimeout overrides DefaultWelcomeTimeout (tests).
@@ -83,6 +97,8 @@ type Client struct {
 	running     map[string]context.CancelFunc
 	lastCSR     time.Time
 	heartbeatSq uint64
+	// reportedDrops is the buffer drop count last reported to the panel.
+	reportedDrops uint64
 }
 
 // New creates a client for an enrolled agent.
@@ -120,7 +136,8 @@ func New(opts Options) (*Client, error) {
 		Nonces:     opts.Nonces,
 		Policy:     opts.Config.Policy,
 		Dispatcher: opts.Dispatcher,
-		Now:        clock.Now,
+		// Bounded: panel_time in Welcome is not authenticated.
+		Now: clock.ActionNow,
 	}
 	return c, nil
 }
@@ -235,12 +252,19 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 		Inventory:    c.opts.Inventory(ctx),
 	}
 	if err := stream.Send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_Hello{Hello: hello}}); err != nil {
-		return false, fmt.Errorf("send hello: %w", err)
+		if errors.Is(err, io.EOF) {
+			// The panel closed the stream; the reason is in the status that
+			// Recv returns (e.g. PermissionDenied for a revoked certificate).
+			if _, rerr := stream.Recv(); rerr != nil {
+				err = rerr
+			}
+		}
+		return false, c.describeStreamError(fmt.Errorf("send hello: %w", err))
 	}
 
 	welcome, err := c.awaitWelcome(ctx, cancel, stream)
 	if err != nil {
-		return false, err
+		return false, c.describeStreamError(err)
 	}
 	s := &session{
 		client: c,
@@ -255,12 +279,40 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 	wg.Add(2)
 	go func() { defer wg.Done(); s.writeLoop() }()
 	go func() { defer wg.Done(); s.heartbeatLoop(interval) }()
+	if c.opts.Metrics != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); s.metricsLoop(c.metricsPeriod(welcome)) }()
+	}
 
 	err = s.readLoop()
 	cancel(err)
 	s.actions.Wait()
 	wg.Wait()
+	s.requeueUnsent()
 	return true, err
+}
+
+// describeStreamError logs a hint when the panel refuses the agent identity:
+// the certificate was revoked (server deleted) or is unknown, so reconnecting
+// cannot succeed until the agent is enrolled again.
+func (c *Client) describeStreamError(err error) error {
+	if status.Code(err) == codes.PermissionDenied {
+		c.log.Error("panel rejected the agent certificate; the server was probably deleted - re-enroll with \"zenitdeck-agent enroll --force\"",
+			"err", err)
+	}
+	return err
+}
+
+// metricsPeriod returns the send interval announced by the panel, falling back
+// to the local configuration.
+func (c *Client) metricsPeriod(w *agentv1.Welcome) time.Duration {
+	if d := time.Duration(w.GetMetricsIntervalSeconds()) * time.Second; d > 0 {
+		return d
+	}
+	if c.opts.MetricsInterval > 0 {
+		return c.opts.MetricsInterval
+	}
+	return time.Duration(config.DefaultMetricsIntervalSeconds) * time.Second
 }
 
 func (c *Client) awaitWelcome(ctx context.Context, cancel context.CancelCauseFunc, stream agentv1.AgentGatewayService_ControlClient) (*agentv1.Welcome, error) {
@@ -290,32 +342,50 @@ func (c *Client) awaitWelcome(ctx context.Context, cancel context.CancelCauseFun
 	return w, nil
 }
 
-// updateSigningKeys installs new action verification keys and persists them.
-func (c *Client) updateSigningKeys(keys []*agentv1.SigningKey, source string) {
-	if len(keys) == 0 {
+// updateSigningKeys verifies a signed key set against the currently trusted
+// keys (SECURITY.md 4.2: new keys are signed with an old key), installs it and
+// persists it. Sets that fail verification, are addressed to another agent or
+// are older than the last accepted set are rejected and logged.
+func (c *Client) updateSigningKeys(sk *agentv1.SignedKeySet, source string) {
+	if sk == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	current := c.identity.Proto()
-	if signingKeysEqual(current, keys) {
+	set, err := c.keys.VerifyKeySet(sk, c.identity.AgentID)
+	if err != nil {
+		c.log.Error("rejecting signing keys from panel", "source", source, "key_id", sk.GetKeyId(), "err", err)
 		return
 	}
-	if err := c.keys.SetKeys(keys); err != nil {
-		c.log.Error("rejecting invalid signing keys from panel", "source", source, "err", err)
+	issued := set.GetIssuedAt().AsTime()
+	if issued.Before(c.identity.SigningKeysIssuedAt) {
+		c.log.Error("rejecting outdated signing keys from panel", "source", source,
+			"issued_at", issued, "accepted_issued_at", c.identity.SigningKeysIssuedAt)
 		return
 	}
+	keys := set.GetKeys()
+	changed := !signingKeysEqual(c.identity.Proto(), keys)
 	id := c.identity
-	id.SigningKeys = identity.SigningKeysFromProto(keys)
+	id.SigningKeysIssuedAt = issued
+	if changed {
+		if err := c.keys.SetKeys(keys); err != nil {
+			c.log.Error("rejecting invalid signing keys from panel", "source", source, "err", err)
+			return
+		}
+		id.SigningKeys = identity.SigningKeysFromProto(keys)
+	}
 	if err := c.opts.Store.SaveIdentity(id); err != nil {
 		c.log.Error("persist signing keys", "err", err)
 	}
 	c.identity = id
+	if !changed {
+		return
+	}
 	ids := make([]string, 0, len(keys))
 	for _, k := range keys {
 		ids = append(ids, k.GetKeyId())
 	}
-	c.log.Warn("action signing keys updated", "source", source, "key_ids", ids)
+	c.log.Warn("action signing keys updated", "source", source, "key_ids", ids, "signed_by", sk.GetKeyId())
 }
 
 func signingKeysEqual(a, b []*agentv1.SigningKey) bool {
@@ -342,6 +412,8 @@ type session struct {
 	cancel  context.CancelCauseFunc
 	out     chan *agentv1.AgentMessage
 	actions sync.WaitGroup
+	// failed is the message whose Send failed (written by writeLoop only).
+	failed *agentv1.AgentMessage
 }
 
 // send queues a message for the writer; it gives up when the session ends.
@@ -361,10 +433,90 @@ func (s *session) writeLoop() {
 			return
 		case m := <-s.out:
 			if err := s.stream.Send(m); err != nil {
+				s.failed = m
 				s.cancel(fmt.Errorf("send: %w", err))
 				return
 			}
 		}
+	}
+}
+
+// metricsLoop flushes the metrics buffer right after the Welcome (backlog
+// collected while disconnected, in batches of at most MetricsBatchMax) and then
+// once per period until the session ends.
+func (s *session) metricsLoop(period time.Duration) {
+	c := s.client
+	if !s.flushMetrics() {
+		return
+	}
+	if dropped := c.opts.Metrics.Dropped(); dropped > c.reportedDrops {
+		n := dropped - c.reportedDrops
+		c.log.Warn("metric samples dropped while disconnected (buffer full)", "count", n)
+		if s.send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_Event{Event: &agentv1.Event{
+			Kind:       "metrics_dropped",
+			Message:    fmt.Sprintf("%d metric samples dropped while the panel was unreachable", n),
+			Attributes: map[string]string{"count": fmt.Sprint(n)},
+			Time:       timestamppb.New(c.clock.Now()),
+		}}}) {
+			c.reportedDrops = dropped
+		}
+	}
+	t := time.NewTicker(period)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-t.C:
+		}
+		if !s.flushMetrics() {
+			return
+		}
+	}
+}
+
+// flushMetrics queues all buffered samples for sending. It reports false when
+// the session ended; samples that could not be queued are put back.
+func (s *session) flushMetrics() bool {
+	c := s.client
+	maxBatch := c.opts.MetricsBatchMax
+	if maxBatch <= 0 {
+		maxBatch = config.DefaultMetricsBatchMaxSamples
+	}
+	for {
+		batch := c.opts.Metrics.Drain(maxBatch)
+		if len(batch) == 0 {
+			return true
+		}
+		if !s.send(metrics.NewBatchMessage(batch)) {
+			c.opts.Metrics.Requeue(batch)
+			return false
+		}
+	}
+}
+
+// requeueUnsent returns metric samples that were queued but never handed to
+// the transport back to the buffer, so they are sent on the next connection.
+// It must only be called after all producers and the writer have stopped.
+func (s *session) requeueUnsent() {
+	if s.client.opts.Metrics == nil {
+		return
+	}
+	var samples []*agentv1.MetricSample
+	if s.failed != nil {
+		samples = append(samples, s.failed.GetMetrics().GetSamples()...)
+	}
+drain:
+	for {
+		select {
+		case m := <-s.out:
+			samples = append(samples, m.GetMetrics().GetSamples()...)
+		default:
+			break drain
+		}
+	}
+	if len(samples) > 0 {
+		s.client.opts.Metrics.Requeue(samples)
 	}
 }
 
@@ -376,15 +528,20 @@ func (s *session) applyWelcome(w *agentv1.Welcome) time.Duration {
 	}
 	c.clock.SetOffset(offset)
 	if offset > ClockSkewWarning || offset < -ClockSkewWarning {
-		c.log.Warn("local clock deviates from panel clock", "offset", offset.Round(time.Millisecond))
+		msg := fmt.Sprintf("local clock deviates from panel clock by %s", offset.Round(time.Millisecond))
+		corrected := c.clock.ActionCorrected()
+		if !corrected {
+			msg += fmt.Sprintf("; more than the maximum correction of %s, signed actions are checked against the local clock and will be refused until it is fixed", c.clock.MaxCorrection())
+		}
+		c.log.Warn("local clock deviates from panel clock", "offset", offset.Round(time.Millisecond), "actions_corrected", corrected)
 		s.send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_Event{Event: &agentv1.Event{
 			Kind:       "clock_skew",
-			Message:    fmt.Sprintf("local clock deviates from panel clock by %s", offset.Round(time.Millisecond)),
-			Attributes: map[string]string{"offset_ms": fmt.Sprint(offset.Milliseconds())},
+			Message:    msg,
+			Attributes: map[string]string{"offset_ms": fmt.Sprint(offset.Milliseconds()), "actions_corrected": strconv.FormatBool(corrected)},
 			Time:       timestamppb.New(c.clock.Now()),
 		}}})
 	}
-	c.updateSigningKeys(w.GetSigningKeys(), "welcome")
+	c.updateSigningKeys(w.GetSignedSigningKeys(), "welcome")
 	interval := time.Duration(w.GetHeartbeatIntervalSeconds()) * time.Second
 	if interval <= 0 {
 		interval = DefaultHeartbeatInterval
@@ -474,7 +631,7 @@ func (s *session) readLoop() error {
 		case *agentv1.PanelMessage_CertificateRenewal:
 			s.client.handleRenewal(m.CertificateRenewal)
 		case *agentv1.PanelMessage_SigningKeysUpdate:
-			s.client.updateSigningKeys(m.SigningKeysUpdate.GetSigningKeys(), "signing_keys_update")
+			s.client.updateSigningKeys(m.SigningKeysUpdate.GetSignedSigningKeys(), "signing_keys_update")
 		case *agentv1.PanelMessage_Welcome:
 			s.client.log.Warn("ignoring unexpected second welcome")
 		default:

@@ -57,6 +57,10 @@ func (s *Store) path(name string) string { return filepath.Join(s.Dir, name) }
 type Identity struct {
 	AgentID     string       `json:"agent_id"`
 	SigningKeys []SigningKey `json:"signing_keys"`
+	// SigningKeysIssuedAt is the issued_at of the newest signed key set the
+	// agent accepted. Older sets are rejected (rollback protection). Zero for
+	// the keys received at enrollment.
+	SigningKeysIssuedAt time.Time `json:"signing_keys_issued_at,omitzero"`
 }
 
 // SigningKey is a panel action signing public key. JSON encodes PublicKey as base64.

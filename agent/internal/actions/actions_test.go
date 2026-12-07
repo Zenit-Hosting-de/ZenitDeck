@@ -41,7 +41,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
-	nc, _ := nonce.Open("", now)
+	nc, _ := nonce.Open("")
 	d := NewDispatcher()
 	RegisterBuiltin(d, func() time.Time { return now }, func(context.Context) *agentv1.Inventory {
 		return &agentv1.Inventory{Hostname: "h"}

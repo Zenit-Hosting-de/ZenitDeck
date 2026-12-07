@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -158,7 +159,7 @@ func TestClientEndToEnd(t *testing.T) {
 	cfg.Panel = config.Panel{EnrollURL: "https://127.0.0.1", AgentEndpoint: lis.Addr().String(), CAFingerprint: ca.Fingerprint()}
 	cfg.Policy.Terminal = false
 
-	nc, err := nonce.Open(filepath.Join(stateDir, nonce.DefaultFile), time.Now())
+	nc, err := nonce.Open(filepath.Join(stateDir, nonce.DefaultFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,9 +189,19 @@ func TestClientEndToEnd(t *testing.T) {
 	}
 
 	panelOffset := 90 * time.Second
+	keySet := func(t *testing.T, priv ed25519.PrivateKey, keyID string, issued time.Time, keys ...*agentv1.SigningKey) *agentv1.SignedKeySet {
+		t.Helper()
+		sk, err := security.SignKeySet(priv, keyID, &agentv1.SigningKeySet{AgentId: agentID, IssuedAt: timestamppb.New(issued), Keys: keys})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sk
+	}
+	k1 := &agentv1.SigningKey{KeyId: "k1", PublicKey: signPub}
+	welcomeIssued := time.Now()
 	conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Welcome{Welcome: &agentv1.Welcome{
 		AgentId: agentID, PanelTime: timestamppb.New(time.Now().Add(panelOffset)), HeartbeatIntervalSeconds: 1,
-		SigningKeys: []*agentv1.SigningKey{{KeyId: "k1", PublicKey: signPub}},
+		SignedSigningKeys: keySet(t, signPriv, "k1", welcomeIssued, k1),
 	}}}
 
 	conn.expect(t, "clock skew event", func(m *agentv1.AgentMessage) bool { return m.GetEvent().GetKind() == "clock_skew" })
@@ -275,21 +286,74 @@ func TestClientEndToEnd(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	// Signing key rotation via SigningKeysUpdate is persisted.
-	newPub, _, _ := ed25519.GenerateKey(rand.Reader)
-	conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_SigningKeysUpdate{SigningKeysUpdate: &agentv1.SigningKeysUpdate{
-		SigningKeys: []*agentv1.SigningKey{{KeyId: "k1", PublicKey: signPub}, {KeyId: "k2", PublicKey: newPub}},
-	}}}
-	deadline = time.Now().Add(5 * time.Second)
-	for {
-		id, err := store.LoadIdentity()
-		if err == nil && len(id.SigningKeys) == 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("signing keys not persisted")
-		}
-		time.Sleep(20 * time.Millisecond)
+	// Signing key rotation via SigningKeysUpdate: only sets signed by a trusted
+	// key, addressed to this agent and not older than the last accepted set are
+	// installed. Each step is followed by a ping so the update has been processed.
+	newPub, newPriv, _ := ed25519.GenerateKey(rand.Reader)
+	k2 := &agentv1.SigningKey{KeyId: "k2", PublicKey: newPub}
+	rotations := []struct {
+		name     string
+		set      func(t *testing.T) *agentv1.SignedKeySet
+		wantKeys []string
+	}{
+		{"signed by unknown key ignored", func(t *testing.T) *agentv1.SignedKeySet {
+			return keySet(t, newPriv, "k2", time.Now(), k1, k2)
+		}, []string{"k1"}},
+		{"forged signature ignored", func(t *testing.T) *agentv1.SignedKeySet {
+			return keySet(t, newPriv, "k1", time.Now(), k2)
+		}, []string{"k1"}},
+		{"other agent ignored", func(t *testing.T) *agentv1.SignedKeySet {
+			sk, err := security.SignKeySet(signPriv, "k1", &agentv1.SigningKeySet{AgentId: "other", IssuedAt: timestamppb.Now(), Keys: []*agentv1.SigningKey{k1, k2}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return sk
+		}, []string{"k1"}},
+		{"older than accepted set ignored", func(t *testing.T) *agentv1.SignedKeySet {
+			return keySet(t, signPriv, "k1", welcomeIssued.Add(-time.Hour), k1, k2)
+		}, []string{"k1"}},
+		{"signed by trusted key installed", func(t *testing.T) *agentv1.SignedKeySet {
+			return keySet(t, signPriv, "k1", time.Now(), k1, k2)
+		}, []string{"k1", "k2"}},
+		{"new key retires old key", func(t *testing.T) *agentv1.SignedKeySet {
+			return keySet(t, newPriv, "k2", time.Now().Add(time.Second), k2)
+		}, []string{"k2"}},
+	}
+	for i, rt := range rotations {
+		t.Run(rt.name, func(t *testing.T) {
+			conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_SigningKeysUpdate{SigningKeysUpdate: &agentv1.SigningKeysUpdate{
+				SignedSigningKeys: rt.set(t),
+			}}}
+			// Sync: an action signed with an expected key is answered after the update.
+			n := make([]byte, 16)
+			_, _ = rand.Read(n)
+			e := &agentv1.ActionEnvelope{
+				ActionId: fmt.Sprintf("sync-%d", i), AgentId: agentID, Nonce: n,
+				IssuedAt: timestamppb.New(panelNow), ExpiresAt: timestamppb.New(panelNow.Add(time.Minute)),
+				Action: &agentv1.ActionEnvelope_Ping{Ping: &agentv1.PingAction{}},
+			}
+			syncPriv, syncKey := signPriv, "k1"
+			if rt.wantKeys[0] != "k1" {
+				syncPriv, syncKey = newPriv, "k2"
+			}
+			sa, err := security.SignAction(syncPriv, syncKey, e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Action{Action: sa}}
+			conn.expect(t, "sync ack", func(m *agentv1.AgentMessage) bool { return m.GetActionAck().GetActionId() == e.ActionId })
+			id, err := store.LoadIdentity()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make([]string, 0, len(id.SigningKeys))
+			for _, k := range id.SigningKeys {
+				got = append(got, k.KeyID)
+			}
+			if fmt.Sprint(got) != fmt.Sprint(rt.wantKeys) {
+				t.Fatalf("persisted keys %v, want %v", got, rt.wantKeys)
+			}
+		})
 	}
 
 	// Reconnect: the panel drops the stream, the agent reconnects with the renewed certificate.
@@ -301,8 +365,52 @@ func TestClientEndToEnd(t *testing.T) {
 	}}}
 	conn2.expect(t, "heartbeat after reconnect", func(m *agentv1.AgentMessage) bool { return m.GetHeartbeat() != nil })
 
+	// panel_time is not authenticated: an offset beyond the maximum correction
+	// is reported but not applied to signed actions, so an old (captured)
+	// action cannot be brought back into its validity window.
+	close(conn2.done)
+	conn3 := <-gw.conns
+	conn3.expect(t, "hello after second reconnect", func(m *agentv1.AgentMessage) bool { return m.GetHello() != nil })
+	past := time.Now().Add(-72 * time.Hour)
+	conn3.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Welcome{Welcome: &agentv1.Welcome{
+		AgentId: agentID, PanelTime: timestamppb.New(past), HeartbeatIntervalSeconds: 1,
+	}}}
+	skewEv := conn3.expect(t, "clock skew event", func(m *agentv1.AgentMessage) bool { return m.GetEvent().GetKind() == "clock_skew" }).GetEvent()
+	if skewEv.GetAttributes()["actions_corrected"] != "false" {
+		t.Fatalf("clock_skew event %v, want actions_corrected=false", skewEv)
+	}
+	timed := []struct {
+		name       string
+		issued     time.Time
+		wantStatus agentv1.AckStatus
+		wantReason string
+	}{
+		{"action from the claimed panel time rejected", past, agentv1.AckStatus_ACK_STATUS_REJECTED, actions.ReasonExpired},
+		{"current action checked against local clock", time.Now(), agentv1.AckStatus_ACK_STATUS_ACCEPTED, ""},
+	}
+	for i, tc := range timed {
+		t.Run(tc.name, func(t *testing.T) {
+			n := make([]byte, 16)
+			_, _ = rand.Read(n)
+			e := &agentv1.ActionEnvelope{
+				ActionId: fmt.Sprintf("timed-%d", i), AgentId: agentID, Nonce: n,
+				IssuedAt: timestamppb.New(tc.issued), ExpiresAt: timestamppb.New(tc.issued.Add(time.Minute)),
+				Action: &agentv1.ActionEnvelope_Ping{Ping: &agentv1.PingAction{}},
+			}
+			sa, err := security.SignAction(newPriv, "k2", e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn3.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Action{Action: sa}}
+			ack := conn3.expect(t, "ack", func(m *agentv1.AgentMessage) bool { return m.GetActionAck().GetActionId() == e.ActionId }).GetActionAck()
+			if ack.GetStatus() != tc.wantStatus || ack.GetReason() != tc.wantReason {
+				t.Fatalf("ack %v", ack)
+			}
+		})
+	}
+
 	// The replay cache survives a restart of the agent.
-	nc2, err := nonce.Open(filepath.Join(stateDir, nonce.DefaultFile), time.Now())
+	nc2, err := nonce.Open(filepath.Join(stateDir, nonce.DefaultFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,6 +418,47 @@ func TestClientEndToEnd(t *testing.T) {
 		t.Fatalf("persisted nonces: %d", nc2.Len())
 	}
 }
+
+func TestClockActionNow(t *testing.T) {
+	tests := []struct {
+		name          string
+		limit         *time.Duration // nil: not set (default)
+		offset        time.Duration
+		wantCorrected bool
+	}{
+		{"default limit, small offset", nil, 90 * time.Second, true},
+		{"default limit, large offset", nil, -72 * time.Hour, false},
+		{"configured limit, within", ptr(time.Hour), -59 * time.Minute, true},
+		{"configured limit, beyond", ptr(time.Hour), 61 * time.Minute, false},
+		{"correction disabled", ptr(time.Duration(0)), time.Second, false},
+		{"correction disabled, no offset", ptr(time.Duration(0)), 0, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &Clock{}
+			if tt.limit != nil {
+				c = NewClock(*tt.limit)
+			}
+			c.SetOffset(tt.offset)
+			if got := c.ActionCorrected(); got != tt.wantCorrected {
+				t.Fatalf("ActionCorrected = %v, want %v", got, tt.wantCorrected)
+			}
+			want := time.Now()
+			if tt.wantCorrected {
+				want = want.Add(tt.offset)
+			}
+			if d := c.ActionNow().Sub(want); d > time.Second || d < -time.Second {
+				t.Fatalf("ActionNow off by %v", d)
+			}
+			// Now (timestamps) always applies the offset.
+			if d := c.Now().Sub(time.Now().Add(tt.offset)); d > time.Second || d < -time.Second {
+				t.Fatalf("Now off by %v", d)
+			}
+		})
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
 
 func TestWelcomeForOtherAgentDisconnects(t *testing.T) {
 	ca := testpki.NewCA(t, "ca")
@@ -332,7 +481,7 @@ func TestWelcomeForOtherAgentDisconnects(t *testing.T) {
 	_ = store.SaveIdentity(identity.Identity{AgentID: "me", SigningKeys: []identity.SigningKey{{KeyID: "k1", PublicKey: signPub}}})
 	cfg := config.Default()
 	cfg.Panel = config.Panel{EnrollURL: "https://127.0.0.1", AgentEndpoint: lis.Addr().String(), CAFingerprint: ca.Fingerprint()}
-	nc, _ := nonce.Open("", time.Now())
+	nc, _ := nonce.Open("")
 	client, err := New(Options{
 		Config: cfg, Store: store, Dispatcher: actions.NewDispatcher(), Nonces: nc,
 		Inventory: func(context.Context) *agentv1.Inventory { return &agentv1.Inventory{} },

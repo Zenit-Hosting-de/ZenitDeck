@@ -16,6 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 	"github.com/zenit-hosting-de/zenitdeck/proto/security"
 )
 
@@ -126,4 +129,15 @@ func (c *CA) Issue(t testing.TB, pub crypto.PublicKey, agentID string, notBefore
 func serial() *big.Int {
 	n, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
 	return n
+}
+
+// SignKeySet signs an action signing key set with the CA key, as the panel
+// does in the enrollment response (key id = CA fingerprint).
+func (c *CA) SignKeySet(t testing.TB, agentID string, keys ...*agentv1.SigningKey) *agentv1.SignedKeySet {
+	t.Helper()
+	sk, err := security.SignKeySet(c.Key, c.Fingerprint(), &agentv1.SigningKeySet{AgentId: agentID, IssuedAt: timestamppb.Now(), Keys: keys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sk
 }

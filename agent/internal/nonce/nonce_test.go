@@ -33,14 +33,28 @@ func TestCacheUse(t *testing.T) {
 			{"a", now.Add(time.Minute), now, nil},
 			{"a", now.Add(3 * time.Minute), now.Add(2 * time.Minute), nil},
 		}},
-		{"already expired nonce is not stored", []step{
+		{"already expired nonce is not stored but raises the floor", []step{
 			{"a", now.Add(-time.Second), now, nil},
+			{"a", now.Add(-time.Second), now.Add(-time.Minute), ErrReplay},
 			{"a", now.Add(time.Minute), now, nil},
+		}},
+		{"pruned nonce rejected when the time base moves backwards", []step{
+			{"a", now.Add(time.Minute), now, nil},
+			// Prunes "a" (expired at now+2m) and remembers its expiry.
+			{"b", now.Add(5 * time.Minute), now.Add(2 * time.Minute), nil},
+			// A corrected clock set back by days must not reopen the window.
+			{"a", now.Add(time.Minute), now.Add(-72 * time.Hour), ErrReplay},
+			{"c", now.Add(time.Minute), now.Add(-72 * time.Hour), ErrReplay},
+		}},
+		{"fresh nonce after the floor accepted", []step{
+			{"a", now.Add(time.Minute), now, nil},
+			{"b", now.Add(5 * time.Minute), now.Add(2 * time.Minute), nil},
+			{"c", now.Add(3 * time.Minute), now.Add(2 * time.Minute), nil},
 		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, err := Open("", now)
+			c, err := Open("")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -57,7 +71,7 @@ func TestCachePersistence(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	path := filepath.Join(t.TempDir(), DefaultFile)
 
-	c, err := Open(path, now)
+	c, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,16 +90,19 @@ func TestCachePersistence(t *testing.T) {
 	}
 
 	tests := []struct {
-		name     string
-		reopenAt time.Time
-		nonce    string
-		wantErr  error
-		wantLen  int
+		name    string
+		at      time.Time
+		nonce   string
+		wantErr error
+		wantLen int
 	}{
 		{"replay after restart", now.Add(5 * time.Second), "long", ErrReplay, 2},
 		{"short entry survives restart", now.Add(5 * time.Second), "short", ErrReplay, 2},
-		{"expired entry pruned on load", now.Add(time.Minute), "short", nil, 1},
-		{"all pruned later", now.Add(time.Hour), "long", nil, 0},
+		// The local clock at startup may be ahead of the corrected time base:
+		// entries are kept until a Use with the corrected time prunes them.
+		{"no pruning with a different time base on load", now.Add(-time.Minute), "short", ErrReplay, 2},
+		{"expired entry pruned on use, floor rejects its reuse", now.Add(time.Minute), "short", ErrReplay, 1},
+		{"floor survives restart", now.Add(time.Hour), "long", ErrReplay, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -98,15 +115,34 @@ func TestCachePersistence(t *testing.T) {
 			if err := os.WriteFile(p, data, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			r, err := Open(p, tt.reopenAt)
+			r, err := Open(p)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if r.Len() != 2 {
+				t.Fatalf("len after load = %d, want 2", r.Len())
+			}
+			// The original expiry: a pruned nonce stays rejected even when
+			// it is presented again with its own (signed) expiry.
+			exp := now.Add(10 * time.Minute)
+			if tt.nonce == "short" {
+				exp = now.Add(30 * time.Second)
+			}
+			if err := r.Use([]byte(tt.nonce), exp, tt.at); !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
 			if r.Len() != tt.wantLen {
 				t.Fatalf("len = %d, want %d", r.Len(), tt.wantLen)
 			}
-			if err := r.Use([]byte(tt.nonce), tt.reopenAt.Add(time.Minute), tt.reopenAt); !errors.Is(err, tt.wantErr) {
-				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			// The floor is persisted: a restarted cache still rejects.
+			if tt.wantLen < 2 {
+				r2, err := Open(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := r2.Use([]byte(tt.nonce), exp, now.Add(-72*time.Hour)); !errors.Is(err, ErrReplay) {
+					t.Fatalf("after restart with clock set back: err = %v, want ErrReplay", err)
+				}
 			}
 		})
 	}
@@ -118,11 +154,11 @@ func TestCacheCorruptAndFull(t *testing.T) {
 	if err := os.WriteFile(p, []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(p, now); err == nil {
+	if _, err := Open(p); err == nil {
 		t.Fatal("corrupt cache must fail closed")
 	}
 
-	c, _ := Open("", now)
+	c, _ := Open("")
 	c.SetMaxEntries(1)
 	if err := c.Use([]byte("a"), now.Add(time.Minute), now); err != nil {
 		t.Fatal(err)
@@ -138,7 +174,7 @@ func TestCacheCorruptAndFull(t *testing.T) {
 func TestPersistFailureDoesNotRecord(t *testing.T) {
 	now := time.Now()
 	dir := t.TempDir()
-	c, err := Open(filepath.Join(dir, "missing-dir", DefaultFile), now)
+	c, err := Open(filepath.Join(dir, "missing-dir", DefaultFile))
 	if err != nil {
 		t.Fatal(err)
 	}

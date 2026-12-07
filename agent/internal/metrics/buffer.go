@@ -57,14 +57,14 @@ func (b *Buffer) pushLocked(s *agentv1.MetricSample) {
 	b.n++
 }
 
-// Drain removes and returns up to max samples, oldest first. max <= 0 drains
-// everything.
-func (b *Buffer) Drain(max int) []*agentv1.MetricSample {
+// Drain removes and returns up to limit samples, oldest first. limit <= 0
+// drains everything.
+func (b *Buffer) Drain(limit int) []*agentv1.MetricSample {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	k := b.n
-	if max > 0 && max < k {
-		k = max
+	if limit > 0 && limit < k {
+		k = limit
 	}
 	if k == 0 {
 		return nil

@@ -27,8 +27,12 @@ type Options struct {
 	DiskDevices []string
 	// Statfs returns filesystem usage for a mountpoint. Nil means unix.Statfs.
 	Statfs func(path string) (FSStat, error)
-	// Now returns the current time. Nil means time.Now.
+	// Now returns the current local time used for rates. Nil means time.Now.
 	Now func() time.Time
+	// Offset, if set, is added to the sample timestamp (the agent sets it to
+	// the panel clock offset, because the panel validates sample times
+	// against its own clock). Rates are not affected.
+	Offset func() time.Duration
 	// Logger receives non-fatal collection errors in Run. Nil means slog.Default().
 	Logger *slog.Logger
 }

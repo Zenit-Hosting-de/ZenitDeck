@@ -30,18 +30,20 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/enroll"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/identity"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/inventory"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/metrics"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/nonce"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/version"
 )
 
 // EnvToken may carry the enrollment token instead of --token, which keeps it
 // out of the process list.
-const EnvToken = "ZENITDECK_ENROLL_TOKEN"
+const EnvToken = "ZENITDECK_ENROLL_TOKEN" // #nosec G101 -- name of an environment variable, not a credential
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
+	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "zenitdeck-agent:", err)
 		os.Exit(1)
 	}
@@ -184,32 +186,76 @@ func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
 	if !store.Enrolled() {
 		return fmt.Errorf("run: agent is not enrolled (no identity in %s); run \"zenitdeck-agent enroll\" first", *stateDir)
 	}
-	nonces, err := nonce.Open(filepath.Join(*stateDir, nonce.DefaultFile), time.Now())
+	nonces, err := nonce.Open(filepath.Join(*stateDir, nonce.DefaultFile))
 	if err != nil {
 		return err
 	}
 
-	clock := &conn.Clock{}
+	clock := conn.NewClock(time.Duration(cfg.Clock.MaxCorrectionSeconds) * time.Second)
 	collector := inventory.Collector{}
 	dispatcher := actions.NewDispatcher()
 	actions.RegisterBuiltin(dispatcher, clock.Now, collector.Collect)
 
+	// Metrics are collected for the whole process lifetime, not per
+	// connection, so samples keep buffering while the panel is unreachable.
+	metricsInterval := time.Duration(cfg.Metrics.IntervalSeconds) * time.Second
+	mopts := metricsOptions(cfg.Metrics, log)
+	// Sample times use the panel-corrected clock: the panel validates them
+	// against its own clock. Rates use local monotonic deltas.
+	mopts.Offset = clock.Offset
+	metricsCollector, err := metrics.New(mopts)
+	if err != nil {
+		return err
+	}
+	metricsBuf := metrics.NewBuffer(metrics.CapacityFor(metricsInterval, cfg.Metrics.BufferMaxMinutes))
+
 	client, err := conn.New(conn.Options{
-		Config:     cfg,
-		Store:      store,
-		Dispatcher: dispatcher,
-		Nonces:     nonces,
-		Clock:      clock,
-		Inventory:  collector.Collect,
-		Version:    version.Version,
-		Logger:     log,
+		Config:          cfg,
+		Store:           store,
+		Dispatcher:      dispatcher,
+		Nonces:          nonces,
+		Clock:           clock,
+		Inventory:       collector.Collect,
+		Version:         version.Version,
+		Logger:          log,
+		Metrics:         metricsBuf,
+		MetricsInterval: metricsInterval,
+		MetricsBatchMax: cfg.Metrics.BatchMaxSamples,
 	})
 	if err != nil {
 		return err
 	}
 	log.Info("zenitdeck-agent starting", "version", version.Version, "commit", version.Commit,
-		"endpoint", cfg.Panel.AgentEndpoint, "actions", dispatcher.Kinds())
+		"endpoint", cfg.Panel.AgentEndpoint, "actions", dispatcher.Kinds(),
+		"metrics_interval", metricsInterval, "metrics_buffer", metricsBuf.Cap())
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	metricsDone := make(chan error, 1)
+	go func() { metricsDone <- metricsCollector.Run(ctx, metricsInterval, metricsBuf.Push) }()
+
 	err = client.Run(ctx)
+	cancel()
+	if merr := <-metricsDone; merr != nil {
+		log.Error("metrics collector stopped", "err", merr)
+	}
 	log.Info("zenitdeck-agent stopped")
 	return err
+}
+
+// metricsOptions builds the collector options from the agent configuration;
+// unset lists keep the collector defaults.
+func metricsOptions(m config.Metrics, log *slog.Logger) metrics.Options {
+	opts := metrics.DefaultOptions()
+	opts.Logger = log.With("component", "metrics")
+	if len(m.FSTypes) > 0 {
+		opts.FSTypes = append([]string(nil), m.FSTypes...)
+	}
+	if len(m.NetExclude) > 0 {
+		opts.NetExclude = append([]string(nil), m.NetExclude...)
+	}
+	if len(m.DiskDevices) > 0 {
+		opts.DiskDevices = append([]string(nil), m.DiskDevices...)
+	}
+	return opts
 }
