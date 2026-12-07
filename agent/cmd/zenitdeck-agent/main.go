@@ -1,0 +1,215 @@
+// Command zenitdeck-agent is the ZenitDeck node agent.
+//
+// Usage:
+//
+//	zenitdeck-agent enroll --panel <url> --token <tok> --ca <sha256:...> [--config path] [--state-dir dir] [--force]
+//	zenitdeck-agent run [--config path] [--state-dir dir]
+//	zenitdeck-agent version
+//
+// Defaults: --config /etc/zenitdeck/agent.json, --state-dir /var/lib/zenitdeck.
+// The agent works unprivileged with custom paths (used by tests); in
+// production it runs as root under systemd.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/config"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/conn"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/enroll"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/identity"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/inventory"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/nonce"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/version"
+)
+
+// EnvToken may carry the enrollment token instead of --token, which keeps it
+// out of the process list.
+const EnvToken = "ZENITDECK_ENROLL_TOKEN"
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "zenitdeck-agent:", err)
+		os.Exit(1)
+	}
+}
+
+func usage(w io.Writer) {
+	fmt.Fprintf(w, `usage:
+  zenitdeck-agent enroll --panel <url> --token <token> --ca <sha256:...> [--config path] [--state-dir dir] [--force]
+  zenitdeck-agent run [--config path] [--state-dir dir]
+  zenitdeck-agent version
+
+defaults: --config %s --state-dir %s
+the token may also be passed in $%s
+`, config.DefaultPath, config.DefaultStateDir, EnvToken)
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		usage(stderr)
+		return errors.New("missing command")
+	}
+	switch args[0] {
+	case "enroll":
+		return cmdEnroll(ctx, args[1:], stdout, stderr)
+	case "run":
+		return cmdRun(ctx, args[1:], stderr)
+	case "version", "--version":
+		fmt.Fprintln(stdout, "zenitdeck-agent", version.String())
+		return nil
+	case "help", "-h", "--help":
+		usage(stdout)
+		return nil
+	}
+	usage(stderr)
+	return fmt.Errorf("unknown command %q", args[0])
+}
+
+// newLogger returns a text logger on w. Under systemd (JOURNAL_STREAM set)
+// timestamps are omitted because journald records them itself.
+func newLogger(w io.Writer, level slog.Level) *slog.Logger {
+	underJournald := os.Getenv("JOURNAL_STREAM") != ""
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{
+		Level: level,
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if underJournald && len(groups) == 0 && a.Key == slog.TimeKey {
+				return slog.Attr{}
+			}
+			return a
+		},
+	}))
+}
+
+func cmdEnroll(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	panelURL := fs.String("panel", "", "panel base URL (https://...)")
+	token := fs.String("token", "", "one-time enrollment token (or $"+EnvToken+")")
+	ca := fs.String("ca", "", "pinned CA fingerprint (sha256:...)")
+	cfgPath := fs.String("config", config.DefaultPath, "path of agent.json")
+	stateDir := fs.String("state-dir", config.DefaultStateDir, "state directory")
+	force := fs.Bool("force", false, "re-enroll even if an identity exists")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("enroll: unexpected arguments %v", fs.Args())
+	}
+	if *token == "" {
+		*token = os.Getenv(EnvToken)
+	}
+	if *panelURL == "" || *token == "" || *ca == "" {
+		return errors.New("enroll: --panel, --token and --ca are required")
+	}
+	if err := config.ValidateEnrollURL(*panelURL); err != nil {
+		return fmt.Errorf("enroll: --panel: %w", err)
+	}
+	if !config.ValidFingerprint(*ca) {
+		return errors.New(`enroll: --ca must have the form "sha256:<64 hex digits>"`)
+	}
+	// Read the existing configuration first so a broken file fails before the
+	// one-time token is consumed.
+	cfg, err := config.LoadForUpdate(*cfgPath)
+	if err != nil {
+		return err
+	}
+	store, err := identity.NewStore(*stateDir)
+	if err != nil {
+		return err
+	}
+	if store.Enrolled() && !*force {
+		return fmt.Errorf("enroll: agent is already enrolled (state in %s); use --force to re-enroll", *stateDir)
+	}
+	log := newLogger(stderr, slog.LevelInfo)
+
+	inv := inventory.Collector{}.Collect(ctx)
+	log.Info("enrolling", "panel", *panelURL, "hostname", inv.GetHostname())
+	res, err := enroll.Enroll(ctx, enroll.Options{
+		PanelURL:      *panelURL,
+		Token:         *token,
+		CAFingerprint: *ca,
+		Inventory:     inv,
+		Store:         store,
+	})
+	if err != nil {
+		return fmt.Errorf("enroll: %w", err)
+	}
+	cfg.Panel = config.Panel{EnrollURL: *panelURL, AgentEndpoint: res.GatewayEndpoint, CAFingerprint: *ca}
+	if err := config.Save(*cfgPath, cfg); err != nil {
+		return fmt.Errorf("enroll: write config: %w", err)
+	}
+	log.Info("enrolled", "agent_id", res.AgentID, "gateway", res.GatewayEndpoint, "cert_not_after", res.CertNotAfter.Format(time.RFC3339))
+	fmt.Fprintf(stdout, "enrolled as %s\nconfiguration written to %s\nstart the agent with: zenitdeck-agent run --config %s --state-dir %s\n",
+		res.AgentID, *cfgPath, *cfgPath, *stateDir)
+	return nil
+}
+
+func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cfgPath := fs.String("config", config.DefaultPath, "path of agent.json")
+	stateDir := fs.String("state-dir", config.DefaultStateDir, "state directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("run: unexpected arguments %v", fs.Args())
+	}
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	level, _ := config.ParseLevel(cfg.Log.Level)
+	log := newLogger(stderr, level)
+	slog.SetDefault(log)
+
+	store, err := identity.NewStore(*stateDir)
+	if err != nil {
+		return err
+	}
+	if !store.Enrolled() {
+		return fmt.Errorf("run: agent is not enrolled (no identity in %s); run \"zenitdeck-agent enroll\" first", *stateDir)
+	}
+	nonces, err := nonce.Open(filepath.Join(*stateDir, nonce.DefaultFile), time.Now())
+	if err != nil {
+		return err
+	}
+
+	clock := &conn.Clock{}
+	collector := inventory.Collector{}
+	dispatcher := actions.NewDispatcher()
+	actions.RegisterBuiltin(dispatcher, clock.Now, collector.Collect)
+
+	client, err := conn.New(conn.Options{
+		Config:     cfg,
+		Store:      store,
+		Dispatcher: dispatcher,
+		Nonces:     nonces,
+		Clock:      clock,
+		Inventory:  collector.Collect,
+		Version:    version.Version,
+		Logger:     log,
+	})
+	if err != nil {
+		return err
+	}
+	log.Info("zenitdeck-agent starting", "version", version.Version, "commit", version.Commit,
+		"endpoint", cfg.Panel.AgentEndpoint, "actions", dispatcher.Kinds())
+	err = client.Run(ctx)
+	log.Info("zenitdeck-agent stopped")
+	return err
+}

@@ -1,0 +1,249 @@
+// Package enroll registers the agent with the panel using a one-time token.
+//
+// Flow (docs/ARCHITECTURE.md 4.1): generate an Ed25519 key locally, send a CSR
+// together with the token and the inventory to EnrollmentService.Register,
+// verify the response against the pinned CA fingerprint and persist key,
+// certificate, CA bundle and identity in the state directory.
+//
+// Trust in the panel's HTTPS endpoint: the connection is accepted if the
+// server certificate verifies against the system roots (public certificate,
+// e.g. ACME) OR if it chains to a certificate in the presented chain whose
+// SHA-256 fingerprint equals the pinned --ca fingerprint (panel certificate
+// issued by the internal ZenitDeck CA). Merely presenting the pinned CA
+// certificate is not enough: the leaf must be signed by it and be valid for
+// the requested host name.
+package enroll
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"connectrpc.com/connect"
+
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/config"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/identity"
+	"github.com/zenit-hosting-de/zenitdeck/proto/security"
+
+	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
+	"github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1/agentv1connect"
+)
+
+// Options configures an enrollment.
+type Options struct {
+	// PanelURL is the https base URL of the panel.
+	PanelURL string
+	// Token is the one-time enrollment token.
+	Token string
+	// CAFingerprint is the pinned CA fingerprint ("sha256:<hex>").
+	CAFingerprint string
+	// Inventory is sent to the panel along with the CSR.
+	Inventory *agentv1.Inventory
+	// Store receives the identity on success.
+	Store *identity.Store
+	// SystemRoots overrides the system trust store (nil = system roots).
+	// Intended for tests.
+	SystemRoots *x509.CertPool
+	// Timeout bounds the whole registration call; zero means 60s.
+	Timeout time.Duration
+}
+
+// Result describes a successful enrollment.
+type Result struct {
+	AgentID         string
+	GatewayEndpoint string
+	CertNotAfter    time.Time
+}
+
+// Enroll performs the registration. Nothing is written to the state
+// directory unless the panel response passed all checks.
+func Enroll(ctx context.Context, opts Options) (*Result, error) {
+	if err := config.ValidateEnrollURL(opts.PanelURL); err != nil {
+		return nil, fmt.Errorf("panel URL: %w", err)
+	}
+	if !config.ValidFingerprint(opts.CAFingerprint) {
+		return nil, errors.New(`CA fingerprint must have the form "sha256:<64 hex digits>"`)
+	}
+	if strings.TrimSpace(opts.Token) == "" {
+		return nil, errors.New("enrollment token is empty")
+	}
+	if opts.Store == nil {
+		return nil, errors.New("no identity store")
+	}
+	timeout := opts.Timeout
+	if timeout == 0 {
+		timeout = 60 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	key, err := identity.NewKey()
+	if err != nil {
+		return nil, err
+	}
+	hostname := opts.Inventory.GetHostname()
+	csr, err := identity.CreateCSR(key, firstNonEmpty(hostname, "zenitdeck-agent"))
+	if err != nil {
+		return nil, err
+	}
+
+	httpClient, err := NewHTTPClient(opts.PanelURL, opts.CAFingerprint, opts.SystemRoots)
+	if err != nil {
+		return nil, err
+	}
+	defer httpClient.CloseIdleConnections()
+	client := agentv1connect.NewEnrollmentServiceClient(httpClient, strings.TrimRight(opts.PanelURL, "/"))
+	resp, err := client.Register(ctx, connect.NewRequest(&agentv1.RegisterRequest{
+		Token:     opts.Token,
+		CsrPem:    csr,
+		Kind:      agentv1.AgentKind_AGENT_KIND_NODE,
+		Inventory: opts.Inventory,
+	}))
+	if err != nil {
+		return nil, fmt.Errorf("register: %w", err)
+	}
+
+	checked, err := CheckResponse(resp.Msg, key, opts.CAFingerprint)
+	if err != nil {
+		return nil, err
+	}
+
+	// Persist. identity.json is written last: it marks the agent as enrolled.
+	st := opts.Store
+	if err := st.SaveKey(key); err != nil {
+		return nil, err
+	}
+	if err := st.SaveCertificate(resp.Msg.GetCertificatePem()); err != nil {
+		return nil, err
+	}
+	if err := st.SaveCABundle(resp.Msg.GetCaBundlePem()); err != nil {
+		return nil, err
+	}
+	if err := st.SaveIdentity(identity.Identity{
+		AgentID:     resp.Msg.GetAgentId(),
+		SigningKeys: identity.SigningKeysFromProto(resp.Msg.GetSigningKeys()),
+	}); err != nil {
+		return nil, err
+	}
+	return checked, nil
+}
+
+// CheckResponse validates a RegisterResponse:
+//   - the CA bundle contains a certificate matching the pinned fingerprint,
+//   - the client certificate belongs to key, chains to the pinned CA, is valid
+//     for client authentication and is issued for the returned agent_id,
+//   - the gateway endpoint has the form host:port,
+//   - at least one valid signing key is present.
+func CheckResponse(resp *agentv1.RegisterResponse, key ed25519.PrivateKey, fingerprint string) (*Result, error) {
+	if resp.GetAgentId() == "" {
+		return nil, errors.New("panel response without agent id")
+	}
+	bundle, err := security.ParseCertificatesPEM(resp.GetCaBundlePem())
+	if err != nil {
+		return nil, fmt.Errorf("CA bundle: %w", err)
+	}
+	pool, err := identity.PinnedPool(bundle, fingerprint)
+	if err != nil {
+		return nil, fmt.Errorf("aborting enrollment: %w", err)
+	}
+	cert, err := identity.ParseClientCertificate(resp.GetCertificatePem(), key)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := cert.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		return nil, fmt.Errorf("client certificate not issued by the pinned CA: %w", err)
+	}
+	if cert.Subject.CommonName != resp.GetAgentId() {
+		return nil, fmt.Errorf("client certificate subject %q does not match agent id %q", cert.Subject.CommonName, resp.GetAgentId())
+	}
+	if err := config.ValidateEndpoint(resp.GetGatewayEndpoint()); err != nil {
+		return nil, fmt.Errorf("gateway endpoint %q: %w", resp.GetGatewayEndpoint(), err)
+	}
+	if len(resp.GetSigningKeys()) == 0 {
+		return nil, errors.New("panel response without signing keys")
+	}
+	if _, err := security.NewVerifier(resp.GetSigningKeys()); err != nil {
+		return nil, fmt.Errorf("signing keys: %w", err)
+	}
+	return &Result{AgentID: resp.GetAgentId(), GatewayEndpoint: resp.GetGatewayEndpoint(), CertNotAfter: cert.NotAfter}, nil
+}
+
+// NewHTTPClient returns an HTTP client for the panel's public endpoint that
+// applies the trust rules described in the package documentation.
+func NewHTTPClient(panelURL, fingerprint string, systemRoots *x509.CertPool) (*http.Client, error) {
+	u, err := url.Parse(panelURL)
+	if err != nil {
+		return nil, err
+	}
+	host := u.Hostname()
+	tlsCfg := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		ServerName: host,
+		// Standard verification is replaced by VerifyConnection below, which
+		// performs full chain and host name verification against either the
+		// system roots or the pinned CA.
+		InsecureSkipVerify: true, //nolint:gosec // verified in VerifyConnection
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			return VerifyPeer(cs.PeerCertificates, host, fingerprint, systemRoots)
+		},
+	}
+	transport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		TLSClientConfig:       tlsCfg,
+		ForceAttemptHTTP2:     true,
+		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 60 * time.Second,
+	}
+	return &http.Client{Transport: transport}, nil
+}
+
+// VerifyPeer accepts the presented chain if the leaf verifies for host against
+// systemRoots (nil = system trust store), or against a certificate of the
+// presented chain that matches the pinned fingerprint.
+func VerifyPeer(chain []*x509.Certificate, host, fingerprint string, systemRoots *x509.CertPool) error {
+	if len(chain) == 0 {
+		return errors.New("server presented no certificate")
+	}
+	leaf := chain[0]
+	intermediates := x509.NewCertPool()
+	for _, c := range chain[1:] {
+		intermediates.AddCert(c)
+	}
+	opts := x509.VerifyOptions{DNSName: host, Roots: systemRoots, Intermediates: intermediates}
+	sysErr := func() error { _, err := leaf.Verify(opts); return err }()
+	if sysErr == nil {
+		return nil
+	}
+	for _, c := range chain {
+		if !security.FingerprintMatches(c.Raw, fingerprint) {
+			continue
+		}
+		pinned := x509.NewCertPool()
+		pinned.AddCert(c)
+		opts.Roots = pinned
+		if _, err := leaf.Verify(opts); err == nil {
+			return nil
+		} else {
+			return fmt.Errorf("server certificate does not verify against the pinned CA: %w", err)
+		}
+	}
+	return fmt.Errorf("server certificate is neither publicly trusted (%v) nor issued by the pinned CA %s", sysErr, fingerprint)
+}
+
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}

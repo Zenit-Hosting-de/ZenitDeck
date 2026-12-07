@@ -1,0 +1,131 @@
+# zenitdeck-agent
+
+The ZenitDeck node agent. It runs as a systemd service on every managed Linux
+server, connects outbound to the panel (no open ports on the server) and only
+executes typed, Ed25519-signed actions that pass the local policy. See
+[`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) (sections 2.2, 3, 4.1) and
+[`docs/SECURITY.md`](../docs/SECURITY.md) (4.1-4.3, 4.10).
+
+## Commands
+
+```
+zenitdeck-agent enroll --panel <url> --token <token> --ca <sha256:...> [--config path] [--state-dir dir] [--force]
+zenitdeck-agent run [--config path] [--state-dir dir]
+zenitdeck-agent version
+```
+
+| Flag          | Default                     |
+|---------------|-----------------------------|
+| `--config`    | `/etc/zenitdeck/agent.json` |
+| `--state-dir` | `/var/lib/zenitdeck`        |
+
+With custom paths the agent works without root (that is how the tests use it).
+You can pass the token in `ZENITDECK_ENROLL_TOKEN` instead of `--token` to keep
+it out of the process list.
+
+### Enrollment
+
+1. The agent generates an Ed25519 key locally. The key never leaves the server.
+2. It calls `EnrollmentService.Register` on the panel URL (Connect protocol)
+   with the one-time token, a CSR (`CERTIFICATE REQUEST` PEM), kind `NODE` and
+   the inventory.
+3. The agent accepts the panel's HTTPS certificate in two cases:
+   - it verifies against the system trust store (a public certificate), or
+   - it **chains to** a certificate in the presented chain whose SHA-256
+     fingerprint equals `--ca`. The panel must send the CA certificate in its
+     TLS chain. Presenting the pinned CA certificate alone is not enough,
+     because the leaf certificate must be signed by it and valid for the host.
+4. The response is checked before anything is written. The CA bundle must
+   contain the pinned CA. The client certificate must belong to the local key,
+   chain to the pinned CA, allow client authentication and name the returned
+   `agent_id` as its CN. The gateway endpoint must be `host:port`, and at least
+   one valid signing key must be present.
+5. The agent writes the key, certificate, CA bundle and `identity.json` to the
+   state directory, then writes `agent.json`. If `agent.json` already exists
+   (for example pre-seeded with a restrictive `policy`), only its `panel`
+   section is replaced.
+
+### State directory
+
+| File            | Content                                         | Mode |
+|-----------------|-------------------------------------------------|------|
+| `agent.key`     | Ed25519 private key (PKCS#8 PEM)                | 0600 |
+| `agent.crt`     | client certificate (renewed automatically)      | 0644 |
+| `ca.pem`        | CA bundle from the panel                        | 0644 |
+| `identity.json` | `agent_id` and the panel's action signing keys  | 0600 |
+| `nonces.json`   | replay cache (nonce, expiry)                    | 0600 |
+
+All files are written atomically (temporary file, fsync, rename, directory fsync).
+
+### Control stream
+
+- gRPC to `panel.agent_endpoint` over TLS 1.3 with the client certificate.
+  `RootCAs` holds only the CA certificate(s) matching `panel.ca_fingerprint`,
+  never the system store. Keepalive is 30 s.
+- Reconnect runs forever with exponential backoff (1 s doubling, capped at
+  60 s, each delay drawn uniformly from [d/2, d]).
+- `Hello` carries the version, the capabilities from the local policy, the
+  agent time and the inventory. `Welcome` provides the heartbeat interval, the
+  panel time (used for the clock offset; an offset above 30 s is reported as a
+  `clock_skew` event) and the signing keys.
+- Every `SignedAction` goes through these checks, in this order: signature
+  with a known `key_id`, `agent_id` equals our own, then
+  `issued_at-30s <= now+offset <= expires_at+30s` with a lifetime of at most
+  10 min, then the nonce is unseen (16-64 bytes), then the local policy, then
+  the parameters. Each action is answered with `ActionAck` ACCEPTED/REJECTED
+  (with a reason) and, when accepted, `ActionResult`. `Cancel` cancels the
+  action's context.
+- Certificate renewal starts at 2/3 of the certificate lifetime. The agent
+  sends a `CertificateRequest` with a CSR from the same key. On
+  `CertificateRenewal` it checks the certificate (same key, pinned CA, same
+  agent id) and stores it for the next connection. A CA bundle in the renewal
+  is stored only if it still contains the pinned CA.
+- Every action is logged locally (slog to stderr, so journald picks it up).
+  The log includes `action_id`, `kind`, `requested_by`, `audit_id` and the
+  result or the rejection reason. Under systemd (`JOURNAL_STREAM` set),
+  timestamps are left out because journald adds them.
+
+### Adding actions
+
+Implement `actions.Handler` (`Capability`, `Validate`, `Execute`) and register
+it in `cmd/zenitdeck-agent` under the field name of the `ActionEnvelope.action`
+oneof, for example `dispatcher.Register("service", ServiceHandler{...})`. The
+verification pipeline, policy check and connection code do not change.
+
+## Release signatures
+
+`internal/release` verifies raw Ed25519 signatures (64 bytes, pure Ed25519
+over the whole file) against the release public key embedded from
+`internal/release/release.pub` (PEM, PKIX). Signatures can be checked with
+OpenSSL:
+
+```
+openssl pkeyutl -verify -pubin -inkey release.pub -rawin -in FILE -sigfile FILE.sig
+```
+
+`cmd/zenitdeck-release-sign`:
+
+```
+zenitdeck-release-sign keygen [--private release.key] [--public release.pub] [--force]
+zenitdeck-release-sign sign [--key-file release.key] <files...>   # or key in $ZENITDECK_RELEASE_KEY
+zenitdeck-release-sign verify [--public release.pub] <files...>
+```
+
+`keygen` writes the private key as a base64-encoded 32-byte seed. That value is
+the content of the `ZENITDECK_RELEASE_KEY` GitHub Actions secret.
+
+> **The committed `internal/release/release.pub` is a DEVELOPMENT key.** Its
+> private key was thrown away when it was generated, so nothing can be signed
+> for it. CI (`.github/workflows/release.yml`, `make build-agent
+> AGENT_RELEASE_PUBKEY_FILE=...`) replaces the file with the production
+> release public key before it builds release binaries. To test locally, create
+> your own pair with `keygen` and build with that public key (`make
+> release-dir`). Never ship binaries that embed the development key.
+
+## Build and test
+
+```
+go vet ./... && go test ./...
+CGO_ENABLED=0 go build -ldflags "-X github.com/zenit-hosting-de/zenitdeck/agent/internal/version.Version=1.0.0 \
+  -X github.com/zenit-hosting-de/zenitdeck/agent/internal/version.Commit=$(git rev-parse --short HEAD)" ./cmd/...
+```

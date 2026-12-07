@@ -1,0 +1,360 @@
+package conn
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"io"
+	"log/slog"
+	"net"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/config"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/identity"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/nonce"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/testpki"
+	"github.com/zenit-hosting-de/zenitdeck/proto/security"
+
+	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
+)
+
+func TestBackoff(t *testing.T) {
+	tests := []struct {
+		name string
+		rand float64
+		want []time.Duration
+	}{
+		{"lower bound", 0, []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second}},
+		{"upper bound capped at 60s", 0.999999999, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, 60 * time.Second, 60 * time.Second}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := DefaultBackoff()
+			b.Rand = func() float64 { return tt.rand }
+			for i, want := range tt.want {
+				got := b.Next().Round(time.Millisecond)
+				if got != want {
+					t.Fatalf("attempt %d: got %v want %v", i, got, want)
+				}
+			}
+			b.Reset()
+			if got := b.Next().Round(time.Millisecond); got != tt.want[0] {
+				t.Fatalf("after reset: %v", got)
+			}
+		})
+	}
+	// Many attempts never overflow.
+	b := DefaultBackoff()
+	for i := 0; i < 1000; i++ {
+		if d := b.Next(); d <= 0 || d > 60*time.Second {
+			t.Fatalf("attempt %d: %v", i, d)
+		}
+	}
+}
+
+// fakeGateway is a minimal panel gateway for tests.
+type fakeGateway struct {
+	agentv1.UnimplementedAgentGatewayServiceServer
+	conns chan *fakeConn
+}
+
+type fakeConn struct {
+	in   chan *agentv1.AgentMessage
+	out  chan *agentv1.PanelMessage
+	done chan struct{}
+}
+
+func (g *fakeGateway) Control(stream agentv1.AgentGatewayService_ControlServer) error {
+	c := &fakeConn{in: make(chan *agentv1.AgentMessage, 256), out: make(chan *agentv1.PanelMessage, 16), done: make(chan struct{})}
+	g.conns <- c
+	go func() {
+		for {
+			m, err := stream.Recv()
+			if err != nil {
+				close(c.in)
+				return
+			}
+			c.in <- m
+		}
+	}()
+	for {
+		select {
+		case <-stream.Context().Done():
+			return nil
+		case <-c.done:
+			return io.EOF
+		case m := <-c.out:
+			if err := stream.Send(m); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// expect waits for the first message matching pred, skipping others.
+func (c *fakeConn) expect(t *testing.T, what string, pred func(*agentv1.AgentMessage) bool) *agentv1.AgentMessage {
+	t.Helper()
+	timeout := time.After(10 * time.Second)
+	for {
+		select {
+		case m, ok := <-c.in:
+			if !ok {
+				t.Fatalf("stream closed while waiting for %s", what)
+			}
+			if pred(m) {
+				return m
+			}
+		case <-timeout:
+			t.Fatalf("timeout waiting for %s", what)
+		}
+	}
+}
+
+func TestClientEndToEnd(t *testing.T) {
+	ca := testpki.NewCA(t, "ZenitDeck Internal CA")
+	const agentID = "0193a1b2-0000-7000-8000-000000000001"
+	signPub, signPriv, _ := ed25519.GenerateKey(rand.Reader)
+
+	// Gateway with mTLS, TLS 1.3 only.
+	srvCert := ca.ServerCert(t)
+	creds := credentials.NewTLS(&tls.Config{
+		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{srvCert},
+		ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: ca.Pool(),
+	})
+	gw := &fakeGateway{conns: make(chan *fakeConn, 4)}
+	srv := grpc.NewServer(grpc.Creds(creds))
+	agentv1.RegisterAgentGatewayServiceServer(srv, gw)
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	// Enrolled state: certificate past 2/3 of its lifetime so renewal triggers.
+	stateDir := filepath.Join(t.TempDir(), "state")
+	store, _ := identity.NewStore(stateDir)
+	key, _ := store.GenerateKey()
+	certPEM := ca.Issue(t, key.Public(), agentID, time.Now().Add(-2*time.Hour), 3*time.Hour)
+	if err := store.SaveCertificate(certPEM); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveCABundle(ca.PEM()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveIdentity(identity.Identity{AgentID: agentID, SigningKeys: []identity.SigningKey{{KeyID: "k1", PublicKey: signPub}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Panel = config.Panel{EnrollURL: "https://127.0.0.1", AgentEndpoint: lis.Addr().String(), CAFingerprint: ca.Fingerprint()}
+	cfg.Policy.Terminal = false
+
+	nc, err := nonce.Open(filepath.Join(stateDir, nonce.DefaultFile), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := &Clock{}
+	d := actions.NewDispatcher()
+	inv := func(context.Context) *agentv1.Inventory { return &agentv1.Inventory{Hostname: "srv1"} }
+	actions.RegisterBuiltin(d, clock.Now, inv)
+
+	client, err := New(Options{
+		Config: cfg, Store: store, Dispatcher: d, Nonces: nc, Clock: clock, Inventory: inv,
+		Version: "test", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Backoff: &Backoff{Min: 10 * time.Millisecond, Max: 50 * time.Millisecond},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = client.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	conn := <-gw.conns
+	hello := conn.expect(t, "hello", func(m *agentv1.AgentMessage) bool { return m.GetHello() != nil }).GetHello()
+	if hello.GetAgentVersion() != "test" || hello.GetCapabilities().GetTerminal() || !hello.GetCapabilities().GetFirewall() ||
+		hello.GetInventory().GetHostname() != "srv1" || len(hello.GetCapabilities().GetFileRoots()) != 4 {
+		t.Fatalf("unexpected hello %v", hello)
+	}
+
+	panelOffset := 90 * time.Second
+	conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Welcome{Welcome: &agentv1.Welcome{
+		AgentId: agentID, PanelTime: timestamppb.New(time.Now().Add(panelOffset)), HeartbeatIntervalSeconds: 1,
+		SigningKeys: []*agentv1.SigningKey{{KeyId: "k1", PublicKey: signPub}},
+	}}}
+
+	conn.expect(t, "clock skew event", func(m *agentv1.AgentMessage) bool { return m.GetEvent().GetKind() == "clock_skew" })
+	csr := conn.expect(t, "certificate request", func(m *agentv1.AgentMessage) bool { return m.GetCertificateRequest() != nil })
+	conn.expect(t, "heartbeat", func(m *agentv1.AgentMessage) bool { return m.GetHeartbeat().GetSeq() > 0 })
+
+	// Signed actions are evaluated against the panel clock (offset applied).
+	panelNow := time.Now().Add(panelOffset)
+	newEnv := func(id string, mod func(*agentv1.ActionEnvelope)) *agentv1.SignedAction {
+		n := make([]byte, 16)
+		_, _ = rand.Read(n)
+		e := &agentv1.ActionEnvelope{
+			ActionId: id, AgentId: agentID, Nonce: n, RequestedBy: "alice", AuditId: "audit-" + id,
+			IssuedAt: timestamppb.New(panelNow), ExpiresAt: timestamppb.New(panelNow.Add(time.Minute)),
+			Action: &agentv1.ActionEnvelope_Ping{Ping: &agentv1.PingAction{Payload: "pong?"}},
+		}
+		if mod != nil {
+			mod(e)
+		}
+		sa, err := security.SignAction(signPriv, "k1", e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sa
+	}
+	ping := newEnv("a1", nil)
+
+	steps := []struct {
+		name       string
+		action     *agentv1.SignedAction
+		wantStatus agentv1.AckStatus
+		wantReason string
+		check      func(t *testing.T, r *agentv1.ActionResult)
+	}{
+		{name: "ping accepted", action: ping, wantStatus: agentv1.AckStatus_ACK_STATUS_ACCEPTED, check: func(t *testing.T, r *agentv1.ActionResult) {
+			if r.GetStatus() != agentv1.ResultStatus_RESULT_STATUS_OK || r.GetPing().GetPayload() != "pong?" {
+				t.Fatalf("result %v", r)
+			}
+			if skew := r.GetPing().GetAgentTime().AsTime().Sub(time.Now().Add(panelOffset)); skew > 5*time.Second || skew < -5*time.Second {
+				t.Fatalf("agent time not corrected: %v", skew)
+			}
+		}},
+		{name: "replay rejected", action: ping, wantStatus: agentv1.AckStatus_ACK_STATUS_REJECTED, wantReason: actions.ReasonReplay},
+		{name: "wrong agent rejected", action: newEnv("a2", func(e *agentv1.ActionEnvelope) { e.AgentId = "other" }),
+			wantStatus: agentv1.AckStatus_ACK_STATUS_REJECTED, wantReason: actions.ReasonWrongAgent},
+		{name: "inventory accepted", action: newEnv("a3", func(e *agentv1.ActionEnvelope) {
+			e.Action = &agentv1.ActionEnvelope_Inventory{Inventory: &agentv1.InventoryAction{}}
+		}), wantStatus: agentv1.AckStatus_ACK_STATUS_ACCEPTED, check: func(t *testing.T, r *agentv1.ActionResult) {
+			if r.GetInventory().GetHostname() != "srv1" {
+				t.Fatalf("result %v", r)
+			}
+		}},
+	}
+	for _, st := range steps {
+		t.Run(st.name, func(t *testing.T) {
+			conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Action{Action: st.action}}
+			ack := conn.expect(t, "ack", func(m *agentv1.AgentMessage) bool { return m.GetActionAck() != nil }).GetActionAck()
+			if ack.GetStatus() != st.wantStatus || ack.GetReason() != st.wantReason {
+				t.Fatalf("ack %v", ack)
+			}
+			if st.check != nil {
+				res := conn.expect(t, "result", func(m *agentv1.AgentMessage) bool { return m.GetActionResult() != nil }).GetActionResult()
+				st.check(t, res)
+			}
+		})
+	}
+
+	// Certificate renewal: answer the CSR, the agent stores the new certificate.
+	newCert := ca.SignCSR(t, csr.GetCertificateRequest().GetCsrPem(), agentID, time.Now().Add(-time.Minute), 90*24*time.Hour)
+	conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_CertificateRenewal{CertificateRenewal: &agentv1.CertificateRenewal{
+		CertificatePem: newCert, CaBundlePem: ca.PEM(),
+	}}}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c, err := store.LoadCertificate()
+		if err == nil && time.Until(c.NotAfter) > 80*24*time.Hour {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("renewed certificate not stored")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Signing key rotation via SigningKeysUpdate is persisted.
+	newPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_SigningKeysUpdate{SigningKeysUpdate: &agentv1.SigningKeysUpdate{
+		SigningKeys: []*agentv1.SigningKey{{KeyId: "k1", PublicKey: signPub}, {KeyId: "k2", PublicKey: newPub}},
+	}}}
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		id, err := store.LoadIdentity()
+		if err == nil && len(id.SigningKeys) == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("signing keys not persisted")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Reconnect: the panel drops the stream, the agent reconnects with the renewed certificate.
+	close(conn.done)
+	conn2 := <-gw.conns
+	conn2.expect(t, "hello after reconnect", func(m *agentv1.AgentMessage) bool { return m.GetHello() != nil })
+	conn2.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Welcome{Welcome: &agentv1.Welcome{
+		AgentId: agentID, PanelTime: timestamppb.Now(), HeartbeatIntervalSeconds: 1,
+	}}}
+	conn2.expect(t, "heartbeat after reconnect", func(m *agentv1.AgentMessage) bool { return m.GetHeartbeat() != nil })
+
+	// The replay cache survives a restart of the agent.
+	nc2, err := nonce.Open(filepath.Join(stateDir, nonce.DefaultFile), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nc2.Len() < 2 {
+		t.Fatalf("persisted nonces: %d", nc2.Len())
+	}
+}
+
+func TestWelcomeForOtherAgentDisconnects(t *testing.T) {
+	ca := testpki.NewCA(t, "ca")
+	signPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	creds := credentials.NewTLS(&tls.Config{
+		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{ca.ServerCert(t)},
+		ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: ca.Pool(),
+	})
+	gw := &fakeGateway{conns: make(chan *fakeConn, 4)}
+	srv := grpc.NewServer(grpc.Creds(creds))
+	agentv1.RegisterAgentGatewayServiceServer(srv, gw)
+	lis, _ := net.Listen("tcp", "127.0.0.1:0")
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	store, _ := identity.NewStore(t.TempDir())
+	key, _ := store.GenerateKey()
+	_ = store.SaveCertificate(ca.Issue(t, key.Public(), "me", time.Now().Add(-time.Minute), 90*24*time.Hour))
+	_ = store.SaveCABundle(ca.PEM())
+	_ = store.SaveIdentity(identity.Identity{AgentID: "me", SigningKeys: []identity.SigningKey{{KeyID: "k1", PublicKey: signPub}}})
+	cfg := config.Default()
+	cfg.Panel = config.Panel{EnrollURL: "https://127.0.0.1", AgentEndpoint: lis.Addr().String(), CAFingerprint: ca.Fingerprint()}
+	nc, _ := nonce.Open("", time.Now())
+	client, err := New(Options{
+		Config: cfg, Store: store, Dispatcher: actions.NewDispatcher(), Nonces: nc,
+		Inventory: func(context.Context) *agentv1.Inventory { return &agentv1.Inventory{} },
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := client.session(context.Background())
+		result <- err
+	}()
+	conn := <-gw.conns
+	conn.expect(t, "hello", func(m *agentv1.AgentMessage) bool { return m.GetHello() != nil })
+	conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Welcome{Welcome: &agentv1.Welcome{AgentId: "someone-else"}}}
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("expected error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("session did not end")
+	}
+}

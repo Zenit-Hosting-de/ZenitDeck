@@ -1,0 +1,625 @@
+// Package conn maintains the agent's control stream to the panel gateway.
+//
+// The client dials the gateway with mTLS (TLS 1.3, client certificate from the
+// state directory, only the pinned CA as trust anchor), sends Hello, waits for
+// Welcome, then runs heartbeats, certificate renewal and signed action
+// handling until the stream breaks. Run reconnects forever with exponential
+// backoff and jitter.
+package conn
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"sync"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/config"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/identity"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/nonce"
+	"github.com/zenit-hosting-de/zenitdeck/proto/security"
+
+	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
+)
+
+// Defaults for timing parameters.
+const (
+	DefaultHeartbeatInterval = 15 * time.Second
+	DefaultWelcomeTimeout    = 30 * time.Second
+	KeepaliveInterval        = 30 * time.Second
+	KeepaliveTimeout         = 10 * time.Second
+	// ClockSkewWarning is the offset above which a clock_skew event is reported.
+	ClockSkewWarning = 30 * time.Second
+	// RenewalRetry is the minimum time between two certificate requests.
+	RenewalRetry = 10 * time.Minute
+	// stableSession is how long a session must last before the backoff resets.
+	stableSession = 10 * time.Second
+)
+
+// Options configures a Client.
+type Options struct {
+	Config     config.Config
+	Store      *identity.Store
+	Dispatcher *actions.Dispatcher
+	Nonces     *nonce.Cache
+	// Clock is shared with action handlers; nil creates a new one.
+	Clock *Clock
+	// Inventory collects the inventory sent in Hello.
+	Inventory func(ctx context.Context) *agentv1.Inventory
+	// Capabilities are sent in Hello; nil derives them from Config.Policy.
+	Capabilities *agentv1.Capabilities
+	Version      string
+	Logger       *slog.Logger
+
+	// Backoff overrides the reconnect backoff (tests).
+	Backoff *Backoff
+	// WelcomeTimeout overrides DefaultWelcomeTimeout (tests).
+	WelcomeTimeout time.Duration
+	// DialOptions are appended to the gRPC dial options (tests).
+	DialOptions []grpc.DialOption
+}
+
+// Client is the control stream client.
+type Client struct {
+	opts     Options
+	log      *slog.Logger
+	clock    *Clock
+	keys     *security.Verifier
+	verifier *actions.Verifier
+
+	mu          sync.Mutex
+	identity    identity.Identity
+	running     map[string]context.CancelFunc
+	lastCSR     time.Time
+	heartbeatSq uint64
+}
+
+// New creates a client for an enrolled agent.
+func New(opts Options) (*Client, error) {
+	if opts.Store == nil || opts.Dispatcher == nil || opts.Nonces == nil || opts.Inventory == nil {
+		return nil, errors.New("conn: Store, Dispatcher, Nonces and Inventory are required")
+	}
+	id, err := opts.Store.LoadIdentity()
+	if err != nil {
+		return nil, err
+	}
+	keys, err := security.NewVerifier(id.Proto())
+	if err != nil {
+		return nil, fmt.Errorf("signing keys in identity: %w", err)
+	}
+	log := opts.Logger
+	if log == nil {
+		log = slog.Default()
+	}
+	clock := opts.Clock
+	if clock == nil {
+		clock = &Clock{}
+	}
+	c := &Client{
+		opts:     opts,
+		log:      log,
+		clock:    clock,
+		keys:     keys,
+		identity: id,
+		running:  map[string]context.CancelFunc{},
+	}
+	c.verifier = &actions.Verifier{
+		AgentID:    id.AgentID,
+		Keys:       keys,
+		Nonces:     opts.Nonces,
+		Policy:     opts.Config.Policy,
+		Dispatcher: opts.Dispatcher,
+		Now:        clock.Now,
+	}
+	return c, nil
+}
+
+// Clock returns the panel-corrected clock.
+func (c *Client) Clock() *Clock { return c.clock }
+
+// CapabilitiesFromPolicy derives the Hello capabilities from the local policy.
+func CapabilitiesFromPolicy(p config.Policy) *agentv1.Capabilities {
+	caps := &agentv1.Capabilities{
+		Terminal:   p.Terminal,
+		Files:      p.Files.Enabled,
+		Firewall:   p.Firewall,
+		Packages:   p.Packages,
+		Users:      p.Users,
+		Kubernetes: p.Kubernetes,
+		// Typed service actions (start/stop/status of systemd units) have no
+		// policy switch in agent.json; they are always available.
+		Services: true,
+	}
+	if p.Files.Enabled {
+		caps.FileRoots = append([]string(nil), p.Files.AllowedRoots...)
+	}
+	return caps
+}
+
+// Run keeps the control stream connected until ctx is canceled.
+func (c *Client) Run(ctx context.Context) error {
+	b := DefaultBackoff()
+	if c.opts.Backoff != nil {
+		b = *c.opts.Backoff
+	}
+	for {
+		start := time.Now()
+		welcomed, err := c.session(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if welcomed && time.Since(start) >= stableSession {
+			b.Reset()
+		}
+		d := b.Next()
+		c.log.Warn("control stream disconnected", "err", err, "retry_in", d.Round(time.Millisecond))
+		t := time.NewTimer(d)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil
+		case <-t.C:
+		}
+	}
+}
+
+// dial creates the gRPC client connection with the pinned mTLS configuration.
+func (c *Client) dial() (*grpc.ClientConn, error) {
+	cfg := c.opts.Config.Panel
+	cert, err := c.opts.Store.TLSCertificate()
+	if err != nil {
+		return nil, fmt.Errorf("client certificate: %w", err)
+	}
+	if cert.Leaf != nil && time.Now().After(cert.Leaf.NotAfter) {
+		c.log.Error("client certificate expired; the agent must be re-enrolled", "not_after", cert.Leaf.NotAfter)
+	}
+	pool, err := c.opts.Store.PinnedPool(cfg.CAFingerprint)
+	if err != nil {
+		return nil, err
+	}
+	host, _, err := net.SplitHostPort(cfg.AgentEndpoint)
+	if err != nil {
+		return nil, fmt.Errorf("agent endpoint: %w", err)
+	}
+	tlsCfg := &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+		RootCAs:      pool,
+		ServerName:   host,
+	}
+	dialOpts := append([]grpc.DialOption{
+		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{
+			Time: KeepaliveInterval, Timeout: KeepaliveTimeout, PermitWithoutStream: true,
+		}),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(8 << 20)),
+	}, c.opts.DialOptions...)
+	return grpc.NewClient(cfg.AgentEndpoint, dialOpts...)
+}
+
+// session is one connection lifetime. It reports whether Welcome was received.
+func (c *Client) session(ctx context.Context) (bool, error) {
+	cc, err := c.dial()
+	if err != nil {
+		return false, err
+	}
+	defer cc.Close()
+
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
+	stream, err := agentv1.NewAgentGatewayServiceClient(cc).Control(ctx)
+	if err != nil {
+		return false, fmt.Errorf("open control stream: %w", err)
+	}
+
+	caps := c.opts.Capabilities
+	if caps == nil {
+		caps = CapabilitiesFromPolicy(c.opts.Config.Policy)
+	}
+	hello := &agentv1.Hello{
+		AgentVersion: c.opts.Version,
+		Capabilities: caps,
+		AgentTime:    timestamppb.Now(),
+		Inventory:    c.opts.Inventory(ctx),
+	}
+	if err := stream.Send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_Hello{Hello: hello}}); err != nil {
+		return false, fmt.Errorf("send hello: %w", err)
+	}
+
+	welcome, err := c.awaitWelcome(ctx, cancel, stream)
+	if err != nil {
+		return false, err
+	}
+	s := &session{
+		client: c,
+		stream: stream,
+		ctx:    ctx,
+		cancel: cancel,
+		out:    make(chan *agentv1.AgentMessage, 64),
+	}
+	interval := s.applyWelcome(welcome)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); s.writeLoop() }()
+	go func() { defer wg.Done(); s.heartbeatLoop(interval) }()
+
+	err = s.readLoop()
+	cancel(err)
+	s.actions.Wait()
+	wg.Wait()
+	return true, err
+}
+
+func (c *Client) awaitWelcome(ctx context.Context, cancel context.CancelCauseFunc, stream agentv1.AgentGatewayService_ControlClient) (*agentv1.Welcome, error) {
+	timeout := c.opts.WelcomeTimeout
+	if timeout == 0 {
+		timeout = DefaultWelcomeTimeout
+	}
+	timer := time.AfterFunc(timeout, func() { cancel(errors.New("timeout waiting for welcome")) })
+	defer timer.Stop()
+	msg, err := stream.Recv()
+	if err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return nil, cause
+		}
+		return nil, fmt.Errorf("receive welcome: %w", err)
+	}
+	w := msg.GetWelcome()
+	if w == nil {
+		return nil, fmt.Errorf("expected welcome, got %T", msg.GetMsg())
+	}
+	c.mu.Lock()
+	ownID := c.identity.AgentID
+	c.mu.Unlock()
+	if w.GetAgentId() != ownID {
+		return nil, fmt.Errorf("panel identifies this agent as %q, expected %q", w.GetAgentId(), ownID)
+	}
+	return w, nil
+}
+
+// updateSigningKeys installs new action verification keys and persists them.
+func (c *Client) updateSigningKeys(keys []*agentv1.SigningKey, source string) {
+	if len(keys) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	current := c.identity.Proto()
+	if signingKeysEqual(current, keys) {
+		return
+	}
+	if err := c.keys.SetKeys(keys); err != nil {
+		c.log.Error("rejecting invalid signing keys from panel", "source", source, "err", err)
+		return
+	}
+	id := c.identity
+	id.SigningKeys = identity.SigningKeysFromProto(keys)
+	if err := c.opts.Store.SaveIdentity(id); err != nil {
+		c.log.Error("persist signing keys", "err", err)
+	}
+	c.identity = id
+	ids := make([]string, 0, len(keys))
+	for _, k := range keys {
+		ids = append(ids, k.GetKeyId())
+	}
+	c.log.Warn("action signing keys updated", "source", source, "key_ids", ids)
+}
+
+func signingKeysEqual(a, b []*agentv1.SigningKey) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	m := make(map[string][]byte, len(a))
+	for _, k := range a {
+		m[k.GetKeyId()] = k.GetPublicKey()
+	}
+	for _, k := range b {
+		if pk, ok := m[k.GetKeyId()]; !ok || string(pk) != string(k.GetPublicKey()) {
+			return false
+		}
+	}
+	return true
+}
+
+// session holds the per-connection state.
+type session struct {
+	client  *Client
+	stream  agentv1.AgentGatewayService_ControlClient
+	ctx     context.Context
+	cancel  context.CancelCauseFunc
+	out     chan *agentv1.AgentMessage
+	actions sync.WaitGroup
+}
+
+// send queues a message for the writer; it gives up when the session ends.
+func (s *session) send(m *agentv1.AgentMessage) bool {
+	select {
+	case s.out <- m:
+		return true
+	case <-s.ctx.Done():
+		return false
+	}
+}
+
+func (s *session) writeLoop() {
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case m := <-s.out:
+			if err := s.stream.Send(m); err != nil {
+				s.cancel(fmt.Errorf("send: %w", err))
+				return
+			}
+		}
+	}
+}
+
+func (s *session) applyWelcome(w *agentv1.Welcome) time.Duration {
+	c := s.client
+	offset := time.Duration(0)
+	if w.GetPanelTime() != nil {
+		offset = time.Until(w.GetPanelTime().AsTime())
+	}
+	c.clock.SetOffset(offset)
+	if offset > ClockSkewWarning || offset < -ClockSkewWarning {
+		c.log.Warn("local clock deviates from panel clock", "offset", offset.Round(time.Millisecond))
+		s.send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_Event{Event: &agentv1.Event{
+			Kind:       "clock_skew",
+			Message:    fmt.Sprintf("local clock deviates from panel clock by %s", offset.Round(time.Millisecond)),
+			Attributes: map[string]string{"offset_ms": fmt.Sprint(offset.Milliseconds())},
+			Time:       timestamppb.New(c.clock.Now()),
+		}}})
+	}
+	c.updateSigningKeys(w.GetSigningKeys(), "welcome")
+	interval := time.Duration(w.GetHeartbeatIntervalSeconds()) * time.Second
+	if interval <= 0 {
+		interval = DefaultHeartbeatInterval
+	}
+	c.log.Info("connected to panel", "endpoint", c.opts.Config.Panel.AgentEndpoint,
+		"heartbeat_interval", interval, "clock_offset", offset.Round(time.Millisecond))
+	return interval
+}
+
+func (s *session) heartbeatLoop(interval time.Duration) {
+	c := s.client
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	s.maybeRenew()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-t.C:
+		}
+		c.mu.Lock()
+		c.heartbeatSq++
+		seq := c.heartbeatSq
+		c.mu.Unlock()
+		if !s.send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_Heartbeat{Heartbeat: &agentv1.Heartbeat{
+			Seq: seq, AgentTime: timestamppb.Now(),
+		}}}) {
+			return
+		}
+		s.maybeRenew()
+	}
+}
+
+// maybeRenew sends a CertificateRequest once two thirds of the certificate
+// lifetime have passed. The CSR uses the existing key.
+func (s *session) maybeRenew() {
+	c := s.client
+	cert, err := c.opts.Store.LoadCertificate()
+	if err != nil {
+		c.log.Error("load client certificate", "err", err)
+		return
+	}
+	now := time.Now()
+	if !identity.RenewalDue(cert.NotBefore, cert.NotAfter, now) {
+		return
+	}
+	c.mu.Lock()
+	if !c.lastCSR.IsZero() && now.Sub(c.lastCSR) < RenewalRetry {
+		c.mu.Unlock()
+		return
+	}
+	c.lastCSR = now
+	agentID := c.identity.AgentID
+	c.mu.Unlock()
+
+	key, err := c.opts.Store.LoadKey()
+	if err != nil {
+		c.log.Error("load private key", "err", err)
+		return
+	}
+	csr, err := identity.CreateCSR(key, agentID)
+	if err != nil {
+		c.log.Error("create renewal CSR", "err", err)
+		return
+	}
+	c.log.Info("requesting certificate renewal", "not_after", cert.NotAfter)
+	s.send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_CertificateRequest{CertificateRequest: &agentv1.CertificateRequest{CsrPem: csr}}})
+}
+
+func (s *session) readLoop() error {
+	for {
+		msg, err := s.stream.Recv()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return errors.New("panel closed the stream")
+			}
+			if cause := context.Cause(s.ctx); cause != nil {
+				return cause
+			}
+			return err
+		}
+		switch m := msg.GetMsg().(type) {
+		case *agentv1.PanelMessage_Action:
+			s.handleAction(m.Action)
+		case *agentv1.PanelMessage_Cancel:
+			s.client.cancelAction(m.Cancel.GetActionId())
+		case *agentv1.PanelMessage_CertificateRenewal:
+			s.client.handleRenewal(m.CertificateRenewal)
+		case *agentv1.PanelMessage_SigningKeysUpdate:
+			s.client.updateSigningKeys(m.SigningKeysUpdate.GetSigningKeys(), "signing_keys_update")
+		case *agentv1.PanelMessage_Welcome:
+			s.client.log.Warn("ignoring unexpected second welcome")
+		default:
+			s.client.log.Debug("ignoring unknown panel message", "type", fmt.Sprintf("%T", m))
+		}
+	}
+}
+
+// handleAction verifies the action synchronously (so nonce bookkeeping is
+// ordered) and executes accepted actions asynchronously.
+func (s *session) handleAction(sa *agentv1.SignedAction) {
+	c := s.client
+	acc, env, err := c.verifier.Verify(sa)
+	if err != nil {
+		reason := err.Error()
+		var re *actions.RejectError
+		if errors.As(err, &re) {
+			reason = re.Reason
+		}
+		c.log.Warn("action rejected",
+			"action_id", env.GetActionId(), "kind", kindOf(env), "requested_by", env.GetRequestedBy(),
+			"audit_id", env.GetAuditId(), "key_id", sa.GetKeyId(), "reason", reason, "err", err)
+		s.send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionAck{ActionAck: &agentv1.ActionAck{
+			ActionId: env.GetActionId(), Status: agentv1.AckStatus_ACK_STATUS_REJECTED, Reason: reason,
+		}}})
+		return
+	}
+	e := acc.Envelope
+	log := c.log.With("action_id", e.GetActionId(), "kind", acc.Kind, "requested_by", e.GetRequestedBy(), "audit_id", e.GetAuditId())
+
+	actx, acancel := context.WithCancel(s.ctx)
+	c.mu.Lock()
+	c.running[e.GetActionId()] = acancel
+	c.mu.Unlock()
+
+	log.Info("action accepted")
+	s.send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionAck{ActionAck: &agentv1.ActionAck{
+		ActionId: e.GetActionId(), Status: agentv1.AckStatus_ACK_STATUS_ACCEPTED,
+	}}})
+
+	s.actions.Add(1)
+	go func() {
+		defer s.actions.Done()
+		defer func() {
+			acancel()
+			c.mu.Lock()
+			delete(c.running, e.GetActionId())
+			c.mu.Unlock()
+		}()
+		start := time.Now()
+		progress := func(msg string, pct uint32) {
+			s.send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionProgress{ActionProgress: &agentv1.ActionProgress{
+				ActionId: e.GetActionId(), Message: msg, Percent: pct,
+			}}})
+		}
+		res := actions.Execute(actx, acc, progress)
+		attrs := []any{"status", res.GetStatus().String(), "duration", time.Since(start).Round(time.Millisecond)}
+		if res.GetError() != "" {
+			attrs = append(attrs, "error", res.GetError())
+		}
+		if res.GetStatus() == agentv1.ResultStatus_RESULT_STATUS_OK {
+			log.Info("action finished", attrs...)
+		} else {
+			log.Warn("action finished", attrs...)
+		}
+		s.send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionResult{ActionResult: res}})
+	}()
+}
+
+func kindOf(env *agentv1.ActionEnvelope) string {
+	if env == nil {
+		return ""
+	}
+	return actions.Kind(env)
+}
+
+func (c *Client) cancelAction(id string) {
+	c.mu.Lock()
+	cancel := c.running[id]
+	c.mu.Unlock()
+	if cancel == nil {
+		c.log.Debug("cancel for unknown or finished action", "action_id", id)
+		return
+	}
+	c.log.Info("canceling action", "action_id", id)
+	cancel()
+}
+
+// handleRenewal validates and stores a renewed client certificate. It is used
+// for the next connection. A CA bundle in the renewal is only stored if it
+// still contains the pinned CA.
+func (c *Client) handleRenewal(r *agentv1.CertificateRenewal) {
+	if err := c.storeRenewal(r); err != nil {
+		c.log.Error("rejecting certificate renewal", "err", err)
+		return
+	}
+}
+
+func (c *Client) storeRenewal(r *agentv1.CertificateRenewal) error {
+	st := c.opts.Store
+	fp := c.opts.Config.Panel.CAFingerprint
+	key, err := st.LoadKey()
+	if err != nil {
+		return err
+	}
+	cert, err := identity.ParseClientCertificate(r.GetCertificatePem(), key)
+	if err != nil {
+		return err
+	}
+	// Trust anchors: the pinned CA from the new bundle if one is supplied
+	// (it must still contain the pinned CA), otherwise from the stored bundle.
+	var (
+		roots  *x509.CertPool
+		bundle []*x509.Certificate
+	)
+	if len(r.GetCaBundlePem()) > 0 {
+		if bundle, err = security.ParseCertificatesPEM(r.GetCaBundlePem()); err != nil {
+			return fmt.Errorf("CA bundle: %w", err)
+		}
+		if roots, err = identity.PinnedPool(bundle, fp); err != nil {
+			return err
+		}
+	} else if roots, err = st.PinnedPool(fp); err != nil {
+		return err
+	}
+	if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		return fmt.Errorf("renewed certificate not issued by the pinned CA: %w", err)
+	}
+	c.mu.Lock()
+	agentID := c.identity.AgentID
+	c.mu.Unlock()
+	if cert.Subject.CommonName != agentID {
+		return fmt.Errorf("renewed certificate is for %q, not %q", cert.Subject.CommonName, agentID)
+	}
+	if bundle != nil {
+		if err := st.SaveCABundle(r.GetCaBundlePem()); err != nil {
+			return err
+		}
+	}
+	if err := st.SaveCertificate(r.GetCertificatePem()); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.lastCSR = time.Time{}
+	c.mu.Unlock()
+	c.log.Info("client certificate renewed; used for the next connection", "not_after", cert.NotAfter)
+	return nil
+}

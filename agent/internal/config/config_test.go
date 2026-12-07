@@ -1,0 +1,160 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const validFP = "sha256:3f1c000000000000000000000000000000000000000000000000000000000abc"
+
+func TestParse(t *testing.T) {
+	tests := []struct {
+		name    string
+		json    string
+		wantErr string
+		check   func(t *testing.T, c Config)
+	}{
+		{
+			name: "architecture example",
+			json: `{
+  "panel": {"enroll_url": "https://deck.example.org", "agent_endpoint": "deck.example.org:8443", "ca_fingerprint": "` + validFP + `"},
+  "metrics": {"interval_seconds": 10, "buffer_max_minutes": 60},
+  "policy": {"terminal": true, "files": {"enabled": true, "allowed_roots": ["/etc", "/srv", "/var/log", "/home"]},
+             "firewall": true, "packages": true, "users": true, "kubernetes": true},
+  "log": {"level": "info"}
+}`,
+			check: func(t *testing.T, c Config) {
+				if c.Panel.AgentEndpoint != "deck.example.org:8443" || len(c.Policy.Files.AllowedRoots) != 4 {
+					t.Fatalf("unexpected config %+v", c)
+				}
+			},
+		},
+		{
+			name: "defaults fill missing sections",
+			json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + strings.ToUpper(validFP) + `"},
+			        "policy": {"terminal": false}}`,
+			check: func(t *testing.T, c Config) {
+				if c.Metrics.IntervalSeconds != 10 || c.Log.Level != "info" {
+					t.Fatalf("defaults not applied: %+v", c)
+				}
+				if c.Policy.Terminal || !c.Policy.Firewall {
+					t.Fatalf("policy merge wrong: %+v", c.Policy)
+				}
+			},
+		},
+		{name: "unknown field", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `", "extra": 1}}`, wantErr: "unknown field"},
+		{name: "http url", json: `{"panel": {"enroll_url": "http://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.enroll_url"},
+		{name: "endpoint without port", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.agent_endpoint"},
+		{name: "bad port", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:99999", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.agent_endpoint"},
+		{name: "bad fingerprint", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "sha1:abcd"}}`, wantErr: "panel.ca_fingerprint"},
+		{name: "relative root", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "policy": {"files": {"enabled": true, "allowed_roots": ["etc"]}}}`, wantErr: "allowed_roots[0]"},
+		{name: "unclean root", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "policy": {"files": {"enabled": true, "allowed_roots": ["/etc/../root"]}}}`, wantErr: "allowed_roots[0]"},
+		{name: "bad interval", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "metrics": {"interval_seconds": 0}}`, wantErr: "metrics.interval_seconds"},
+		{name: "bad level", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "log": {"level": "loud"}}`, wantErr: "log.level"},
+		{name: "trailing data", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}} {}`, wantErr: "trailing"},
+		{name: "not json", json: `nope`, wantErr: "parse config"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := Parse([]byte(tt.json))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.check != nil {
+				tt.check(t, c)
+			}
+		})
+	}
+}
+
+func TestSaveLoadRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub", "agent.json")
+	c := Default()
+	c.Panel = Panel{EnrollURL: "https://deck.example.org", AgentEndpoint: "deck.example.org:8443", CAFingerprint: validFP}
+	c.Policy.Terminal = false
+	if err := Save(path, c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Panel != c.Panel || got.Policy.Terminal {
+		t.Fatalf("round trip mismatch: %+v", got)
+	}
+	if err := Save(path, Default()); err == nil {
+		t.Fatal("saving an invalid config must fail")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPolicyAllows(t *testing.T) {
+	p := Policy{Terminal: false, Files: FilesPolicy{Enabled: true}, Firewall: true}
+	tests := []struct {
+		c    Capability
+		want bool
+	}{
+		{CapabilityNone, true},
+		{CapabilityTerminal, false},
+		{CapabilityFiles, true},
+		{CapabilityFirewall, true},
+		{CapabilityPackages, false},
+		{CapabilityUsers, false},
+		{CapabilityKubernetes, false},
+		{Capability("bogus"), false},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.c), func(t *testing.T) {
+			if got := p.Allows(tt.c); got != tt.want {
+				t.Fatalf("Allows(%q) = %v, want %v", tt.c, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoadForUpdate(t *testing.T) {
+	dir := t.TempDir()
+	preseeded := filepath.Join(dir, "preseeded.json")
+	_ = os.WriteFile(preseeded, []byte(`{"policy": {"terminal": false, "files": {"enabled": false}}}`), 0o644)
+	unknown := filepath.Join(dir, "unknown.json")
+	_ = os.WriteFile(unknown, []byte(`{"polcy": {}}`), 0o644)
+	tests := []struct {
+		name    string
+		path    string
+		wantErr bool
+		check   func(t *testing.T, c Config)
+	}{
+		{name: "missing file yields defaults", path: filepath.Join(dir, "missing.json"), check: func(t *testing.T, c Config) {
+			if !c.Policy.Terminal || c.Metrics.IntervalSeconds != 10 {
+				t.Fatalf("%+v", c)
+			}
+		}},
+		{name: "preseeded policy kept", path: preseeded, check: func(t *testing.T, c Config) {
+			if c.Policy.Terminal || c.Policy.Files.Enabled || !c.Policy.Packages {
+				t.Fatalf("%+v", c.Policy)
+			}
+		}},
+		{name: "unknown field rejected", path: unknown, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := LoadForUpdate(tt.path)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v", err)
+			}
+			if tt.check != nil {
+				tt.check(t, c)
+			}
+		})
+	}
+}
