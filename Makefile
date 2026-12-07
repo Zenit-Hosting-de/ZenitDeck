@@ -24,6 +24,8 @@ GOLANGCI_LINT ?= golangci-lint
 NPM           ?= npm
 DOCKER        ?= docker
 HELM          ?= helm
+# Prefix for steps that need root (compose-check); empty when already root.
+SUDO          ?= $(if $(filter 0,$(shell id -u)),,sudo)
 
 # VERSION: nearest v* tag (plus -N-gHASH when ahead), or v0.0.0-<hash> before the
 # first tag; "-dirty" is appended for uncommitted changes.
@@ -154,8 +156,8 @@ check-gen: gen ## Fail if generated code is out of date.
 
 ## -------------------------------------------------------------------- lint
 
-.PHONY: lint lint-go lint-proto lint-frontend lint-helm
-lint: lint-go lint-proto lint-frontend lint-helm ## Run all linters.
+.PHONY: lint lint-go lint-proto lint-frontend lint-helm lint-shell
+lint: lint-go lint-proto lint-frontend lint-helm lint-shell ## Run all linters.
 
 lint-go: ## golangci-lint per Go module (LINT_MODULES=proto to restrict).
 	@for m in $(or $(LINT_MODULES),$(MODULES)); do \
@@ -179,6 +181,16 @@ lint-helm:
 		$(HELM) lint --strict $(CHART_DIR) && \
 		$(HELM) template zenitdeck $(CHART_DIR) >/dev/null; \
 	else echo "skip lint-helm: helm not installed"; fi
+
+# Shell scripts shipped to operators (install, backup, release) and the rendered
+# agent install.sh (TestInstallScriptLint runs shellcheck on it).
+SHELL_SCRIPTS := $(wildcard deploy/install/* deploy/release/*.sh deploy/compose/setup.sh deploy/test/*.sh)
+SHELLCHECK    ?= shellcheck
+
+lint-shell: ## shellcheck for deploy scripts and the rendered install.sh (skipped without shellcheck).
+	@if ! command -v $(SHELLCHECK) >/dev/null 2>&1; then echo "skip lint-shell: shellcheck not installed"; exit 0; fi; \
+	$(SHELLCHECK) $(SHELL_SCRIPTS) && \
+	cd panel && $(GO) test -count=1 -run 'TestInstallScriptLint' ./internal/web/
 
 ## -------------------------------------------------------------------- test
 
@@ -317,12 +329,40 @@ release-dir: build-release-sign $(RELEASE_KEY) ## Build a signed local releases 
 		-s $(RELEASE_SIGN_BIN) -k $(RELEASE_KEY) -p $(RELEASE_PUB) \
 		$(foreach p,$(AGENT_PLATFORMS),$(DIST_DIR)/zenitdeck-agent-$(subst /,-,$(p)))
 
+# Panel deploy bundle (systemd units, install/backup/restore/uninstall helpers,
+# Compose setup) as published with every release; install-panel.sh needs it.
+PANEL_DEPLOY_BUNDLE := $(DIST_DIR)/zenitdeck-panel-deploy-$(VERSION).tar.gz
+ASSETS_DIR          ?= $(DIST_DIR)/assets
+
+.PHONY: panel-deploy-bundle
+panel-deploy-bundle: ## Pack dist/zenitdeck-panel-deploy-<version>.tar.gz.
+	deploy/release/make-panel-deploy-bundle.sh $(PANEL_DEPLOY_BUNDLE)
+
+.PHONY: dist
+# dist assembles the complete release asset set like .github/workflows/release.yml
+# (panel, CLI, agents, agent releases tarball, deploy bundle, release.pub and one
+# signed SHA256SUMS over everything). Signed with the dev key unless RELEASE_KEY and
+# RELEASE_PUB are overridden; never publish dev-key artifacts.
+dist: build-panel-release build-cli-release release-dir ## Complete signed release asset set in dist/assets (dev key).
+	rm -rf -- $(ASSETS_DIR)
+	mkdir -p $(ASSETS_DIR)
+	cp $(DIST_DIR)/zenitdeck-panel-linux-* $(DIST_DIR)/zenitdeck-cli-* $(ASSETS_DIR)/
+	cp $(RELEASES_DIR)/agent/$(VERSION)/zenitdeck-agent-linux-* $(ASSETS_DIR)/
+	cp $(RELEASE_PUB) $(ASSETS_DIR)/release.pub
+	tar --owner=0 --group=0 --numeric-owner -C $(RELEASES_DIR) \
+		-czf $(ASSETS_DIR)/zenitdeck-agent-releases-$(VERSION).tar.gz .
+	deploy/release/make-panel-deploy-bundle.sh $(ASSETS_DIR)/zenitdeck-panel-deploy-$(VERSION).tar.gz
+	deploy/release/sign-release-assets.sh -d $(ASSETS_DIR) -s $(RELEASE_SIGN_BIN) \
+		-p $(RELEASE_PUB) -k $(RELEASE_KEY)
+	fp="sha256:$$(openssl pkey -pubin -in $(RELEASE_PUB) -outform DER | sha256sum | cut -d' ' -f1)"; \
+	deploy/install/verify-release.sh -f "$$fp" -d $(ASSETS_DIR) $$(cd $(ASSETS_DIR) && ls zenitdeck-* | grep -v '\.sig$$')
+
 ## ------------------------------------------------------------------ docker
 
-.PHONY: docker docker-check docker-cluster-agent
+.PHONY: docker docker-check docker-cluster-agent compose-check
 docker: ## Build the panel container image.
 	$(DOCKER) build -f $(DOCKERFILE) \
-		--build-arg VERSION=$(VERSION) \
+		--build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) \
 		--label org.opencontainers.image.revision=$(COMMIT) \
 		-t $(IMAGE):$(VERSION) .
 
@@ -335,6 +375,16 @@ docker-cluster-agent: ## Build the cluster agent container image (deploy by dige
 		--build-arg VERSION=$(VERSION) \
 		--label org.opencontainers.image.revision=$(COMMIT) \
 		-t $(CLUSTER_AGENT_IMAGE):$(VERSION) .
+
+# compose-check renders deploy/compose with setup.sh in a scratch directory and
+# validates the result with "docker compose config" (no containers are started).
+# setup.sh chowns the secrets to the container users, so this needs root (sudo).
+compose-check: ## Validate the Docker Compose setup (setup.sh + docker compose config).
+	@if ! $(DOCKER) compose version >/dev/null 2>&1; then echo "skip compose-check: docker compose not available"; exit 0; fi; \
+	tmp=$$(mktemp -d); trap '$(SUDO) rm -rf -- "$$tmp"' EXIT; \
+	cp deploy/compose/compose.yaml deploy/compose/setup.sh "$$tmp"/; \
+	cd "$$tmp" && $(SUDO) ./setup.sh --version v0.0.0 --public-url https://deck.example.org >/dev/null && \
+	$(SUDO) $(DOCKER) compose config -q && echo "compose-check: ok"
 
 ## ------------------------------------------------------------------- clean
 

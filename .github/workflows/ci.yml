@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [proto, agent, panel]
+        module: [proto, agent, cluster-agent, panel]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -48,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [proto, agent, panel]
+        module: [proto, agent, cluster-agent, panel]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -160,11 +160,39 @@ jobs:
           cache: npm
           cache-dependency-path: panel-frontend/package-lock.json
       - run: make build-panel build-agent build-cli build-release-sign
-      - name: Local release directory (dev key)
-        run: make release-dir
+      # Full release asset set as in release.yml (panel/agent amd64+arm64, CLI,
+      # releases tarball, deploy bundle, signed SHA256SUMS), signed with a dev key
+      # and verified with deploy/install/verify-release.sh.
+      - name: Release assets (dev key)
+        run: make dist
       - uses: docker/setup-buildx-action@v3
-      - name: Dockerfile build checks
-        run: docker build --check -f deploy/docker/panel.Dockerfile .
+      - name: Dockerfile build checks (panel, cluster agent)
+        run: make docker-check
+
+  deploy:
+    name: deploy scripts, units, compose
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: |
+            go.work.sum
+            */go.sum
+      # shellcheck is preinstalled on ubuntu runners; lint-shell also renders the
+      # agent install.sh and runs shellcheck on it.
+      - name: shellcheck
+        run: make lint-shell
+      - name: systemd units
+        run: |
+          # verify only complains about the missing binaries otherwise
+          sudo install -m 0755 /bin/true /usr/local/bin/zenitdeck-panel
+          sudo install -m 0755 /bin/true /usr/local/bin/zenitdeck-agent
+          sudo install -m 0755 /bin/true /usr/local/sbin/zenitdeck-panel-backup
+          systemd-analyze verify deploy/systemd/*.service deploy/systemd/*.timer
+      - name: Docker Compose setup
+        run: make compose-check
 
   govulncheck:
     name: govulncheck
