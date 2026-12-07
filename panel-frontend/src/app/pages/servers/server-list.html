@@ -154,7 +154,14 @@
                   <z-badge [status]="row.status.badge" dot>{{ row.status.text }}</z-badge>
                 </td>
                 <td>
-                  <a [routerLink]="['/servers', row.id]">{{ row.name }}</a>
+                  <span class="z-cluster">
+                    <a [routerLink]="['/servers', row.id]">{{ row.name }}</a>
+                    @if (row.certWarning; as warning) {
+                      <span tabindex="0" role="note" [zTooltip]="warning.title" [attr.aria-label]="warning.text + ': ' + warning.title">
+                        <z-badge status="warning" dot>{{ warning.text }}</z-badge>
+                      </span>
+                    }
+                  </span>
                 </td>
                 <td>
                   <span class="z-cluster">

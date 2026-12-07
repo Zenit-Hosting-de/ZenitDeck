@@ -59,6 +59,7 @@ import {
   sameLabels,
   type LabelRow,
 } from '../../shared/label-editor/labels';
+import { certView, clockView, healthAlerts } from './agent-health';
 import { HISTORY_FIELDS, buildHistoryCharts } from './history-charts';
 import {
   agentItems,
@@ -120,6 +121,7 @@ export class ServerDetail {
   readonly id = input.required<string>();
 
   protected readonly T = TEXTE.detail;
+  protected readonly TZ = TEXTE.agentZustand;
   protected readonly TEXT_RELOAD = TEXTE.server.erneutLaden;
   protected readonly TL = TEXTE.live;
   /** Labels may be edited from the operator role on (UpdateServerLabels). */
@@ -221,11 +223,15 @@ export class ServerDetail {
     const locale = this.settings.locale;
     const now = new Date();
     const status = statusView(server.status);
+    const cert = certView(server, now, locale, this.settings.agentHealth);
+    const clock = clockView(server, locale, this.settings.agentHealth);
     return {
       server,
       status,
       subtitle: TEXTE.detail.untertitel(status.text, lastSeenText(server, now, locale)),
-      agent: agentItems(server, now, locale, this.lastPing()),
+      alerts: healthAlerts(cert, clock),
+      agent: [...agentItems(server, now, locale, this.lastPing()), ...clock.items],
+      certificate: cert,
       inventory: server.inventory ? inventoryItems(server.inventory, locale) : undefined,
       interfaces: server.inventory?.interfaces ?? [],
       capabilities: server.capabilities ? capabilityItems(server.capabilities) : undefined,

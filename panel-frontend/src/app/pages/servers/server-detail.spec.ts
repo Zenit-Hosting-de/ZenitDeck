@@ -1,3 +1,5 @@
+import { create } from '@bufbuild/protobuf';
+import { timestampFromDate } from '@bufbuild/protobuf/wkt';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
@@ -5,7 +7,7 @@ import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { Role } from '../../../gen/zenitdeck/api/v1/auth_pb';
 import { MetricsService } from '../../../gen/zenitdeck/api/v1/metrics_pb';
-import { ServerService } from '../../../gen/zenitdeck/api/v1/server_pb';
+import { ServerCertificateSchema, ServerService } from '../../../gen/zenitdeck/api/v1/server_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
 import { SessionStore } from '../../core/auth/session-store';
 import { TEXTE } from '../../i18n/texte';
@@ -21,6 +23,8 @@ interface Setup {
   deleteErrors?: ConnectError[];
   /** Result of the step-up dialog. */
   stepUp?: boolean;
+  /** Overrides of the served server. */
+  server?: Parameters<typeof testServer>[0];
 }
 
 async function setup(options: Setup = {}) {
@@ -33,7 +37,7 @@ async function setup(options: Setup = {}) {
   };
   const transport = createRouterTransport((router) => {
     router.service(ServerService, {
-      getServer: (req) => ({ server: testServer({ id: req.id }) }),
+      getServer: (req) => ({ server: testServer({ ...options.server, id: req.id }) }),
       deleteServer: (req) => {
         deletes.push({ id: req.id, confirmName: req.confirmName });
         const err = deleteErrors.shift();
@@ -92,6 +96,35 @@ describe('ServerDetail', () => {
     expect(!!actionsMenu()).toBe(menu);
     expect(!!el.querySelector('app-label-editor')).toBe(labels);
     expect(el.textContent?.includes(TEXTE.detail.nurLesen)).toBe(!labels);
+  });
+
+  it('shows certificate and clock alerts above the panels', async () => {
+    const day = 86_400_000;
+    const { el } = await setup({
+      server: {
+        clockOffsetMs: 900_000n,
+        actionsClockOk: false,
+        certificate: create(ServerCertificateSchema, {
+          serial: 'abc',
+          notAfter: timestampFromDate(new Date(Date.now() + 5 * day)),
+          renewalDueAt: timestampFromDate(new Date(Date.now() - 10 * day)),
+        }),
+      },
+    });
+    const alerts = [...el.querySelectorAll('z-alert')].map((a) =>
+      a.classList.contains('z-alert--danger') ? 'danger' : a.classList.contains('z-alert--warning') ? 'warning' : '',
+    );
+    expect(alerts).toEqual(['danger', 'warning']);
+    expect(el.textContent).toContain(TEXTE.agentZustand.uhrGesperrtTitel);
+    expect(el.textContent).toContain(TEXTE.agentZustand.ueberfaelligTitel);
+    expect(el.textContent).toContain(TEXTE.agentZustand.panelZertifikat);
+    expect(el.textContent).toContain('abc');
+  });
+
+  it('shows no alerts for a healthy agent', async () => {
+    const { el } = await setup({ server: { clockOffsetMs: 20n, actionsClockOk: true } });
+    expect(el.querySelectorAll('z-alert')).toHaveLength(0);
+    expect(el.textContent).toContain(TEXTE.agentZustand.keinZertifikat);
   });
 
   it('deletes without a step-up while the second factor is fresh', async () => {

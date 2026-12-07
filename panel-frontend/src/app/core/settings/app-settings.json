@@ -31,5 +31,9 @@
     ],
     "historyDefaultRangeSeconds": 3600,
     "historyRefreshMs": 60000
+  },
+  "agentHealth": {
+    "certRenewalGraceMs": 86400000,
+    "clockSkewWarnMs": 30000
   }
 }

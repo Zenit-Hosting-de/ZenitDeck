@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file zenitdeck/api/v1/server.proto.
  */
 export const file_zenitdeck_api_v1_server: GenFile = /*@__PURE__*/
-  fileDesc("Ch16ZW5pdGRlY2svYXBpL3YxL3NlcnZlci5wcm90bxIQemVuaXRkZWNrLmFwaS52MSKaAwoGU2VydmVyEgoKAmlkGAEgASgJEgwKBG5hbWUYAiABKAkSLgoGc3RhdHVzGAMgASgOMh4uemVuaXRkZWNrLmFwaS52MS5TZXJ2ZXJTdGF0dXMSNAoGbGFiZWxzGAQgAygLMiQuemVuaXRkZWNrLmFwaS52MS5TZXJ2ZXIuTGFiZWxzRW50cnkSFQoNYWdlbnRfdmVyc2lvbhgFIAEoCRIwCgxsYXN0X3NlZW5fYXQYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCmNyZWF0ZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEjAKCWludmVudG9yeRgIIAEoCzIdLnplbml0ZGVjay5hZ2VudC52MS5JbnZlbnRvcnkSNgoMY2FwYWJpbGl0aWVzGAkgASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLkNhcGFiaWxpdGllcxotCgtMYWJlbHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIrQBChhDcmVhdGVFbnJvbGxUb2tlblJlcXVlc3QSDAoEbmFtZRgBIAEoCRJGCgZsYWJlbHMYAiADKAsyNi56ZW5pdGRlY2suYXBpLnYxLkNyZWF0ZUVucm9sbFRva2VuUmVxdWVzdC5MYWJlbHNFbnRyeRITCgt0dGxfc2Vjb25kcxgDIAEoDRotCgtMYWJlbHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBInMKGUNyZWF0ZUVucm9sbFRva2VuUmVzcG9uc2USDQoFdG9rZW4YASABKAkSLgoKZXhwaXJlc19hdBgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASFwoPaW5zdGFsbF9jb21tYW5kGAMgASgJIoUBChJMaXN0U2VydmVyc1JlcXVlc3QSQAoGbGFiZWxzGAEgAygLMjAuemVuaXRkZWNrLmFwaS52MS5MaXN0U2VydmVyc1JlcXVlc3QuTGFiZWxzRW50cnkaLQoLTGFiZWxzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASJAChNMaXN0U2VydmVyc1Jlc3BvbnNlEikKB3NlcnZlcnMYASADKAsyGC56ZW5pdGRlY2suYXBpLnYxLlNlcnZlciIeChBHZXRTZXJ2ZXJSZXF1ZXN0EgoKAmlkGAEgASgJIj0KEUdldFNlcnZlclJlc3BvbnNlEigKBnNlcnZlchgBIAEoCzIYLnplbml0ZGVjay5hcGkudjEuU2VydmVyIp8BChlVcGRhdGVTZXJ2ZXJMYWJlbHNSZXF1ZXN0EgoKAmlkGAEgASgJEkcKBmxhYmVscxgCIAMoCzI3Lnplbml0ZGVjay5hcGkudjEuVXBkYXRlU2VydmVyTGFiZWxzUmVxdWVzdC5MYWJlbHNFbnRyeRotCgtMYWJlbHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIkYKGlVwZGF0ZVNlcnZlckxhYmVsc1Jlc3BvbnNlEigKBnNlcnZlchgBIAEoCzIYLnplbml0ZGVjay5hcGkudjEuU2VydmVyIjcKE0RlbGV0ZVNlcnZlclJlcXVlc3QSCgoCaWQYASABKAkSFAoMY29uZmlybV9uYW1lGAIgASgJIhYKFERlbGV0ZVNlcnZlclJlc3BvbnNlIh8KEVBpbmdTZXJ2ZXJSZXF1ZXN0EgoKAmlkGAEgASgJIisKElBpbmdTZXJ2ZXJSZXNwb25zZRIVCg1yb3VuZF90cmlwX21zGAEgASgNKmIKDFNlcnZlclN0YXR1cxIdChlTRVJWRVJfU1RBVFVTX1VOU1BFQ0lGSUVEEAASGAoUU0VSVkVSX1NUQVRVU19PTkxJTkUQARIZChVTRVJWRVJfU1RBVFVTX09GRkxJTkUQAjLYBAoNU2VydmVyU2VydmljZRJsChFDcmVhdGVFbnJvbGxUb2tlbhIqLnplbml0ZGVjay5hcGkudjEuQ3JlYXRlRW5yb2xsVG9rZW5SZXF1ZXN0GisuemVuaXRkZWNrLmFwaS52MS5DcmVhdGVFbnJvbGxUb2tlblJlc3BvbnNlEloKC0xpc3RTZXJ2ZXJzEiQuemVuaXRkZWNrLmFwaS52MS5MaXN0U2VydmVyc1JlcXVlc3QaJS56ZW5pdGRlY2suYXBpLnYxLkxpc3RTZXJ2ZXJzUmVzcG9uc2USVAoJR2V0U2VydmVyEiIuemVuaXRkZWNrLmFwaS52MS5HZXRTZXJ2ZXJSZXF1ZXN0GiMuemVuaXRkZWNrLmFwaS52MS5HZXRTZXJ2ZXJSZXNwb25zZRJvChJVcGRhdGVTZXJ2ZXJMYWJlbHMSKy56ZW5pdGRlY2suYXBpLnYxLlVwZGF0ZVNlcnZlckxhYmVsc1JlcXVlc3QaLC56ZW5pdGRlY2suYXBpLnYxLlVwZGF0ZVNlcnZlckxhYmVsc1Jlc3BvbnNlEl0KDERlbGV0ZVNlcnZlchIlLnplbml0ZGVjay5hcGkudjEuRGVsZXRlU2VydmVyUmVxdWVzdBomLnplbml0ZGVjay5hcGkudjEuRGVsZXRlU2VydmVyUmVzcG9uc2USVwoKUGluZ1NlcnZlchIjLnplbml0ZGVjay5hcGkudjEuUGluZ1NlcnZlclJlcXVlc3QaJC56ZW5pdGRlY2suYXBpLnYxLlBpbmdTZXJ2ZXJSZXNwb25zZWIGcHJvdG8z", [file_google_protobuf_timestamp, file_zenitdeck_agent_v1_agent]);
+  fileDesc("Ch16ZW5pdGRlY2svYXBpL3YxL3NlcnZlci5wcm90bxIQemVuaXRkZWNrLmFwaS52MSKgBAoGU2VydmVyEgoKAmlkGAEgASgJEgwKBG5hbWUYAiABKAkSLgoGc3RhdHVzGAMgASgOMh4uemVuaXRkZWNrLmFwaS52MS5TZXJ2ZXJTdGF0dXMSNAoGbGFiZWxzGAQgAygLMiQuemVuaXRkZWNrLmFwaS52MS5TZXJ2ZXIuTGFiZWxzRW50cnkSFQoNYWdlbnRfdmVyc2lvbhgFIAEoCRIwCgxsYXN0X3NlZW5fYXQYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCmNyZWF0ZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEjAKCWludmVudG9yeRgIIAEoCzIdLnplbml0ZGVjay5hZ2VudC52MS5JbnZlbnRvcnkSNgoMY2FwYWJpbGl0aWVzGAkgASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLkNhcGFiaWxpdGllcxI4CgtjZXJ0aWZpY2F0ZRgKIAEoCzIjLnplbml0ZGVjay5hcGkudjEuU2VydmVyQ2VydGlmaWNhdGUSHAoPY2xvY2tfb2Zmc2V0X21zGAsgASgDSACIAQESGAoQYWN0aW9uc19jbG9ja19vaxgMIAEoCBotCgtMYWJlbHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBQhIKEF9jbG9ja19vZmZzZXRfbXMitQEKEVNlcnZlckNlcnRpZmljYXRlEg4KBnNlcmlhbBgBIAEoCRItCglpc3N1ZWRfYXQYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi0KCW5vdF9hZnRlchgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASMgoOcmVuZXdhbF9kdWVfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIrQBChhDcmVhdGVFbnJvbGxUb2tlblJlcXVlc3QSDAoEbmFtZRgBIAEoCRJGCgZsYWJlbHMYAiADKAsyNi56ZW5pdGRlY2suYXBpLnYxLkNyZWF0ZUVucm9sbFRva2VuUmVxdWVzdC5MYWJlbHNFbnRyeRITCgt0dGxfc2Vjb25kcxgDIAEoDRotCgtMYWJlbHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBInMKGUNyZWF0ZUVucm9sbFRva2VuUmVzcG9uc2USDQoFdG9rZW4YASABKAkSLgoKZXhwaXJlc19hdBgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASFwoPaW5zdGFsbF9jb21tYW5kGAMgASgJIoUBChJMaXN0U2VydmVyc1JlcXVlc3QSQAoGbGFiZWxzGAEgAygLMjAuemVuaXRkZWNrLmFwaS52MS5MaXN0U2VydmVyc1JlcXVlc3QuTGFiZWxzRW50cnkaLQoLTGFiZWxzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASJAChNMaXN0U2VydmVyc1Jlc3BvbnNlEikKB3NlcnZlcnMYASADKAsyGC56ZW5pdGRlY2suYXBpLnYxLlNlcnZlciIeChBHZXRTZXJ2ZXJSZXF1ZXN0EgoKAmlkGAEgASgJIj0KEUdldFNlcnZlclJlc3BvbnNlEigKBnNlcnZlchgBIAEoCzIYLnplbml0ZGVjay5hcGkudjEuU2VydmVyIp8BChlVcGRhdGVTZXJ2ZXJMYWJlbHNSZXF1ZXN0EgoKAmlkGAEgASgJEkcKBmxhYmVscxgCIAMoCzI3Lnplbml0ZGVjay5hcGkudjEuVXBkYXRlU2VydmVyTGFiZWxzUmVxdWVzdC5MYWJlbHNFbnRyeRotCgtMYWJlbHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIkYKGlVwZGF0ZVNlcnZlckxhYmVsc1Jlc3BvbnNlEigKBnNlcnZlchgBIAEoCzIYLnplbml0ZGVjay5hcGkudjEuU2VydmVyIjcKE0RlbGV0ZVNlcnZlclJlcXVlc3QSCgoCaWQYASABKAkSFAoMY29uZmlybV9uYW1lGAIgASgJIhYKFERlbGV0ZVNlcnZlclJlc3BvbnNlIh8KEVBpbmdTZXJ2ZXJSZXF1ZXN0EgoKAmlkGAEgASgJIisKElBpbmdTZXJ2ZXJSZXNwb25zZRIVCg1yb3VuZF90cmlwX21zGAEgASgNKmIKDFNlcnZlclN0YXR1cxIdChlTRVJWRVJfU1RBVFVTX1VOU1BFQ0lGSUVEEAASGAoUU0VSVkVSX1NUQVRVU19PTkxJTkUQARIZChVTRVJWRVJfU1RBVFVTX09GRkxJTkUQAjLYBAoNU2VydmVyU2VydmljZRJsChFDcmVhdGVFbnJvbGxUb2tlbhIqLnplbml0ZGVjay5hcGkudjEuQ3JlYXRlRW5yb2xsVG9rZW5SZXF1ZXN0GisuemVuaXRkZWNrLmFwaS52MS5DcmVhdGVFbnJvbGxUb2tlblJlc3BvbnNlEloKC0xpc3RTZXJ2ZXJzEiQuemVuaXRkZWNrLmFwaS52MS5MaXN0U2VydmVyc1JlcXVlc3QaJS56ZW5pdGRlY2suYXBpLnYxLkxpc3RTZXJ2ZXJzUmVzcG9uc2USVAoJR2V0U2VydmVyEiIuemVuaXRkZWNrLmFwaS52MS5HZXRTZXJ2ZXJSZXF1ZXN0GiMuemVuaXRkZWNrLmFwaS52MS5HZXRTZXJ2ZXJSZXNwb25zZRJvChJVcGRhdGVTZXJ2ZXJMYWJlbHMSKy56ZW5pdGRlY2suYXBpLnYxLlVwZGF0ZVNlcnZlckxhYmVsc1JlcXVlc3QaLC56ZW5pdGRlY2suYXBpLnYxLlVwZGF0ZVNlcnZlckxhYmVsc1Jlc3BvbnNlEl0KDERlbGV0ZVNlcnZlchIlLnplbml0ZGVjay5hcGkudjEuRGVsZXRlU2VydmVyUmVxdWVzdBomLnplbml0ZGVjay5hcGkudjEuRGVsZXRlU2VydmVyUmVzcG9uc2USVwoKUGluZ1NlcnZlchIjLnplbml0ZGVjay5hcGkudjEuUGluZ1NlcnZlclJlcXVlc3QaJC56ZW5pdGRlY2suYXBpLnYxLlBpbmdTZXJ2ZXJSZXNwb25zZWIGcHJvdG8z", [file_google_protobuf_timestamp, file_zenitdeck_agent_v1_agent]);
 
 /**
  * @generated from message zenitdeck.api.v1.Server
@@ -64,6 +64,21 @@ export type Server = Message<"zenitdeck.api.v1.Server"> & {
    * @generated from field: zenitdeck.agent.v1.Capabilities capabilities = 9;
    */
   capabilities?: Capabilities | undefined;
+
+  /**
+   * @generated from field: zenitdeck.api.v1.ServerCertificate certificate = 10;
+   */
+  certificate?: ServerCertificate | undefined;
+
+  /**
+   * @generated from field: optional int64 clock_offset_ms = 11;
+   */
+  clockOffsetMs?: bigint | undefined;
+
+  /**
+   * @generated from field: bool actions_clock_ok = 12;
+   */
+  actionsClockOk: boolean;
 };
 
 /**
@@ -72,6 +87,38 @@ export type Server = Message<"zenitdeck.api.v1.Server"> & {
  */
 export const ServerSchema: GenMessage<Server> = /*@__PURE__*/
   messageDesc(file_zenitdeck_api_v1_server, 0);
+
+/**
+ * @generated from message zenitdeck.api.v1.ServerCertificate
+ */
+export type ServerCertificate = Message<"zenitdeck.api.v1.ServerCertificate"> & {
+  /**
+   * @generated from field: string serial = 1;
+   */
+  serial: string;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp issued_at = 2;
+   */
+  issuedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp not_after = 3;
+   */
+  notAfter?: Timestamp | undefined;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp renewal_due_at = 4;
+   */
+  renewalDueAt?: Timestamp | undefined;
+};
+
+/**
+ * Describes the message zenitdeck.api.v1.ServerCertificate.
+ * Use `create(ServerCertificateSchema)` to create a new message.
+ */
+export const ServerCertificateSchema: GenMessage<ServerCertificate> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_api_v1_server, 1);
 
 /**
  * @generated from message zenitdeck.api.v1.CreateEnrollTokenRequest
@@ -102,7 +149,7 @@ export type CreateEnrollTokenRequest = Message<"zenitdeck.api.v1.CreateEnrollTok
  * Use `create(CreateEnrollTokenRequestSchema)` to create a new message.
  */
 export const CreateEnrollTokenRequestSchema: GenMessage<CreateEnrollTokenRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_server, 1);
+  messageDesc(file_zenitdeck_api_v1_server, 2);
 
 /**
  * @generated from message zenitdeck.api.v1.CreateEnrollTokenResponse
@@ -129,7 +176,7 @@ export type CreateEnrollTokenResponse = Message<"zenitdeck.api.v1.CreateEnrollTo
  * Use `create(CreateEnrollTokenResponseSchema)` to create a new message.
  */
 export const CreateEnrollTokenResponseSchema: GenMessage<CreateEnrollTokenResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_server, 2);
+  messageDesc(file_zenitdeck_api_v1_server, 3);
 
 /**
  * @generated from message zenitdeck.api.v1.ListServersRequest
@@ -148,7 +195,7 @@ export type ListServersRequest = Message<"zenitdeck.api.v1.ListServersRequest"> 
  * Use `create(ListServersRequestSchema)` to create a new message.
  */
 export const ListServersRequestSchema: GenMessage<ListServersRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_server, 3);
+  messageDesc(file_zenitdeck_api_v1_server, 4);
 
 /**
  * @generated from message zenitdeck.api.v1.ListServersResponse
@@ -165,7 +212,7 @@ export type ListServersResponse = Message<"zenitdeck.api.v1.ListServersResponse"
  * Use `create(ListServersResponseSchema)` to create a new message.
  */
 export const ListServersResponseSchema: GenMessage<ListServersResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_server, 4);
+  messageDesc(file_zenitdeck_api_v1_server, 5);
 
 /**
  * @generated from message zenitdeck.api.v1.GetServerRequest
@@ -182,7 +229,7 @@ export type GetServerRequest = Message<"zenitdeck.api.v1.GetServerRequest"> & {
  * Use `create(GetServerRequestSchema)` to create a new message.
  */
 export const GetServerRequestSchema: GenMessage<GetServerRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_server, 5);
+  messageDesc(file_zenitdeck_api_v1_server, 6);
 
 /**
  * @generated from message zenitdeck.api.v1.GetServerResponse
@@ -199,7 +246,7 @@ export type GetServerResponse = Message<"zenitdeck.api.v1.GetServerResponse"> & 
  * Use `create(GetServerResponseSchema)` to create a new message.
  */
 export const GetServerResponseSchema: GenMessage<GetServerResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_server, 6);
+  messageDesc(file_zenitdeck_api_v1_server, 7);
 
 /**
  * @generated from message zenitdeck.api.v1.UpdateServerLabelsRequest
@@ -221,7 +268,7 @@ export type UpdateServerLabelsRequest = Message<"zenitdeck.api.v1.UpdateServerLa
  * Use `create(UpdateServerLabelsRequestSchema)` to create a new message.
  */
 export const UpdateServerLabelsRequestSchema: GenMessage<UpdateServerLabelsRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_server, 7);
+  messageDesc(file_zenitdeck_api_v1_server, 8);
 
 /**
  * @generated from message zenitdeck.api.v1.UpdateServerLabelsResponse
@@ -238,7 +285,7 @@ export type UpdateServerLabelsResponse = Message<"zenitdeck.api.v1.UpdateServerL
  * Use `create(UpdateServerLabelsResponseSchema)` to create a new message.
  */
 export const UpdateServerLabelsResponseSchema: GenMessage<UpdateServerLabelsResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_server, 8);
+  messageDesc(file_zenitdeck_api_v1_server, 9);
 
 /**
  * @generated from message zenitdeck.api.v1.DeleteServerRequest
@@ -260,7 +307,7 @@ export type DeleteServerRequest = Message<"zenitdeck.api.v1.DeleteServerRequest"
  * Use `create(DeleteServerRequestSchema)` to create a new message.
  */
 export const DeleteServerRequestSchema: GenMessage<DeleteServerRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_server, 9);
+  messageDesc(file_zenitdeck_api_v1_server, 10);
 
 /**
  * @generated from message zenitdeck.api.v1.DeleteServerResponse
@@ -273,7 +320,7 @@ export type DeleteServerResponse = Message<"zenitdeck.api.v1.DeleteServerRespons
  * Use `create(DeleteServerResponseSchema)` to create a new message.
  */
 export const DeleteServerResponseSchema: GenMessage<DeleteServerResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_server, 10);
+  messageDesc(file_zenitdeck_api_v1_server, 11);
 
 /**
  * @generated from message zenitdeck.api.v1.PingServerRequest
@@ -290,7 +337,7 @@ export type PingServerRequest = Message<"zenitdeck.api.v1.PingServerRequest"> & 
  * Use `create(PingServerRequestSchema)` to create a new message.
  */
 export const PingServerRequestSchema: GenMessage<PingServerRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_server, 11);
+  messageDesc(file_zenitdeck_api_v1_server, 12);
 
 /**
  * @generated from message zenitdeck.api.v1.PingServerResponse
@@ -307,7 +354,7 @@ export type PingServerResponse = Message<"zenitdeck.api.v1.PingServerResponse"> 
  * Use `create(PingServerResponseSchema)` to create a new message.
  */
 export const PingServerResponseSchema: GenMessage<PingServerResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_server, 12);
+  messageDesc(file_zenitdeck_api_v1_server, 13);
 
 /**
  * @generated from enum zenitdeck.api.v1.ServerStatus

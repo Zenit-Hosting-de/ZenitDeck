@@ -158,6 +158,7 @@ export class ServerList {
       locale: this.settings.locale,
       samples: this.feed.samples(),
       staleAfterMs: this.settings.metrics.staleAfterMs,
+      agentHealth: this.settings.agentHealth,
     });
     return sortServerRows(rows, this.sort());
   });

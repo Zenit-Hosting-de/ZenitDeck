@@ -14,7 +14,9 @@ import {
 import { toSampleView } from '../../core/metrics/sample-view';
 import { statusView, type StatusView } from '../../core/server-status';
 import { TEXTE } from '../../i18n/texte';
+import type { AgentHealthSettings } from '../../core/settings/app-settings';
 import { formatLabel, labelsToRows } from '../../shared/label-editor/labels';
+import { certBadge, type CertBadge } from './agent-health';
 
 /** Labels shown per row before the rest collapses into "+N". */
 export const VISIBLE_LABELS = 3;
@@ -59,6 +61,8 @@ export interface ServerRow {
   readonly lastSeenTitle: string;
   /** `undefined` while the agent has not sent any sample. */
   readonly metrics: MetricCells | undefined;
+  /** Warning when the agent certificate renewal is overdue or the certificate expired. */
+  readonly certWarning: CertBadge | undefined;
 }
 
 /** Context for formatting rows. */
@@ -69,6 +73,8 @@ export interface RowContext {
   /** Latest sample per server id. */
   readonly samples: ReadonlyMap<string, MetricSample>;
   readonly staleAfterMs: number;
+  /** Grace period of the certificate check. */
+  readonly agentHealth: AgentHealthSettings;
 }
 
 /** Formats the live values of one sample. */
@@ -127,6 +133,7 @@ export function toServerRows(servers: readonly Server[], ctx: RowContext): Serve
       lastSeenText: lastSeen ? formatRelative(lastSeen, now, locale) : TEXTE.server.nie,
       lastSeenTitle: lastSeen ? formatDateTime(lastSeen, locale) : '',
       metrics: sample ? toMetricCells(sample, ctx) : undefined,
+      certWarning: certBadge(server, now, ctx.agentHealth),
     };
   });
 }

@@ -243,6 +243,47 @@ export const TEXTE = {
       load15: '15 min',
     },
   },
+  agentZustand: {
+    panelZertifikat: 'Agent-Zertifikat',
+    keinZertifikat: 'Für diesen Server liegen keine Zertifikatsdaten vor.',
+    felder: {
+      zustand: 'Zustand',
+      seriennummer: 'Seriennummer',
+      ausgestellt: 'Ausgestellt',
+      gueltigBis: 'Gültig bis',
+      erneuerungFaellig: 'Erneuerung fällig ab',
+      uhr: 'Uhr des Agents',
+    },
+    zertifikat: {
+      ok: 'Gültig',
+      overdue: 'Erneuerung überfällig',
+      expired: 'Abgelaufen',
+    },
+    badge: {
+      overdue: 'Zertifikat überfällig',
+      expired: 'Zertifikat abgelaufen',
+    },
+    badgeHinweis: {
+      overdue: 'Der Agent hat sein Zertifikat nicht rechtzeitig erneuert. Details auf der Serverseite.',
+      expired: 'Das Agent-Zertifikat ist abgelaufen, der Agent kann sich nicht mehr verbinden.',
+    },
+    ueberfaelligTitel: 'Zertifikatserneuerung überfällig',
+    ueberfaelligText: (ablauf: string, relativ: string) =>
+      `Der Agent erneuert sein Zertifikat normalerweise automatisch, hat es aber nicht rechtzeitig getan. Es läuft am ${ablauf} ab (${relativ}); danach kann sich der Agent nicht mehr verbinden. Prüfe Uhrzeit und Protokoll des Agents (journalctl -u zenitdeck-agent). Gelingt die Erneuerung nicht, registriere den Server neu: Erzeuge unter „Server hinzufügen“ einen neuen Installationsbefehl und führe ihn auf dem Server mit --force aus.`,
+    abgelaufenTitel: 'Agent-Zertifikat abgelaufen',
+    abgelaufenText: (ablauf: string) =>
+      `Das Zertifikat ist am ${ablauf} abgelaufen. Der Agent kann sich nicht mehr verbinden, bis der Server neu registriert ist: Erzeuge unter „Server hinzufügen“ einen neuen Installationsbefehl und führe ihn auf dem Server mit --force aus.`,
+    uhrSynchron: 'synchron mit dem Panel',
+    uhrAbweichung: (abweichung: string, vor: boolean) =>
+      `geht ${abweichung} ${vor ? 'vor' : 'nach'}`,
+    aktionenGesperrt: 'signierte Aktionen werden abgelehnt',
+    uhrWarnungTitel: 'Die Uhr des Servers weicht ab',
+    uhrWarnungText: (abweichung: string) =>
+      `Die Uhr des Servers ${abweichung}. Wächst die Abweichung weiter, lehnt der Agent signierte Aktionen ab. Prüfe die Zeitsynchronisation auf dem Server (timedatectl status, NTP).`,
+    uhrGesperrtTitel: 'Signierte Aktionen werden abgelehnt',
+    uhrGesperrtText: (abweichung: string) =>
+      `Die Uhr des Servers ${abweichung}, zu viel für eine Korrektur. Der Agent prüft signierte Aktionen deshalb gegen seine eigene Uhr und lehnt alle Aktionen ab, bis die Zeitsynchronisation (NTP) korrigiert ist. Prüfe auf dem Server timedatectl status.`,
+  },
   diagramm: {
     tabelle: 'Werte als Tabelle',
     tabelleZusammenfassung: 'Letzter Wert, Durchschnitt und Maximum je Reihe',

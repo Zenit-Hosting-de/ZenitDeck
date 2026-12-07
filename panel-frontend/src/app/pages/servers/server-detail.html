@@ -20,6 +20,10 @@
       }
     </z-page-header>
 
+    @for (alert of v.alerts; track alert.title) {
+      <z-alert [status]="alert.status" [icon]="alert.icon" [title]="alert.title">{{ alert.text }}</z-alert>
+    }
+
     <ng-template #actions>
       <z-menu>
         <button zMenuItem icon="delete" danger (triggered)="delete()">{{ T.loeschen }}</button>
@@ -136,6 +140,14 @@
         <z-badge [status]="live().badge" dot [attr.title]="live().hint || null">{{ live().text }}</z-badge>
       </div>
       <z-spec-list [items]="v.agent" />
+    </z-panel>
+
+    <z-panel [title]="TZ.panelZertifikat" headingLevel="2">
+      @if (v.certificate.items.length > 0) {
+        <z-spec-list [items]="v.certificate.items" />
+      } @else {
+        <p class="z-muted body-sm">{{ TZ.keinZertifikat }}</p>
+      }
     </z-panel>
 
     <z-panel [title]="T.panelLabels" headingLevel="2">

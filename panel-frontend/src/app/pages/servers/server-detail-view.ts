@@ -19,8 +19,8 @@ const NONE = TEXTE.server.unbekannt;
 
 /**
  * The loaded server with the connection state (status, last seen, agent
- * version, inventory, capabilities) taken from a later refresh of the same
- * server. The labels stay those of the loaded server, so a refresh never
+ * version, inventory, capabilities, certificate, clock offset) taken from a
+ * later refresh of the same server. The labels stay those of the loaded server, so a refresh never
  * touches the label editor.
  */
 export function withFreshState(loaded: Server, fresh: Server | undefined): Server {
@@ -34,6 +34,9 @@ export function withFreshState(loaded: Server, fresh: Server | undefined): Serve
     agentVersion: fresh.agentVersion,
     inventory: fresh.inventory,
     capabilities: fresh.capabilities,
+    certificate: fresh.certificate,
+    clockOffsetMs: fresh.clockOffsetMs,
+    actionsClockOk: fresh.actionsClockOk,
   };
 }
 

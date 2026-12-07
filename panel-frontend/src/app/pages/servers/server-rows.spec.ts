@@ -1,8 +1,10 @@
+import { create } from '@bufbuild/protobuf';
 import { timestampFromDate } from '@bufbuild/protobuf/wkt';
 import type { ZSort } from 'zenit-ui';
 import type { MetricSample } from '../../../gen/zenitdeck/agent/v1/metrics_pb';
-import { ServerStatus } from '../../../gen/zenitdeck/api/v1/server_pb';
+import { ServerCertificateSchema, ServerStatus } from '../../../gen/zenitdeck/api/v1/server_pb';
 import { formatDateTime, NBSP } from '../../core/format';
+import { DEFAULT_APP_SETTINGS } from '../../core/settings/app-settings';
 import { TEXTE } from '../../i18n/texte';
 import { testSample, testServer } from '../../testing/fixtures';
 import { sortServerRows, toServerRows, type RowContext } from './server-rows';
@@ -13,6 +15,7 @@ const ctx = (samples: Record<string, MetricSample> = {}): RowContext => ({
   locale: 'de-DE',
   samples: new Map(Object.entries(samples)),
   staleAfterMs: 120_000,
+  agentHealth: DEFAULT_APP_SETTINGS.agentHealth,
 });
 
 describe('server rows', () => {
@@ -43,6 +46,33 @@ describe('server rows', () => {
       loadText: '0,52 · 0,40 · 0,31',
       uptimeText: `3${NBSP}d 4${NBSP}h`,
     });
+  });
+
+  it.each([
+    { name: 'without certificate', notAfter: undefined, due: undefined, want: undefined },
+    { name: 'with a valid certificate', notAfter: '2027-01-01T00:00:00Z', due: '2026-12-20T00:00:00Z', want: undefined },
+    {
+      name: 'with an overdue renewal',
+      notAfter: '2026-12-20T00:00:00Z',
+      due: '2026-12-01T00:00:00Z',
+      want: TEXTE.agentZustand.badge.overdue,
+    },
+    {
+      name: 'with an expired certificate',
+      notAfter: '2026-12-07T11:00:00Z',
+      due: '2026-12-01T00:00:00Z',
+      want: TEXTE.agentZustand.badge.expired,
+    },
+  ])('certificate warning $name', ({ notAfter, due, want }) => {
+    const certificate = notAfter
+      ? create(ServerCertificateSchema, {
+          serial: '01',
+          notAfter: timestampFromDate(new Date(notAfter)),
+          renewalDueAt: due ? timestampFromDate(new Date(due)) : undefined,
+        })
+      : undefined;
+    const [row] = toServerRows([testServer({ certificate })], ctx());
+    expect(row.certWarning?.text).toBe(want);
   });
 
   it('marks outdated samples', () => {

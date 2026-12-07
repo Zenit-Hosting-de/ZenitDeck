@@ -260,3 +260,61 @@ test('delete asks for a fresh second factor and repeats once', async ({ page }) 
     { id: 'srv-1', confirmName: 'web-01' },
   ]);
 });
+
+test('warns about an overdue certificate and a wrong agent clock', async ({ page }) => {
+  const day = 86_400_000;
+  const troubled = {
+    ...server('srv-1', 'web-01', { env: 'prod' }),
+    certificate: {
+      serial: '7f3a9c',
+      issuedAt: new Date(Date.now() - 80 * day).toISOString(),
+      notAfter: new Date(Date.now() + 10 * day).toISOString(),
+      renewalDueAt: new Date(Date.now() - 20 * day).toISOString(),
+    },
+    clockOffsetMs: '-900000',
+    actionsClockOk: false,
+  };
+  const healthy = {
+    ...server('srv-2', 'db-01', { env: 'dev' }),
+    certificate: {
+      serial: '01ab',
+      issuedAt: new Date(Date.now() - day).toISOString(),
+      notAfter: new Date(Date.now() + 89 * day).toISOString(),
+      renewalDueAt: new Date(Date.now() + 59 * day).toISOString(),
+    },
+    clockOffsetMs: '12',
+    actionsClockOk: true,
+  };
+  const servers = [troubled, healthy];
+  await mockConnect(page, {
+    ...baseHandlers([]),
+    'ServerService/ListServers': () => ({ servers }),
+    'ServerService/GetServer': (body) => ({ server: servers.find((s) => s.id === (body as { id: string }).id) }),
+    'MetricsService/WatchLatest': () => new ConnectStream([]),
+  });
+
+  await login(page);
+
+  // Overview: only the affected row carries the certificate badge.
+  await expect(page.getByRole('row', { name: /web-01/ })).toContainText('Zertifikat überfällig');
+  await expect(page.getByRole('row', { name: /db-01/ })).not.toContainText('Zertifikat');
+
+  // Detail: the clock danger comes before the certificate warning.
+  await page.getByRole('link', { name: 'web-01' }).click();
+  await expect(page).toHaveURL(/\/servers\/srv-1$/);
+  const alerts = page.locator('z-alert');
+  await expect(alerts).toHaveCount(2);
+  await expect(alerts.nth(0)).toContainText('Signierte Aktionen werden abgelehnt');
+  await expect(alerts.nth(0)).toContainText('geht 15 min nach');
+  await expect(alerts.nth(1)).toContainText('Zertifikatserneuerung überfällig');
+  await expect(alerts.nth(1)).toContainText('--force');
+  await expect(page.getByRole('heading', { name: 'Agent-Zertifikat' })).toBeVisible();
+  await expect(page.getByText('7f3a9c')).toBeVisible();
+
+  // The healthy server shows its certificate without alerts.
+  await page.goBack();
+  await page.getByRole('link', { name: 'db-01' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'db-01' })).toBeVisible();
+  await expect(page.getByText('01ab')).toBeVisible();
+  await expect(page.locator('z-alert')).toHaveCount(0);
+});

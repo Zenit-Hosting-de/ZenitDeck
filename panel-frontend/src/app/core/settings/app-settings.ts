@@ -27,6 +27,17 @@ export interface MetricsSettings {
   readonly historyRefreshMs: number;
 }
 
+/** Settings of the agent certificate and clock checks on the server pages. */
+export interface AgentHealthSettings {
+  /**
+   * Time after the certificate's renewal due date after which the renewal
+   * counts as overdue and the server pages warn, in milliseconds.
+   */
+  readonly certRenewalGraceMs: number;
+  /** Absolute clock offset of a connected agent from which the detail page warns, in milliseconds. */
+  readonly clockSkewWarnMs: number;
+}
+
 /**
  * Frontend settings. The defaults live in `app-settings.json` next to this file,
  * so nothing is hard-wired in components; tests and future runtime configuration
@@ -57,6 +68,8 @@ export interface AppSettings {
   readonly locale: string;
   /** Live metrics and history charts. */
   readonly metrics: MetricsSettings;
+  /** Agent certificate and clock checks. */
+  readonly agentHealth: AgentHealthSettings;
 }
 
 /** The settings shipped with the build. */
