@@ -113,6 +113,9 @@ Optionale Felder im Abschnitt `metrics` (fehlen sie, gelten die Standardwerte de
 - `packages`: Paketmanager (`auto`, `apt`, `dnf`, `pacman`, `none`), Ausführungsart, Zeitlimits, Fortschrittsintervall, Neustart-Methode, `reboot_check_interval_seconds` (60–86400, Standard 900; Intervall der Neustart-Bedarfsprüfung, siehe 3.3) sowie backend-spezifische Optionen `apt`, `dnf`, `pacman`.
 - `sysctl`: `deny` (Schlüssel, die das Panel nie setzen darf) und `drop_in_path`.
 - `time_sync`: Konfigurationsdateien, Drop-ins und Units von chrony, systemd-timesyncd und ntpd sowie `command_timeout_seconds`.
+- `accounts` (Benutzer und SSH-Schlüssel, `policy.users`): Distribution, Programmpfade, geschützte Benutzer und Gruppen (root, jedes Konto mit uid 0 und der Dienstbenutzer des Agents sind immer geschützt), nicht zuweisbare Gruppen, erlaubte Home-Wurzeln und Shells, Sudoers-Verzeichnis, erlaubte Schlüsseltypen, `min_rsa_bits` (3072), Größen- und Anzahlgrenzen, `allow_command_option`, `allow_system_accounts`. Sudo-Rechte werden als Drop-in `/etc/sudoers.d/zenitdeck-<user>` geschrieben (vorher `visudo -c`), in `authorized_keys` verwaltet der Agent nur den Block zwischen den ZenitDeck-Markern.
+- `firewall` (`policy.firewall`): Backend (`auto`, `nftables`, `ufw`, `firewalld`), Standard-Rollback-Frist, SSH-Ports (leer = Erkennung über `sshd -T`), Kubernetes-Ports und -Erkennung, Fallback-Timer (`systemd-run` startet `zenitdeck-agent firewall-rollback`). Eine Änderung wird automatisch zurückgerollt, wenn das Panel sie nicht über eine **neue** Verbindung bestätigt (das Panel trennt den Agent nach dem Apply-Ergebnis).
+- `kubernetes` (`policy.kubernetes`): Artefakt-URL mit `{version}` (auf einen Mirror zeigen), erlaubte Versionen (exakt oder Präfix wie `v1.31.`), `pinned_sha256`/`require_pins`, Allowlists für deaktivierte Komponenten, CNIs und Flannel-Backends, Ports, `remove_paths` (nur unterhalb der k3s/RKE2-Verzeichnisse), Zeitlimits, `max_manifest_bytes` (Standard 1 MiB, höchstens 8 MiB), unterstützte Betriebssysteme und Mindestressourcen.
 
 ### 2.3 Cluster-Agent (`/cluster-agent`)
 
@@ -184,6 +187,8 @@ Das Verbindungsregister des Gateways hält während Datenbankzugriffen keine glo
 Datenbankzugriffe des Agent-Gateways (Identitätsprüfung, Inventar, Heartbeat, Online-/Offline-Status, Zertifikatserneuerung, Events) sind mit `agent.db_timeout` (Standard 5 s, 100 ms–1 min) begrenzt, damit eine hängende Datenbank keine Stream-Goroutinen festhält. Scheitert die Identitätsprüfung an der Datenbank (nicht am Zertifikat), antwortet das Gateway mit `unavailable` („panel temporarily unavailable, retry later“, gezählt als `zenitdeck_agent_connections_rejected_total{reason="internal"}`) statt mit `permission_denied`; der Agent zeigt den Hinweis zur Neuregistrierung nur bei `permission_denied`. Nachrichten an einen Agent werden nur so lange in die Sendewarteschlange gestellt, wie der Kontext des Aufrufers lebt; eine volle Warteschlange blockiert keine API-Anfrage über ihr Timeout hinaus.
 
 Der Agent-Listener darf **nicht** hinter einem TLS-terminierenden Reverse-Proxy liegen (nur TCP-/SNI-Passthrough), sonst funktioniert mTLS nicht.
+
+Cluster-Agents nutzen denselben Agent-Listener: Neben `AgentGatewayService` ist dort `ClusterAgentGatewayService` registriert, der nur Zertifikate der Art `cluster` annimmt (das Node-Gateway lehnt sie ab). Weil jeder Tunnel (kubectl-Anfrage, Watch, Exec) ein eigener gRPC-Stream ist, erlaubt der Transport pro Verbindung `kubernetes.max_tunnels_per_cluster` + 1 Streams; Streams von `AgentGatewayService` zählt das Gateway weiterhin pro Verbindung und lehnt sie oberhalb von `agent.max_streams_per_connection` mit `resource_exhausted` ab. Registrierungen mit `AGENT_KIND_CLUSTER` gehen am Enrollment-Endpunkt an den Kubernetes-Import, alle anderen an die Node-Registrierung. Auf dem öffentlichen Listener liegen zusätzlich `GET /import/<token>.yaml` (Import-YAML, Einmal-Token, Rate-Limit), `/k8s/clusters/<id>/…` (kubeconfig-Proxy mit `zdk_`-Token, ohne allgemeine Body-Grenze, eigene Grenze `kubernetes.proxy_max_request_bytes`, Upgrades für exec/attach/port-forward) und der Exec-WebSocket `kubernetes_resources.exec.websocket_path` (Standard `/ws/k8s-exec`, Tickets wie beim Terminal). Der Metrik-Listener liefert dazu `zenitdeck_cluster_agents_connected`, `zenitdeck_cluster_agent_connections_rejected_total`, `zenitdeck_k8s_tunnels_total{result}`, `zenitdeck_k8s_tunnels_open` und `zenitdeck_cluster_agent_messages_dropped_total{kind}` (Heartbeats und Zertifikatsanfragen über dem Budget pro Verbindung, siehe SECURITY.md 4.8).
 
 ### 2.5 Frontend (`/panel-frontend`)
 
@@ -465,7 +470,23 @@ logical_cluster_members(cluster_id, server_id, roles text[])  -- frei definierba
 cluster_config_items(id, cluster_id, kind[ssh_keys|firewall|packages|sysctl|ntp],
                      desired jsonb, version)
 drift_reports(id, cluster_id, server_id, item_id, observed jsonb, in_sync, checked_at)
+
+-- Benutzer und SSH-Schlüssel (00010_accounts)
+ssh_keys(id, name, owner_user_id, key_type, public_key, fingerprint, comment,
+         expires_at, expiry_processed_at, created_by, created_at)
+ssh_key_assignments(key_id, target_kind[server|logical_cluster], target_id, unix_user)
+ssh_inline_keys(server_id, unix_user, fingerprint, type, public_key, comment)   -- SetAuthorizedKeys
+ssh_key_sync_state(server_id, unix_user, fingerprints, synced_at)
+
+-- Firewall (00011_firewall)
+firewall_templates(id, name, description, ruleset jsonb, created_by, updated_by)
+firewall_applies(id, server_id, state[planned|applied|confirmed|rolled_back|failed],
+                 ruleset jsonb, previous_ruleset jsonb, warnings jsonb,
+                 rollback_deadline, job_id, reverts_apply_id, ...)
+              -- höchstens ein offener Apply (planned/applied) pro Server
 ```
+
+Job-Arten: `accounts.ssh_keys.sync` (verteilt die effektiven Schlüssel eines Servers bzw. logischen Clusters; Abgleich-Ziel = Bibliothek ∪ Cluster-Zuordnungen ∪ Inline-Schlüssel, abgelaufene ausgenommen) und `firewall.apply` (Apply mit Rollback-Frist, Trennen der Verbindung, Bestätigung über die neue Verbindung; ein vom Panel unterbrochener Apply wird nicht wiederholt, sondern als fehlgeschlagen markiert). Drift-Arten: `ssh_keys` (Spezifikation `{"unix_user": "…"}`, Soll aus der Schlüsselbibliothek) und `firewall` (Soll als Regelsatz oder Vorlagenname; nicht automatisch angleichbar, Änderungen laufen nur über den geschützten Apply).
 
 ### 6.2 Kubernetes
 
@@ -484,13 +505,19 @@ k8s_role_bindings(id, k8s_cluster_id, namespace NULL, subject_kind[user|role],
                   subject, k8s_cluster_role)
 kubeconfig_tokens(id, user_id, k8s_cluster_id, token_hash, expires_at, revoked_at)
 
-helm_repositories(id, name, url, credentials_enc, oci bool)
+helm_repositories(id, name, url, credentials_enc, oci bool, created_by, created_at, updated_at)
+helm_repository_indexes(repository_id, content (gzip json), digest, chart_count,
+                        version_count, fetched_at, last_attempt_at, last_error)
+helm_operation_values(job_id, values_enc)   -- nur solange der Helm-Job läuft
 etcd_snapshots(id, k8s_cluster_id, name, location, size, created_at, kind[manual|scheduled])
+k8s_metrics (Hypertable)   -- Cluster-/Node-Kennzahlen des Kubernetes-Monitorings
 ```
+
+Migrationen: `00012_kubernetes` (Cluster, Cluster-Agents, Import- und kubeconfig-Tokens, Rollenbindungen, Memberships), `00013_k8s_provisioning` (Provisionierungsläufe, Snapshots), `00014_helm`, `00015_k8s_monitoring`. Job-Arten: `k8s.rbac_reconcile` (Intervall `kubernetes.rbac_reconcile_interval`), `k8s.token_cleanup` (stündlich), `k8s.provision` (Provisionierungsläufe; ein unterbrochener Lauf wird nicht wiederholt), `k8s.etcd_snapshot_sweep`, `k8s.node_drain`, `helm.index_refresh`, `helm.install`, `helm.upgrade`, `helm.rollback`, `helm.uninstall`. Join-Token und S3-Zugang erscheinen nie im Klartext in Plänen, Schritt-Ergebnissen, Audit oder Logs.
 
 ### 6.3 Betrieb
 
-Skizze; das verbindliche Schema steht in `panel/internal/db/migrations` (Phase 1: `00005_updates_jobs`, `00006_clusters`, `00007_rollouts`, `00008_alerts`, `00009_terminal`). Migrationsnummern dürfen Lücken haben, aber nie doppelt vorkommen.
+Skizze; das verbindliche Schema steht in `panel/internal/db/migrations` (Phase 1: `00005_updates_jobs`, `00006_clusters`, `00007_rollouts`, `00008_alerts`, `00009_terminal`, `00010_accounts`, `00011_firewall`; Phase 2: `00012`–`00015`). Migrationsnummern dürfen Lücken haben, aber nie doppelt vorkommen.
 
 ```
 jobs(id, kind, payload jsonb, status, run_at, attempts, locked_by, locked_until,
@@ -612,7 +639,9 @@ type Step struct {
 - **Connect-RPC** (empfohlen): dieselbe Proto-Toolchain wie die Agents, generierte TypeScript-Clients, Unary + Server-Streaming über HTTP/1.1 und HTTP/2, im Browser per `fetch`.
 - WebSocket nur für bidirektionale Streams: Terminal, Container-Exec. Authentifizierung per Session-Cookie + kurzlebigem, einmaligem Ticket aus einem Connect-Call.
 - Dienste (umgesetzt, Phase 1): `AuthService`, `ServerService`, `MetricsService`, `ServiceUnitService` (Units, Journal, Log-Follow), `UpdateService` (Updates, Neustart, Jobs), `LogicalClusterService` (Cluster, Mitglieder, Konfigurations-Items, Drift), `RolloutService`, `MaintenanceService`, `AlertService`, `TerminalService`. Die Zugriffsregeln stehen in `panel/internal/api/policy.go` (Standard: verweigern; ein Test prüft, dass jede Prozedur der eingebundenen Dienste einen Eintrag hat).
-- Dienste (geplant, Auszug): `PackageService`, `FirewallService`, `UserMgmtService`, `FileService`, `LogicalClusterService`, `WorkflowService`, `AlertService`, `AuditService`, `K8sClusterService`, `K8sResourceService`, `HelmService`, `KubeAccessService`.
+- Dienste (umgesetzt, Phase 1 Schritte 8–9): `AccountService` (Linux-Benutzer, Gruppen, sudo, `authorized_keys` je Server), `SSHKeyLibraryService` (Schlüsselbibliothek, Zuordnung zu Servern und logischen Clustern, Abgleich), `FirewallService` (Zustand, Plan mit Aussperr-Warnungen, geschützter Apply, Rollback, Vorlagen). Handler in `panel/internal/accountsapi` und `panel/internal/firewallapi`.
+- Dienste (umgesetzt, Phase 2): `KubernetesService` (Import, Cluster, kubeconfig-Tokens, Rollenbindungen, Node-Verknüpfung; `panel/internal/k8sapi`), `ProvisioningService` (k3s/RKE2 aufsetzen, Join, Entfernen, Upgrade, etcd-Snapshots; `panel/internal/provisioningapi`), `HelmService` (`panel/internal/helmapi`), `K8sResourceService` (Ressourcen-Explorer, Logs, Exec-Tickets; `panel/internal/k8sresourcesapi`), `K8sNodeService` (cordon, drain, Labels, Taints; `panel/internal/k8snodesapi`) und `K8sMonitoringService` (Cluster-Zustand, Probleme, Kennzahlen; `panel/internal/k8smonitorapi`). Ihre Zugriffsregeln werden in `api.Policy()` zusammengeführt.
+- Dienste (geplant, Auszug): `PackageService`, `FileService`, `WorkflowService`, `AuditService`.
 - Jede schreibende RPC: Rollenprüfung → Audit-Eintrag (`pending`) → Ausführung → Audit-Ergebnis.
 
 ---

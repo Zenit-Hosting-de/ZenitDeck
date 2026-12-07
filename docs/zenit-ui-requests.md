@@ -4,6 +4,7 @@ Komponenten, die ZenitDeck braucht und die zenit-ui (Stand 0.2.4) nicht anbietet
 gibt, steht im Frontend ein gekapselter Platzhalter unter `panel-frontend/src/app/placeholders/`.
 Seine Schnittstelle ist die hier vorgeschlagene, damit der Austausch nur den Import ändert.
 Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
+Jede Komponente steht hier genau einmal; neue Verwendungen werden bei ihr ergänzt.
 
 ## In Verwendung
 
@@ -20,12 +21,23 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
     `copyFailed: unknown` (Zwischenablage verweigert; der Aufrufer erklärt den manuellen Weg)
   - Verhalten: Fokus markiert den ganzen Text; lange Zeilen brechen um, kein seitliches Scrollen;
     Knopf zeigt während des Kopierens den Spinner.
-- **Verwendet in:** Dialog „Server hinzufügen“ (`pages/servers/enroll-dialog.html`):
-  Installationsbefehl im Tab „Schnellinstallation“ und die mehrzeiligen Befehle im Tab
-  „Geprüfte Installation“.
-- **Wunsch über den Platzhalter hinaus:** eine einzeilige Variante für kurze Werte wie den
-  Fingerprint des Release-Keys (heute `input[zInput] mono readonly` in `z-field`, ohne
-  Kopieren-Knopf), damit Werte zum Vergleichen nicht wie Befehle aussehen.
+- **Verwendet in:**
+  - Dialog „Server hinzufügen“ (`pages/servers/enroll-dialog.html`): Installationsbefehl im Tab
+    „Schnellinstallation“ und die mehrzeiligen Befehle im Tab „Geprüfte Installation“.
+  - Kubernetes (`features/kubernetes/`): Import-Assistent (`kubectl apply`-Befehl und
+    Manifest-Adresse), kubeconfig-Dialog (Token einzeilig, kubeconfig-YAML zehnzeilig) und Dialog
+    „Cluster-Agent im Cluster entfernen“ (Aufräum-Befehl).
+- **Wünsche über den Platzhalter hinaus:**
+  - Einzeilige Variante für kurze Werte wie den Fingerprint des Release-Keys (heute
+    `input[zInput] mono readonly` in `z-field`, ohne Kopieren-Knopf), damit Werte zum
+    Vergleichen nicht wie Befehle aussehen. Gleicher Bedarf bei SHA256-Fingerabdrücken von
+    SSH-Schlüsseln, siehe „Text mit Kopieren-Aktion“.
+  - Download-Aktion: optionaler Input `downloadName: string` (plus `downloadType`), der neben
+    „Kopieren“ einen Knopf „Herunterladen“ zeigt. Heute baut der kubeconfig-Dialog dafür einen
+    eigenen Knopf (`features/kubernetes/download.ts`).
+  - Geheimnis-Variante (`secret`): Kennzeichnung „nur jetzt sichtbar“, die den Wert maskiert
+    zeigt, bis er aufgedeckt oder kopiert wird. kubeconfig- und Import-Token stehen heute im
+    Klartext im Block, begleitet von einer Warnung.
 
 ### Zeitreihen-Diagramm
 
@@ -47,7 +59,12 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
     formatiert, wäre alternativ ein Input `format: (value: number) => string` denkbar.
   - Wünsche über den Platzhalter hinaus: Fadenkreuz mit Tooltip per Zeiger und Tastatur (wie
     `z-cost-chart`), Schwellenlinien (z. B. 80/95 %), optional gestapelte Fläche ohne Verlauf.
-- **Verwendet in:** Server-Detail, Panel „Verlauf“ (`pages/servers/server-detail.html`).
+- **Verwendet in:**
+  - Server-Detail, Panel „Verlauf“ (`pages/servers/server-detail.html`).
+  - Kubernetes-Monitoring (`features/k8s-monitoring/k8s-monitoring-tab.html`), Panel
+    „Ressourcennutzung“: Auslastung CPU und Arbeitsspeicher in Prozent, Pods laufend/fehlerhaft,
+    Nodes bereit, Warn-Events pro Minute. Wunsch zusätzlich: Einheiten „pro Minute“ und Kerne
+    (`cores`) im Formatierer bzw. über den Input `format`.
 
 ### Kompakter Auslastungsbalken für Tabellenzellen
 
@@ -62,7 +79,8 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
   `value: string` (Pflicht, formatierter Wert), `percent: number | null`, `sub: string`,
   `warnAt: number` (80), `dangerAt: number` (95), `muted: boolean`.
 - **Verwendet in:** Serverübersicht (Spalten CPU, RAM, Disk), Server-Detail (Tabelle
-  „Dateisysteme“).
+  „Dateisysteme“), Kubernetes-Nodes (`features/k8s-nodes/k8s-nodes-tab.html`, Spalten CPU und
+  Arbeitsspeicher gegen allocatable, zweite Zeile „1 von 4 Kerne“ bzw. „2 GiB von 8 GiB“).
 
 ### Log-Viewer
 
@@ -85,16 +103,25 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
   - Two-way `follow: boolean`: klebt am Ende; Hochscrollen setzt `false`, Zurückscrollen ans Ende
     oder „Zum Ende“ setzt `true` (der Aufrufer pausiert/setzt damit einen Live-Stream fort).
   - Wünsche über den Platzhalter hinaus: Farbzuordnung pro Stufe konfigurierbar (heute fest, so
-    dass Auftragsverläufe Pseudo-Prioritäten brauchen), Virtualisierung (CDK virtual scroll) für
-    mehr als 10 000 Zeilen, Treffer-Hervorhebung für einen Suchtext, Zeile kopieren, Zeitstempel
-    relativ/absolut umschaltbar.
+    dass Auftragsverläufe und Pod-Logs Pseudo-Prioritäten brauchen) oder eine Variante ganz ohne
+    Stufenspalte, Virtualisierung (CDK virtual scroll) für mehr als 10 000 Zeilen,
+    Treffer-Hervorhebung für einen Suchtext, Zeile kopieren, Zeitstempel relativ/absolut
+    umschaltbar.
 - **Verwendet in:**
   - `features/server-services/journal-view.html`: Unit-Details und Systemprotokoll auf der
     Seite „Dienste“ eines Servers (syslog-Prioritäten).
-  - `features/updates/job-progress.ts`: Auftragsverlauf (Updates aktualisieren/installieren,
-    Neustart, Drift-Prüfung) mit eigenen Stufennamen statt syslog-Prioritäten
-    (`priorityNames`: 3 „fehler“, 4 „abbruch“, 5 „status“, 6 „schritt“, 7 „log“) und
-    `showUnit=false`.
+  - `features/updates/job-progress.ts` (`app-job-progress`): Auftragsverlauf mit eigenen
+    Stufennamen statt syslog-Prioritäten (`priorityNames`: 3 „fehler“, 4 „abbruch“, 5 „status“,
+    6 „schritt“, 7 „log“) und `showUnit=false`. Eingebettet für Updates und Neustart,
+    Drift-Prüfung, SSH-Schlüssel-Abgleich (`features/ssh-keys/ssh-keys-page.html`),
+    Firewall-Anwendung (`features/firewall/apply-status.ts`), Helm-Aufträge
+    (`features/helm/helm-install-page.ts`, `features/helm/helm-job-dialog.ts`), Node-Drain
+    (`features/k8s-nodes/drain-dialog.ts`) und Kubernetes-Provisionierung
+    (`features/k8s-provisioning/run-progress.ts`).
+  - `features/k8s-explorer/pod-logs.ts`: Pod-Logs mit Folgen, Container-Wahl und vorheriger
+    Instanz. Pod-Logs haben keine Priorität; das Frontend leitet eine Pseudo-Stufe aus
+    Schlüsselwörtern ab (`error`/`fatal` → 3 „fehler“, `warn` → 4 „warnung“, sonst 6 „log“) und
+    blendet die Quelle aus.
 
 ### Terminal
 
@@ -132,9 +159,60 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
     Cursor-Adressierung, alternativer Bildschirm, 256 Farben über `--chart-*`/Status-Tokens oder
     eigene Terminal-Tokens), Auswahl und Kopieren per Maus, Suche im Verlauf, Schriftgröße
     einstellbar, Fokusring und Cursor nach Tokens, sichtbarer Hinweis „Tastatur wird erfasst“.
-- **Verwendet in:** `features/terminal/terminal-panel.html` (Seite `servers/:id/terminal`) und
+- **Verwendet in:** `features/terminal/terminal-panel.html` (Seite `servers/:id/terminal`),
   `features/terminal/replay-page.ts` (Wiedergabe unter `audit/terminal-sessions/:sessionId`,
-  `readonly`).
+  `readonly`) und `features/k8s-explorer/pod-exec.ts` (Exec in einen Container über dieselben
+  Terminal-Bausteine, Ticket statt Server-Sitzung).
+
+### YAML-/Code-Editor
+
+- **Zweck:** YAML von Kubernetes-Objekten bearbeiten (Server-Side Apply nach Dry-Run) und die
+  eigenen Werte (`values.yaml`) einer Helm-Installation oder eines Upgrades schreiben; dieselbe
+  Fläche zeigt YAML, Manifeste und Standardwerte schreibgeschützt. `z-code` hat kein Eingabefeld,
+  `textarea[zInput]` fängt Tab nicht ab (YAML braucht Leerzeichen-Einrückung).
+- **Platzhalter:** `app-ph-code-editor` (`placeholders/code-editor/code-editor.ts`), gebaut aus
+  `z-field` und `textarea[zInput] mono`; schreibgeschützt ein fokussierbarer, benannter
+  `pre`-Bereich, der vertikal scrollt (lange Zeilen umbrechen, nie seitliches Scrollen der Seite).
+  Tab rückt um zwei Leerzeichen ein (auch einen markierten Block), Umschalt+Tab rückt aus; nach
+  Escape verlässt das nächste Tab das Feld, die Tastatur bleibt nie gefangen. Statuszeile mit
+  Zeilen- und Zeichenzahl.
+- **Vorgeschlagene API (`z-code-editor`):**
+  - Inputs: `label: string` (Pflicht), `language: 'yaml' | 'json' | 'text'` (heute nur
+    informativ), `readonly: boolean`, `rows: number` (16), `hint`, `error`, `placeholder`,
+    `emptyText` (schreibgeschützt und leer), `maxLength: number` (0 = keine Grenze),
+    `statusText: (zeilen, zeichen) => string` (deutscher Standard)
+  - Two-way `value: string`; als `FormValueControl<string>` wünschenswert
+  - Wünsche über den Platzhalter hinaus: Syntaxhervorhebung und Einklappen für YAML/JSON,
+    Zeilennummern, Fehler-Markierung einer Zeile (der Dry-Run meldet Zeile/Spalte), Suchen.
+- **Verwendet in:**
+  - `features/k8s-explorer/yaml-panel.ts`: YAML-Tab des Objekt-Details (Ansicht und Bearbeiten).
+    Bei maskierten Secrets bleibt Bearbeiten abgeschaltet, damit die Maske nie als Wert
+    gespeichert wird.
+  - `features/helm/helm-install-page.ts`, `features/helm/upgrade-panel.ts`: eigene Werte
+    (Grenze aus `helm-settings.json`, `maxValuesBytes`).
+  - `features/helm/helm-chart-page.ts`, `features/helm/helm-release-detail.ts`: README (als
+    Text, kein Markdown-Rendering), Standardwerte, Werte und Manifest eines Releases,
+    schreibgeschützt.
+
+### Diff-Ansicht
+
+- **Zweck:** Änderungen vor dem Anwenden zeigen: den nativen Diff eines Firewall-Plans
+  (nftables, ufw, firewalld) und die gerenderte Konfiguration, die Änderungen nach einem Dry-Run
+  im YAML-Editor des Kubernetes-Explorers und je Ressource in der Vorschau von Helm-Installation
+  und -Upgrade. `z-code` kennt keine Markierung von Zeilen.
+- **Platzhalter:** `app-ph-diff-view` (`placeholders/diff-view/diff-view.ts`): Unified-Diff
+  oder (`mode="plain"`) ganze Konfiguration in Mono, hinzugefügte Zeilen auf
+  `--success-subtle`, entfernte auf `--danger-subtle`, `@@`-Abschnitte und `---`/`+++`-Köpfe
+  gedämpft. Das führende „+“/„-“ bleibt sichtbar, damit die Bedeutung nicht nur an der Farbe
+  hängt. Fokussierbarer, benannter Bereich, der vertikal scrollt; lange Zeilen umbrechen.
+- **Vorgeschlagene API (`z-diff-view`):** Inputs `text: string` (Unified-Diff oder Klartext),
+  `label: string` (Pflicht, Accessible Name), `emptyText: string` (ohne Änderungen),
+  `mode: 'diff' | 'plain'`. Wünsche über den Platzhalter hinaus: Zeilennummern,
+  Kopieren-Aktion, Kontext einklappen, zweispaltige Ansicht (vorher/nachher) für breite
+  Bildschirme.
+- **Verwendet in:** `features/firewall/plan-view.ts` (Plan vor „Anwenden“),
+  `features/k8s-explorer/yaml-panel.ts` (zeilenweiser Vergleich „geladen“/„bearbeitet“, im
+  Frontend berechnet), `features/helm/helm-plan-view.ts` (Diff vom Panel).
 
 ## Vorschläge ohne Platzhalter
 
@@ -148,7 +226,11 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
 - **Vorgeschlagene API (`z-key-value-editor`):** Input `rows: FieldTree<{ key: string; value: string }[]>`,
   `keyLabel`, `valueLabel`, `addLabel`, `removeLabel: (key: string) => string`; die
   Validierung bleibt im Schema des Aufrufers.
-- **Verwendet in:** Server-Detail (Labels), Dialog „Server hinzufügen“.
+- **Verwendet in:** Server-Detail (Labels), Dialog „Server hinzufügen“, Labels eines
+  Kubernetes-Nodes (`features/k8s-nodes/labels-dialog.ts`).
+- **Taints:** Zeilen aus Schlüssel, Wert und Effekt (`z-select`) mit Entfernen-Knopf baut
+  `features/k8s-nodes/taints-dialog.ts` heute selbst. Eine optionale dritte Spalte
+  (`extraColumn: { label, options: ZOption[] }`) würde Labels und Taints abdecken.
 
 ### Datum-und-Uhrzeit-Feld
 
@@ -161,6 +243,9 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
   sichtbare Zeitzone.
 - **Verwendet in:** `features/updates/install-dialog.ts`, `features/alerts/silence-dialog.ts`
   (neben Dauern per `z-select`), `features/clusters/maintenance-dialog.ts`.
+- **Reines Datum (`z-date`):** Ablaufdatum eines SSH-Schlüssels
+  (`features/ssh-keys/key-dialog.ts`), heute natives `input[zInput][type=date]`.
+  `FormValueControl<string>` im ISO-Format, `min`/`max`, Anzeige „31.12.2026“.
 
 ### Mehrfachauswahl mit Suche
 
@@ -170,10 +255,13 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
 - **Heute:** ein `fieldset` mit je einem `z-checkbox` pro Eintrag
   (`features/alerts/rule-dialog.html`), beim Server-Picker zusätzlich `z-input-group` als
   Filter und ein indeterminate „Alle auswählen“ (`features/clusters/add-members-dialog.ts`).
-  Bei vielen Servern wird der Dialog lang.
+  Ebenso die zusätzlichen Gruppen eines Linux-Benutzers (`features/accounts/user-dialog.ts`,
+  oft 30 bis 60 Gruppen je Server: Filterfeld plus Checkbox-Liste mit Zähler „n Gruppen
+  gewählt“). Bei vielen Einträgen wird der Dialog lang.
 - **Vorgeschlagene API (`z-multi-select`):** Signal-Forms-fähig (`FormValueControl<string[]>`),
   `options: ZOption[]`, Suche ab n Einträgen, gewählte Einträge als entfernbare Tags,
-  „Alle (gefilterten) auswählen“, `placeholder`, `emptyText`, Tastaturbedienung wie
+  „Alle (gefilterten) auswählen“, gewählte Einträge oben anheften, Obergrenze
+  (`maxSelected`) mit Fehlermeldung, `placeholder`, `emptyText`, Tastaturbedienung wie
   `z-combobox`.
 
 ### Tag-Eingabe für Rollen
@@ -190,9 +278,17 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
   Panel liefert nur „gesetzt ja/nein“. Heute: `z-badge` „Gesetzt“ plus Knopf „Ersetzen“, danach
   ein `input[zInput][type=password]` mit Knopf „Beibehalten“
   (`features/alerts/channel-dialog.html`).
+  Gleiches Muster für die Zugangsdaten von Helm-Repositories
+  (`features/helm/repository-dialog.ts`) und die S3-Schlüssel der etcd-Snapshots im
+  Provisionierungs-Assistenten.
 - **Vorgeschlagene API (`z-secret-field`):** Inputs `label`, `isSet: boolean`, `setLabel`
   („Gesetzt“), `replaceLabel`, `keepLabel`, `hint`, `error`; Two-way `replacing: boolean`;
   `FormValueControl<string>` für den neuen Wert; optional Sichtbar-Umschalter.
+- **Lesende Variante:** Secret-Werte im Kubernetes-Explorer
+  (`features/k8s-explorer/secret-values.ts`) stehen maskiert (`••••••••`) mit „Aufdecken“
+  (nach frischem zweitem Faktor), „Verbergen“ und „Kopieren“ in einer Tabelle und verbergen sich
+  nach einer konfigurierten Zeit wieder. Ein Baustein mit `revealed`-Zustand, Auto-Verbergen und
+  Kopieren würde das vereinheitlichen.
 
 ### Dauer-Eingabe
 
@@ -207,7 +303,10 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
   neben der Tabelle öffnen, ohne die Seite zu verlassen. `z-dialog` ist auf 480 px begrenzt und
   modal, daher zu schmal für ein Protokoll.
 - **Heute:** zwei `z-panel` unter der Tabelle (`features/server-services/unit-detail.ts`) mit
-  Schließen-Knopf im Panel-Kopf.
+  Schließen-Knopf im Panel-Kopf. Node-Detail (`features/k8s-nodes/k8s-node-detail.ts`, zusätzlich
+  eigene Route `/kubernetes/:id/nodes/:node`), Objekt-Detail des Explorers und Release-Detail von
+  Helm ersetzen die Tabelle im Tab („Zurück zur Liste“); mit einem Drawer bliebe die Liste
+  sichtbar.
 - **Vorgeschlagene API (`z-drawer`):** nicht modal, rechts, Breite per Token, `title: string`,
   Two-way `open: boolean`, Escape schließt, Fokus kehrt zum Auslöser zurück.
 
@@ -223,7 +322,8 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
 
 ### Schritt-/Batch-Fortschritt
 
-- **Zweck:** Rollout-Detail (`features/rollouts/rollout-detail.html`): Batches mit ihren
+- **Zweck:** Rollout-Detail (`features/rollouts/rollout-detail.html`) und Plan-Vorschau der
+  Kubernetes-Provisionierung (`features/k8s-provisioning/plan-preview.ts`): Batches mit ihren
   Schritten und Status, aktueller Batch hervorgehoben. Heute: ein `z-panel` je Batch mit
   `z-table`, Status als `z-badge`, Gesamtfortschritt als `z-metric` („3 von 8 Schritten“).
 - **Wunsch:** `z-timeline` (oder eine Variante von `z-stepper`, der heute nur „erledigt/aktuell“
@@ -231,7 +331,7 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
   (wartet/läuft/ok/Fehler/übersprungen) und `aria-current="step"`; zusammen mit dem
   Fortschrittsbalken.
 
-### Diff-Ansicht Soll/Ist
+### Soll/Ist-Liste (Drift)
 
 - **Zweck:** Drift-Bericht (`features/clusters/drift-panel.html`): je Server und Element die
   Unterschiede als Pfad, Soll- und Ist-Wert. Heute: `ul`-Liste in einer `z-table`-Zelle,
@@ -240,6 +340,7 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
 - **Vorgeschlagene API (`z-diff-list`):** Input `items: { path, expected, actual }[]`,
   `expectedLabel`/`actualLabel`, `emptyLabel` für leere Werte, optional einklappbar ab N
   Einträgen.
+  Anders als die „Diff-Ansicht“ (Textzeilen) vergleicht sie einzelne Werte.
 
 ### Wiedergabe-Steuerung
 
@@ -260,6 +361,79 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
 - **Wunsch:** offizielles Muster für einen Zähler/Indikator im `z-app-header` (z. B.
   `a[zHeaderIndicator]` mit Icon, Zahl und Accessible Name), damit Fokus-Ring und Abstände
   zu den anderen Header-Elementen passen.
+
+### Text mit Kopieren-Aktion
+
+- **Zweck:** SHA256-Fingerabdrücke von SSH-Schlüsseln in Tabellen (Bibliothek, verwaltete und
+  fremde Schlüssel eines Benutzers) sind lang und werden zum Abgleich mit `ssh-keygen -lf`
+  kopiert. Heute: Text in einer `z-mono`-Zelle (`features/ssh-keys/ssh-keys-page.html`,
+  `features/accounts/authorized-keys-panel.ts`).
+- **Vorgeschlagene API (`z-copy-text`):** Inputs `value`, `copyLabel` (Accessible Name),
+  `copiedLabel`, optional `truncate` (Mitte gekürzt mit vollem Wert im Tooltip).
+
+### Ein-/Aus-Schalter mit sichtbarer Beschriftung
+
+- **Zweck:** Ansichtsschalter wie „Systemkonten anzeigen“ (`features/accounts/accounts-tab.html`)
+  und „Abgelaufene Schlüssel anzeigen“ (`features/ssh-keys/ssh-keys-page.html`). `z-toggle` hat
+  kein eigenes Label; heute steht er mit einem `span` (per `ariaLabelledby` verbunden) in einem
+  `z-cluster`, wodurch ein Klick auf den Text nicht umschaltet.
+- **Wunsch:** optionaler projizierter Label-Text in `z-toggle` (wie bei `z-checkbox`), oder
+  ein dokumentiertes Muster für einen Schalter außerhalb von `z-setting`.
+
+### Hinweistext an `z-checkbox`
+
+- **Zweck:** Die Optionen des Drain-Dialogs (`features/k8s-nodes/drain-dialog.ts`) brauchen je
+  einen erklärenden Satz unter der Checkbox; heute ein `span.caption` plus `ariaDescribedby`.
+- **Wunsch:** Input `hint: string`, der den Satz rendert und selbst verknüpft.
+
+### Breiter Dialog
+
+- **Zweck:** Der Vorlagen-Editor der Firewall (`features/firewall/template-dialog.ts`) enthält die
+  volle Regeltabelle (sechs Spalten plus Aktionen). In `z-dialog` mit 480 px Breite scrollt die
+  Tabelle horizontal.
+- **Wunsch:** Input `size: 'md' | 'lg' | 'xl'` an `z-dialog` (oder `ZDialog.open(..., { width })`
+  als dokumentierter Weg).
+
+### Tabellen-Gruppen mit Überschrift
+
+- **Zweck:** Die RBAC-Bindungen eines Kubernetes-Clusters (`features/kubernetes/rbac-panel.ts`)
+  erscheinen je Geltungsbereich (clusterweit, je Namespace) als eigene Tabelle mit Überschrift.
+  Heute trägt jede Tabelle eine `<caption>` mit Token-Abständen im Inline-Stil.
+- **Wunsch:** eine Gruppenzeile oder ein `caption`-Input an `table[zTable]` bzw.
+  `z-table-container` mit festgelegtem Stil.
+
+### Gruppierte Navigation mit Filter
+
+- **Zweck:** Der Typ-Navigator des Kubernetes-Explorers
+  (`features/k8s-explorer/resource-navigator.ts`) zeigt Workloads, Netzwerk, Konfiguration,
+  Speicher, Cluster und je API-Gruppe eine Gruppe „Custom Resources“, oft mehr als zehn Gruppen
+  mit Filterfeld. `z-sidebar`/`z-nav` sind auf wenige feste Bereiche ausgelegt; heute baut der
+  Navigator Listen aus `button[zBtn="ghost"]` mit `aria-current`.
+- **Wunsch (`z-nav-tree`):** einklappbare Gruppen, Zähler, Filter und Tastaturnavigation
+  (Pfeiltasten).
+
+### Kompakte Tag-Liste
+
+- **Zweck:** Von Kubernetes verwaltete Labels und Taints eines Nodes
+  (`features/k8s-nodes/k8s-node-detail.html`) stehen als `z-badge`-Liste in Mono; bei typisch
+  10 bis 20 Labels je Node wird die Zeile lang.
+- **Wunsch:** umbrechende Tag-Liste mit „n weitere“-Aufklappen.
+
+### Markdown-Anzeige
+
+- **Zweck:** README von Helm-Charts (`features/helm/helm-chart-page.ts`) erscheint heute als Text
+  im Code-Editor (schreibgeschützt).
+- **Wunsch (`z-markdown`):** sicheres Rendering (keine Roh-HTML-Blöcke, Links mit
+  `rel="noopener noreferrer"`, Bilder nur nach Freigabe).
+
+### Live-Kennzeichen im Panel-Kopf
+
+- **Zweck:** Zustand eines Live-Streams: Monitoring-Tab (Live / Verbinde / Abfrage) und
+  Ressourcentabelle des Explorers (Lädt / Synchronisiert / Live / Verbindet neu / Abfrage /
+  Fehler), heute je ein `z-badge` in `[zPanelActions]`; die Server-Übersicht und die Alarme zeigen
+  ihren Stream ähnlich.
+- **Wunsch (`z-live-indicator`):** Input `state` mit festen Varianten, damit alle Live-Ansichten
+  gleich aussehen.
 
 ## Hinweise zu Verhalten und Setup der Bibliothek
 
@@ -291,32 +465,4 @@ Noch nicht gebaut, hier vorgemerkt, damit die Platzhalter mit derselben Konventi
 
 | Komponente | Zweck | Phase |
 | --- | --- | --- |
-| YAML-/Code-Editor mit Diff | Kubernetes-Ressourcen, Konfigurationsdateien, Plan-Vorschau | Kubernetes, Dateien |
 | Topologie | Cluster, Knoten und Beziehungen als Diagramm | Kubernetes |
-
-## Kubernetes (Phase 2, Schritt 1)
-
-Für Cluster-Liste, Import-Assistent, Cluster-Detail, kubeconfig-Dialog und RBAC-Tab
-(`panel-frontend/src/app/features/kubernetes/`) reichen die vorhandenen Bausteine; es gibt
-**keinen neuen Platzhalter**. Der Import-Assistent nutzt `z-stepper` und `z-option-group`
-(Modus `full`/`readonly`) im Dialog, statt `z-wizard`, weil die Schritte nacheinander und nicht
-untereinander erscheinen.
-
-### Code-Block: weitere Verwendungen und Wünsche
-
-- **Verwendet zusätzlich in:** Import-Assistent (`kubectl apply`-Befehl und Manifest-Adresse),
-  kubeconfig-Dialog (Token einzeilig, kubeconfig-YAML zehnzeilig) und Dialog
-  „Cluster-Agent im Cluster entfernen“ (Aufräum-Befehl).
-- **Wunsch Download-Aktion:** optionaler Input `downloadName: string` (plus `downloadType`),
-  der neben „Kopieren“ einen Knopf „Herunterladen“ zeigt und den Inhalt als Datei anbietet. Heute
-  baut der kubeconfig-Dialog dafür einen eigenen Knopf (`features/kubernetes/download.ts`).
-- **Wunsch Geheimnis-Variante:** Kennzeichnung „nur jetzt sichtbar“ (z. B. `secret`), die den
-  Wert maskiert anzeigt, bis er aufgedeckt oder kopiert wird. Das kubeconfig-Token und das
-  Import-Token stehen heute im Klartext im Block, begleitet von einer Warnung.
-
-### Tabellen-Gruppen mit Überschrift
-
-- **Zweck:** Die RBAC-Bindungen erscheinen je Geltungsbereich (clusterweit, je Namespace) als
-  eigene Tabelle mit Überschrift. Heute trägt jede Tabelle eine `<caption>` mit Token-Abständen
-  im Inline-Stil; gewünscht ist eine Gruppenzeile oder ein `caption`-Input an `table[zTable]`
-  bzw. `z-table-container` mit festgelegtem Stil.

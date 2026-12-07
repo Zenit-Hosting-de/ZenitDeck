@@ -23,7 +23,8 @@ export PATH="$(go env GOPATH)/bin:$PATH"
 make tools
 ```
 
-Repository layout: `go.work` ties together the Go modules `proto`, `agent` and `panel`
+Repository layout: `go.work` ties together the Go modules `proto`, `agent`, `cluster-agent`
+(in-cluster Kubernetes agent) and `panel`
 (module path `github.com/zenit-hosting-de/zenitdeck/<module>`); `panel-frontend` is the
 Angular app. Run `make help` for all targets.
 
@@ -259,6 +260,15 @@ make vuln         # govulncheck for all modules
   PTY, recording) and a `server_offline` alert sent to a fake Telegram Bot API
   (`alerts.telegram.api_base_url` plus `alerts.notify.ca_file`). Run it alone with
   `cd panel && go test -run TestEndToEndRealAgent ./internal/server/`.
+  `e2e_phase2_test.go` adds Phase 1.8/1.9 and Phase 2: accounts (policy `users: false`
+  maps to `FailedPrecondition`, SSH key library with fingerprint check, rejection of
+  private keys and duplicates, role checks), firewall (observe error, a plan without an
+  SSH rule warns `ssh_blocked`, apply without `force` refused, templates) and Kubernetes:
+  it builds the real `cluster-agent` binary, imports a cluster, checks the served import
+  manifest, runs the agent with the enrollment token against a fake apiserver
+  (`httptest`, client-go protobuf decoding), waits for ONLINE through the tunnel on the shared gateway listener, and
+  proxies a kubeconfig request (`zdk_` token) with impersonation
+  `zenitdeck:user:<name>` / `zenitdeck:role:<role>`.
 - `deploy/config/panel.example.json` is the complete field reference:
   `TestExampleIsComplete` in `panel/internal/config` walks the `json` tags of the
   config structs by reflection and fails if a field is missing in the example (or the
@@ -308,7 +318,8 @@ Generated code (`proto/gen`, `panel/internal/db/sqlc`) is not linted.
 | `make build-release-sign` | `dist/zenitdeck-release-sign` (keygen / sign / verify) |
 | `make release-dir` | signed local releases directory, see [2.5](#25-local-agent-release-directory) |
 | `make docker` | image `ghcr.io/zenit-hosting-de/zenitdeck-panel:<version>` |
-| `make docker-check` | BuildKit build checks of the Dockerfile without building |
+| `make docker-cluster-agent` | cluster agent image `zenitdeck-cluster-agent:<version>` (`CLUSTER_AGENT_IMAGE`; deploy by digest) |
+| `make docker-check` | BuildKit build checks of the panel and cluster agent Dockerfiles without building |
 | `make clean` | removes `dist/` and build output (keeps `.dev/`) |
 
 All Go binaries are static (`CGO_ENABLED=0`), built with `-trimpath`, and get version
