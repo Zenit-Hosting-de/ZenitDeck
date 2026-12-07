@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file zenitdeck/api/v1/alerts.proto.
  */
 export const file_zenitdeck_api_v1_alerts: GenFile = /*@__PURE__*/
-  fileDesc("Ch16ZW5pdGRlY2svYXBpL3YxL2FsZXJ0cy5wcm90bxIQemVuaXRkZWNrLmFwaS52MSKfAQoKQWxlcnRTY29wZRIVCgthbGxfc2VydmVycxgBIAEoCEgAEjYKBmxhYmVscxgCIAEoCzIkLnplbml0ZGVjay5hcGkudjEuQWxlcnRMYWJlbFNlbGVjdG9ySAASNgoKc2VydmVyX2lkcxgDIAEoCzIgLnplbml0ZGVjay5hcGkudjEuQWxlcnRTZXJ2ZXJJRHNIAEIKCghzZWxlY3RvciKCAQoSQWxlcnRMYWJlbFNlbGVjdG9yEj4KBW1hdGNoGAEgAygLMi8uemVuaXRkZWNrLmFwaS52MS5BbGVydExhYmVsU2VsZWN0b3IuTWF0Y2hFbnRyeRosCgpNYXRjaEVudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiHQoOQWxlcnRTZXJ2ZXJJRHMSCwoDaWRzGAEgAygJIrQBChRBbGVydE1ldHJpY1RocmVzaG9sZBItCgZtZXRyaWMYASABKA4yHS56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0TWV0cmljEhIKCm1vdW50cG9pbnQYAiABKAkSMQoIb3BlcmF0b3IYAyABKA4yHy56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0T3BlcmF0b3ISEQoJdGhyZXNob2xkGAQgASgBEhMKC2Zvcl9zZWNvbmRzGAUgASgNIikKEkFsZXJ0U2VydmVyT2ZmbGluZRITCgtmb3Jfc2Vjb25kcxgBIAEoDSJGCg9BbGVydFVuaXRGYWlsZWQSFQoNdW5pdF9wYXR0ZXJucxgBIAMoCRIcChRhdXRvX3Jlc29sdmVfc2Vjb25kcxgCIAEoDSI9Cg9BbGVydEFnZW50RXZlbnQSDAoEa2luZBgBIAEoCRIcChRhdXRvX3Jlc29sdmVfc2Vjb25kcxgCIAEoDSKGAgoOQWxlcnRDb25kaXRpb24SOAoGbWV0cmljGAEgASgLMiYuemVuaXRkZWNrLmFwaS52MS5BbGVydE1ldHJpY1RocmVzaG9sZEgAEj4KDnNlcnZlcl9vZmZsaW5lGAIgASgLMiQuemVuaXRkZWNrLmFwaS52MS5BbGVydFNlcnZlck9mZmxpbmVIABI4Cgt1bml0X2ZhaWxlZBgDIAEoCzIhLnplbml0ZGVjay5hcGkudjEuQWxlcnRVbml0RmFpbGVkSAASOAoLYWdlbnRfZXZlbnQYBCABKAsyIS56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0QWdlbnRFdmVudEgAQgYKBGtpbmQijQMKCUFsZXJ0UnVsZRIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEhMKC2Rlc2NyaXB0aW9uGAMgASgJEisKBXNjb3BlGAQgASgLMhwuemVuaXRkZWNrLmFwaS52MS5BbGVydFNjb3BlEjMKCWNvbmRpdGlvbhgFIAEoCzIgLnplbml0ZGVjay5hcGkudjEuQWxlcnRDb25kaXRpb24SMQoIc2V2ZXJpdHkYBiABKA4yHy56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0U2V2ZXJpdHkSEwoLY2hhbm5lbF9pZHMYByADKAkSHwoXcmVwZWF0X2ludGVydmFsX3NlY29uZHMYCCABKA0SDwoHZW5hYmxlZBgJIAEoCBIVCg1zZW5kX3Jlc29sdmVkGAogASgIEi4KCmNyZWF0ZWRfYXQYCyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCnVwZGF0ZWRfYXQYDCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIrgBCg9BbGVydFNtdHBDb25maWcSDAoEaG9zdBgBIAEoCRIMCgRwb3J0GAIgASgNEjUKCHNlY3VyaXR5GAMgASgOMiMuemVuaXRkZWNrLmFwaS52MS5BbGVydFNtdHBTZWN1cml0eRIQCgh1c2VybmFtZRgEIAEoCRIQCghwYXNzd29yZBgFIAEoCRIUCgxoYXNfcGFzc3dvcmQYBiABKAgSDAoEZnJvbRgHIAEoCRIKCgJ0bxgIIAMoCSJCChJBbGVydERpc2NvcmRDb25maWcSEwoLd2ViaG9va191cmwYASABKAkSFwoPaGFzX3dlYmhvb2tfdXJsGAIgASgIIlAKE0FsZXJ0VGVsZWdyYW1Db25maWcSEQoJYm90X3Rva2VuGAEgASgJEhUKDWhhc19ib3RfdG9rZW4YAiABKAgSDwoHY2hhdF9pZBgDIAEoCSL8AgoMQWxlcnRDaGFubmVsEgoKAmlkGAEgASgJEgwKBG5hbWUYAiABKAkSMAoEa2luZBgDIAEoDjIiLnplbml0ZGVjay5hcGkudjEuQWxlcnRDaGFubmVsS2luZBIPCgdlbmFibGVkGAQgASgIEjEKBHNtdHAYBSABKAsyIS56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0U210cENvbmZpZ0gAEjcKB2Rpc2NvcmQYBiABKAsyJC56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0RGlzY29yZENvbmZpZ0gAEjkKCHRlbGVncmFtGAcgASgLMiUuemVuaXRkZWNrLmFwaS52MS5BbGVydFRlbGVncmFtQ29uZmlnSAASLgoKY3JlYXRlZF9hdBgIIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLgoKdXBkYXRlZF9hdBgJIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXBCCAoGY29uZmlnIo8FCgVBbGVydBIKCgJpZBgBIAEoCRIPCgdydWxlX2lkGAIgASgJEhEKCXJ1bGVfbmFtZRgDIAEoCRIRCglzZXJ2ZXJfaWQYBCABKAkSEwoLc2VydmVyX25hbWUYBSABKAkSKwoFc3RhdGUYBiABKA4yHC56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0U3RhdGUSMQoIc2V2ZXJpdHkYByABKA4yHy56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0U2V2ZXJpdHkSEwoLZmluZ2VycHJpbnQYCCABKAkSDQoFdmFsdWUYCSABKAESNQoHZGV0YWlscxgKIAMoCzIkLnplbml0ZGVjay5hcGkudjEuQWxlcnQuRGV0YWlsc0VudHJ5Ei4KCnN0YXJ0ZWRfYXQYCyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi0KCWZpcmluZ19hdBgMIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLwoLcmVzb2x2ZWRfYXQYDSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEjQKEGxhc3Rfbm90aWZpZWRfYXQYDiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhcKD2Fja25vd2xlZGdlZF9ieRgPIAEoCRIzCg9hY2tub3dsZWRnZWRfYXQYECABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhsKE2Fja25vd2xlZGdlX2NvbW1lbnQYESABKAkSEgoKc3VwcHJlc3NlZBgSIAEoCBouCgxEZXRhaWxzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASLvAQoMQWxlcnRTaWxlbmNlEgoKAmlkGAEgASgJEg8KB3J1bGVfaWQYAiABKAkSEQoJc2VydmVyX2lkGAMgASgJEi0KCXN0YXJ0c19hdBgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASKwoHZW5kc19hdBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDwoHY29tbWVudBgGIAEoCRISCgpjcmVhdGVkX2J5GAcgASgJEi4KCmNyZWF0ZWRfYXQYCCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIhcKFUxpc3RBbGVydFJ1bGVzUmVxdWVzdCJEChZMaXN0QWxlcnRSdWxlc1Jlc3BvbnNlEioKBXJ1bGVzGAEgAygLMhsuemVuaXRkZWNrLmFwaS52MS5BbGVydFJ1bGUiIQoTR2V0QWxlcnRSdWxlUmVxdWVzdBIKCgJpZBgBIAEoCSJBChRHZXRBbGVydFJ1bGVSZXNwb25zZRIpCgRydWxlGAEgASgLMhsuemVuaXRkZWNrLmFwaS52MS5BbGVydFJ1bGUiQwoWQ3JlYXRlQWxlcnRSdWxlUmVxdWVzdBIpCgRydWxlGAEgASgLMhsuemVuaXRkZWNrLmFwaS52MS5BbGVydFJ1bGUiRAoXQ3JlYXRlQWxlcnRSdWxlUmVzcG9uc2USKQoEcnVsZRgBIAEoCzIbLnplbml0ZGVjay5hcGkudjEuQWxlcnRSdWxlIkMKFlVwZGF0ZUFsZXJ0UnVsZVJlcXVlc3QSKQoEcnVsZRgBIAEoCzIbLnplbml0ZGVjay5hcGkudjEuQWxlcnRSdWxlIkQKF1VwZGF0ZUFsZXJ0UnVsZVJlc3BvbnNlEikKBHJ1bGUYASABKAsyGy56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0UnVsZSIkChZEZWxldGVBbGVydFJ1bGVSZXF1ZXN0EgoKAmlkGAEgASgJIhkKF0RlbGV0ZUFsZXJ0UnVsZVJlc3BvbnNlIhoKGExpc3RBbGVydENoYW5uZWxzUmVxdWVzdCJNChlMaXN0QWxlcnRDaGFubmVsc1Jlc3BvbnNlEjAKCGNoYW5uZWxzGAEgAygLMh4uemVuaXRkZWNrLmFwaS52MS5BbGVydENoYW5uZWwiTAoZQ3JlYXRlQWxlcnRDaGFubmVsUmVxdWVzdBIvCgdjaGFubmVsGAEgASgLMh4uemVuaXRkZWNrLmFwaS52MS5BbGVydENoYW5uZWwiTQoaQ3JlYXRlQWxlcnRDaGFubmVsUmVzcG9uc2USLwoHY2hhbm5lbBgBIAEoCzIeLnplbml0ZGVjay5hcGkudjEuQWxlcnRDaGFubmVsIkwKGVVwZGF0ZUFsZXJ0Q2hhbm5lbFJlcXVlc3QSLwoHY2hhbm5lbBgBIAEoCzIeLnplbml0ZGVjay5hcGkudjEuQWxlcnRDaGFubmVsIk0KGlVwZGF0ZUFsZXJ0Q2hhbm5lbFJlc3BvbnNlEi8KB2NoYW5uZWwYASABKAsyHi56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0Q2hhbm5lbCInChlEZWxldGVBbGVydENoYW5uZWxSZXF1ZXN0EgoKAmlkGAEgASgJIhwKGkRlbGV0ZUFsZXJ0Q2hhbm5lbFJlc3BvbnNlIi0KF1Rlc3RBbGVydENoYW5uZWxSZXF1ZXN0EhIKCmNoYW5uZWxfaWQYASABKAkiNQoYVGVzdEFsZXJ0Q2hhbm5lbFJlc3BvbnNlEgoKAm9rGAEgASgIEg0KBWVycm9yGAIgASgJIowBChFMaXN0QWxlcnRzUmVxdWVzdBIsCgZzdGF0ZXMYASADKA4yHC56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0U3RhdGUSEQoJc2VydmVyX2lkGAIgASgJEg8KB3J1bGVfaWQYAyABKAkSEQoJcGFnZV9zaXplGAQgASgNEhIKCnBhZ2VfdG9rZW4YBSABKAkiVgoSTGlzdEFsZXJ0c1Jlc3BvbnNlEicKBmFsZXJ0cxgBIAMoCzIXLnplbml0ZGVjay5hcGkudjEuQWxlcnQSFwoPbmV4dF9wYWdlX3Rva2VuGAIgASgJIjwKF0Fja25vd2xlZGdlQWxlcnRSZXF1ZXN0EhAKCGFsZXJ0X2lkGAEgASgJEg8KB2NvbW1lbnQYAiABKAkiQgoYQWNrbm93bGVkZ2VBbGVydFJlc3BvbnNlEiYKBWFsZXJ0GAEgASgLMhcuemVuaXRkZWNrLmFwaS52MS5BbGVydCJ2ChRTaWxlbmNlQWxlcnRzUmVxdWVzdBIPCgdydWxlX2lkGAEgASgJEhEKCXNlcnZlcl9pZBgCIAEoCRIpCgV1bnRpbBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDwoHY29tbWVudBgEIAEoCSJIChVTaWxlbmNlQWxlcnRzUmVzcG9uc2USLwoHc2lsZW5jZRgBIAEoCzIeLnplbml0ZGVjay5hcGkudjEuQWxlcnRTaWxlbmNlIjMKGExpc3RBbGVydFNpbGVuY2VzUmVxdWVzdBIXCg9pbmNsdWRlX2V4cGlyZWQYASABKAgiTQoZTGlzdEFsZXJ0U2lsZW5jZXNSZXNwb25zZRIwCghzaWxlbmNlcxgBIAMoCzIeLnplbml0ZGVjay5hcGkudjEuQWxlcnRTaWxlbmNlIicKGURlbGV0ZUFsZXJ0U2lsZW5jZVJlcXVlc3QSCgoCaWQYASABKAkiHAoaRGVsZXRlQWxlcnRTaWxlbmNlUmVzcG9uc2UiOAoSV2F0Y2hBbGVydHNSZXF1ZXN0EhEKCXNlcnZlcl9pZBgBIAEoCRIPCgdydWxlX2lkGAIgASgJIo4BCgpBbGVydEV2ZW50Ei4KBHR5cGUYASABKA4yIC56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0RXZlbnRUeXBlEiYKBWFsZXJ0GAIgASgLMhcuemVuaXRkZWNrLmFwaS52MS5BbGVydBIoCgR0aW1lGAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCqBAQoNQWxlcnRTZXZlcml0eRIeChpBTEVSVF9TRVZFUklUWV9VTlNQRUNJRklFRBAAEhcKE0FMRVJUX1NFVkVSSVRZX0lORk8QARIaChZBTEVSVF9TRVZFUklUWV9XQVJOSU5HEAISGwoXQUxFUlRfU0VWRVJJVFlfQ1JJVElDQUwQAyr+AQoLQWxlcnRNZXRyaWMSHAoYQUxFUlRfTUVUUklDX1VOU1BFQ0lGSUVEEAASFAoQQUxFUlRfTUVUUklDX0NQVRABEiEKHUFMRVJUX01FVFJJQ19NRU1fVVNFRF9QRVJDRU5UEAISIgoeQUxFUlRfTUVUUklDX0RJU0tfVVNFRF9QRVJDRU5UEAMSHgoaQUxFUlRfTUVUUklDX0xPQUQxX1BFUl9DUFUQBBIiCh5BTEVSVF9NRVRSSUNfU1dBUF9VU0VEX1BFUkNFTlQQBRIXChNBTEVSVF9NRVRSSUNfTkVUX1JYEAYSFwoTQUxFUlRfTUVUUklDX05FVF9UWBAHKo0BCg1BbGVydE9wZXJhdG9yEh4KGkFMRVJUX09QRVJBVE9SX1VOU1BFQ0lGSUVEEAASFQoRQUxFUlRfT1BFUkFUT1JfR1QQARIWChJBTEVSVF9PUEVSQVRPUl9HVEUQAhIVChFBTEVSVF9PUEVSQVRPUl9MVBADEhYKEkFMRVJUX09QRVJBVE9SX0xURRAEKpQBChBBbGVydENoYW5uZWxLaW5kEiIKHkFMRVJUX0NIQU5ORUxfS0lORF9VTlNQRUNJRklFRBAAEhsKF0FMRVJUX0NIQU5ORUxfS0lORF9TTVRQEAESHgoaQUxFUlRfQ0hBTk5FTF9LSU5EX0RJU0NPUkQQAhIfChtBTEVSVF9DSEFOTkVMX0tJTkRfVEVMRUdSQU0QAyp3ChFBbGVydFNtdHBTZWN1cml0eRIjCh9BTEVSVF9TTVRQX1NFQ1VSSVRZX1VOU1BFQ0lGSUVEEAASIAocQUxFUlRfU01UUF9TRUNVUklUWV9TVEFSVFRMUxABEhsKF0FMRVJUX1NNVFBfU0VDVVJJVFlfVExTEAIqdAoKQWxlcnRTdGF0ZRIbChdBTEVSVF9TVEFURV9VTlNQRUNJRklFRBAAEhcKE0FMRVJUX1NUQVRFX1BFTkRJTkcQARIWChJBTEVSVF9TVEFURV9GSVJJTkcQAhIYChRBTEVSVF9TVEFURV9SRVNPTFZFRBADKs0BCg5BbGVydEV2ZW50VHlwZRIgChxBTEVSVF9FVkVOVF9UWVBFX1VOU1BFQ0lGSUVEEAASHAoYQUxFUlRfRVZFTlRfVFlQRV9QRU5ESU5HEAESGwoXQUxFUlRfRVZFTlRfVFlQRV9GSVJJTkcQAhIdChlBTEVSVF9FVkVOVF9UWVBFX1JFU09MVkVEEAMSIQodQUxFUlRfRVZFTlRfVFlQRV9BQ0tOT1dMRURHRUQQBBIcChhBTEVSVF9FVkVOVF9UWVBFX0NMRUFSRUQQBTLUDAoMQWxlcnRTZXJ2aWNlEl4KCUxpc3RSdWxlcxInLnplbml0ZGVjay5hcGkudjEuTGlzdEFsZXJ0UnVsZXNSZXF1ZXN0GiguemVuaXRkZWNrLmFwaS52MS5MaXN0QWxlcnRSdWxlc1Jlc3BvbnNlElgKB0dldFJ1bGUSJS56ZW5pdGRlY2suYXBpLnYxLkdldEFsZXJ0UnVsZVJlcXVlc3QaJi56ZW5pdGRlY2suYXBpLnYxLkdldEFsZXJ0UnVsZVJlc3BvbnNlEmEKCkNyZWF0ZVJ1bGUSKC56ZW5pdGRlY2suYXBpLnYxLkNyZWF0ZUFsZXJ0UnVsZVJlcXVlc3QaKS56ZW5pdGRlY2suYXBpLnYxLkNyZWF0ZUFsZXJ0UnVsZVJlc3BvbnNlEmEKClVwZGF0ZVJ1bGUSKC56ZW5pdGRlY2suYXBpLnYxLlVwZGF0ZUFsZXJ0UnVsZVJlcXVlc3QaKS56ZW5pdGRlY2suYXBpLnYxLlVwZGF0ZUFsZXJ0UnVsZVJlc3BvbnNlEmEKCkRlbGV0ZVJ1bGUSKC56ZW5pdGRlY2suYXBpLnYxLkRlbGV0ZUFsZXJ0UnVsZVJlcXVlc3QaKS56ZW5pdGRlY2suYXBpLnYxLkRlbGV0ZUFsZXJ0UnVsZVJlc3BvbnNlEmcKDExpc3RDaGFubmVscxIqLnplbml0ZGVjay5hcGkudjEuTGlzdEFsZXJ0Q2hhbm5lbHNSZXF1ZXN0GisuemVuaXRkZWNrLmFwaS52MS5MaXN0QWxlcnRDaGFubmVsc1Jlc3BvbnNlEmoKDUNyZWF0ZUNoYW5uZWwSKy56ZW5pdGRlY2suYXBpLnYxLkNyZWF0ZUFsZXJ0Q2hhbm5lbFJlcXVlc3QaLC56ZW5pdGRlY2suYXBpLnYxLkNyZWF0ZUFsZXJ0Q2hhbm5lbFJlc3BvbnNlEmoKDVVwZGF0ZUNoYW5uZWwSKy56ZW5pdGRlY2suYXBpLnYxLlVwZGF0ZUFsZXJ0Q2hhbm5lbFJlcXVlc3QaLC56ZW5pdGRlY2suYXBpLnYxLlVwZGF0ZUFsZXJ0Q2hhbm5lbFJlc3BvbnNlEmoKDURlbGV0ZUNoYW5uZWwSKy56ZW5pdGRlY2suYXBpLnYxLkRlbGV0ZUFsZXJ0Q2hhbm5lbFJlcXVlc3QaLC56ZW5pdGRlY2suYXBpLnYxLkRlbGV0ZUFsZXJ0Q2hhbm5lbFJlc3BvbnNlEmQKC1Rlc3RDaGFubmVsEikuemVuaXRkZWNrLmFwaS52MS5UZXN0QWxlcnRDaGFubmVsUmVxdWVzdBoqLnplbml0ZGVjay5hcGkudjEuVGVzdEFsZXJ0Q2hhbm5lbFJlc3BvbnNlElcKCkxpc3RBbGVydHMSIy56ZW5pdGRlY2suYXBpLnYxLkxpc3RBbGVydHNSZXF1ZXN0GiQuemVuaXRkZWNrLmFwaS52MS5MaXN0QWxlcnRzUmVzcG9uc2USaQoQQWNrbm93bGVkZ2VBbGVydBIpLnplbml0ZGVjay5hcGkudjEuQWNrbm93bGVkZ2VBbGVydFJlcXVlc3QaKi56ZW5pdGRlY2suYXBpLnYxLkFja25vd2xlZGdlQWxlcnRSZXNwb25zZRJgCg1TaWxlbmNlQWxlcnRzEiYuemVuaXRkZWNrLmFwaS52MS5TaWxlbmNlQWxlcnRzUmVxdWVzdBonLnplbml0ZGVjay5hcGkudjEuU2lsZW5jZUFsZXJ0c1Jlc3BvbnNlEmcKDExpc3RTaWxlbmNlcxIqLnplbml0ZGVjay5hcGkudjEuTGlzdEFsZXJ0U2lsZW5jZXNSZXF1ZXN0GisuemVuaXRkZWNrLmFwaS52MS5MaXN0QWxlcnRTaWxlbmNlc1Jlc3BvbnNlEmoKDURlbGV0ZVNpbGVuY2USKy56ZW5pdGRlY2suYXBpLnYxLkRlbGV0ZUFsZXJ0U2lsZW5jZVJlcXVlc3QaLC56ZW5pdGRlY2suYXBpLnYxLkRlbGV0ZUFsZXJ0U2lsZW5jZVJlc3BvbnNlElMKC1dhdGNoQWxlcnRzEiQuemVuaXRkZWNrLmFwaS52MS5XYXRjaEFsZXJ0c1JlcXVlc3QaHC56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0RXZlbnQwAWIGcHJvdG8z", [file_google_protobuf_timestamp]);
+  fileDesc("Ch16ZW5pdGRlY2svYXBpL3YxL2FsZXJ0cy5wcm90bxIQemVuaXRkZWNrLmFwaS52MSLaAQoKQWxlcnRTY29wZRIVCgthbGxfc2VydmVycxgBIAEoCEgAEjYKBmxhYmVscxgCIAEoCzIkLnplbml0ZGVjay5hcGkudjEuQWxlcnRMYWJlbFNlbGVjdG9ySAASNgoKc2VydmVyX2lkcxgDIAEoCzIgLnplbml0ZGVjay5hcGkudjEuQWxlcnRTZXJ2ZXJJRHNIABI5CgdjbHVzdGVyGAQgASgLMiYuemVuaXRkZWNrLmFwaS52MS5BbGVydENsdXN0ZXJTZWxlY3RvckgAQgoKCHNlbGVjdG9yIjkKFEFsZXJ0Q2x1c3RlclNlbGVjdG9yEhIKCmNsdXN0ZXJfaWQYASABKAkSDQoFcm9sZXMYAiADKAkiggEKEkFsZXJ0TGFiZWxTZWxlY3RvchI+CgVtYXRjaBgBIAMoCzIvLnplbml0ZGVjay5hcGkudjEuQWxlcnRMYWJlbFNlbGVjdG9yLk1hdGNoRW50cnkaLAoKTWF0Y2hFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIh0KDkFsZXJ0U2VydmVySURzEgsKA2lkcxgBIAMoCSK0AQoUQWxlcnRNZXRyaWNUaHJlc2hvbGQSLQoGbWV0cmljGAEgASgOMh0uemVuaXRkZWNrLmFwaS52MS5BbGVydE1ldHJpYxISCgptb3VudHBvaW50GAIgASgJEjEKCG9wZXJhdG9yGAMgASgOMh8uemVuaXRkZWNrLmFwaS52MS5BbGVydE9wZXJhdG9yEhEKCXRocmVzaG9sZBgEIAEoARITCgtmb3Jfc2Vjb25kcxgFIAEoDSIpChJBbGVydFNlcnZlck9mZmxpbmUSEwoLZm9yX3NlY29uZHMYASABKA0iRgoPQWxlcnRVbml0RmFpbGVkEhUKDXVuaXRfcGF0dGVybnMYASADKAkSHAoUYXV0b19yZXNvbHZlX3NlY29uZHMYAiABKA0iPQoPQWxlcnRBZ2VudEV2ZW50EgwKBGtpbmQYASABKAkSHAoUYXV0b19yZXNvbHZlX3NlY29uZHMYAiABKA0ihgIKDkFsZXJ0Q29uZGl0aW9uEjgKBm1ldHJpYxgBIAEoCzImLnplbml0ZGVjay5hcGkudjEuQWxlcnRNZXRyaWNUaHJlc2hvbGRIABI+Cg5zZXJ2ZXJfb2ZmbGluZRgCIAEoCzIkLnplbml0ZGVjay5hcGkudjEuQWxlcnRTZXJ2ZXJPZmZsaW5lSAASOAoLdW5pdF9mYWlsZWQYAyABKAsyIS56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0VW5pdEZhaWxlZEgAEjgKC2FnZW50X2V2ZW50GAQgASgLMiEuemVuaXRkZWNrLmFwaS52MS5BbGVydEFnZW50RXZlbnRIAEIGCgRraW5kIo0DCglBbGVydFJ1bGUSCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCRITCgtkZXNjcmlwdGlvbhgDIAEoCRIrCgVzY29wZRgEIAEoCzIcLnplbml0ZGVjay5hcGkudjEuQWxlcnRTY29wZRIzCgljb25kaXRpb24YBSABKAsyIC56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0Q29uZGl0aW9uEjEKCHNldmVyaXR5GAYgASgOMh8uemVuaXRkZWNrLmFwaS52MS5BbGVydFNldmVyaXR5EhMKC2NoYW5uZWxfaWRzGAcgAygJEh8KF3JlcGVhdF9pbnRlcnZhbF9zZWNvbmRzGAggASgNEg8KB2VuYWJsZWQYCSABKAgSFQoNc2VuZF9yZXNvbHZlZBgKIAEoCBIuCgpjcmVhdGVkX2F0GAsgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIuCgp1cGRhdGVkX2F0GAwgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCK4AQoPQWxlcnRTbXRwQ29uZmlnEgwKBGhvc3QYASABKAkSDAoEcG9ydBgCIAEoDRI1CghzZWN1cml0eRgDIAEoDjIjLnplbml0ZGVjay5hcGkudjEuQWxlcnRTbXRwU2VjdXJpdHkSEAoIdXNlcm5hbWUYBCABKAkSEAoIcGFzc3dvcmQYBSABKAkSFAoMaGFzX3Bhc3N3b3JkGAYgASgIEgwKBGZyb20YByABKAkSCgoCdG8YCCADKAkiQgoSQWxlcnREaXNjb3JkQ29uZmlnEhMKC3dlYmhvb2tfdXJsGAEgASgJEhcKD2hhc193ZWJob29rX3VybBgCIAEoCCJQChNBbGVydFRlbGVncmFtQ29uZmlnEhEKCWJvdF90b2tlbhgBIAEoCRIVCg1oYXNfYm90X3Rva2VuGAIgASgIEg8KB2NoYXRfaWQYAyABKAki/AIKDEFsZXJ0Q2hhbm5lbBIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEjAKBGtpbmQYAyABKA4yIi56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0Q2hhbm5lbEtpbmQSDwoHZW5hYmxlZBgEIAEoCBIxCgRzbXRwGAUgASgLMiEuemVuaXRkZWNrLmFwaS52MS5BbGVydFNtdHBDb25maWdIABI3CgdkaXNjb3JkGAYgASgLMiQuemVuaXRkZWNrLmFwaS52MS5BbGVydERpc2NvcmRDb25maWdIABI5Cgh0ZWxlZ3JhbRgHIAEoCzIlLnplbml0ZGVjay5hcGkudjEuQWxlcnRUZWxlZ3JhbUNvbmZpZ0gAEi4KCmNyZWF0ZWRfYXQYCCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCnVwZGF0ZWRfYXQYCSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wQggKBmNvbmZpZyKPBQoFQWxlcnQSCgoCaWQYASABKAkSDwoHcnVsZV9pZBgCIAEoCRIRCglydWxlX25hbWUYAyABKAkSEQoJc2VydmVyX2lkGAQgASgJEhMKC3NlcnZlcl9uYW1lGAUgASgJEisKBXN0YXRlGAYgASgOMhwuemVuaXRkZWNrLmFwaS52MS5BbGVydFN0YXRlEjEKCHNldmVyaXR5GAcgASgOMh8uemVuaXRkZWNrLmFwaS52MS5BbGVydFNldmVyaXR5EhMKC2ZpbmdlcnByaW50GAggASgJEg0KBXZhbHVlGAkgASgBEjUKB2RldGFpbHMYCiADKAsyJC56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0LkRldGFpbHNFbnRyeRIuCgpzdGFydGVkX2F0GAsgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBItCglmaXJpbmdfYXQYDCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi8KC3Jlc29sdmVkX2F0GA0gASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBI0ChBsYXN0X25vdGlmaWVkX2F0GA4gASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIXCg9hY2tub3dsZWRnZWRfYnkYDyABKAkSMwoPYWNrbm93bGVkZ2VkX2F0GBAgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIbChNhY2tub3dsZWRnZV9jb21tZW50GBEgASgJEhIKCnN1cHByZXNzZWQYEiABKAgaLgoMRGV0YWlsc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEi7wEKDEFsZXJ0U2lsZW5jZRIKCgJpZBgBIAEoCRIPCgdydWxlX2lkGAIgASgJEhEKCXNlcnZlcl9pZBgDIAEoCRItCglzdGFydHNfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEisKB2VuZHNfYXQYBSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEg8KB2NvbW1lbnQYBiABKAkSEgoKY3JlYXRlZF9ieRgHIAEoCRIuCgpjcmVhdGVkX2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCIXChVMaXN0QWxlcnRSdWxlc1JlcXVlc3QiRAoWTGlzdEFsZXJ0UnVsZXNSZXNwb25zZRIqCgVydWxlcxgBIAMoCzIbLnplbml0ZGVjay5hcGkudjEuQWxlcnRSdWxlIiEKE0dldEFsZXJ0UnVsZVJlcXVlc3QSCgoCaWQYASABKAkiQQoUR2V0QWxlcnRSdWxlUmVzcG9uc2USKQoEcnVsZRgBIAEoCzIbLnplbml0ZGVjay5hcGkudjEuQWxlcnRSdWxlIkMKFkNyZWF0ZUFsZXJ0UnVsZVJlcXVlc3QSKQoEcnVsZRgBIAEoCzIbLnplbml0ZGVjay5hcGkudjEuQWxlcnRSdWxlIkQKF0NyZWF0ZUFsZXJ0UnVsZVJlc3BvbnNlEikKBHJ1bGUYASABKAsyGy56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0UnVsZSJDChZVcGRhdGVBbGVydFJ1bGVSZXF1ZXN0EikKBHJ1bGUYASABKAsyGy56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0UnVsZSJEChdVcGRhdGVBbGVydFJ1bGVSZXNwb25zZRIpCgRydWxlGAEgASgLMhsuemVuaXRkZWNrLmFwaS52MS5BbGVydFJ1bGUiJAoWRGVsZXRlQWxlcnRSdWxlUmVxdWVzdBIKCgJpZBgBIAEoCSIZChdEZWxldGVBbGVydFJ1bGVSZXNwb25zZSIaChhMaXN0QWxlcnRDaGFubmVsc1JlcXVlc3QiTQoZTGlzdEFsZXJ0Q2hhbm5lbHNSZXNwb25zZRIwCghjaGFubmVscxgBIAMoCzIeLnplbml0ZGVjay5hcGkudjEuQWxlcnRDaGFubmVsIkwKGUNyZWF0ZUFsZXJ0Q2hhbm5lbFJlcXVlc3QSLwoHY2hhbm5lbBgBIAEoCzIeLnplbml0ZGVjay5hcGkudjEuQWxlcnRDaGFubmVsIk0KGkNyZWF0ZUFsZXJ0Q2hhbm5lbFJlc3BvbnNlEi8KB2NoYW5uZWwYASABKAsyHi56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0Q2hhbm5lbCJMChlVcGRhdGVBbGVydENoYW5uZWxSZXF1ZXN0Ei8KB2NoYW5uZWwYASABKAsyHi56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0Q2hhbm5lbCJNChpVcGRhdGVBbGVydENoYW5uZWxSZXNwb25zZRIvCgdjaGFubmVsGAEgASgLMh4uemVuaXRkZWNrLmFwaS52MS5BbGVydENoYW5uZWwiJwoZRGVsZXRlQWxlcnRDaGFubmVsUmVxdWVzdBIKCgJpZBgBIAEoCSIcChpEZWxldGVBbGVydENoYW5uZWxSZXNwb25zZSItChdUZXN0QWxlcnRDaGFubmVsUmVxdWVzdBISCgpjaGFubmVsX2lkGAEgASgJIjUKGFRlc3RBbGVydENoYW5uZWxSZXNwb25zZRIKCgJvaxgBIAEoCBINCgVlcnJvchgCIAEoCSKMAQoRTGlzdEFsZXJ0c1JlcXVlc3QSLAoGc3RhdGVzGAEgAygOMhwuemVuaXRkZWNrLmFwaS52MS5BbGVydFN0YXRlEhEKCXNlcnZlcl9pZBgCIAEoCRIPCgdydWxlX2lkGAMgASgJEhEKCXBhZ2Vfc2l6ZRgEIAEoDRISCgpwYWdlX3Rva2VuGAUgASgJIlYKEkxpc3RBbGVydHNSZXNwb25zZRInCgZhbGVydHMYASADKAsyFy56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0EhcKD25leHRfcGFnZV90b2tlbhgCIAEoCSI8ChdBY2tub3dsZWRnZUFsZXJ0UmVxdWVzdBIQCghhbGVydF9pZBgBIAEoCRIPCgdjb21tZW50GAIgASgJIkIKGEFja25vd2xlZGdlQWxlcnRSZXNwb25zZRImCgVhbGVydBgBIAEoCzIXLnplbml0ZGVjay5hcGkudjEuQWxlcnQidgoUU2lsZW5jZUFsZXJ0c1JlcXVlc3QSDwoHcnVsZV9pZBgBIAEoCRIRCglzZXJ2ZXJfaWQYAiABKAkSKQoFdW50aWwYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEg8KB2NvbW1lbnQYBCABKAkiSAoVU2lsZW5jZUFsZXJ0c1Jlc3BvbnNlEi8KB3NpbGVuY2UYASABKAsyHi56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0U2lsZW5jZSIzChhMaXN0QWxlcnRTaWxlbmNlc1JlcXVlc3QSFwoPaW5jbHVkZV9leHBpcmVkGAEgASgIIk0KGUxpc3RBbGVydFNpbGVuY2VzUmVzcG9uc2USMAoIc2lsZW5jZXMYASADKAsyHi56ZW5pdGRlY2suYXBpLnYxLkFsZXJ0U2lsZW5jZSInChlEZWxldGVBbGVydFNpbGVuY2VSZXF1ZXN0EgoKAmlkGAEgASgJIhwKGkRlbGV0ZUFsZXJ0U2lsZW5jZVJlc3BvbnNlIjgKEldhdGNoQWxlcnRzUmVxdWVzdBIRCglzZXJ2ZXJfaWQYASABKAkSDwoHcnVsZV9pZBgCIAEoCSKOAQoKQWxlcnRFdmVudBIuCgR0eXBlGAEgASgOMiAuemVuaXRkZWNrLmFwaS52MS5BbGVydEV2ZW50VHlwZRImCgVhbGVydBgCIAEoCzIXLnplbml0ZGVjay5hcGkudjEuQWxlcnQSKAoEdGltZRgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAqgQEKDUFsZXJ0U2V2ZXJpdHkSHgoaQUxFUlRfU0VWRVJJVFlfVU5TUEVDSUZJRUQQABIXChNBTEVSVF9TRVZFUklUWV9JTkZPEAESGgoWQUxFUlRfU0VWRVJJVFlfV0FSTklORxACEhsKF0FMRVJUX1NFVkVSSVRZX0NSSVRJQ0FMEAMq/gEKC0FsZXJ0TWV0cmljEhwKGEFMRVJUX01FVFJJQ19VTlNQRUNJRklFRBAAEhQKEEFMRVJUX01FVFJJQ19DUFUQARIhCh1BTEVSVF9NRVRSSUNfTUVNX1VTRURfUEVSQ0VOVBACEiIKHkFMRVJUX01FVFJJQ19ESVNLX1VTRURfUEVSQ0VOVBADEh4KGkFMRVJUX01FVFJJQ19MT0FEMV9QRVJfQ1BVEAQSIgoeQUxFUlRfTUVUUklDX1NXQVBfVVNFRF9QRVJDRU5UEAUSFwoTQUxFUlRfTUVUUklDX05FVF9SWBAGEhcKE0FMRVJUX01FVFJJQ19ORVRfVFgQByqNAQoNQWxlcnRPcGVyYXRvchIeChpBTEVSVF9PUEVSQVRPUl9VTlNQRUNJRklFRBAAEhUKEUFMRVJUX09QRVJBVE9SX0dUEAESFgoSQUxFUlRfT1BFUkFUT1JfR1RFEAISFQoRQUxFUlRfT1BFUkFUT1JfTFQQAxIWChJBTEVSVF9PUEVSQVRPUl9MVEUQBCqUAQoQQWxlcnRDaGFubmVsS2luZBIiCh5BTEVSVF9DSEFOTkVMX0tJTkRfVU5TUEVDSUZJRUQQABIbChdBTEVSVF9DSEFOTkVMX0tJTkRfU01UUBABEh4KGkFMRVJUX0NIQU5ORUxfS0lORF9ESVNDT1JEEAISHwobQUxFUlRfQ0hBTk5FTF9LSU5EX1RFTEVHUkFNEAMqdwoRQWxlcnRTbXRwU2VjdXJpdHkSIwofQUxFUlRfU01UUF9TRUNVUklUWV9VTlNQRUNJRklFRBAAEiAKHEFMRVJUX1NNVFBfU0VDVVJJVFlfU1RBUlRUTFMQARIbChdBTEVSVF9TTVRQX1NFQ1VSSVRZX1RMUxACKnQKCkFsZXJ0U3RhdGUSGwoXQUxFUlRfU1RBVEVfVU5TUEVDSUZJRUQQABIXChNBTEVSVF9TVEFURV9QRU5ESU5HEAESFgoSQUxFUlRfU1RBVEVfRklSSU5HEAISGAoUQUxFUlRfU1RBVEVfUkVTT0xWRUQQAyrNAQoOQWxlcnRFdmVudFR5cGUSIAocQUxFUlRfRVZFTlRfVFlQRV9VTlNQRUNJRklFRBAAEhwKGEFMRVJUX0VWRU5UX1RZUEVfUEVORElORxABEhsKF0FMRVJUX0VWRU5UX1RZUEVfRklSSU5HEAISHQoZQUxFUlRfRVZFTlRfVFlQRV9SRVNPTFZFRBADEiEKHUFMRVJUX0VWRU5UX1RZUEVfQUNLTk9XTEVER0VEEAQSHAoYQUxFUlRfRVZFTlRfVFlQRV9DTEVBUkVEEAUy1AwKDEFsZXJ0U2VydmljZRJeCglMaXN0UnVsZXMSJy56ZW5pdGRlY2suYXBpLnYxLkxpc3RBbGVydFJ1bGVzUmVxdWVzdBooLnplbml0ZGVjay5hcGkudjEuTGlzdEFsZXJ0UnVsZXNSZXNwb25zZRJYCgdHZXRSdWxlEiUuemVuaXRkZWNrLmFwaS52MS5HZXRBbGVydFJ1bGVSZXF1ZXN0GiYuemVuaXRkZWNrLmFwaS52MS5HZXRBbGVydFJ1bGVSZXNwb25zZRJhCgpDcmVhdGVSdWxlEiguemVuaXRkZWNrLmFwaS52MS5DcmVhdGVBbGVydFJ1bGVSZXF1ZXN0GikuemVuaXRkZWNrLmFwaS52MS5DcmVhdGVBbGVydFJ1bGVSZXNwb25zZRJhCgpVcGRhdGVSdWxlEiguemVuaXRkZWNrLmFwaS52MS5VcGRhdGVBbGVydFJ1bGVSZXF1ZXN0GikuemVuaXRkZWNrLmFwaS52MS5VcGRhdGVBbGVydFJ1bGVSZXNwb25zZRJhCgpEZWxldGVSdWxlEiguemVuaXRkZWNrLmFwaS52MS5EZWxldGVBbGVydFJ1bGVSZXF1ZXN0GikuemVuaXRkZWNrLmFwaS52MS5EZWxldGVBbGVydFJ1bGVSZXNwb25zZRJnCgxMaXN0Q2hhbm5lbHMSKi56ZW5pdGRlY2suYXBpLnYxLkxpc3RBbGVydENoYW5uZWxzUmVxdWVzdBorLnplbml0ZGVjay5hcGkudjEuTGlzdEFsZXJ0Q2hhbm5lbHNSZXNwb25zZRJqCg1DcmVhdGVDaGFubmVsEisuemVuaXRkZWNrLmFwaS52MS5DcmVhdGVBbGVydENoYW5uZWxSZXF1ZXN0GiwuemVuaXRkZWNrLmFwaS52MS5DcmVhdGVBbGVydENoYW5uZWxSZXNwb25zZRJqCg1VcGRhdGVDaGFubmVsEisuemVuaXRkZWNrLmFwaS52MS5VcGRhdGVBbGVydENoYW5uZWxSZXF1ZXN0GiwuemVuaXRkZWNrLmFwaS52MS5VcGRhdGVBbGVydENoYW5uZWxSZXNwb25zZRJqCg1EZWxldGVDaGFubmVsEisuemVuaXRkZWNrLmFwaS52MS5EZWxldGVBbGVydENoYW5uZWxSZXF1ZXN0GiwuemVuaXRkZWNrLmFwaS52MS5EZWxldGVBbGVydENoYW5uZWxSZXNwb25zZRJkCgtUZXN0Q2hhbm5lbBIpLnplbml0ZGVjay5hcGkudjEuVGVzdEFsZXJ0Q2hhbm5lbFJlcXVlc3QaKi56ZW5pdGRlY2suYXBpLnYxLlRlc3RBbGVydENoYW5uZWxSZXNwb25zZRJXCgpMaXN0QWxlcnRzEiMuemVuaXRkZWNrLmFwaS52MS5MaXN0QWxlcnRzUmVxdWVzdBokLnplbml0ZGVjay5hcGkudjEuTGlzdEFsZXJ0c1Jlc3BvbnNlEmkKEEFja25vd2xlZGdlQWxlcnQSKS56ZW5pdGRlY2suYXBpLnYxLkFja25vd2xlZGdlQWxlcnRSZXF1ZXN0GiouemVuaXRkZWNrLmFwaS52MS5BY2tub3dsZWRnZUFsZXJ0UmVzcG9uc2USYAoNU2lsZW5jZUFsZXJ0cxImLnplbml0ZGVjay5hcGkudjEuU2lsZW5jZUFsZXJ0c1JlcXVlc3QaJy56ZW5pdGRlY2suYXBpLnYxLlNpbGVuY2VBbGVydHNSZXNwb25zZRJnCgxMaXN0U2lsZW5jZXMSKi56ZW5pdGRlY2suYXBpLnYxLkxpc3RBbGVydFNpbGVuY2VzUmVxdWVzdBorLnplbml0ZGVjay5hcGkudjEuTGlzdEFsZXJ0U2lsZW5jZXNSZXNwb25zZRJqCg1EZWxldGVTaWxlbmNlEisuemVuaXRkZWNrLmFwaS52MS5EZWxldGVBbGVydFNpbGVuY2VSZXF1ZXN0GiwuemVuaXRkZWNrLmFwaS52MS5EZWxldGVBbGVydFNpbGVuY2VSZXNwb25zZRJTCgtXYXRjaEFsZXJ0cxIkLnplbml0ZGVjay5hcGkudjEuV2F0Y2hBbGVydHNSZXF1ZXN0GhwuemVuaXRkZWNrLmFwaS52MS5BbGVydEV2ZW50MAFiBnByb3RvMw", [file_google_protobuf_timestamp]);
 
 /**
  * AlertScope selects the servers a rule applies to. Exactly one must be set.
@@ -47,6 +47,16 @@ export type AlertScope = Message<"zenitdeck.api.v1.AlertScope"> & {
      */
     value: AlertServerIDs;
     case: "serverIds";
+  } | {
+    /**
+     * Members of a logical cluster, resolved on every evaluation: servers
+     * added to the cluster are covered, removed ones are not; a deleted
+     * cluster matches no server.
+     *
+     * @generated from field: zenitdeck.api.v1.AlertClusterSelector cluster = 4;
+     */
+    value: AlertClusterSelector;
+    case: "cluster";
   } | { case: undefined; value?: undefined };
 };
 
@@ -56,6 +66,32 @@ export type AlertScope = Message<"zenitdeck.api.v1.AlertScope"> & {
  */
 export const AlertScopeSchema: GenMessage<AlertScope> = /*@__PURE__*/
   messageDesc(file_zenitdeck_api_v1_alerts, 0);
+
+/**
+ * @generated from message zenitdeck.api.v1.AlertClusterSelector
+ */
+export type AlertClusterSelector = Message<"zenitdeck.api.v1.AlertClusterSelector"> & {
+  /**
+   * Logical cluster id (UUID); the cluster must exist when the rule is saved.
+   *
+   * @generated from field: string cluster_id = 1;
+   */
+  clusterId: string;
+
+  /**
+   * Optional: only members carrying at least one of these roles.
+   *
+   * @generated from field: repeated string roles = 2;
+   */
+  roles: string[];
+};
+
+/**
+ * Describes the message zenitdeck.api.v1.AlertClusterSelector.
+ * Use `create(AlertClusterSelectorSchema)` to create a new message.
+ */
+export const AlertClusterSelectorSchema: GenMessage<AlertClusterSelector> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_api_v1_alerts, 1);
 
 /**
  * @generated from message zenitdeck.api.v1.AlertLabelSelector
@@ -74,7 +110,7 @@ export type AlertLabelSelector = Message<"zenitdeck.api.v1.AlertLabelSelector"> 
  * Use `create(AlertLabelSelectorSchema)` to create a new message.
  */
 export const AlertLabelSelectorSchema: GenMessage<AlertLabelSelector> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 1);
+  messageDesc(file_zenitdeck_api_v1_alerts, 2);
 
 /**
  * @generated from message zenitdeck.api.v1.AlertServerIDs
@@ -91,7 +127,7 @@ export type AlertServerIDs = Message<"zenitdeck.api.v1.AlertServerIDs"> & {
  * Use `create(AlertServerIDsSchema)` to create a new message.
  */
 export const AlertServerIDsSchema: GenMessage<AlertServerIDs> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 2);
+  messageDesc(file_zenitdeck_api_v1_alerts, 3);
 
 /**
  * AlertMetricThreshold fires when the metric of the newest 1 minute aggregate
@@ -136,7 +172,7 @@ export type AlertMetricThreshold = Message<"zenitdeck.api.v1.AlertMetricThreshol
  * Use `create(AlertMetricThresholdSchema)` to create a new message.
  */
 export const AlertMetricThresholdSchema: GenMessage<AlertMetricThreshold> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 3);
+  messageDesc(file_zenitdeck_api_v1_alerts, 4);
 
 /**
  * AlertServerOffline fires when a server has been offline for for_seconds.
@@ -155,7 +191,7 @@ export type AlertServerOffline = Message<"zenitdeck.api.v1.AlertServerOffline"> 
  * Use `create(AlertServerOfflineSchema)` to create a new message.
  */
 export const AlertServerOfflineSchema: GenMessage<AlertServerOffline> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 4);
+  messageDesc(file_zenitdeck_api_v1_alerts, 5);
 
 /**
  * AlertUnitFailed fires on agent events of kind "unit_failed" whose unit
@@ -184,7 +220,7 @@ export type AlertUnitFailed = Message<"zenitdeck.api.v1.AlertUnitFailed"> & {
  * Use `create(AlertUnitFailedSchema)` to create a new message.
  */
 export const AlertUnitFailedSchema: GenMessage<AlertUnitFailed> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 5);
+  messageDesc(file_zenitdeck_api_v1_alerts, 6);
 
 /**
  * AlertAgentEvent fires on agent events of the given kind (e.g.
@@ -212,7 +248,7 @@ export type AlertAgentEvent = Message<"zenitdeck.api.v1.AlertAgentEvent"> & {
  * Use `create(AlertAgentEventSchema)` to create a new message.
  */
 export const AlertAgentEventSchema: GenMessage<AlertAgentEvent> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 6);
+  messageDesc(file_zenitdeck_api_v1_alerts, 7);
 
 /**
  * @generated from message zenitdeck.api.v1.AlertCondition
@@ -253,7 +289,7 @@ export type AlertCondition = Message<"zenitdeck.api.v1.AlertCondition"> & {
  * Use `create(AlertConditionSchema)` to create a new message.
  */
 export const AlertConditionSchema: GenMessage<AlertCondition> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 7);
+  messageDesc(file_zenitdeck_api_v1_alerts, 8);
 
 /**
  * @generated from message zenitdeck.api.v1.AlertRule
@@ -333,7 +369,7 @@ export type AlertRule = Message<"zenitdeck.api.v1.AlertRule"> & {
  * Use `create(AlertRuleSchema)` to create a new message.
  */
 export const AlertRuleSchema: GenMessage<AlertRule> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 8);
+  messageDesc(file_zenitdeck_api_v1_alerts, 9);
 
 /**
  * @generated from message zenitdeck.api.v1.AlertSmtpConfig
@@ -392,7 +428,7 @@ export type AlertSmtpConfig = Message<"zenitdeck.api.v1.AlertSmtpConfig"> & {
  * Use `create(AlertSmtpConfigSchema)` to create a new message.
  */
 export const AlertSmtpConfigSchema: GenMessage<AlertSmtpConfig> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 9);
+  messageDesc(file_zenitdeck_api_v1_alerts, 10);
 
 /**
  * @generated from message zenitdeck.api.v1.AlertDiscordConfig
@@ -419,7 +455,7 @@ export type AlertDiscordConfig = Message<"zenitdeck.api.v1.AlertDiscordConfig"> 
  * Use `create(AlertDiscordConfigSchema)` to create a new message.
  */
 export const AlertDiscordConfigSchema: GenMessage<AlertDiscordConfig> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 10);
+  messageDesc(file_zenitdeck_api_v1_alerts, 11);
 
 /**
  * @generated from message zenitdeck.api.v1.AlertTelegramConfig
@@ -452,7 +488,7 @@ export type AlertTelegramConfig = Message<"zenitdeck.api.v1.AlertTelegramConfig"
  * Use `create(AlertTelegramConfigSchema)` to create a new message.
  */
 export const AlertTelegramConfigSchema: GenMessage<AlertTelegramConfig> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 11);
+  messageDesc(file_zenitdeck_api_v1_alerts, 12);
 
 /**
  * @generated from message zenitdeck.api.v1.AlertChannel
@@ -523,7 +559,7 @@ export type AlertChannel = Message<"zenitdeck.api.v1.AlertChannel"> & {
  * Use `create(AlertChannelSchema)` to create a new message.
  */
 export const AlertChannelSchema: GenMessage<AlertChannel> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 12);
+  messageDesc(file_zenitdeck_api_v1_alerts, 13);
 
 /**
  * @generated from message zenitdeck.api.v1.Alert
@@ -634,7 +670,7 @@ export type Alert = Message<"zenitdeck.api.v1.Alert"> & {
  * Use `create(AlertSchema)` to create a new message.
  */
 export const AlertSchema: GenMessage<Alert> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 13);
+  messageDesc(file_zenitdeck_api_v1_alerts, 14);
 
 /**
  * @generated from message zenitdeck.api.v1.AlertSilence
@@ -686,7 +722,7 @@ export type AlertSilence = Message<"zenitdeck.api.v1.AlertSilence"> & {
  * Use `create(AlertSilenceSchema)` to create a new message.
  */
 export const AlertSilenceSchema: GenMessage<AlertSilence> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 14);
+  messageDesc(file_zenitdeck_api_v1_alerts, 15);
 
 /**
  * @generated from message zenitdeck.api.v1.ListAlertRulesRequest
@@ -699,7 +735,7 @@ export type ListAlertRulesRequest = Message<"zenitdeck.api.v1.ListAlertRulesRequ
  * Use `create(ListAlertRulesRequestSchema)` to create a new message.
  */
 export const ListAlertRulesRequestSchema: GenMessage<ListAlertRulesRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 15);
+  messageDesc(file_zenitdeck_api_v1_alerts, 16);
 
 /**
  * @generated from message zenitdeck.api.v1.ListAlertRulesResponse
@@ -716,7 +752,7 @@ export type ListAlertRulesResponse = Message<"zenitdeck.api.v1.ListAlertRulesRes
  * Use `create(ListAlertRulesResponseSchema)` to create a new message.
  */
 export const ListAlertRulesResponseSchema: GenMessage<ListAlertRulesResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 16);
+  messageDesc(file_zenitdeck_api_v1_alerts, 17);
 
 /**
  * @generated from message zenitdeck.api.v1.GetAlertRuleRequest
@@ -733,7 +769,7 @@ export type GetAlertRuleRequest = Message<"zenitdeck.api.v1.GetAlertRuleRequest"
  * Use `create(GetAlertRuleRequestSchema)` to create a new message.
  */
 export const GetAlertRuleRequestSchema: GenMessage<GetAlertRuleRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 17);
+  messageDesc(file_zenitdeck_api_v1_alerts, 18);
 
 /**
  * @generated from message zenitdeck.api.v1.GetAlertRuleResponse
@@ -750,7 +786,7 @@ export type GetAlertRuleResponse = Message<"zenitdeck.api.v1.GetAlertRuleRespons
  * Use `create(GetAlertRuleResponseSchema)` to create a new message.
  */
 export const GetAlertRuleResponseSchema: GenMessage<GetAlertRuleResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 18);
+  messageDesc(file_zenitdeck_api_v1_alerts, 19);
 
 /**
  * @generated from message zenitdeck.api.v1.CreateAlertRuleRequest
@@ -767,7 +803,7 @@ export type CreateAlertRuleRequest = Message<"zenitdeck.api.v1.CreateAlertRuleRe
  * Use `create(CreateAlertRuleRequestSchema)` to create a new message.
  */
 export const CreateAlertRuleRequestSchema: GenMessage<CreateAlertRuleRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 19);
+  messageDesc(file_zenitdeck_api_v1_alerts, 20);
 
 /**
  * @generated from message zenitdeck.api.v1.CreateAlertRuleResponse
@@ -784,7 +820,7 @@ export type CreateAlertRuleResponse = Message<"zenitdeck.api.v1.CreateAlertRuleR
  * Use `create(CreateAlertRuleResponseSchema)` to create a new message.
  */
 export const CreateAlertRuleResponseSchema: GenMessage<CreateAlertRuleResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 20);
+  messageDesc(file_zenitdeck_api_v1_alerts, 21);
 
 /**
  * @generated from message zenitdeck.api.v1.UpdateAlertRuleRequest
@@ -803,7 +839,7 @@ export type UpdateAlertRuleRequest = Message<"zenitdeck.api.v1.UpdateAlertRuleRe
  * Use `create(UpdateAlertRuleRequestSchema)` to create a new message.
  */
 export const UpdateAlertRuleRequestSchema: GenMessage<UpdateAlertRuleRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 21);
+  messageDesc(file_zenitdeck_api_v1_alerts, 22);
 
 /**
  * @generated from message zenitdeck.api.v1.UpdateAlertRuleResponse
@@ -820,7 +856,7 @@ export type UpdateAlertRuleResponse = Message<"zenitdeck.api.v1.UpdateAlertRuleR
  * Use `create(UpdateAlertRuleResponseSchema)` to create a new message.
  */
 export const UpdateAlertRuleResponseSchema: GenMessage<UpdateAlertRuleResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 22);
+  messageDesc(file_zenitdeck_api_v1_alerts, 23);
 
 /**
  * @generated from message zenitdeck.api.v1.DeleteAlertRuleRequest
@@ -837,7 +873,7 @@ export type DeleteAlertRuleRequest = Message<"zenitdeck.api.v1.DeleteAlertRuleRe
  * Use `create(DeleteAlertRuleRequestSchema)` to create a new message.
  */
 export const DeleteAlertRuleRequestSchema: GenMessage<DeleteAlertRuleRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 23);
+  messageDesc(file_zenitdeck_api_v1_alerts, 24);
 
 /**
  * @generated from message zenitdeck.api.v1.DeleteAlertRuleResponse
@@ -850,7 +886,7 @@ export type DeleteAlertRuleResponse = Message<"zenitdeck.api.v1.DeleteAlertRuleR
  * Use `create(DeleteAlertRuleResponseSchema)` to create a new message.
  */
 export const DeleteAlertRuleResponseSchema: GenMessage<DeleteAlertRuleResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 24);
+  messageDesc(file_zenitdeck_api_v1_alerts, 25);
 
 /**
  * @generated from message zenitdeck.api.v1.ListAlertChannelsRequest
@@ -863,7 +899,7 @@ export type ListAlertChannelsRequest = Message<"zenitdeck.api.v1.ListAlertChanne
  * Use `create(ListAlertChannelsRequestSchema)` to create a new message.
  */
 export const ListAlertChannelsRequestSchema: GenMessage<ListAlertChannelsRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 25);
+  messageDesc(file_zenitdeck_api_v1_alerts, 26);
 
 /**
  * @generated from message zenitdeck.api.v1.ListAlertChannelsResponse
@@ -880,7 +916,7 @@ export type ListAlertChannelsResponse = Message<"zenitdeck.api.v1.ListAlertChann
  * Use `create(ListAlertChannelsResponseSchema)` to create a new message.
  */
 export const ListAlertChannelsResponseSchema: GenMessage<ListAlertChannelsResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 26);
+  messageDesc(file_zenitdeck_api_v1_alerts, 27);
 
 /**
  * @generated from message zenitdeck.api.v1.CreateAlertChannelRequest
@@ -897,7 +933,7 @@ export type CreateAlertChannelRequest = Message<"zenitdeck.api.v1.CreateAlertCha
  * Use `create(CreateAlertChannelRequestSchema)` to create a new message.
  */
 export const CreateAlertChannelRequestSchema: GenMessage<CreateAlertChannelRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 27);
+  messageDesc(file_zenitdeck_api_v1_alerts, 28);
 
 /**
  * @generated from message zenitdeck.api.v1.CreateAlertChannelResponse
@@ -914,7 +950,7 @@ export type CreateAlertChannelResponse = Message<"zenitdeck.api.v1.CreateAlertCh
  * Use `create(CreateAlertChannelResponseSchema)` to create a new message.
  */
 export const CreateAlertChannelResponseSchema: GenMessage<CreateAlertChannelResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 28);
+  messageDesc(file_zenitdeck_api_v1_alerts, 29);
 
 /**
  * @generated from message zenitdeck.api.v1.UpdateAlertChannelRequest
@@ -933,7 +969,7 @@ export type UpdateAlertChannelRequest = Message<"zenitdeck.api.v1.UpdateAlertCha
  * Use `create(UpdateAlertChannelRequestSchema)` to create a new message.
  */
 export const UpdateAlertChannelRequestSchema: GenMessage<UpdateAlertChannelRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 29);
+  messageDesc(file_zenitdeck_api_v1_alerts, 30);
 
 /**
  * @generated from message zenitdeck.api.v1.UpdateAlertChannelResponse
@@ -950,7 +986,7 @@ export type UpdateAlertChannelResponse = Message<"zenitdeck.api.v1.UpdateAlertCh
  * Use `create(UpdateAlertChannelResponseSchema)` to create a new message.
  */
 export const UpdateAlertChannelResponseSchema: GenMessage<UpdateAlertChannelResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 30);
+  messageDesc(file_zenitdeck_api_v1_alerts, 31);
 
 /**
  * @generated from message zenitdeck.api.v1.DeleteAlertChannelRequest
@@ -967,7 +1003,7 @@ export type DeleteAlertChannelRequest = Message<"zenitdeck.api.v1.DeleteAlertCha
  * Use `create(DeleteAlertChannelRequestSchema)` to create a new message.
  */
 export const DeleteAlertChannelRequestSchema: GenMessage<DeleteAlertChannelRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 31);
+  messageDesc(file_zenitdeck_api_v1_alerts, 32);
 
 /**
  * @generated from message zenitdeck.api.v1.DeleteAlertChannelResponse
@@ -980,7 +1016,7 @@ export type DeleteAlertChannelResponse = Message<"zenitdeck.api.v1.DeleteAlertCh
  * Use `create(DeleteAlertChannelResponseSchema)` to create a new message.
  */
 export const DeleteAlertChannelResponseSchema: GenMessage<DeleteAlertChannelResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 32);
+  messageDesc(file_zenitdeck_api_v1_alerts, 33);
 
 /**
  * @generated from message zenitdeck.api.v1.TestAlertChannelRequest
@@ -997,7 +1033,7 @@ export type TestAlertChannelRequest = Message<"zenitdeck.api.v1.TestAlertChannel
  * Use `create(TestAlertChannelRequestSchema)` to create a new message.
  */
 export const TestAlertChannelRequestSchema: GenMessage<TestAlertChannelRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 33);
+  messageDesc(file_zenitdeck_api_v1_alerts, 34);
 
 /**
  * @generated from message zenitdeck.api.v1.TestAlertChannelResponse
@@ -1021,7 +1057,7 @@ export type TestAlertChannelResponse = Message<"zenitdeck.api.v1.TestAlertChanne
  * Use `create(TestAlertChannelResponseSchema)` to create a new message.
  */
 export const TestAlertChannelResponseSchema: GenMessage<TestAlertChannelResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 34);
+  messageDesc(file_zenitdeck_api_v1_alerts, 35);
 
 /**
  * @generated from message zenitdeck.api.v1.ListAlertsRequest
@@ -1064,7 +1100,7 @@ export type ListAlertsRequest = Message<"zenitdeck.api.v1.ListAlertsRequest"> & 
  * Use `create(ListAlertsRequestSchema)` to create a new message.
  */
 export const ListAlertsRequestSchema: GenMessage<ListAlertsRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 35);
+  messageDesc(file_zenitdeck_api_v1_alerts, 36);
 
 /**
  * @generated from message zenitdeck.api.v1.ListAlertsResponse
@@ -1088,7 +1124,7 @@ export type ListAlertsResponse = Message<"zenitdeck.api.v1.ListAlertsResponse"> 
  * Use `create(ListAlertsResponseSchema)` to create a new message.
  */
 export const ListAlertsResponseSchema: GenMessage<ListAlertsResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 36);
+  messageDesc(file_zenitdeck_api_v1_alerts, 37);
 
 /**
  * @generated from message zenitdeck.api.v1.AcknowledgeAlertRequest
@@ -1110,7 +1146,7 @@ export type AcknowledgeAlertRequest = Message<"zenitdeck.api.v1.AcknowledgeAlert
  * Use `create(AcknowledgeAlertRequestSchema)` to create a new message.
  */
 export const AcknowledgeAlertRequestSchema: GenMessage<AcknowledgeAlertRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 37);
+  messageDesc(file_zenitdeck_api_v1_alerts, 38);
 
 /**
  * @generated from message zenitdeck.api.v1.AcknowledgeAlertResponse
@@ -1127,7 +1163,7 @@ export type AcknowledgeAlertResponse = Message<"zenitdeck.api.v1.AcknowledgeAler
  * Use `create(AcknowledgeAlertResponseSchema)` to create a new message.
  */
 export const AcknowledgeAlertResponseSchema: GenMessage<AcknowledgeAlertResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 38);
+  messageDesc(file_zenitdeck_api_v1_alerts, 39);
 
 /**
  * @generated from message zenitdeck.api.v1.SilenceAlertsRequest
@@ -1161,7 +1197,7 @@ export type SilenceAlertsRequest = Message<"zenitdeck.api.v1.SilenceAlertsReques
  * Use `create(SilenceAlertsRequestSchema)` to create a new message.
  */
 export const SilenceAlertsRequestSchema: GenMessage<SilenceAlertsRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 39);
+  messageDesc(file_zenitdeck_api_v1_alerts, 40);
 
 /**
  * @generated from message zenitdeck.api.v1.SilenceAlertsResponse
@@ -1178,7 +1214,7 @@ export type SilenceAlertsResponse = Message<"zenitdeck.api.v1.SilenceAlertsRespo
  * Use `create(SilenceAlertsResponseSchema)` to create a new message.
  */
 export const SilenceAlertsResponseSchema: GenMessage<SilenceAlertsResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 40);
+  messageDesc(file_zenitdeck_api_v1_alerts, 41);
 
 /**
  * @generated from message zenitdeck.api.v1.ListAlertSilencesRequest
@@ -1195,7 +1231,7 @@ export type ListAlertSilencesRequest = Message<"zenitdeck.api.v1.ListAlertSilenc
  * Use `create(ListAlertSilencesRequestSchema)` to create a new message.
  */
 export const ListAlertSilencesRequestSchema: GenMessage<ListAlertSilencesRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 41);
+  messageDesc(file_zenitdeck_api_v1_alerts, 42);
 
 /**
  * @generated from message zenitdeck.api.v1.ListAlertSilencesResponse
@@ -1212,7 +1248,7 @@ export type ListAlertSilencesResponse = Message<"zenitdeck.api.v1.ListAlertSilen
  * Use `create(ListAlertSilencesResponseSchema)` to create a new message.
  */
 export const ListAlertSilencesResponseSchema: GenMessage<ListAlertSilencesResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 42);
+  messageDesc(file_zenitdeck_api_v1_alerts, 43);
 
 /**
  * @generated from message zenitdeck.api.v1.DeleteAlertSilenceRequest
@@ -1229,7 +1265,7 @@ export type DeleteAlertSilenceRequest = Message<"zenitdeck.api.v1.DeleteAlertSil
  * Use `create(DeleteAlertSilenceRequestSchema)` to create a new message.
  */
 export const DeleteAlertSilenceRequestSchema: GenMessage<DeleteAlertSilenceRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 43);
+  messageDesc(file_zenitdeck_api_v1_alerts, 44);
 
 /**
  * @generated from message zenitdeck.api.v1.DeleteAlertSilenceResponse
@@ -1242,7 +1278,7 @@ export type DeleteAlertSilenceResponse = Message<"zenitdeck.api.v1.DeleteAlertSi
  * Use `create(DeleteAlertSilenceResponseSchema)` to create a new message.
  */
 export const DeleteAlertSilenceResponseSchema: GenMessage<DeleteAlertSilenceResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 44);
+  messageDesc(file_zenitdeck_api_v1_alerts, 45);
 
 /**
  * @generated from message zenitdeck.api.v1.WatchAlertsRequest
@@ -1266,7 +1302,7 @@ export type WatchAlertsRequest = Message<"zenitdeck.api.v1.WatchAlertsRequest"> 
  * Use `create(WatchAlertsRequestSchema)` to create a new message.
  */
 export const WatchAlertsRequestSchema: GenMessage<WatchAlertsRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 45);
+  messageDesc(file_zenitdeck_api_v1_alerts, 46);
 
 /**
  * @generated from message zenitdeck.api.v1.AlertEvent
@@ -1293,7 +1329,7 @@ export type AlertEvent = Message<"zenitdeck.api.v1.AlertEvent"> & {
  * Use `create(AlertEventSchema)` to create a new message.
  */
 export const AlertEventSchema: GenMessage<AlertEvent> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_alerts, 46);
+  messageDesc(file_zenitdeck_api_v1_alerts, 47);
 
 /**
  * @generated from enum zenitdeck.api.v1.AlertSeverity

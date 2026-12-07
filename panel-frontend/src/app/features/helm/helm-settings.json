@@ -1,0 +1,24 @@
+{
+  "repositoryNamePattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+  "repositoryUrlPattern": "^(https|http|oci)://[^\\s/$.?#][^\\s]{0,2040}$",
+  "repositoryUsernameMaxLength": 256,
+  "releaseNamePattern": "^[a-z0-9]([-a-z0-9]{0,51}[a-z0-9])?$",
+  "namespacePattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+  "chartNamePattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,249}$",
+  "versionPattern": "^v?[0-9A-Za-z][0-9A-Za-z.+_-]{0,127}$",
+  "defaultNamespace": "default",
+  "searchLimit": 100,
+  "searchDebounceMs": 300,
+  "maxValuesBytes": 1048576,
+  "valuesEditorRows": 24,
+  "releasesRefreshMs": 30000,
+  "apply": {
+    "defaultWait": true,
+    "defaultAtomic": false,
+    "defaultTimeoutSeconds": 0,
+    "timeoutMaxSeconds": 3600
+  },
+  "uninstall": {
+    "defaultKeepHistory": false
+  }
+}

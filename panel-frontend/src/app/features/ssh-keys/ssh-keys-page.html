@@ -1,0 +1,287 @@
+<div class="z-stack">
+  <z-page-header [title]="T.seitenTitel" [sub]="T.seitenUntertitel">
+    @if (can().manageKeys) {
+      <button
+        zBtn="primary"
+        type="button"
+        data-testid="action-add-key"
+        [loading]="adding()"
+        (click)="addKey()"
+      >
+        <z-icon name="add" />{{ T.hinzufuegen }}
+      </button>
+    }
+  </z-page-header>
+
+  @if (activeJob(); as jobId) {
+    <app-job-progress
+      [jobId]="jobId"
+      [canWrite]="can().manageKeys"
+      (finished)="jobFinished()"
+      (closed)="activeJob.set(undefined)"
+    />
+  }
+
+  @if (keysError(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehlerTitel" data-testid="keys-error">
+      {{ error.message }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reload()">
+        {{ T.erneutLaden }}
+      </button>
+    </z-alert>
+  }
+
+  <z-panel
+    [title]="T.panelBibliothek"
+    headingLevel="2"
+    [flush]="keyRows().length > 0"
+    [busy]="keys.isLoading()"
+    [attr.aria-label]="keys.isLoading() ? T.laedt : null"
+  >
+    <ng-container zPanelActions>
+      <div class="z-cluster">
+        <z-toggle ariaLabelledby="keys-expired-label" [(checked)]="includeExpired" />
+        <span id="keys-expired-label" class="body-sm">{{ T.abgelaufeneZeigen }}</span>
+      </div>
+      <button
+        zBtn="ghost"
+        iconOnly
+        size="sm"
+        type="button"
+        [attr.aria-label]="T.neuLaden"
+        [zTooltip]="T.neuLaden"
+        (click)="reload()"
+      >
+        <z-icon name="refresh" />
+      </button>
+    </ng-container>
+
+    @if (keys.isLoading() && !keys.hasValue()) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.spalten.name }}</th>
+              <th>{{ T.spalten.typ }}</th>
+              <th>{{ T.spalten.fingerabdruck }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of skeletonRows; track row) {
+              <tr>
+                <td><z-skeleton width="120px" /></td>
+                <td><z-skeleton width="96px" /></td>
+                <td><z-skeleton width="240px" /></td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    } @else if (keyRows().length > 0) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.spalten.name }}</th>
+              <th>{{ T.spalten.besitzer }}</th>
+              <th>{{ T.spalten.typ }}</th>
+              <th>{{ T.spalten.fingerabdruck }}</th>
+              <th>{{ T.spalten.ablauf }}</th>
+              <th>{{ T.spalten.zuweisungen }}</th>
+              <th>
+                <span class="z-visually-hidden">{{ T.spalten.aktionen }}</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of keyRows(); track row.id) {
+              <tr data-testid="key-row">
+                <td>
+                  <span data-testid="key-name">{{ row.name }}</span>
+                  @if (row.comment) {
+                    <span class="caption z-subtle"> · {{ row.comment }}</span>
+                  }
+                </td>
+                <td>{{ row.owner }}</td>
+                <td class="z-mono">{{ row.typeText }}</td>
+                <td class="z-mono" data-testid="key-fingerprint">{{ row.fingerprint }}</td>
+                <td>
+                  <z-badge [status]="row.expiry.status" dot data-testid="key-expiry">{{
+                    row.expiry.text
+                  }}</z-badge>
+                </td>
+                <td>
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    [attr.aria-label]="T.aktionZuweisungen(row.name)"
+                    (click)="filterBy(row)"
+                  >
+                    {{ row.assignments }}
+                  </button>
+                </td>
+                <td>
+                  @if (can().manageKeys) {
+                    <div class="z-cluster">
+                      @if (row.expiry.kind !== 'expired') {
+                        <button
+                          zBtn="ghost"
+                          iconOnly
+                          size="sm"
+                          type="button"
+                          [attr.aria-label]="T.aktionZuweisen(row.name)"
+                          [zTooltip]="T.aktionZuweisen(row.name)"
+                          (click)="assign(row)"
+                        >
+                          <z-icon name="link" />
+                        </button>
+                      }
+                      <button
+                        zBtn="ghost"
+                        iconOnly
+                        size="sm"
+                        type="button"
+                        [attr.aria-label]="T.aktionLoeschen(row.name)"
+                        [zTooltip]="T.aktionLoeschen(row.name)"
+                        [loading]="busy() === row.id"
+                        (click)="deleteKey(row)"
+                      >
+                        <z-icon name="delete" />
+                      </button>
+                    </div>
+                  }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    } @else if (keys.hasValue()) {
+      <z-empty-state [title]="T.leerTitel">
+        {{ T.leerText }}
+        @if (can().manageKeys) {
+          <button zEmptyAction zBtn="secondary" type="button" (click)="addKey()">
+            {{ T.hinzufuegen }}
+          </button>
+        }
+      </z-empty-state>
+    }
+  </z-panel>
+
+  <div class="z-cluster">
+    <z-field [label]="T.filterSchluessel" for="assignment-key-filter">
+      <z-select size="sm">
+        <select
+          id="assignment-key-filter"
+          [value]="keyFilter()"
+          (change)="keyFilter.set($any($event.target).value)"
+        >
+          <option value="">{{ T.filterAlle }}</option>
+          @for (row of keyRows(); track row.id) {
+            <option [value]="row.id">{{ row.name }}</option>
+          }
+        </select>
+      </z-select>
+    </z-field>
+  </div>
+
+  <z-panel
+    [title]="T.panelZuweisungen"
+    headingLevel="2"
+    [flush]="assignmentRows().length > 0"
+    [busy]="assignments.isLoading()"
+    [attr.aria-label]="assignments.isLoading() ? T.zuweisungenLaedt : null"
+  >
+    <ng-container zPanelActions>
+      @if (can().manageKeys && keyRows().length > 0) {
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          data-testid="action-assign"
+          [loading]="assigning()"
+          (click)="assign()"
+        >
+          <z-icon name="link" />{{ T.zuweisen }}
+        </button>
+      }
+    </ng-container>
+
+    @if (assignmentsError(); as error) {
+      <z-alert status="danger" icon="error" [title]="T.zuweisungenFehler">
+        {{ error.message }}
+        <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reload()">
+          {{ T.erneutLaden }}
+        </button>
+      </z-alert>
+    } @else if (assignmentRows().length > 0) {
+      <z-table-container [ariaLabel]="T.zuweisungenRegion">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.zuweisungSpalten.schluessel }}</th>
+              <th>{{ T.zuweisungSpalten.ziel }}</th>
+              <th>{{ T.zuweisungSpalten.benutzer }}</th>
+              <th>{{ T.zuweisungSpalten.angelegt }}</th>
+              <th>
+                <span class="z-visually-hidden">{{ T.zuweisungSpalten.aktionen }}</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of assignmentRows(); track row.key) {
+              <tr data-testid="assignment-row">
+                <td>
+                  <span>{{ row.keyName }}</span>
+                  @if (row.keyExpired) {
+                    <z-badge status="danger" dot>{{ T.schluesselAbgelaufen }}</z-badge>
+                  }
+                  <span class="caption z-subtle z-mono"> {{ row.fingerprint }}</span>
+                </td>
+                <td>
+                  <div class="z-cluster">
+                    <z-badge>{{ row.targetKindText }}</z-badge>
+                    <span data-testid="assignment-target">{{ row.targetName }}</span>
+                  </div>
+                </td>
+                <td class="z-mono" data-testid="assignment-user">{{ row.unixUser }}</td>
+                <td class="caption z-subtle">{{ row.createdText }}</td>
+                <td>
+                  @if (can().manageKeys) {
+                    <div class="z-cluster">
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        [attr.aria-label]="T.aktionAbgleichen(row.targetName, row.unixUser)"
+                        [loading]="busy() === row.key"
+                        (click)="sync(row)"
+                      >
+                        <z-icon name="sync" />{{ T.abgleichen }}
+                      </button>
+                      <button
+                        zBtn="ghost"
+                        iconOnly
+                        size="sm"
+                        type="button"
+                        [attr.aria-label]="T.aktionEntfernen(row.keyName, row.targetName)"
+                        [zTooltip]="T.aktionEntfernen(row.keyName, row.targetName)"
+                        [disabled]="busy() === row.key"
+                        (click)="unassign(row)"
+                      >
+                        <z-icon name="link_off" />
+                      </button>
+                    </div>
+                  }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    } @else if (assignments.hasValue()) {
+      <z-empty-state [title]="T.zuweisungenLeerTitel">{{ T.zuweisungenLeerText }}</z-empty-state>
+    }
+  </z-panel>
+</div>

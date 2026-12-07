@@ -1,0 +1,127 @@
+import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
+import { TestBed } from '@angular/core/testing';
+import { createRouterTransport } from '@connectrpc/connect';
+import { ZToast } from 'zenit-ui';
+import {
+  KubernetesService,
+  type SetK8sRoleBindingRequest,
+} from '../../../gen/zenitdeck/api/v1/kubernetes_pb';
+import { CONNECT_TRANSPORT } from '../../core/api/transport';
+import { settle, typeInto } from '../clusters/spec-helpers';
+import { BindingDialog } from './binding-dialog';
+import { DEFAULT_KUBERNETES_SETTINGS, KUBERNETES_SETTINGS } from './kubernetes-settings';
+import { testBinding } from './testing';
+import { TEXTE } from '../../i18n/texte';
+
+const T = TEXTE.kubernetes.rbac.dialog;
+
+interface Input {
+  kind?: 'role' | 'user';
+  role?: string;
+  user?: string;
+  namespace?: string;
+  clusterRole?: string;
+}
+
+async function setup(reconcileError = '') {
+  const requests: SetK8sRoleBindingRequest[] = [];
+  const transport = createRouterTransport((router) =>
+    router.service(KubernetesService, {
+      setRoleBinding: (req) => {
+        requests.push(req);
+        return { binding: testBinding(), reconcileError };
+      },
+    }),
+  );
+  const ref = { close: vi.fn() };
+  const toast = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
+  TestBed.configureTestingModule({
+    providers: [
+      { provide: CONNECT_TRANSPORT, useValue: transport },
+      { provide: DialogRef, useValue: ref },
+      { provide: DIALOG_DATA, useValue: { clusterId: 'k1' } },
+      { provide: ZToast, useValue: toast },
+      { provide: KUBERNETES_SETTINGS, useValue: DEFAULT_KUBERNETES_SETTINGS },
+    ],
+  });
+  const fixture = TestBed.createComponent(BindingDialog);
+  await settle(fixture);
+  const el = fixture.nativeElement as HTMLElement;
+  const fill = async (input: Input) => {
+    if (input.kind) {
+      el.querySelector<HTMLInputElement>(`input[type="radio"][value="${input.kind}"]`)!.click();
+      await settle(fixture);
+    }
+    if (input.role !== undefined) {
+      typeInto(el.querySelector<HTMLSelectElement>('#k8s-binding-role')!, input.role);
+    }
+    if (input.user !== undefined) {
+      typeInto(el.querySelector<HTMLInputElement>('#k8s-binding-user')!, input.user);
+    }
+    if (input.namespace !== undefined) {
+      typeInto(el.querySelector<HTMLInputElement>('#k8s-binding-namespace')!, input.namespace);
+    }
+    if (input.clusterRole !== undefined) {
+      typeInto(el.querySelector<HTMLInputElement>('#k8s-binding-clusterrole')!, input.clusterRole);
+    }
+    await settle(fixture);
+    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle(fixture);
+  };
+  return { el, ref, toast, requests, fill };
+}
+
+describe('BindingDialog', () => {
+  it.each<[string, Input, string]>([
+    ['missing cluster role', { clusterRole: '' }, T.clusterRoleFehlt],
+    ['invalid cluster role', { clusterRole: 'Edit Role' }, T.clusterRoleFormat],
+    ['invalid namespace', { namespace: 'Web_1', clusterRole: 'edit' }, T.namespaceFormat],
+    ['missing user', { kind: 'user', user: '', clusterRole: 'edit' }, T.benutzerFehlt],
+    ['invalid user', { kind: 'user', user: 'ada lovelace', clusterRole: 'edit' }, T.benutzerFormat],
+  ])('rejects %s', async (_name, input, message) => {
+    const { el, fill, requests } = await setup();
+    await fill(input);
+    expect(requests).toEqual([]);
+    expect(el.textContent).toContain(message);
+  });
+
+  it.each<[string, Input, Partial<SetK8sRoleBindingRequest>]>([
+    [
+      'a role binding cluster wide',
+      { role: 'readonly', clusterRole: 'view' },
+      {
+        clusterId: 'k1',
+        namespace: '',
+        subjectKind: 'role',
+        subject: 'readonly',
+        clusterRole: 'view',
+      },
+    ],
+    [
+      'a user binding in a namespace',
+      { kind: 'user', user: ' ada ', namespace: 'web', clusterRole: 'system:aggregate-to-edit' },
+      {
+        namespace: 'web',
+        subjectKind: 'user',
+        subject: 'ada',
+        clusterRole: 'system:aggregate-to-edit',
+      },
+    ],
+  ])('creates %s', async (_name, input, want) => {
+    const { fill, requests, ref, toast } = await setup();
+    await fill(input);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject(want);
+    expect(toast.success).toHaveBeenCalledWith(T.angelegt);
+    expect(ref.close).toHaveBeenCalledWith(true);
+  });
+
+  it('warns when the reconcile failed', async () => {
+    const { fill, toast, ref } = await setup('agent offline');
+    await fill({ clusterRole: 'edit' });
+    expect(toast.warning).toHaveBeenCalledWith(
+      TEXTE.kubernetes.rbac.abgleichFehler('agent offline'),
+    );
+    expect(ref.close).toHaveBeenCalledWith(true);
+  });
+});

@@ -1,0 +1,118 @@
+<div class="z-stack">
+  <z-page-header [title]="T.titel" [sub]="subtitle()">
+    @if (isAdmin()) {
+      <a zBtn="secondary" routerLink="/kubernetes/new">
+        <z-icon name="deployed_code" />{{ TP.titel }}
+      </a>
+      <button zBtn="primary" type="button" (click)="import()">
+        <z-icon name="add" />{{ T.importieren }}
+      </button>
+    }
+  </z-page-header>
+
+  @if (loadError(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehlerTitel">
+      {{ error.message }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reload()">
+        {{ T.erneutLaden }}
+      </button>
+    </z-alert>
+  }
+
+  <z-panel
+    [title]="T.tabelle"
+    headingLevel="2"
+    flush
+    [busy]="clusters.isLoading()"
+    [attr.aria-label]="clusters.isLoading() ? T.laedt : null"
+  >
+    <button
+      zPanelActions
+      zBtn="ghost"
+      iconOnly
+      size="sm"
+      type="button"
+      [attr.aria-label]="T.neuLaden"
+      [zTooltip]="T.neuLaden"
+      (click)="reload()"
+    >
+      <z-icon name="refresh" />
+    </button>
+
+    @if (clusters.isLoading() && !clusters.hasValue()) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable>
+          <tbody>
+            @for (row of skeletonRows; track row) {
+              <tr>
+                <td><z-skeleton width="140px" /></td>
+                <td><z-skeleton width="64px" /></td>
+                <td><z-skeleton width="96px" /></td>
+                <td><z-skeleton width="48px" /></td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    } @else if (clusters.hasValue() && rows().length === 0) {
+      <z-empty-state [title]="T.leerTitel">
+        {{ isAdmin() ? T.leerText : T.leerTextLesend }}
+        @if (isAdmin()) {
+          <button zEmptyAction zBtn="secondary" type="button" (click)="import()">
+            {{ T.importieren }}
+          </button>
+        }
+        @if (isAdmin()) {
+          <a zEmptyAction zBtn="ghost" routerLink="/kubernetes/new">{{ TP.titel }}</a>
+        }
+      </z-empty-state>
+    } @else if (rows().length > 0) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.spalten.name }}</th>
+              <th>{{ T.spalten.herkunft }}</th>
+              <th>{{ T.spalten.distribution }}</th>
+              <th>{{ T.spalten.version }}</th>
+              <th>{{ T.spalten.modus }}</th>
+              <th>{{ T.spalten.status }}</th>
+              <th>{{ TM.zusammenfassung.gesamt }}</th>
+              <th zNum>{{ T.spalten.nodes }}</th>
+              <th>{{ T.spalten.agent }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of rows(); track row.id) {
+              <tr data-testid="k8s-cluster-row">
+                <td>
+                  <a [routerLink]="['/kubernetes', row.id]">{{ row.name }}</a>
+                </td>
+                <td>{{ row.origin }}</td>
+                <td>{{ row.distribution }}</td>
+                <td class="mono-sm">{{ row.version }}</td>
+                <td>{{ row.mode }}</td>
+                <td>
+                  <z-badge [status]="row.status.badge" dot>{{ row.status.text }}</z-badge>
+                </td>
+                <td>
+                  <app-k8s-cluster-health [clusterId]="row.id" [clusterName]="row.name" />
+                </td>
+                <td zNum [attr.aria-label]="row.nodesLabel">{{ row.nodes }}</td>
+                <td>
+                  @if (row.agentSeenAt) {
+                    <span [zTooltip]="row.agentSeenAt">{{ row.agentSeen }}</span>
+                  } @else {
+                    {{ row.agentSeen }}
+                  }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    }
+  </z-panel>
+
+  <app-k8s-kubeconfig-tokens />
+</div>

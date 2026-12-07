@@ -1,0 +1,158 @@
+<div class="z-stack" data-testid="ruleset-editor">
+  @if (readonly()) {
+    <z-spec-list [items]="policyItems()" />
+  } @else {
+    <div class="fw-policies" role="group" [attr.aria-label]="T.richtlinien">
+      <z-field [label]="T.eingehend" [for]="id + '-input'" [hint]="T.eingehendHinweis">
+        <z-select>
+          <select
+            [id]="id + '-input'"
+            [value]="draft().inputPolicy"
+            (change)="setInputPolicy($any($event.target).value)"
+          >
+            <option value="drop">{{ policyText['drop'] }}</option>
+            <option value="accept">{{ policyText['accept'] }}</option>
+          </select>
+        </z-select>
+      </z-field>
+      <z-field
+        [label]="T.weiterleitung"
+        [for]="id + '-forward'"
+        [hint]="backend() === 'firewalld' ? T.weiterleitungHinweis : ''"
+      >
+        <z-select>
+          <select
+            [id]="id + '-forward'"
+            [value]="draft().forwardPolicy"
+            (change)="setForwardPolicy($any($event.target).value)"
+          >
+            <option value="unchanged">{{ policyText['unchanged'] }}</option>
+            <option value="drop">{{ policyText['drop'] }}</option>
+            <option value="accept">{{ policyText['accept'] }}</option>
+          </select>
+        </z-select>
+      </z-field>
+    </div>
+  }
+  <p class="caption z-subtle">{{ T.ausgehendHinweis }}</p>
+
+  @if (error(); as e) {
+    <span class="z-field__error" role="alert" data-testid="draft-error">{{ e }}</span>
+  }
+
+  @if (rows().length > 0) {
+    <div class="z-cluster">
+      <span class="caption z-subtle" data-testid="rule-count">{{ countText() }}</span>
+      <span class="caption z-subtle">{{ T.reihenfolge }}</span>
+    </div>
+    <z-table-container [ariaLabel]="T.tabelle">
+      <table zTable>
+        <thead>
+          <tr>
+            <th>{{ T.spalten.nr }}</th>
+            <th>{{ T.spalten.richtung }}</th>
+            <th>{{ T.spalten.aktion }}</th>
+            <th>{{ T.spalten.protokoll }}</th>
+            <th>{{ T.spalten.ports }}</th>
+            <th>{{ T.spalten.quellen }}</th>
+            <th>{{ T.spalten.ziele }}</th>
+            <th>{{ T.spalten.kommentar }}</th>
+            @if (!readonly()) {
+              <th>
+                <span class="z-visually-hidden">{{ T.spalten.aktionen }}</span>
+              </th>
+            }
+          </tr>
+        </thead>
+        <tbody>
+          @for (row of rows(); track row.key; let i = $index, first = $first, last = $last) {
+            <tr data-testid="rule-row">
+              <td class="z-mono">{{ row.number }}</td>
+              <td>{{ row.direction }}</td>
+              <td>
+                <z-badge [status]="row.actionStatus">{{ row.action }}</z-badge>
+              </td>
+              <td>{{ row.protocol }}</td>
+              <td class="z-mono fw-cell-list" data-testid="rule-ports">{{ row.ports }}</td>
+              <td class="z-mono fw-cell-list" data-testid="rule-sources">{{ row.sources }}</td>
+              <td class="z-mono fw-cell-list">
+                {{ row.destinations }}
+                @if (row.extra) {
+                  <div class="caption z-subtle">{{ row.extra }}</div>
+                }
+              </td>
+              <td data-testid="rule-comment">{{ row.comment }}</td>
+              @if (!readonly()) {
+                <td>
+                  <div class="fw-actions">
+                    <button
+                      zBtn="ghost"
+                      iconOnly
+                      size="sm"
+                      type="button"
+                      [disabled]="first"
+                      [attr.aria-label]="T.nachOben(row.number)"
+                      (click)="move(i, -1)"
+                    >
+                      <z-icon name="arrow_upward" />
+                    </button>
+                    <button
+                      zBtn="ghost"
+                      iconOnly
+                      size="sm"
+                      type="button"
+                      [disabled]="last"
+                      [attr.aria-label]="T.nachUnten(row.number)"
+                      (click)="move(i, 1)"
+                    >
+                      <z-icon name="arrow_downward" />
+                    </button>
+                    <button
+                      zBtn="ghost"
+                      iconOnly
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="T.bearbeiten(row.number)"
+                      (click)="edit(i)"
+                    >
+                      <z-icon name="edit" />
+                    </button>
+                    <button
+                      zBtn="ghost"
+                      iconOnly
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="T.entfernen(row.number)"
+                      (click)="remove(i)"
+                    >
+                      <z-icon name="delete" />
+                    </button>
+                  </div>
+                </td>
+              }
+            </tr>
+          }
+        </tbody>
+      </table>
+    </z-table-container>
+  } @else {
+    <z-empty-state [title]="T.leerTitel">
+      {{ readonly() ? T.leerText : T.leerTextSchreibend }}
+    </z-empty-state>
+  }
+
+  @if (!readonly()) {
+    <div class="z-cluster">
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        data-testid="rule-add"
+        [disabled]="!canAdd()"
+        (click)="edit()"
+      >
+        <z-icon name="add" />{{ T.hinzufuegen }}
+      </button>
+    </div>
+  }
+</div>

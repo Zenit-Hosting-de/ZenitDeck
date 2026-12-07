@@ -1,0 +1,242 @@
+<div class="z-stack">
+  @if (watchError(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehler">
+      {{ error }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="restart()">
+        {{ T.erneutLaden }}
+      </button>
+    </z-alert>
+  }
+
+  @if (health(); as h) {
+    @if (!h.agentConnected) {
+      <z-alert status="danger" icon="cloud_off" [title]="T.agentGetrennt" />
+    } @else if (!h.apiServerReachable) {
+      <z-alert status="danger" icon="cloud_off" [title]="T.apiNichtErreichbar" />
+    }
+    @if (h.error) {
+      <z-alert status="warning" icon="warning" [title]="T.sammelFehler" data-testid="k8s-mon-error">
+        <span class="mono-sm">{{ h.error }}</span>
+      </z-alert>
+    }
+    @if (!h.metricsAvailable) {
+      <z-alert status="neutral" icon="monitoring" [title]="T.ohneMetriken">
+        @if (h.metricsError) {
+          <span class="mono-sm">{{ h.metricsError }}</span>
+        }
+      </z-alert>
+    }
+  }
+
+  <z-panel
+    [title]="T.zusammenfassung.titel"
+    headingLevel="2"
+    flush
+    [busy]="watch.mode() === 'connecting'"
+  >
+    <ng-container zPanelActions>
+      <z-badge [status]="liveText().badge" dot data-testid="k8s-mon-live">{{
+        liveText().text
+      }}</z-badge>
+    </ng-container>
+    @if (health(); as h) {
+      <div class="z-stack" style="padding: var(--space-4) var(--space-4) 0">
+        <div class="z-cluster">
+          @if (state(); as s) {
+            <z-badge [status]="s.badge" dot data-testid="k8s-mon-state">{{ s.text }}</z-badge>
+          }
+          @if (h.problemsTotal > 0) {
+            <z-badge>{{ T.probleme.anzahl(h.problemsTotal) }}</z-badge>
+          }
+          @if (checkedAt()) {
+            <span class="caption z-subtle">{{ checkedAt() }}</span>
+          }
+        </div>
+      </div>
+      <z-metrics data-testid="k8s-mon-metrics">
+        @for (m of metrics(); track m.key) {
+          <z-metric [label]="m.label" [value]="m.value" [sub]="m.sub" [percent]="m.percent" />
+        }
+      </z-metrics>
+    } @else {
+      <div class="z-stack" style="padding: var(--space-4)">
+        <z-skeleton width="60%" />
+        <z-skeleton width="40%" />
+      </div>
+    }
+  </z-panel>
+
+  <z-panel [title]="T.probleme.titel" headingLevel="2" flush [busy]="problems.isLoading()">
+    <ng-container zPanelActions>
+      @if (problemRows().length > 0) {
+        <z-field [label]="T.probleme.filter" for="k8s-mon-kind">
+          <z-select>
+            <select id="k8s-mon-kind" [formField]="filterForm.kind">
+              @for (o of kindFilter(); track o.value) {
+                <option [value]="o.value">{{ o.label }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+      }
+    </ng-container>
+    @if (problemsError(); as error) {
+      <z-alert status="danger" icon="error" [title]="T.ladeFehler">
+        {{ error }}
+        <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reloadProblems()">
+          {{ T.erneutLaden }}
+        </button>
+      </z-alert>
+    }
+    @if (problems.hasValue() && problemRows().length === 0) {
+      <z-empty-state [title]="T.probleme.keine" data-testid="k8s-mon-no-problems">{{
+        T.probleme.keineText
+      }}</z-empty-state>
+    } @else if (visibleProblems().length > 0) {
+      <z-table-container [ariaLabel]="T.probleme.region">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.probleme.spalten.art }}</th>
+              <th>{{ T.probleme.spalten.objekt }}</th>
+              <th>{{ T.probleme.spalten.namespace }}</th>
+              <th>{{ T.probleme.spalten.meldung }}</th>
+              <th zNum>{{ T.probleme.spalten.anzahl }}</th>
+              <th>{{ T.probleme.spalten.seit }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (p of visibleProblems(); track p.key) {
+              <tr data-testid="k8s-problem">
+                <td>
+                  <div class="z-cluster">
+                    <z-badge [status]="p.severity.badge" dot>{{ p.severity.text }}</z-badge>
+                    <span>{{ p.kindText }}</span>
+                  </div>
+                </td>
+                <td class="mono-sm">
+                  @if (p.link) {
+                    <a [routerLink]="p.link" [attr.aria-label]="T.probleme.oeffnen(p.object)">{{
+                      p.object
+                    }}</a>
+                  } @else {
+                    {{ p.object || T.unbekannt }}
+                  }
+                  @if (p.node) {
+                    <span class="caption z-subtle">
+                      @if (p.nodeLink) {
+                        <a [routerLink]="p.nodeLink">{{ p.node }}</a>
+                      } @else {
+                        {{ p.node }}
+                      }
+                    </span>
+                  }
+                </td>
+                <td class="mono-sm">{{ p.namespace || T.unbekannt }}</td>
+                <td class="body-sm">
+                  @if (p.reason) {
+                    <span class="mono-sm">{{ p.reason }}</span>
+                  }
+                  {{ p.message }}
+                </td>
+                <td zNum>{{ p.value || T.unbekannt }}</td>
+                <td>
+                  @if (p.sinceExact) {
+                    <span [zTooltip]="p.sinceExact">{{ p.since }}</span>
+                  } @else {
+                    {{ p.since }}
+                  }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    }
+    @if (truncated() || hiddenProblems() > 0) {
+      <p class="caption z-subtle" style="padding: var(--space-3) var(--space-4)">
+        {{ T.probleme.mehr(hiddenProblems()) }}
+      </p>
+    }
+  </z-panel>
+
+  @if (certificates().length > 0) {
+    <z-panel [title]="T.zertifikate.titel" headingLevel="2" flush>
+      <z-table-container [ariaLabel]="T.zertifikate.region">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.zertifikate.quelle }}</th>
+              <th>{{ T.zertifikate.subjekt }}</th>
+              <th>{{ T.zertifikate.ablauf }}</th>
+              <th>{{ T.zertifikate.tage }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (c of certificates(); track c.key) {
+              <tr data-testid="k8s-certificate">
+                <td class="mono-sm">{{ c.source }}</td>
+                <td class="mono-sm">
+                  {{ c.subject }}
+                  @if (c.isCa) {
+                    <z-badge>{{ T.zertifikate.ca }}</z-badge>
+                  }
+                </td>
+                <td>{{ c.notAfter }}</td>
+                <td>
+                  <z-badge [status]="c.daysLeft.badge" dot>{{ c.daysLeft.text }}</z-badge>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    </z-panel>
+  }
+
+  <z-panel [title]="T.verlauf.titel" headingLevel="2" [busy]="history.isLoading()">
+    <div class="z-stack">
+      <z-field
+        [label]="T.verlauf.zeitraum"
+        for="k8s-mon-range"
+        [hint]="historyRefreshSeconds > 0 ? T.verlauf.zeitraumHinweis(historyRefreshSeconds) : ''"
+      >
+        <z-select>
+          <select id="k8s-mon-range" [formField]="filterForm.range">
+            @for (o of rangeOptions; track o.value) {
+              <option [value]="o.value">{{ o.label }}</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+      @if (historyError(); as error) {
+        <z-alert status="danger" icon="error" [title]="T.verlauf.ladeFehler">
+          {{ error }}
+          <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reloadHistory()">
+            {{ T.erneutLaden }}
+          </button>
+        </z-alert>
+      }
+      @if (history.hasValue()) {
+        @if (history.value().truncated) {
+          <p class="caption z-subtle">{{ T.verlauf.gekuerzt }}</p>
+        }
+        <div class="k8s-mon-charts" data-testid="k8s-mon-charts">
+          @for (chart of history.value().charts; track chart.key) {
+            <app-ph-timeseries-chart
+              [title]="chart.title"
+              [series]="chart.series"
+              [unit]="chart.unit"
+              [yMax]="chart.yMax"
+              [range]="history.value().range"
+              [emptyText]="T.verlauf.leer"
+            />
+          }
+        </div>
+      } @else if (history.isLoading()) {
+        <z-skeleton width="100%" />
+        <z-skeleton width="80%" />
+      }
+    </div>
+  </z-panel>
+</div>

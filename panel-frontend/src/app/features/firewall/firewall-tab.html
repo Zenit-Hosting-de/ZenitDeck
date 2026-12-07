@@ -1,0 +1,252 @@
+<div class="z-stack">
+  @if (loadError(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehlerTitel" data-testid="load-error">
+      {{ error.message }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reload()">
+        {{ T.erneutLaden }}
+      </button>
+    </z-alert>
+  } @else if (view(); as v) {
+    @if (v.state.pendingApplyId) {
+      <z-alert
+        status="warning"
+        icon="timer"
+        [title]="T.status.ausstehendTitel"
+        data-testid="pending-alert"
+      >
+        {{ v.pendingText }}
+      </z-alert>
+    } @else if (v.state.observeError) {
+      <z-alert
+        status="danger"
+        icon="error"
+        [title]="T.status.leseFehlerTitel"
+        data-testid="observe-error"
+      >
+        <span class="z-mono">{{ v.state.observeError }}</span>
+      </z-alert>
+    } @else if (!v.state.connected) {
+      <z-alert status="info" icon="cloud_off" data-testid="offline-alert">{{
+        T.status.offline
+      }}</z-alert>
+    } @else if (v.warnings.length > 0) {
+      <z-alert
+        status="warning"
+        icon="warning"
+        [title]="T.status.aktuelleWarnungenTitel"
+        data-testid="current-warnings"
+      >
+        <ul class="fw-warnings">
+          @for (w of v.warnings; track $index) {
+            <li>
+              {{ w.text }} <span class="z-mono">{{ w.port }}</span>
+              <span class="caption">({{ w.source }})</span>
+            </li>
+          }
+        </ul>
+      </z-alert>
+    } @else if (v.state.backend && !v.state.active) {
+      <z-alert status="info" icon="shield" [title]="T.status.inaktivTitel">{{
+        T.status.inaktivText
+      }}</z-alert>
+    }
+  }
+
+  @if (activeApply(); as applyId) {
+    <app-firewall-apply-status
+      [applyId]="applyId"
+      [serverId]="serverId()"
+      [canWrite]="canWrite()"
+      (finished)="applyFinished($event)"
+      (closed)="activeApply.set(undefined)"
+    />
+  }
+
+  <z-panel
+    [title]="T.status.panel"
+    headingLevel="3"
+    [busy]="state.isLoading()"
+    [attr.aria-label]="state.isLoading() ? T.laedt : null"
+  >
+    <div zPanelActions class="z-cluster">
+      <button
+        zBtn="ghost"
+        iconOnly
+        size="sm"
+        type="button"
+        [attr.aria-label]="T.neuLaden"
+        (click)="reload()"
+      >
+        <z-icon name="refresh" />
+      </button>
+    </div>
+    @if (view(); as v) {
+      <z-spec-list [items]="v.items" data-testid="firewall-status" />
+    } @else if (state.isLoading()) {
+      <div class="z-stack">
+        @for (row of skeletonRows; track row) {
+          <z-skeleton width="280px" />
+        }
+      </div>
+    }
+  </z-panel>
+
+  @if (view(); as v) {
+    <z-panel [title]="T.regeln.panel" headingLevel="3" data-testid="rules-panel">
+      @if (v.editable) {
+        <div zPanelActions class="z-cluster">
+          @if (dirty()) {
+            <z-badge status="info" data-testid="draft-badge">{{ T.regeln.entwurf }}</z-badge>
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              data-testid="draft-discard"
+              (click)="discard()"
+            >
+              {{ T.regeln.entwurfVerwerfen }}
+            </button>
+          }
+          <button
+            zBtn="primary"
+            size="sm"
+            type="button"
+            data-testid="plan-create"
+            [disabled]="draftInvalid()"
+            [loading]="planning()"
+            (click)="createPlan()"
+          >
+            <z-icon name="difference" />{{ T.regeln.planErstellen }}
+          </button>
+        </div>
+      }
+      <div class="z-stack">
+        @if (!canWrite()) {
+          <p class="caption z-subtle" data-testid="readonly-hint">{{ T.regeln.leserHinweis }}</p>
+        }
+        <app-firewall-ruleset-editor
+          [(draft)]="draft"
+          [readonly]="!v.editable"
+          [backend]="v.state.backend"
+        />
+        @if (v.editable && templateOptions().length > 0) {
+          <div class="z-cluster">
+            <z-field
+              [label]="T.regeln.vorlageWaehlen"
+              for="fw-template"
+              [hint]="T.regeln.vorlageLadenHinweis"
+            >
+              <z-select size="sm">
+                <select
+                  id="fw-template"
+                  [value]="selectedTemplate()"
+                  (change)="selectedTemplate.set($any($event.target).value)"
+                >
+                  <option value="">–</option>
+                  @for (o of templateOptions(); track o.value) {
+                    <option [value]="o.value">{{ o.label }}</option>
+                  }
+                </select>
+              </z-select>
+            </z-field>
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              data-testid="template-load"
+              [disabled]="!selectedTemplate()"
+              (click)="loadTemplate()"
+            >
+              {{ T.regeln.vorlageLaden }}
+            </button>
+          </div>
+        }
+        <z-disclosure
+          [title]="T.fremd.titel"
+          [summary]="T.fremd.zusammenfassung(v.state.unmanagedRules.length)"
+          data-testid="foreign-rules"
+        >
+          <p class="body-sm z-muted">{{ T.fremd.text }}</p>
+          @if (v.state.unmanagedRules.length > 0) {
+            <ul class="fw-foreign mono-sm" [attr.aria-label]="T.fremd.liste">
+              @for (line of v.state.unmanagedRules; track $index) {
+                <li data-testid="foreign-rule">{{ line }}</li>
+              }
+            </ul>
+          }
+        </z-disclosure>
+      </div>
+    </z-panel>
+  }
+
+  @if (planError(); as e) {
+    <z-alert status="danger" icon="error" [title]="T.plan.fehlerTitel" data-testid="plan-error">
+      {{ e.message }}
+      @if (e.detail) {
+        <div class="mono-sm">{{ e.detail }}</div>
+      }
+    </z-alert>
+  }
+  @if (plan(); as p) {
+    <app-firewall-plan-view
+      [plan]="p"
+      [canApply]="(view()?.editable ?? false) && !activeApply()"
+      (applyRequested)="applyPlan()"
+      (closed)="closePlan()"
+    />
+  }
+
+  <z-panel [title]="T.verlauf.panel" headingLevel="3" [flush]="applyRows().length > 0">
+    @if (applyRows().length > 0) {
+      <z-table-container [ariaLabel]="T.verlauf.tabelle">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.verlauf.spalten.zeitpunkt }}</th>
+              <th>{{ T.verlauf.spalten.zustand }}</th>
+              <th>{{ T.verlauf.spalten.quelle }}</th>
+              <th>{{ T.verlauf.spalten.von }}</th>
+              <th>{{ T.verlauf.spalten.warnungen }}</th>
+              <th>
+                <span class="z-visually-hidden">{{ T.verlauf.spalten.aktionen }}</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of applyRows(); track row.id) {
+              <tr data-testid="apply-row">
+                <td class="z-mono">{{ row.createdText }}</td>
+                <td>
+                  <z-badge [status]="row.state.badge" dot>{{ row.state.text }}</z-badge>
+                </td>
+                <td>{{ row.source }}</td>
+                <td>{{ row.createdBy }}</td>
+                <td class="z-mono">{{ row.warnings }}</td>
+                <td>
+                  <div class="z-cluster">
+                    <button zBtn="ghost" size="sm" type="button" (click)="showApply(row.id)">
+                      {{ T.verlauf.anzeigen }}
+                    </button>
+                    @if (canWrite() && row.revertible) {
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        data-testid="apply-revert"
+                        (click)="revert(row.id)"
+                      >
+                        <z-icon name="undo" />{{ T.verlauf.rueckgaengig }}
+                      </button>
+                    }
+                  </div>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    } @else if (!applies.isLoading()) {
+      <p class="body-sm z-subtle">{{ T.verlauf.leer }}</p>
+    }
+  </z-panel>
+</div>

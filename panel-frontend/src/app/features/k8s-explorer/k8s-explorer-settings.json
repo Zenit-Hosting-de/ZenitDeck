@@ -1,0 +1,116 @@
+{
+  "categories": [
+    {
+      "id": "workloads",
+      "resources": [
+        "/pods",
+        "apps/deployments",
+        "apps/statefulsets",
+        "apps/daemonsets",
+        "apps/replicasets",
+        "batch/jobs",
+        "batch/cronjobs"
+      ]
+    },
+    {
+      "id": "network",
+      "resources": [
+        "/services",
+        "networking.k8s.io/ingresses",
+        "networking.k8s.io/ingressclasses",
+        "networking.k8s.io/networkpolicies",
+        "discovery.k8s.io/endpointslices",
+        "/endpoints"
+      ]
+    },
+    {
+      "id": "config",
+      "resources": [
+        "/configmaps",
+        "/secrets",
+        "/serviceaccounts",
+        "autoscaling/horizontalpodautoscalers",
+        "policy/poddisruptionbudgets",
+        "/resourcequotas",
+        "/limitranges"
+      ]
+    },
+    {
+      "id": "storage",
+      "resources": [
+        "/persistentvolumeclaims",
+        "/persistentvolumes",
+        "storage.k8s.io/storageclasses",
+        "storage.k8s.io/csidrivers",
+        "storage.k8s.io/volumeattachments"
+      ]
+    },
+    {
+      "id": "cluster",
+      "resources": [
+        "/namespaces",
+        "/nodes",
+        "/events",
+        "rbac.authorization.k8s.io/roles",
+        "rbac.authorization.k8s.io/rolebindings",
+        "rbac.authorization.k8s.io/clusterroles",
+        "rbac.authorization.k8s.io/clusterrolebindings",
+        "apiextensions.k8s.io/customresourcedefinitions",
+        "scheduling.k8s.io/priorityclasses"
+      ]
+    }
+  ],
+  "builtinGroups": [
+    "",
+    "apps",
+    "batch",
+    "autoscaling",
+    "policy",
+    "events.k8s.io",
+    "metrics.k8s.io"
+  ],
+  "builtinGroupSuffixes": [".k8s.io"],
+  "hiddenResources": [
+    "/bindings",
+    "/componentstatuses",
+    "/podtemplates",
+    "/replicationcontrollers",
+    "events.k8s.io/events",
+    "authentication.k8s.io/tokenreviews",
+    "authorization.k8s.io/selfsubjectaccessreviews",
+    "authorization.k8s.io/selfsubjectrulesreviews",
+    "authorization.k8s.io/subjectaccessreviews",
+    "authorization.k8s.io/localsubjectaccessreviews"
+  ],
+  "defaultResource": "/pods",
+  "restartable": ["apps/deployments", "apps/statefulsets", "apps/daemonsets"],
+  "unwatchable": ["/secrets"],
+  "listLimit": 500,
+  "watch": {
+    "backoffInitialMs": 1000,
+    "backoffMaxMs": 30000,
+    "relistDebounceMs": 1500,
+    "pollIntervalMs": 15000
+  },
+  "detailRefreshMs": 0,
+  "namespaceListLimit": 500,
+  "scaleMax": 1000,
+  "maxYamlBytes": 1048576,
+  "diffMaxLines": 4000,
+  "logs": {
+    "tailLines": 500,
+    "tailOptions": [100, 500, 1000, 5000],
+    "maxLines": 5000,
+    "reconnectMs": 3000
+  },
+  "exec": {
+    "defaultCommand": "/bin/sh",
+    "commandOptions": ["/bin/sh", "/bin/bash", "/bin/ash"],
+    "argumentPattern": "^[A-Za-z0-9_./=:,@+-]{1,256}$",
+    "maxArguments": 16
+  },
+  "secretRevealHideMs": 60000,
+  "namePattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+  "namespacePattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+  "labelSelectorPattern": "^[A-Za-z0-9_./=!,() -]{0,512}$"
+}

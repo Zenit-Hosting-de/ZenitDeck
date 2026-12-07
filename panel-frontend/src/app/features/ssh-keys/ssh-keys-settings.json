@@ -1,0 +1,19 @@
+{
+  "refreshMs": 0,
+  "expiringSoonDays": 14,
+  "allowedKeyTypes": [
+    "ssh-ed25519",
+    "sk-ssh-ed25519@openssh.com",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
+    "ssh-rsa"
+  ],
+  "minRsaBits": 3072,
+  "publicKeyMaxLength": 16384,
+  "namePattern": "^[A-Za-z0-9][A-Za-z0-9._@ -]{0,63}$",
+  "commentMaxLength": 256,
+  "unixUserPattern": "^[a-z_][a-z0-9_-]{0,31}$",
+  "maxExpiryDays": 3650
+}

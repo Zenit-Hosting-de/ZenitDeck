@@ -1,0 +1,261 @@
+<div class="z-stack">
+  <z-page-header [title]="A.titel" [sub]="A.untertitel">
+    <a zBtn="secondary" [routerLink]="[settings.kubernetesPath]">
+      <z-icon name="arrow_back" />{{ A.zurueck }}
+    </a>
+  </z-page-header>
+
+  @if (run(); as r) {
+    <app-k8s-run-progress
+      [runId]="r.plan?.runId ?? ''"
+      [initialRun]="r"
+      [serverNames]="serverNames()"
+      [canCancel]="canWrite()"
+      [closable]="false"
+    />
+    <div class="z-cluster">
+      <a zBtn="primary" [routerLink]="clusterLink()" data-testid="open-cluster">{{ A.zurueck }}</a>
+      <button zBtn="secondary" type="button" (click)="restart()">{{ A.neuerCluster }}</button>
+    </div>
+  } @else if (!isAdmin()) {
+    <z-alert status="info" icon="lock" [title]="A.nurAdmin" data-testid="wizard-admin-only" />
+  } @else if (distributions.isLoading() && !distributions.hasValue()) {
+    <z-panel [title]="A.laedt" [busy]="true">
+      @for (r of skeletonRows; track r) {
+        <z-skeleton />
+      }
+    </z-panel>
+  } @else if (distributions.error()) {
+    <z-alert status="danger" icon="error" [title]="A.ladeFehler">
+      <button
+        zAlertAction
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        (click)="distributions.reload()"
+      >
+        {{ A.erneutLaden }}
+      </button>
+    </z-alert>
+  } @else if (enabledDists().length === 0) {
+    <z-empty-state [title]="A.titel" data-testid="wizard-disabled">{{
+      A.keineDistribution
+    }}</z-empty-state>
+  } @else {
+    <z-wizard data-testid="provision-wizard">
+      <!-- 1: Grundlagen -->
+      <z-wizard-step
+        [title]="A.schritte.grundlagen"
+        [summary]="summaries()[1]"
+        [state]="state(1)"
+        (edit)="goTo(1)"
+      >
+        <div class="z-stack">
+          <z-field
+            [label]="A.name"
+            for="k8s-wiz-name"
+            [hint]="A.nameHinweis"
+            [error]="shown(1) ? nameError() : ''"
+          >
+            <input
+              zInput
+              mono
+              id="k8s-wiz-name"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="63"
+              [value]="name()"
+              (input)="name.set(inputValue($event))"
+            />
+          </z-field>
+          <z-option-group
+            [legend]="A.distribution"
+            [options]="distOptions()"
+            [value]="distName()"
+            (valueChange)="selectDist($event)"
+          />
+          <z-field [label]="A.version" for="k8s-wiz-version" [hint]="A.versionHinweis">
+            <z-select>
+              <select id="k8s-wiz-version" (change)="setVersion($event)">
+                @for (v of dist()?.versions ?? []; track v) {
+                  <option [value]="v" [selected]="v === version()">{{ v }}</option>
+                }
+              </select>
+            </z-select>
+          </z-field>
+          @if (dist()?.artifactMirrorUrl; as url) {
+            <p class="body-sm z-muted">{{ A.mirror(url) }}</p>
+          }
+        </div>
+        <button zWizardActions zBtn="secondary" type="button" (click)="next(1)">
+          {{ A.weiter }}
+        </button>
+      </z-wizard-step>
+
+      <!-- 2: Server -->
+      <z-wizard-step
+        [title]="A.schritte.server"
+        [summary]="summaries()[2]"
+        [state]="state(2)"
+        (edit)="goTo(2)"
+      >
+        <div class="z-stack">
+          <p class="body-sm">{{ A.serverHinweis }}</p>
+          @if (serverList.isLoading() && !serverList.hasValue()) {
+            @for (r of skeletonRows; track r) {
+              <z-skeleton />
+            }
+          } @else if (serverList.error()) {
+            <z-alert status="danger" icon="error" [title]="A.ladeFehler">
+              <button
+                zAlertAction
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                (click)="serverList.reload()"
+              >
+                {{ A.erneutLaden }}
+              </button>
+            </z-alert>
+          } @else if (pickRows().length === 0) {
+            <z-empty-state [title]="A.serverLeer">{{ A.serverLeerText }}</z-empty-state>
+          } @else {
+            <app-k8s-server-picker [rows]="pickRows()" [(members)]="members" [markInit]="true" />
+            <p class="body-sm" data-testid="selection-count">
+              {{ A.ausgewaehlt(members().length) }}
+            </p>
+          }
+          @if (shown(2) && selection().errors.length > 0) {
+            <z-alert
+              status="danger"
+              icon="error"
+              [title]="selection().errors[0]"
+              data-testid="selection-error"
+            />
+          }
+          @for (w of selection().warnings; track $index) {
+            <z-alert status="warning" icon="warning" [title]="w" data-testid="selection-warning" />
+          }
+        </div>
+        <button zWizardActions zBtn="ghost" type="button" (click)="goTo(1)">
+          {{ A.zurueckSchritt }}
+        </button>
+        <button zWizardActions zBtn="secondary" type="button" (click)="next(2)">
+          {{ A.weiter }}
+        </button>
+      </z-wizard-step>
+
+      <!-- 3: Konfiguration -->
+      <z-wizard-step
+        [title]="A.schritte.konfiguration"
+        [summary]="summaries()[3]"
+        [state]="state(3)"
+        (edit)="goTo(3)"
+      >
+        <div class="z-stack">
+          <app-k8s-schema-form
+            [fields]="fields()"
+            [(values)]="values"
+            [errors]="schemaErrors()"
+            [showErrors]="shown(3)"
+          />
+          @if (needsS3()) {
+            <fieldset class="z-stack k8s-s3" data-testid="s3-credentials">
+              <legend class="title-sm">{{ A.s3Titel }}</legend>
+              <p class="body-sm z-muted">{{ A.s3Hinweis }}</p>
+              <z-field [label]="A.s3AccessKey" for="k8s-wiz-s3-access">
+                <input
+                  zInput
+                  mono
+                  id="k8s-wiz-s3-access"
+                  autocomplete="off"
+                  spellcheck="false"
+                  [value]="s3AccessKey()"
+                  (input)="s3AccessKey.set(inputValue($event))"
+                />
+              </z-field>
+              <z-field
+                [label]="A.s3SecretKey"
+                for="k8s-wiz-s3-secret"
+                [error]="shown(3) ? s3Error() : ''"
+              >
+                <input
+                  zInput
+                  mono
+                  type="password"
+                  id="k8s-wiz-s3-secret"
+                  autocomplete="new-password"
+                  spellcheck="false"
+                  [value]="s3SecretKey()"
+                  (input)="s3SecretKey.set(inputValue($event))"
+                />
+              </z-field>
+            </fieldset>
+          }
+        </div>
+        <button zWizardActions zBtn="ghost" type="button" (click)="goTo(2)">
+          {{ A.zurueckSchritt }}
+        </button>
+        <button zWizardActions zBtn="secondary" type="button" (click)="next(3)">
+          {{ A.pruefen }}
+        </button>
+      </z-wizard-step>
+
+      <!-- 4: Prüfung -->
+      <z-wizard-step [title]="A.schritte.pruefung" [state]="state(4)" (edit)="goTo(4)">
+        <div class="z-stack" data-testid="wizard-review">
+          @if (planning()) {
+            <p class="body-sm z-muted" data-testid="preflight-running">
+              {{ TEXTE.preflight.laeuft }}
+            </p>
+            @for (r of skeletonRows; track r) {
+              <z-skeleton />
+            }
+          }
+          @if (planError(); as e) {
+            <z-alert status="danger" icon="error" [title]="A.planFehler" data-testid="plan-error">
+              {{ e.message }}
+              @if (e.detail) {
+                <div class="mono-sm">{{ e.detail }}</div>
+              }
+            </z-alert>
+          }
+          @if (preflight(); as pf) {
+            <h3 class="title-sm">{{ TEXTE.preflight.titel }}</h3>
+            <app-k8s-preflight-results [view]="pf" [blockedHint]="A.preflightBlockiert" />
+          }
+          @if (plan(); as p) {
+            <h3 class="title-sm">{{ TEXTE.plan.titel }}</h3>
+            <app-k8s-plan-preview [plan]="p" [serverNames]="serverNames()" />
+          }
+        </div>
+        <button zWizardActions zBtn="ghost" type="button" (click)="goTo(3)">
+          {{ A.zurueckSchritt }}
+        </button>
+        @if (plan()) {
+          <button
+            zWizardActions
+            zBtn="primary"
+            type="button"
+            data-testid="wizard-confirm"
+            [loading]="starting()"
+            (click)="confirm()"
+          >
+            {{ A.bestaetigen }}
+          </button>
+        } @else {
+          <button
+            zWizardActions
+            zBtn="secondary"
+            type="button"
+            data-testid="wizard-recheck"
+            [loading]="planning()"
+            (click)="check()"
+          >
+            {{ TEXTE.preflight.erneut }}
+          </button>
+        }
+      </z-wizard-step>
+    </z-wizard>
+  }
+</div>

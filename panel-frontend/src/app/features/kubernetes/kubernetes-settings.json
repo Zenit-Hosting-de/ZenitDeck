@@ -1,0 +1,15 @@
+{
+  "listRefreshMs": 30000,
+  "detailRefreshMs": 30000,
+  "importPollMs": 3000,
+  "kubeconfigTtlOptionsSeconds": [3600, 28800, 86400, 604800],
+  "kubeconfigDefaultTtlSeconds": 28800,
+  "kubeconfigNameMaxLength": 64,
+  "clusterNameMaxLength": 63,
+  "clusterNamePattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+  "namespacePattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+  "clusterRolePattern": "^[a-z0-9]([a-z0-9.:-]{0,251}[a-z0-9])?$",
+  "usernamePattern": "^[A-Za-z0-9][A-Za-z0-9._@+-]{0,63}$",
+  "roles": ["admin", "operator", "readonly"],
+  "kubeconfigFileSuffix": "-kubeconfig.yaml"
+}

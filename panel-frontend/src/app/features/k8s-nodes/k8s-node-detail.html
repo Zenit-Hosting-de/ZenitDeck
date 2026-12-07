@@ -1,0 +1,221 @@
+<div class="z-stack">
+  <z-panel [title]="D.titel(nodeName())" titleMono headingLevel="2" [busy]="data.isLoading()">
+    <ng-container zPanelActions>
+      @if (showBack()) {
+        <button zBtn="ghost" size="sm" type="button" (click)="back.emit()">
+          <z-icon name="arrow_back" />{{ T.zurueck }}
+        </button>
+      }
+      @if (canChange() && node(); as n) {
+        @if (n.unschedulable) {
+          <button zBtn="secondary" size="sm" type="button" [loading]="busy()" (click)="uncordon()">
+            <z-icon name="play_arrow" />{{ T.uncordon }}
+          </button>
+        } @else {
+          <button zBtn="secondary" size="sm" type="button" [loading]="busy()" (click)="cordon()">
+            <z-icon name="block" />{{ T.cordon }}
+          </button>
+        }
+        <button zBtn="danger" size="sm" type="button" [disabled]="busy()" (click)="drain()">
+          <z-icon name="move_down" />{{ T.drain }}
+        </button>
+      }
+      <button
+        zBtn="ghost"
+        iconOnly
+        size="sm"
+        type="button"
+        [attr.aria-label]="T.neuLaden"
+        [loading]="data.isLoading()"
+        (click)="reload()"
+      >
+        <z-icon name="refresh" />
+      </button>
+    </ng-container>
+
+    @if (loadError(); as error) {
+      <z-alert status="danger" icon="error" [title]="D.ladeFehler">
+        {{ error.message }}
+        <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reload()">
+          {{ T.erneutLaden }}
+        </button>
+      </z-alert>
+    }
+
+    @if (node(); as n) {
+      <div class="z-stack">
+        <div class="z-cluster">
+          @if (status(); as s) {
+            <z-badge [status]="s.badge" dot data-testid="k8s-node-detail-status">{{
+              s.text
+            }}</z-badge>
+          }
+          @if (n.unschedulable) {
+            <z-badge status="warning" dot>{{ T.status.gesperrt }}</z-badge>
+          }
+          @if (n.server; as srv) {
+            <span class="body-sm">
+              {{ D.server }}:
+              <a [routerLink]="['/servers', srv.serverId]" data-testid="k8s-node-server-link">{{
+                srv.serverName
+              }}</a>
+            </span>
+          }
+        </div>
+        @if (n.unschedulable) {
+          <z-alert status="warning" icon="block" [title]="D.gesperrtTitel">{{
+            D.gesperrtText
+          }}</z-alert>
+        }
+      </div>
+    } @else if (data.isLoading()) {
+      <div class="z-stack">
+        <z-skeleton width="40%" />
+        <z-skeleton width="60%" />
+      </div>
+    }
+  </z-panel>
+
+  @if (node(); as n) {
+    <z-panel [title]="D.nutzung" headingLevel="3" flush>
+      <z-metrics data-testid="k8s-node-metrics">
+        @for (m of metrics(); track m.label) {
+          <z-metric [label]="m.label" [value]="m.value" [sub]="m.sub" [percent]="m.percent" />
+        }
+      </z-metrics>
+    </z-panel>
+
+    <z-panel [title]="D.fakten" headingLevel="3">
+      <z-spec-list [items]="facts()" />
+    </z-panel>
+
+    <z-panel [title]="D.zustaende" headingLevel="3" flush>
+      @if (conditions().length === 0) {
+        <z-empty-state [title]="D.keineZustaende" />
+      } @else {
+        <z-table-container [ariaLabel]="D.zustaendeRegion">
+          <table zTable>
+            <thead>
+              <tr>
+                <th>{{ D.zustandSpalten.typ }}</th>
+                <th>{{ D.zustandSpalten.status }}</th>
+                <th>{{ D.zustandSpalten.grund }}</th>
+                <th>{{ D.zustandSpalten.meldung }}</th>
+                <th>{{ D.zustandSpalten.seit }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (c of conditions(); track c.type) {
+                <tr data-testid="k8s-node-condition">
+                  <td class="mono-sm">{{ c.type }}</td>
+                  <td>
+                    <z-badge [status]="c.status.badge" dot>{{ c.status.text }}</z-badge>
+                  </td>
+                  <td class="mono-sm">{{ c.reason || T.unbekannt }}</td>
+                  <td class="body-sm">{{ c.message || T.unbekannt }}</td>
+                  <td>
+                    @if (c.sinceExact) {
+                      <span [zTooltip]="c.sinceExact">{{ c.since }}</span>
+                    } @else {
+                      {{ c.since }}
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      }
+    </z-panel>
+
+    <z-panel [title]="D.labels" headingLevel="3">
+      @if (canChange()) {
+        <ng-container zPanelActions>
+          <button zBtn="secondary" size="sm" type="button" (click)="editLabels()">
+            <z-icon name="edit" />{{ D.labelsBearbeiten }}
+          </button>
+        </ng-container>
+      }
+      @if (labels().length === 0) {
+        <p class="z-muted body-sm">{{ D.keineLabels }}</p>
+      } @else {
+        <div class="z-cluster" data-testid="k8s-node-labels">
+          @for (l of labels(); track l.key) {
+            <z-badge
+              ><span class="mono-sm">{{ l.key }}={{ l.value }}</span></z-badge
+            >
+          }
+        </div>
+      }
+    </z-panel>
+
+    <z-panel [title]="D.taints" headingLevel="3">
+      @if (canChange()) {
+        <ng-container zPanelActions>
+          <button zBtn="secondary" size="sm" type="button" (click)="editTaints()">
+            <z-icon name="edit" />{{ D.taintsBearbeiten }}
+          </button>
+        </ng-container>
+      }
+      @if (taints().length === 0) {
+        <p class="z-muted body-sm">{{ D.keineTaints }}</p>
+      } @else {
+        <div class="z-cluster" data-testid="k8s-node-taints">
+          @for (t of taints(); track $index) {
+            <z-badge [status]="t.protected ? 'neutral' : 'info'"
+              ><span class="mono-sm">{{ t.text }}</span></z-badge
+            >
+          }
+        </div>
+      }
+    </z-panel>
+
+    <z-panel [title]="D.podsTitel" headingLevel="3" flush>
+      @if (pods().length === 0) {
+        <z-empty-state [title]="D.keinePods" />
+      } @else {
+        <z-table-container [ariaLabel]="D.podsRegion">
+          <table zTable>
+            <thead>
+              <tr>
+                <th>{{ D.podSpalten.namespace }}</th>
+                <th>{{ D.podSpalten.name }}</th>
+                <th>{{ D.podSpalten.phase }}</th>
+                <th>{{ D.podSpalten.bereit }}</th>
+                <th zNum>{{ D.podSpalten.neustarts }}</th>
+                <th>{{ D.podSpalten.alter }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (p of pagedPods(); track p.key) {
+                <tr data-testid="k8s-node-pod">
+                  <td class="mono-sm">{{ p.namespace }}</td>
+                  <td class="mono-sm">
+                    {{ p.name }}
+                    @if (p.owner) {
+                      <span class="caption z-subtle">{{ p.owner }}</span>
+                    }
+                  </td>
+                  <td>
+                    <z-badge [status]="p.phase.badge" dot>{{ p.phase.text }}</z-badge>
+                  </td>
+                  <td>{{ p.ready }}</td>
+                  <td zNum>{{ p.restarts }}</td>
+                  <td>{{ p.started }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      }
+      @if (pods().length > settings.podsPageSize) {
+        <z-pagination
+          [total]="pods().length"
+          [pageSize]="settings.podsPageSize"
+          [(page)]="podPage"
+          [itemLabel]="D.pods"
+        />
+      }
+    </z-panel>
+  }
+</div>

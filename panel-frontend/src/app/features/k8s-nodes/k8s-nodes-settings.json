@@ -1,0 +1,31 @@
+{
+  "listRefreshMs": 15000,
+  "detailRefreshMs": 15000,
+  "usageWarnPercent": 80,
+  "usageDangerPercent": 95,
+  "drain": {
+    "defaultDeleteEmptyDirData": false,
+    "defaultForce": false,
+    "gracePeriodMinSeconds": -1,
+    "gracePeriodMaxSeconds": 3600,
+    "defaultTimeoutSeconds": 0,
+    "timeoutMinSeconds": 0,
+    "timeoutMaxSeconds": 3600
+  },
+  "labels": {
+    "maxEntries": 64,
+    "protectedPrefixes": ["kubernetes.io/", "k8s.io/"],
+    "keyPattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$",
+    "keyPrefixMaxLength": 253,
+    "valuePattern": "^$|^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$",
+    "protectedDomainSuffixes": [".kubernetes.io/", ".k8s.io/"],
+    "allowedPrefixes": ["node-role.kubernetes.io/"]
+  },
+  "taints": {
+    "maxEntries": 32,
+    "effects": ["NoSchedule", "PreferNoSchedule", "NoExecute"]
+  },
+  "nodeNamePattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+  "rolePrefix": "node-role.kubernetes.io/",
+  "podsPageSize": 50
+}

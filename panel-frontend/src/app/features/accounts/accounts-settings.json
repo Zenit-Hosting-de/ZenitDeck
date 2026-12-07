@@ -1,0 +1,23 @@
+{
+  "tabRefreshMs": 0,
+  "allowedShells": [
+    "/bin/bash",
+    "/usr/bin/bash",
+    "/bin/sh",
+    "/usr/bin/sh",
+    "/bin/zsh",
+    "/usr/bin/zsh",
+    "/usr/bin/fish",
+    "/usr/sbin/nologin",
+    "/sbin/nologin",
+    "/bin/false",
+    "/usr/bin/false"
+  ],
+  "minUid": 1000,
+  "maxUid": 60000,
+  "maxGroupsPerUser": 32,
+  "maxInlineKeys": 20,
+  "userNamePattern": "^[a-z_][a-z0-9_-]{0,31}$",
+  "commentMaxBytes": 128,
+  "searchMaxLength": 64
+}

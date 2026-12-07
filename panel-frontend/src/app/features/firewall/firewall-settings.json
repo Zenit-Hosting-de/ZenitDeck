@@ -1,0 +1,16 @@
+{
+  "rollbackOptionsSeconds": [30, 60, 120, 300, 600],
+  "defaultRollbackSeconds": 60,
+  "statusPollMs": 2000,
+  "statusPollMaxBackoffMs": 15000,
+  "appliesListLimit": 10,
+  "totpPattern": "^\\d{6}$",
+  "limits": {
+    "maxRules": 200,
+    "maxPortsPerRule": 15,
+    "maxAddressesPerRule": 32,
+    "maxCommentLength": 64,
+    "templateNameMaxLength": 63,
+    "descriptionMaxLength": 1000
+  }
+}

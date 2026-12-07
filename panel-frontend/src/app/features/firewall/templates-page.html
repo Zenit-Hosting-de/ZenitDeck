@@ -1,0 +1,135 @@
+<div class="z-stack">
+  <z-page-header [title]="T.titel" [sub]="T.untertitel">
+    @if (canWrite()) {
+      <button zBtn="primary" type="button" data-testid="template-new" (click)="create()">
+        <z-icon name="add" />{{ T.neu }}
+      </button>
+    }
+  </z-page-header>
+
+  @if (loadError(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehlerTitel">
+      {{ error.message }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="templates.reload()">
+        {{ TF.erneutLaden }}
+      </button>
+    </z-alert>
+  }
+
+  @if (activeApply(); as a) {
+    <app-firewall-apply-status
+      [applyId]="a.applyId"
+      [serverId]="a.serverId"
+      [canWrite]="canWrite()"
+      (closed)="activeApply.set(undefined)"
+    />
+  }
+
+  @if (planError(); as e) {
+    <z-alert status="danger" icon="error" [title]="TF.plan.fehlerTitel" data-testid="plan-error">
+      {{ e.message }}
+      @if (e.detail) {
+        <div class="mono-sm">{{ e.detail }}</div>
+      }
+    </z-alert>
+  }
+  @if (planned(); as p) {
+    <app-firewall-plan-view
+      [plan]="p.plan"
+      [title]="planTitle()"
+      [canApply]="canWrite() && !activeApply()"
+      (applyRequested)="applyPlanned()"
+      (closed)="planned.set(undefined)"
+    />
+  }
+
+  <z-panel
+    [title]="T.panel"
+    headingLevel="2"
+    [flush]="rows().length > 0"
+    [busy]="templates.isLoading()"
+    [attr.aria-label]="templates.isLoading() ? T.laedt : null"
+  >
+    @if (templates.isLoading() && !templates.hasValue()) {
+      <div class="z-stack">
+        @for (row of skeletonRows; track row) {
+          <z-skeleton width="320px" />
+        }
+      </div>
+    } @else if (rows().length > 0) {
+      <z-table-container [ariaLabel]="T.tabelle">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.spalten.name }}</th>
+              <th>{{ T.spalten.beschreibung }}</th>
+              <th>{{ T.spalten.regeln }}</th>
+              <th>{{ T.spalten.richtlinie }}</th>
+              <th>{{ T.spalten.geaendert }}</th>
+              <th>
+                <span class="z-visually-hidden">{{ T.spalten.aktionen }}</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of rows(); track row.template.id) {
+              <tr data-testid="template-row">
+                <td class="z-mono" data-testid="template-name">{{ row.template.name }}</td>
+                <td>{{ row.template.description }}</td>
+                <td class="z-mono">{{ row.ruleCount }}</td>
+                <td>{{ row.policy }}</td>
+                <td class="z-mono">{{ row.updatedText }}</td>
+                <td>
+                  <div class="fw-actions">
+                    @if (canWrite()) {
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        data-testid="template-apply"
+                        [attr.aria-label]="T.anwenden(row.template.name)"
+                        [loading]="planning() === row.template.id"
+                        (click)="applyToServer(row.template)"
+                      >
+                        {{ T.anwendenKurz }}
+                      </button>
+                      <button
+                        zBtn="ghost"
+                        iconOnly
+                        size="sm"
+                        type="button"
+                        [attr.aria-label]="T.bearbeiten(row.template.name)"
+                        (click)="edit(row.template)"
+                      >
+                        <z-icon name="edit" />
+                      </button>
+                      <button
+                        zBtn="ghost"
+                        iconOnly
+                        size="sm"
+                        type="button"
+                        [attr.aria-label]="T.loeschen(row.template.name)"
+                        (click)="remove(row.template)"
+                      >
+                        <z-icon name="delete" />
+                      </button>
+                    }
+                  </div>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    } @else if (!loadError()) {
+      <z-empty-state [title]="T.leerTitel">
+        {{ T.leerText }}
+        @if (canWrite()) {
+          <button zEmptyAction zBtn="secondary" type="button" (click)="create()">
+            {{ T.neu }}
+          </button>
+        }
+      </z-empty-state>
+    }
+  </z-panel>
+</div>

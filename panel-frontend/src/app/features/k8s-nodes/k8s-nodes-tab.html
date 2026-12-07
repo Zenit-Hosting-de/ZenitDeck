@@ -1,0 +1,203 @@
+@if (selected()) {
+  <app-k8s-node-detail [clusterId]="clusterId()" [nodeName]="selected()" (back)="back()" />
+} @else {
+  <div class="z-stack">
+    @if (loadError(); as error) {
+      <z-alert status="danger" icon="error" [title]="T.ladeFehler">
+        {{ error.message }}
+        <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reload()">
+          {{ T.erneutLaden }}
+        </button>
+      </z-alert>
+    }
+    @if (metricsMissing()) {
+      <z-alert
+        status="neutral"
+        icon="monitoring"
+        [title]="T.ohneMetrikenText"
+        data-testid="k8s-nodes-metrics-missing"
+      >
+        @if (metricsError()) {
+          <span class="mono-sm">{{ metricsError() }}</span>
+        }
+      </z-alert>
+    }
+    <z-panel [title]="subtitle() || T.titel" headingLevel="2" flush [busy]="nodes.isLoading()">
+      <ng-container zPanelActions>
+        <z-input-group icon="search">
+          <input
+            zInput
+            type="search"
+            [attr.aria-label]="T.filter"
+            [placeholder]="T.filterPlatzhalter"
+            [value]="filter()"
+            (input)="setFilter($event)"
+          />
+        </z-input-group>
+        <button
+          zBtn="ghost"
+          iconOnly
+          size="sm"
+          type="button"
+          [attr.aria-label]="T.neuLaden"
+          [loading]="nodes.isLoading()"
+          (click)="reload()"
+        >
+          <z-icon name="refresh" />
+        </button>
+      </ng-container>
+
+      @if (!nodes.hasValue() && nodes.isLoading()) {
+        <z-table-container [ariaLabel]="T.laedt">
+          <table zTable>
+            <tbody>
+              @for (row of skeletonRows; track row) {
+                <tr>
+                  <td><z-skeleton width="140px" /></td>
+                  <td><z-skeleton width="80px" /></td>
+                  <td><z-skeleton width="64px" /></td>
+                  <td><z-skeleton width="96px" /></td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      } @else if (nodes.hasValue() && rows().length === 0) {
+        <z-empty-state [title]="T.leerTitel">{{ T.leerText }}</z-empty-state>
+      } @else if (rows().length > 0 && visibleRows().length === 0) {
+        <z-empty-state [title]="T.keinTreffer" />
+      } @else if (visibleRows().length > 0) {
+        <z-table-container [ariaLabel]="T.region">
+          <table zTable>
+            <thead>
+              <tr>
+                <th>{{ T.spalten.name }}</th>
+                <th>{{ T.spalten.rollen }}</th>
+                <th>{{ T.spalten.status }}</th>
+                <th>{{ T.spalten.version }}</th>
+                <th>{{ T.spalten.cpu }}</th>
+                <th>{{ T.spalten.ram }}</th>
+                <th>{{ T.spalten.server }}</th>
+                <th>{{ T.spalten.planbar }}</th>
+                <th>
+                  <span class="z-visually-hidden">{{ T.spalten.aktionen }}</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (row of visibleRows(); track row.name) {
+                <tr data-testid="k8s-node-item">
+                  <td>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      class="mono-sm"
+                      [attr.aria-label]="T.detailsLabel(row.name)"
+                      (click)="open(row.name)"
+                    >
+                      {{ row.name }}
+                    </button>
+                  </td>
+                  <td>{{ row.roles }}</td>
+                  <td>
+                    <div class="z-cluster">
+                      <z-badge [status]="row.status.badge" dot data-testid="k8s-node-status">{{
+                        row.status.text
+                      }}</z-badge>
+                      @if (row.problems.length > 0) {
+                        <z-badge status="warning" [zTooltip]="row.problems.join(', ')">{{
+                          row.problems.join(', ')
+                        }}</z-badge>
+                      }
+                    </div>
+                  </td>
+                  <td class="mono-sm">{{ row.version || T.unbekannt }}</td>
+                  <td>
+                    @if (row.cpu; as cpu) {
+                      <app-ph-usage-meter
+                        [label]="T.cpuLabel(row.name)"
+                        [value]="cpu.text"
+                        [percent]="cpu.percent"
+                        [sub]="cpu.sub"
+                        [warnAt]="settings.usageWarnPercent"
+                        [dangerAt]="settings.usageDangerPercent"
+                      />
+                    } @else {
+                      <span class="z-subtle">{{ T.ohneMetriken }}</span>
+                    }
+                  </td>
+                  <td>
+                    @if (row.memory; as mem) {
+                      <app-ph-usage-meter
+                        [label]="T.ramLabel(row.name)"
+                        [value]="mem.text"
+                        [percent]="mem.percent"
+                        [sub]="mem.sub"
+                        [warnAt]="settings.usageWarnPercent"
+                        [dangerAt]="settings.usageDangerPercent"
+                      />
+                    } @else {
+                      <span class="z-subtle">{{ T.ohneMetriken }}</span>
+                    }
+                  </td>
+                  <td>
+                    @if (row.serverId) {
+                      <a [routerLink]="['/servers', row.serverId]">{{ row.serverName }}</a>
+                    } @else {
+                      <span class="z-muted">{{ T.ohneServer }}</span>
+                    }
+                  </td>
+                  <td>
+                    @if (row.schedulable) {
+                      <z-badge>{{ T.planbar.ja }}</z-badge>
+                    } @else {
+                      <z-badge status="warning" dot data-testid="k8s-node-cordoned">{{
+                        T.planbar.nein
+                      }}</z-badge>
+                    }
+                  </td>
+                  <td>
+                    <button
+                      zBtn="ghost"
+                      iconOnly
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="T.weitereAktionen(row.name)"
+                      [loading]="busyNode() === row.name"
+                      [cdkMenuTriggerFor]="rowMenu"
+                    >
+                      <z-icon name="more_vert" />
+                    </button>
+                    <ng-template #rowMenu>
+                      <z-menu>
+                        <button zMenuItem icon="info" (triggered)="open(row.name)">
+                          {{ T.details }}
+                        </button>
+                        @if (canChange()) {
+                          @if (row.schedulable) {
+                            <button zMenuItem icon="block" (triggered)="cordon(row)">
+                              {{ T.cordon }}
+                            </button>
+                          } @else {
+                            <button zMenuItem icon="play_arrow" (triggered)="uncordon(row)">
+                              {{ T.uncordon }}
+                            </button>
+                          }
+                          <z-menu-separator />
+                          <button zMenuItem icon="move_down" danger (triggered)="drain(row)">
+                            {{ T.drain }}
+                          </button>
+                        }
+                      </z-menu>
+                    </ng-template>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      }
+    </z-panel>
+  </div>
+}

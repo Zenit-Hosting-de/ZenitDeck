@@ -128,4 +128,17 @@ describe('JobProgress', () => {
     expect(el.textContent).toContain(A.fehlerTitel('Updates installieren'));
     expect(el.textContent).not.toContain(A.abbrechen);
   });
+
+  it.each([
+    { closable: true, buttons: 1 },
+    { closable: false, buttons: 0 },
+  ])('shows the close button only when closable is $closable', async ({ closable, buttons }) => {
+    const { fixture, el } = await setup({ canWrite: false });
+    fixture.componentRef.setInput('closable', closable);
+    await settle(fixture);
+    const close = [...el.querySelectorAll('button')].filter(
+      (b) => b.getAttribute('aria-label') === TEXTE.updates.auftrag.schliessen,
+    );
+    expect(close).toHaveLength(buttons);
+  });
 });

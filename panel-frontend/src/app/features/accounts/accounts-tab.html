@@ -1,0 +1,222 @@
+<div class="z-stack">
+  @if (loadError(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehlerTitel" data-testid="users-error">
+      {{ error.message }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reload()">
+        {{ T.erneutLaden }}
+      </button>
+    </z-alert>
+  }
+
+  <div class="z-cluster">
+    <z-field
+      [label]="T.suche"
+      for="users-search"
+      [hint]="T.sucheHinweis"
+      [error]="fieldError(searchForm.search())"
+    >
+      <z-input-group icon="search">
+        <input
+          zInput
+          mono
+          id="users-search"
+          type="search"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="deploy"
+          [formField]="searchForm.search"
+        />
+      </z-input-group>
+    </z-field>
+    <div class="z-cluster">
+      <z-toggle
+        ariaLabelledby="users-system-label"
+        data-testid="toggle-system"
+        [(checked)]="includeSystem"
+      />
+      <span id="users-system-label" class="body-sm">{{ T.systemkonten }}</span>
+    </div>
+    @if (users.hasValue()) {
+      <span class="caption z-subtle" data-testid="users-count">{{ countText() }}</span>
+    }
+  </div>
+
+  <z-panel
+    [title]="T.panelBenutzer"
+    headingLevel="3"
+    [flush]="rows().length > 0"
+    [busy]="users.isLoading()"
+    [attr.aria-label]="users.isLoading() ? T.laedt : null"
+  >
+    <ng-container zPanelActions>
+      <button
+        zBtn="ghost"
+        iconOnly
+        size="sm"
+        type="button"
+        [attr.aria-label]="T.neuLaden"
+        [zTooltip]="T.neuLaden"
+        (click)="reload()"
+      >
+        <z-icon name="refresh" />
+      </button>
+      @if (can().manageUsers) {
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          data-testid="action-create-user"
+          [loading]="creating()"
+          (click)="create()"
+        >
+          <z-icon name="person_add" />{{ T.anlegen }}
+        </button>
+      }
+    </ng-container>
+
+    @if (users.isLoading() && !users.hasValue()) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.spalten.name }}</th>
+              <th>{{ T.spalten.uid }}</th>
+              <th>{{ T.spalten.gruppen }}</th>
+              <th>{{ T.spalten.status }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of skeletonRows; track row) {
+              <tr>
+                <td><z-skeleton width="120px" /></td>
+                <td><z-skeleton width="48px" /></td>
+                <td><z-skeleton width="160px" /></td>
+                <td><z-skeleton width="72px" /></td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    } @else if (rows().length > 0) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable [(sort)]="sort">
+          <thead>
+            <tr>
+              <th zSortHeader="name">{{ T.spalten.name }}</th>
+              <th zSortHeader="uid">{{ T.spalten.uid }}</th>
+              <th>{{ T.spalten.gruppen }}</th>
+              <th>{{ T.spalten.shell }}</th>
+              <th>{{ T.spalten.status }}</th>
+              <th zSortHeader="sudo" sortStart="desc">{{ T.spalten.sudo }}</th>
+              <th zSortHeader="keys" sortStart="desc">{{ T.spalten.schluessel }}</th>
+              <th>
+                <span class="z-visually-hidden">{{ T.spalten.aktionen }}</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of rows(); track row.name) {
+              <tr data-testid="user-row" [attr.aria-selected]="keysUser() === row.name">
+                <td>
+                  <span class="z-mono" data-testid="user-name">{{ row.name }}</span>
+                  @if (row.comment) {
+                    <span class="caption z-subtle"> · {{ row.comment }}</span>
+                  }
+                </td>
+                <td zNum>{{ row.uid }}</td>
+                <td class="z-mono">
+                  <span [zTooltip]="T.primaereGruppe(row.primaryGroup)">{{ row.groupsText }}</span>
+                </td>
+                <td class="z-mono z-muted">{{ row.shell }}</td>
+                <td>
+                  <div class="z-cluster">
+                    @if (row.locked) {
+                      <z-badge status="warning" dot>{{ T.gesperrt }}</z-badge>
+                    } @else {
+                      <z-badge status="success" dot>{{ T.aktiv }}</z-badge>
+                    }
+                    @if (row.system) {
+                      <z-badge>{{ T.system }}</z-badge>
+                    }
+                    @if (row.protected) {
+                      <z-badge status="info" [zTooltip]="T.geschuetztHinweis">{{
+                        T.geschuetzt
+                      }}</z-badge>
+                    }
+                  </div>
+                </td>
+                <td>
+                  <z-badge [status]="row.sudoStatus" data-testid="user-sudo">{{
+                    row.sudoText
+                  }}</z-badge>
+                </td>
+                <td class="z-mono">{{ T.schluesselAnzahl(row.keyCount) }}</td>
+                <td>
+                  <div class="z-cluster">
+                    <button
+                      zBtn="ghost"
+                      iconOnly
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="T.aktionSchluessel(row.name)"
+                      [attr.aria-pressed]="keysUser() === row.name"
+                      [zTooltip]="T.aktionSchluessel(row.name)"
+                      (click)="showKeys(row)"
+                    >
+                      <z-icon name="key" />
+                    </button>
+                    @if (can().manageUsers && !row.protected) {
+                      <button
+                        zBtn="ghost"
+                        iconOnly
+                        size="sm"
+                        type="button"
+                        [attr.aria-label]="T.aktionBearbeiten(row.name)"
+                        [zTooltip]="T.aktionBearbeiten(row.name)"
+                        [loading]="busyUser() === row.name"
+                        (click)="edit(row)"
+                      >
+                        <z-icon name="edit" />
+                      </button>
+                      <button
+                        zBtn="ghost"
+                        iconOnly
+                        size="sm"
+                        type="button"
+                        [attr.aria-label]="T.aktionLoeschen(row.name)"
+                        [zTooltip]="T.aktionLoeschen(row.name)"
+                        [disabled]="busyUser() === row.name"
+                        (click)="remove(row)"
+                      >
+                        <z-icon name="delete" />
+                      </button>
+                    }
+                  </div>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    } @else if (users.hasValue() && totalCount() > 0) {
+      <z-empty-state [title]="T.keinTrefferTitel">
+        {{ T.keinTrefferText }}
+        <button zEmptyAction zBtn="secondary" type="button" (click)="resetSearch()">
+          {{ T.sucheZuruecksetzen }}
+        </button>
+      </z-empty-state>
+    } @else if (users.hasValue()) {
+      <z-empty-state [title]="T.leerTitel">{{ T.leerText }}</z-empty-state>
+    }
+  </z-panel>
+
+  @if (keysUser(); as user) {
+    <app-authorized-keys-panel
+      [serverId]="serverId()"
+      [user]="user"
+      [canEdit]="can().manageKeys"
+      (closed)="keysUser.set(undefined)"
+      (changed)="keysChanged()"
+    />
+  }
+</div>

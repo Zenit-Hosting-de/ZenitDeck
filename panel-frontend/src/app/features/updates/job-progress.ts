@@ -63,16 +63,18 @@ import { TEXTE } from '../../i18n/texte';
             <z-icon name="cancel" />{{ T.abbrechen }}
           </button>
         }
-        <button
-          zBtn="ghost"
-          iconOnly
-          size="sm"
-          type="button"
-          [attr.aria-label]="T.schliessen"
-          (click)="closed.emit()"
-        >
-          <z-icon name="close" />
-        </button>
+        @if (closable()) {
+          <button
+            zBtn="ghost"
+            iconOnly
+            size="sm"
+            type="button"
+            [attr.aria-label]="T.schliessen"
+            (click)="closed.emit()"
+          >
+            <z-icon name="close" />
+          </button>
+        }
       </ng-container>
       <div class="z-stack">
         <div class="z-cluster">
@@ -128,6 +130,8 @@ export class JobProgress {
   readonly jobId = input.required<string>();
   /** True if the user may cancel jobs (operator or admin). */
   readonly canWrite = input(false);
+  /** False hides the close button, for pages where the view is the last step. */
+  readonly closable = input(true);
   /** Emitted once when the job reached a final state. */
   readonly finished = output<JobState>();
   /** Emitted when the user closes the view. */

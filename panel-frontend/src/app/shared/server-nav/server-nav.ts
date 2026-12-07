@@ -5,7 +5,8 @@ import { Session } from '../../core/auth/session';
 import { TEXTE } from '../../i18n/texte';
 
 /** The pages of one server that the tab bar links to. */
-export type ServerSection = 'uebersicht' | 'dienste' | 'updates' | 'terminal';
+export type ServerSection =
+  'uebersicht' | 'dienste' | 'updates' | 'benutzer' | 'firewall' | 'terminal';
 
 /** One tab of the server navigation. */
 export interface ServerTab {
@@ -16,9 +17,10 @@ export interface ServerTab {
 }
 
 /**
- * Tabs of the server pages for a role: overview, services and updates for
- * everyone, the terminal from the operator role on (the panel still decides
- * whether operators may open one, see `terminal.min_role`).
+ * Tabs of the server pages for a role: overview, services, updates, users and
+ * firewall for everyone (read-only users only look), the terminal from the
+ * operator role on (the panel still decides whether operators may open one,
+ * see `terminal.min_role`).
  */
 export function serverTabs(serverId: string, canOperate: boolean): ServerTab[] {
   const T = TEXTE.serverNavigation;
@@ -26,6 +28,8 @@ export function serverTabs(serverId: string, canOperate: boolean): ServerTab[] {
     { section: 'uebersicht', label: T.uebersicht, link: ['/servers', serverId] },
     { section: 'dienste', label: T.dienste, link: ['/servers', serverId, 'dienste'] },
     { section: 'updates', label: T.updates, link: ['/servers', serverId, 'updates'] },
+    { section: 'benutzer', label: T.benutzer, link: ['/servers', serverId, 'accounts'] },
+    { section: 'firewall', label: T.firewall, link: ['/servers', serverId, 'firewall'] },
   ];
   if (canOperate) {
     tabs.push({ section: 'terminal', label: T.terminal, link: ['/servers', serverId, 'terminal'] });
@@ -35,7 +39,7 @@ export function serverTabs(serverId: string, canOperate: boolean): ServerTab[] {
 
 /**
  * Tab bar of the pages of one server (`/servers/:id`, `…/dienste`,
- * `…/updates`, `…/terminal`). Every tab is a link with its own URL; the page
+ * `…/updates`, `…/accounts`, `…/firewall`, `…/terminal`). Every tab is a link with its own URL; the page
  * that hosts the bar names itself through `active`.
  */
 @Component({

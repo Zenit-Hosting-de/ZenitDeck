@@ -1,0 +1,180 @@
+import { DialogRef } from '@angular/cdk/dialog';
+import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
+import { ZToast } from 'zenit-ui';
+import {
+  K8sAgentMode,
+  K8sClusterStatus,
+  KubernetesService,
+  type CreateK8sImportRequest,
+} from '../../../gen/zenitdeck/api/v1/kubernetes_pb';
+import { CONNECT_TRANSPORT } from '../../core/api/transport';
+import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
+import { buttonByText, settle, typeInto } from '../clusters/spec-helpers';
+import { ImportDialog } from './import-dialog';
+import { DEFAULT_KUBERNETES_SETTINGS, KUBERNETES_SETTINGS } from './kubernetes-settings';
+import { testK8sCluster, ts } from './testing';
+import { TEXTE } from '../../i18n/texte';
+
+const T = TEXTE.kubernetes.import;
+
+const pending = testK8sCluster({
+  id: 'k9',
+  name: 'edge',
+  status: K8sClusterStatus.PENDING,
+  agentConnected: false,
+  version: '',
+  nodeCount: 0,
+  readyNodeCount: 0,
+});
+
+async function setup(opts: { failCreate?: boolean; expiresAt?: string } = {}) {
+  const requests: CreateK8sImportRequest[] = [];
+  let connected = false;
+  let polls = 0;
+  const transport = createRouterTransport((router) =>
+    router.service(KubernetesService, {
+      createImport: (req) => {
+        requests.push(req);
+        if (opts.failCreate) {
+          throw new ConnectError('cluster name exists', Code.AlreadyExists);
+        }
+        return {
+          cluster: pending,
+          token: 'zdi_x',
+          expiresAt: ts(opts.expiresAt ?? new Date(Date.now() + 3_600_000).toISOString()),
+          manifestUrl: 'https://deck.example.org/import/zdi_x.yaml',
+          kubectlCommand: 'kubectl apply -f https://deck.example.org/import/zdi_x.yaml',
+        };
+      },
+      getCluster: () => {
+        polls++;
+        return {
+          cluster: connected
+            ? testK8sCluster({ id: 'k9', name: 'edge', version: 'v1.31.2', nodeCount: 2 })
+            : pending,
+        };
+      },
+    }),
+  );
+  const ref = { close: vi.fn() };
+  const toast = { success: vi.fn(), error: vi.fn() };
+  const stepUp = { run: vi.fn(<R>(action: () => Promise<R>) => action()) };
+  TestBed.configureTestingModule({
+    providers: [
+      provideRouter([]),
+      { provide: CONNECT_TRANSPORT, useValue: transport },
+      { provide: DialogRef, useValue: ref },
+      { provide: ZToast, useValue: toast },
+      { provide: StepUp, useValue: stepUp },
+      {
+        provide: KUBERNETES_SETTINGS,
+        useValue: { ...DEFAULT_KUBERNETES_SETTINGS, importPollMs: 10 },
+      },
+    ],
+  });
+  const fixture = TestBed.createComponent(ImportDialog);
+  await settle(fixture);
+  const el = fixture.nativeElement as HTMLElement;
+  const submitForm = async () => {
+    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle(fixture);
+  };
+  return {
+    fixture,
+    el,
+    ref,
+    toast,
+    stepUp,
+    requests,
+    submitForm,
+    connect: () => (connected = true),
+    polls: () => polls,
+  };
+}
+
+const text = (el: Element | null) => el?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+
+describe('ImportDialog', () => {
+  it.each([
+    ['', T.nameFehlt],
+    ['Prod', T.nameFormat],
+    ['-prod', T.nameFormat],
+    ['a'.repeat(64), T.nameZuLang(63)],
+  ])('rejects the name %j', async (name, message) => {
+    const { el, fixture, submitForm, requests } = await setup();
+    typeInto(el.querySelector<HTMLInputElement>('#k8s-import-name')!, name);
+    await settle(fixture);
+    await submitForm();
+    expect(requests).toEqual([]);
+    expect(text(el)).toContain(message);
+  });
+
+  it('creates the import, shows the command and waits for the agent', async () => {
+    const { el, fixture, submitForm, requests, connect, polls, ref } = await setup();
+    typeInto(el.querySelector<HTMLInputElement>('#k8s-import-name')!, 'edge');
+    el.querySelector<HTMLInputElement>('input[type="radio"][value="readonly"]')!.click();
+    await settle(fixture);
+    await submitForm();
+
+    expect(requests.map((r) => ({ name: r.name, mode: r.mode }))).toEqual([
+      { name: 'edge', mode: K8sAgentMode.READONLY },
+    ]);
+    const codes = [...el.querySelectorAll<HTMLTextAreaElement>('textarea')].map((t) => t.value);
+    expect(codes).toContain('kubectl apply -f https://deck.example.org/import/zdi_x.yaml');
+    expect(text(el.querySelector('[data-testid="import-status"]'))).toContain(T.wartet);
+    expect(el.querySelector('[aria-current="step"]')?.textContent).toContain(T.schritte[1]);
+
+    connect();
+    await vi.waitFor(async () => {
+      await settle(fixture, 1);
+      expect(el.querySelector('[data-testid="import-connected"]')).not.toBeNull();
+    });
+    expect(polls()).toBeGreaterThan(0);
+    expect(text(el.querySelector('[data-testid="import-connected"]'))).toContain(
+      T.verbundenText('v1.31.2', 2),
+    );
+    buttonByText(el, T.fertig).click();
+    expect(ref.close).toHaveBeenCalledWith('k9');
+  });
+
+  it('reports an expired token', async () => {
+    const { el, fixture, submitForm } = await setup({ expiresAt: '2020-01-01T00:00:00Z' });
+    typeInto(el.querySelector<HTMLInputElement>('#k8s-import-name')!, 'edge');
+    await settle(fixture);
+    await submitForm();
+    expect(text(el.querySelector('[data-testid="import-status"]'))).toContain(T.abgelaufenTitel);
+  });
+
+  it('shows a failure and keeps the form', async () => {
+    const { el, fixture, submitForm, ref } = await setup({ failCreate: true });
+    typeInto(el.querySelector<HTMLInputElement>('#k8s-import-name')!, 'edge');
+    await settle(fixture);
+    await submitForm();
+    expect(text(el)).toContain(T.fehler);
+    expect(el.querySelector('#k8s-import-name')).not.toBeNull();
+    buttonByText(el, T.abbrechen).click();
+    expect(ref.close).toHaveBeenCalledWith(undefined);
+  });
+
+  it('creates the import behind the fresh second factor', async () => {
+    const { el, fixture, submitForm, requests, stepUp } = await setup();
+    typeInto(el.querySelector<HTMLInputElement>('#k8s-import-name')!, 'edge');
+    await settle(fixture);
+    await submitForm();
+    expect(stepUp.run).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('keeps the form without an error when the step-up is canceled', async () => {
+    const { el, fixture, submitForm, requests, stepUp } = await setup();
+    stepUp.run.mockRejectedValue(new StepUpCanceledError());
+    typeInto(el.querySelector<HTMLInputElement>('#k8s-import-name')!, 'edge');
+    await settle(fixture);
+    await submitForm();
+    expect(requests).toEqual([]);
+    expect(text(el)).not.toContain(T.fehler);
+    expect(el.querySelector('#k8s-import-name')).not.toBeNull();
+  });
+});

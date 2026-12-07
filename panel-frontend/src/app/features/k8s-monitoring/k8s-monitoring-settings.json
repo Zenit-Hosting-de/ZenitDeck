@@ -1,0 +1,27 @@
+{
+  "watchBackoffInitialMs": 1000,
+  "watchBackoffMaxMs": 30000,
+  "watchFailuresBeforePolling": 3,
+  "pollIntervalMs": 15000,
+  "streamRetryMs": 60000,
+  "historyRefreshMs": 60000,
+  "historyRanges": ["1h", "6h", "24h", "7d"],
+  "defaultHistoryRange": "1h",
+  "rangeSeconds": {
+    "1h": 3600,
+    "6h": 21600,
+    "24h": 86400,
+    "7d": 604800
+  },
+  "maxProblems": 200,
+  "usageWarnPercent": 80,
+  "usageDangerPercent": 95,
+  "widgetRefreshMs": 60000,
+  "explorer": {
+    "enabled": true,
+    "podPath": "/kubernetes/{cluster}/explorer/core/v1/pods/{namespace}/{name}",
+    "pvcPath": "/kubernetes/{cluster}/explorer/core/v1/persistentvolumeclaims/{namespace}/{name}",
+    "objectPath": "/kubernetes/{cluster}/explorer/{group}/{version}/{resource}/{namespace}/{name}",
+    "nodePath": "/kubernetes/{cluster}/nodes/{name}"
+  }
+}

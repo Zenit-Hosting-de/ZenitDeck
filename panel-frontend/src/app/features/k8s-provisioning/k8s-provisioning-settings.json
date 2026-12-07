@@ -1,0 +1,17 @@
+{
+  "kubernetesPath": "/kubernetes",
+  "maxNodes": 100,
+  "runPollMs": 3000,
+  "snapshotRefreshMs": 60000,
+  "totpPattern": "^[0-9]{6,8}$",
+  "upgrade": {
+    "defaultBatchSize": 1,
+    "batchSizeMax": 50,
+    "defaultMaxFailures": 0,
+    "maxFailuresMax": 50,
+    "defaultPauseSeconds": 30,
+    "pauseMaxSeconds": 3600,
+    "healthWaitMaxSeconds": 3600
+  },
+  "snapshotNameMaxLength": 63
+}

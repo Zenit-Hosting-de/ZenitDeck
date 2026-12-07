@@ -1,0 +1,215 @@
+<div class="z-stack">
+  <z-page-header [title]="title()" [sub]="subtitle()">
+    <a zBtn="ghost" routerLink="/kubernetes"><z-icon name="arrow_back" />{{ T.zurueck }}</a>
+    @if (info() && !pending()) {
+      <button zBtn="secondary" type="button" (click)="kubeconfig()">
+        <z-icon name="download" />{{ T.kubeconfigHerunterladen }}
+      </button>
+    }
+    @if (isAdmin() && info()) {
+      <button
+        zBtn="ghost"
+        iconOnly
+        type="button"
+        [attr.aria-label]="T.weitereAktionen"
+        [cdkMenuTriggerFor]="moreMenu"
+      >
+        <z-icon name="more_vert" />
+      </button>
+    }
+  </z-page-header>
+
+  <ng-template #moreMenu>
+    <z-menu>
+      <button zMenuItem icon="delete" danger (triggered)="remove()">{{ T.loeschen }}</button>
+    </z-menu>
+  </ng-template>
+
+  @if (loadError(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehlerDetail">
+      {{ error.message }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reload()">
+        {{ T.erneutLaden }}
+      </button>
+    </z-alert>
+  }
+
+  @if (info(); as c) {
+    @if (pending()) {
+      <z-alert status="info" icon="hourglass_empty" [title]="Z.wartetTitel">{{
+        Z.wartetText
+      }}</z-alert>
+    } @else if (offline()) {
+      <z-alert status="danger" icon="cloud_off" [title]="Z.offlineTitel">{{
+        Z.offlineText
+      }}</z-alert>
+    }
+    @if (c.healthError) {
+      <z-alert
+        status="warning"
+        icon="warning"
+        [title]="Z.fehlerTitel"
+        data-testid="k8s-health-error"
+      >
+        <span class="mono-sm">{{ c.healthError }}</span>
+      </z-alert>
+    }
+    <div class="z-cluster">
+      <z-badge [status]="status().badge" dot data-testid="k8s-status">{{ status().text }}</z-badge>
+      <z-badge>{{ mode() }}</z-badge>
+    </div>
+  }
+
+  <z-tab-group [ariaLabel]="T.ansichten" [(value)]="tab">
+    <z-tab-panel value="overview" [label]="T.tab.uebersicht">
+      <div class="z-stack">
+        <z-panel [title]="Z.titel" headingLevel="2" flush [busy]="cluster.isLoading()">
+          @if (metrics().length > 0) {
+            <z-metrics data-testid="k8s-metrics">
+              @for (m of metrics(); track m.label) {
+                <z-metric [label]="m.label" [value]="m.value" [sub]="m.sub" />
+              }
+            </z-metrics>
+          } @else {
+            <div class="z-stack" style="padding: var(--space-4)">
+              <z-skeleton width="60%" />
+              <z-skeleton width="40%" />
+            </div>
+          }
+        </z-panel>
+
+        <z-panel [title]="N.titel" headingLevel="2" flush [busy]="cluster.isLoading()">
+          @if (suggestionsError()) {
+            <z-alert status="neutral" icon="link_off" [title]="N.vorschlaegeFehler">
+              <span class="mono-sm">{{ suggestionsError() }}</span>
+            </z-alert>
+          }
+          @if (cluster.hasValue() && nodeRows().length === 0) {
+            <z-empty-state [title]="N.leerTitel">{{ N.leerText }}</z-empty-state>
+          } @else if (nodeRows().length > 0) {
+            <z-table-container [ariaLabel]="N.region">
+              <table zTable>
+                <thead>
+                  <tr>
+                    <th>{{ N.spalten.node }}</th>
+                    <th>{{ N.spalten.server }}</th>
+                    <th>{{ N.spalten.rolle }}</th>
+                    <th>{{ N.spalten.seit }}</th>
+                    @if (canWrite()) {
+                      <th>
+                        <span class="z-visually-hidden">{{ N.spalten.aktionen }}</span>
+                      </th>
+                    }
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (row of nodeRows(); track row.nodeName) {
+                    <tr data-testid="k8s-node-row">
+                      <td class="mono-sm">{{ row.nodeName }}</td>
+                      <td>
+                        @if (row.serverId) {
+                          <a [routerLink]="['/servers', row.serverId]">{{ row.serverName }}</a>
+                        } @else if (row.suggestion; as s) {
+                          <span class="z-muted">{{ s.text }}</span>
+                        } @else {
+                          <span class="z-muted">{{ N.ohneServer }}</span>
+                        }
+                      </td>
+                      <td>{{ row.role }}</td>
+                      <td>{{ row.since || T.unbekannt }}</td>
+                      @if (canWrite()) {
+                        <td>
+                          @if (row.serverId) {
+                            <button
+                              zBtn="ghost"
+                              size="sm"
+                              type="button"
+                              [attr.aria-label]="N.trennenLabel(row.serverName)"
+                              [loading]="busyNode() === row.nodeName"
+                              (click)="unlink(row)"
+                            >
+                              {{ N.trennen }}
+                            </button>
+                          } @else if (row.suggestion; as s) {
+                            <button
+                              zBtn="secondary"
+                              size="sm"
+                              type="button"
+                              [attr.aria-label]="N.verknuepfenLabel(row.nodeName, s.serverName)"
+                              [loading]="busyNode() === row.nodeName"
+                              (click)="link(row)"
+                            >
+                              {{ N.verknuepfen }}
+                            </button>
+                          }
+                        </td>
+                      }
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </z-table-container>
+          }
+        </z-panel>
+      </div>
+    </z-tab-panel>
+
+    <z-tab-panel value="nodes" [label]="TAB_NODES">
+      @if (openedTabs().has('nodes')) {
+        <app-k8s-nodes-tab [clusterId]="id()" />
+      }
+    </z-tab-panel>
+
+    <z-tab-panel value="monitoring" [label]="TAB_MONITORING">
+      @if (openedTabs().has('monitoring')) {
+        <app-k8s-monitoring-tab [clusterId]="id()" />
+      }
+    </z-tab-panel>
+
+    <z-tab-panel value="resources" [label]="TAB_RESOURCES">
+      @if (openedTabs().has('resources')) {
+        <app-k8s-explorer-tab
+          [clusterId]="id()"
+          [readonly]="readonlyMode()"
+          [focus]="explorerFocus()"
+        />
+      }
+    </z-tab-panel>
+
+    <z-tab-panel value="helm" [label]="TAB_HELM">
+      @if (openedTabs().has('helm')) {
+        <app-helm-releases-tab [clusterId]="id()" [readonly]="readonlyMode()" />
+      }
+    </z-tab-panel>
+
+    @if (provisioned()) {
+      <z-tab-panel value="provisioning" [label]="TAB_PROVISIONING">
+        @if (openedTabs().has('provisioning')) {
+          @if (info(); as c) {
+            <app-k8s-cluster-provisioning
+              [clusterId]="c.id"
+              [clusterName]="c.name"
+              [origin]="c.origin"
+              [distribution]="c.distribution"
+              [version]="c.version"
+              [nodes]="memberships()"
+              (changed)="reload()"
+            />
+          }
+        }
+      </z-tab-panel>
+    }
+
+    <z-tab-panel value="access" [label]="T.tab.zugang">
+      @if (openedTabs().has('access')) {
+        <app-k8s-kubeconfig-tokens [clusterId]="id()" [reloadKey]="tokensKey()" />
+      }
+    </z-tab-panel>
+
+    <z-tab-panel value="rbac" [label]="T.tab.rbac">
+      @if (openedTabs().has('rbac')) {
+        <app-k8s-rbac-panel [clusterId]="id()" />
+      }
+    </z-tab-panel>
+  </z-tab-group>
+</div>

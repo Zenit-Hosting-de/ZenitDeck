@@ -1,0 +1,121 @@
+<z-dialog [title]="T.titel">
+  <div class="z-stack">
+    <z-stepper [steps]="steps" [current]="step()" />
+
+    @if (created(); as res) {
+      @switch (state()) {
+        @case ('connected') {
+          @if (cluster(); as c) {
+            <div aria-live="polite" role="status" [attr.aria-label]="T.statusRegion">
+              <z-alert
+                status="success"
+                icon="check_circle"
+                [title]="T.verbundenTitel(c.name)"
+                data-testid="import-connected"
+              >
+                {{ connectedText() }}
+                <a
+                  zAlertAction
+                  zBtn="secondary"
+                  size="sm"
+                  [routerLink]="['/kubernetes', c.id]"
+                  (click)="close()"
+                  >{{ T.zumCluster }}</a
+                >
+              </z-alert>
+            </div>
+          }
+        }
+        @default {
+          <app-ph-code-block
+            [code]="res.kubectlCommand"
+            [label]="T.befehlLabel"
+            [hint]="T.befehlHinweis"
+            [copyLabel]="T.kopieren"
+            [rows]="3"
+            (copied)="copied()"
+            (copyFailed)="copyFailed()"
+          />
+          <p class="body-sm">{{ expiry() }}</p>
+          <z-alert status="info" icon="info" [title]="T.einmaligTitel">{{
+            T.einmaligText
+          }}</z-alert>
+          <z-alert status="neutral" icon="policy" [title]="T.pruefenTitel">
+            {{ T.pruefenText }}
+          </z-alert>
+          <app-ph-code-block
+            [code]="res.manifestUrl"
+            [label]="T.manifestLabel"
+            [copyLabel]="T.manifestKopieren"
+            [rows]="2"
+            (copied)="copied()"
+            (copyFailed)="copyFailed()"
+          />
+          <div
+            class="z-stack"
+            aria-live="polite"
+            role="status"
+            [attr.aria-label]="T.statusRegion"
+            data-testid="import-status"
+          >
+            @if (state() === 'expired') {
+              <z-alert status="warning" icon="timer_off" [title]="T.abgelaufenTitel">
+                {{ T.abgelaufenText }}
+              </z-alert>
+            } @else {
+              <div class="z-cluster">
+                <z-badge status="info" dot>{{ T.wartet }}</z-badge>
+                <span class="body-sm">{{ remaining() }}</span>
+              </div>
+              @if (poll.error()) {
+                <p class="body-sm z-muted">{{ T.abfrageFehler }}</p>
+              }
+            }
+          </div>
+        }
+      }
+    } @else {
+      <form id="k8s-import-form" class="z-stack" novalidate (submit)="create($event)">
+        @if (error()) {
+          <z-alert status="danger" icon="error" [title]="T.fehler">{{ error() }}</z-alert>
+        }
+        <z-field
+          [label]="T.name"
+          for="k8s-import-name"
+          [hint]="T.nameHinweis"
+          [error]="fieldError(importForm.name())"
+        >
+          <input
+            zInput
+            mono
+            id="k8s-import-name"
+            autocomplete="off"
+            spellcheck="false"
+            [formField]="importForm.name"
+          />
+        </z-field>
+        <z-option-group
+          [legend]="T.modus"
+          [hint]="T.modusHinweis"
+          [options]="modeOptions"
+          [formField]="importForm.mode"
+        />
+      </form>
+    }
+  </div>
+
+  @if (created()) {
+    <ng-container zDialogActions>
+      <button zBtn="primary" type="button" (click)="close()">
+        {{ state() === 'connected' ? T.fertig : T.schliessen }}
+      </button>
+    </ng-container>
+  } @else {
+    <ng-container zDialogActions>
+      <button zBtn="ghost" type="button" (click)="close()">{{ T.abbrechen }}</button>
+      <button zBtn="primary" type="submit" form="k8s-import-form" [loading]="busy()">
+        {{ T.erzeugen }}
+      </button>
+    </ng-container>
+  }
+</z-dialog>
