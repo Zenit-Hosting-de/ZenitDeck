@@ -183,7 +183,10 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 }
 
 func TestPolicyAllows(t *testing.T) {
-	p := Policy{Terminal: false, Files: FilesPolicy{Enabled: true}, Firewall: true, Services: true, System: false}
+	p := Policy{
+		Terminal: false, Files: FilesPolicy{Enabled: true}, Firewall: true, Services: true, System: false,
+		Containers: true, Gameservers: false, Backups: true, ClusterTools: false,
+	}
 	tests := []struct {
 		c    Capability
 		want bool
@@ -197,6 +200,10 @@ func TestPolicyAllows(t *testing.T) {
 		{CapabilityKubernetes, false},
 		{CapabilityServices, true},
 		{CapabilitySystem, false},
+		{CapabilityContainers, true},
+		{CapabilityGameservers, false},
+		{CapabilityBackups, true},
+		{CapabilityClusterTools, false},
 		{Capability("bogus"), false},
 	}
 	for _, tt := range tests {
@@ -378,33 +385,51 @@ func TestAgentExampleIsComplete(t *testing.T) {
 // existing policy that does not mention them keeps them off (SECURITY.md 4.2).
 func TestPolicyLaterCapabilities(t *testing.T) {
 	panel := `"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}`
+	phase3 := []string{"containers", "gameservers", "backups"}
+	type policyState struct {
+		services, system, containers, gameservers, backups, clustertools bool
+	}
+	stateOf := func(p Policy) policyState {
+		return policyState{p.Services, p.System, p.Containers, p.Gameservers, p.Backups, p.ClusterTools}
+	}
 	tests := []struct {
-		name                 string
-		json                 string
-		wantServices, wantSy bool
-		wantNotices          []string
+		name        string
+		json        string
+		want        policyState
+		wantNotices []string
 	}{
-		{name: "no policy section", json: `{` + panel + `}`, wantServices: true, wantSy: true},
+		{
+			name: "no policy section",
+			json: `{` + panel + `}`,
+			// clustertools stays off even for a new installation.
+			want: policyState{services: true, system: true, containers: true, gameservers: true, backups: true},
+		},
 		{
 			name:        "old restrictive policy",
 			json:        `{` + panel + `, "policy": {"terminal": false, "firewall": false, "packages": false, "users": false}}`,
-			wantNotices: []string{"services", "system"},
+			wantNotices: append([]string{"services", "system"}, phase3...),
 		},
 		{
 			name:        "old permissive policy written by enrollment",
 			json:        `{` + panel + `, "policy": {"terminal": true, "files": {"enabled": true}, "firewall": true, "packages": true, "users": true, "kubernetes": true}}`,
-			wantNotices: []string{"services", "system"},
+			wantNotices: append([]string{"services", "system"}, phase3...),
 		},
 		{
-			name:         "explicit keys",
-			json:         `{` + panel + `, "policy": {"services": true, "system": false}}`,
-			wantServices: true,
+			name: "explicit keys",
+			json: `{` + panel + `, "policy": {"services": true, "system": false, "containers": true, "gameservers": false, "backups": true, "clustertools": true}}`,
+			want: policyState{services: true, containers: true, backups: true, clustertools: true},
 		},
 		{
 			name:        "only one key set",
 			json:        `{` + panel + `, "policy": {"system": true}}`,
-			wantSy:      true,
-			wantNotices: []string{"services"},
+			want:        policyState{system: true},
+			wantNotices: append([]string{"services"}, phase3...),
+		},
+		{
+			name:        "phase 1 policy without phase 3 keys",
+			json:        `{` + panel + `, "policy": {"services": true, "system": true}}`,
+			want:        policyState{services: true, system: true},
+			wantNotices: phase3,
 		},
 	}
 	for _, tt := range tests {
@@ -413,8 +438,8 @@ func TestPolicyLaterCapabilities(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.Policy.Services != tt.wantServices || c.Policy.System != tt.wantSy {
-				t.Fatalf("services = %v, system = %v", c.Policy.Services, c.Policy.System)
+			if got := stateOf(c.Policy); got != tt.want {
+				t.Fatalf("policy = %+v, want %+v", got, tt.want)
 			}
 			if got := c.PolicyNotices(); !slices.Equal(got, tt.wantNotices) {
 				t.Fatalf("notices = %v, want %v", got, tt.wantNotices)
@@ -426,14 +451,14 @@ func TestPolicyLaterCapabilities(t *testing.T) {
 				t.Fatal(err)
 			}
 			u, err := LoadForUpdate(path)
-			if err != nil || u.Policy.Services != tt.wantServices || u.Policy.System != tt.wantSy {
+			if err != nil || stateOf(u.Policy) != tt.want {
 				t.Fatalf("LoadForUpdate = %+v, %v", u.Policy, err)
 			}
 			if err := Save(path, u); err != nil {
 				t.Fatal(err)
 			}
 			r, err := Load(path)
-			if err != nil || r.Policy.Services != tt.wantServices || r.Policy.System != tt.wantSy || len(r.PolicyNotices()) != 0 {
+			if err != nil || stateOf(r.Policy) != tt.want || len(r.PolicyNotices()) != 0 {
 				t.Fatalf("reloaded = %+v (%v), %v", r.Policy, r.PolicyNotices(), err)
 			}
 		})

@@ -140,7 +140,8 @@ func buildStatus(cfg config.Config, stateDir string, now time.Time) statusReport
 	}{
 		{"terminal", caps.GetTerminal()}, {"files", caps.GetFiles()}, {"firewall", caps.GetFirewall()},
 		{"packages", caps.GetPackages()}, {"users", caps.GetUsers()}, {"kubernetes", caps.GetKubernetes()},
-		{"services", caps.GetServices()},
+		{"services", caps.GetServices()}, {"system", caps.GetSystem()}, {"containers", caps.GetContainers()},
+		{"gameservers", caps.GetGameservers()}, {"backups", caps.GetBackups()}, {"clustertools", caps.GetClustertools()},
 	} {
 		if c.on {
 			rep.Capabilities = append(rep.Capabilities, c.name)

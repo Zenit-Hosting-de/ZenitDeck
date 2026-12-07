@@ -1,0 +1,49 @@
+# Managed by ZenitDeck (zenitdeck-agent). Manual changes are overwritten.
+global_defs {
+{{- if .RouterID}}
+    router_id {{.RouterID}}
+{{- end}}
+    enable_script_security
+}
+{{- range .Instances}}
+
+vrrp_instance {{.Name}} {
+    state {{.State}}
+    interface {{.Interface}}
+    virtual_router_id {{.VirtualRouterID}}
+    priority {{.Priority}}
+    advert_int {{.AdvertInt}}
+{{- if .Nopreempt}}
+    nopreempt
+{{- end}}
+{{- if .AuthPass}}
+    authentication {
+        auth_type PASS
+        auth_pass {{.AuthPass}}
+    }
+{{- end}}
+{{- if .UnicastSrcIP}}
+    unicast_src_ip {{.UnicastSrcIP}}
+{{- end}}
+{{- if .UnicastPeers}}
+    unicast_peer {
+{{- range .UnicastPeers}}
+        {{.}}
+{{- end}}
+    }
+{{- end}}
+{{- if .TrackInterfaces}}
+    track_interface {
+{{- range .TrackInterfaces}}
+        {{.}}
+{{- end}}
+    }
+{{- end}}
+    virtual_ipaddress {
+{{- $dev := .Interface}}
+{{- range .VIPs}}
+        {{.}} dev {{$dev}}
+{{- end}}
+    }
+}
+{{- end}}

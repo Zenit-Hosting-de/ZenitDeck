@@ -22,8 +22,12 @@ import (
 	"strings"
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/accounts"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/backups"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/clustertools"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/containers"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/firewall"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/fsutil"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/gameservers"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/journal"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/k8sprov"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/pkgmgr"
@@ -67,8 +71,21 @@ type Config struct {
 	// Kubernetes configures k3s/RKE2 provisioning (policy.kubernetes
 	// switches it on or off).
 	Kubernetes k8sprov.Config `json:"kubernetes"`
-	Policy     Policy         `json:"policy"`
-	Log        Log            `json:"log"`
+	// Containers configures Docker/Podman access and the Compose policy
+	// (policy.containers switches it on or off). Zero values take the
+	// package defaults.
+	Containers containers.Config `json:"containers"`
+	// Gameservers configures gameserver instances (policy.gameservers
+	// switches it on or off). Zero values take the package defaults.
+	Gameservers gameservers.Config `json:"gameservers"`
+	// Backups configures file and database backups (policy.backups
+	// switches it on or off).
+	Backups backups.Config `json:"backups"`
+	// ClusterTools configures the Proxmox VE, Ceph, keepalived, Patroni and
+	// Redis Sentinel tools (policy.clustertools switches them on or off).
+	ClusterTools clustertools.Config `json:"clustertools"`
+	Policy       Policy              `json:"policy"`
+	Log          Log                 `json:"log"`
 
 	// policyNotices lists capabilities that were switched off because an
 	// existing "policy" section predates them (see failClosedPolicy).
@@ -193,6 +210,17 @@ type Policy struct {
 	Packages   bool        `json:"packages"`
 	Users      bool        `json:"users"`
 	Kubernetes bool        `json:"kubernetes"`
+	// Containers allows managing Docker/Podman containers, images and
+	// Compose stacks (including exec into containers).
+	Containers bool `json:"containers"`
+	// Gameservers allows installing and controlling gameserver instances
+	// (dedicated users, systemd units, console).
+	Gameservers bool `json:"gameservers"`
+	// Backups allows file and database backups, restores and restore tests.
+	Backups bool `json:"backups"`
+	// ClusterTools allows the Proxmox VE, Ceph, keepalived, Patroni and
+	// Redis Sentinel actions. Off by default: only relevant on such nodes.
+	ClusterTools bool `json:"clustertools"`
 }
 
 // FilesPolicy controls the file manager.
@@ -222,12 +250,16 @@ func Default() Config {
 			MaxInterfaces:            DefaultInventoryMaxInterfaces,
 			MaxAddressesPerInterface: DefaultInventoryMaxAddressesPerInterface,
 		},
-		Packages:   pkgmgr.DefaultConfig(),
-		Sysctl:     sysctl.DefaultConfig(),
-		TimeSync:   timesync.DefaultConfig(),
-		Accounts:   accounts.DefaultConfig(),
-		Firewall:   firewall.DefaultConfig(),
-		Kubernetes: k8sprov.DefaultConfig(),
+		Packages:     pkgmgr.DefaultConfig(),
+		Sysctl:       sysctl.DefaultConfig(),
+		TimeSync:     timesync.DefaultConfig(),
+		Accounts:     accounts.DefaultConfig(),
+		Firewall:     firewall.DefaultConfig(),
+		Kubernetes:   k8sprov.DefaultConfig(),
+		Containers:   containers.Config{}.WithDefaults(),
+		Gameservers:  gameservers.Config{}.WithDefaults(),
+		Backups:      backups.DefaultConfig(),
+		ClusterTools: clustertools.DefaultConfig(),
 		Policy: Policy{
 			Terminal:      true,
 			TerminalUsers: termconfig.DefaultAllowedUsers(),
@@ -238,6 +270,10 @@ func Default() Config {
 			Packages:      true,
 			Users:         true,
 			Kubernetes:    true,
+			Containers:    true,
+			Gameservers:   true,
+			Backups:       true,
+			ClusterTools:  false,
 		},
 		Log: Log{Level: "info"},
 	}
@@ -312,6 +348,9 @@ var laterCapabilities = []struct {
 }{
 	{key: "services", set: func(p *Policy) { p.Services = false }},
 	{key: "system", set: func(p *Policy) { p.System = false }},
+	{key: "containers", set: func(p *Policy) { p.Containers = false }},
+	{key: "gameservers", set: func(p *Policy) { p.Gameservers = false }},
+	{key: "backups", set: func(p *Policy) { p.Backups = false }},
 }
 
 func (c *Config) failClosedPolicy(data []byte) error {
@@ -477,6 +516,20 @@ func (c Config) Validate() error {
 	if err := c.Kubernetes.Validate(); err != nil {
 		errs = append(errs, err)
 	}
+	add("containers", c.Containers.WithDefaults().Validate())
+	// The gameservers errors carry their prefix.
+	if err := c.Gameservers.WithDefaults().Validate(); err != nil {
+		errs = append(errs, err)
+	}
+	backupsCfg := c.Backups
+	backupsCfg.ApplyDefaults()
+	if err := backupsCfg.Validate(); err != nil {
+		errs = append(errs, err)
+	}
+	// The clustertools errors carry their prefix.
+	if err := c.ClusterTools.Validate(); err != nil {
+		errs = append(errs, err)
+	}
 	if err := termconfig.ValidateAllowedUsers(c.Policy.TerminalUsers); err != nil {
 		errs = append(errs, err)
 	}
@@ -516,6 +569,11 @@ const (
 	CapabilityKubernetes Capability = "kubernetes"
 	CapabilityServices   Capability = "services"
 	CapabilitySystem     Capability = "system"
+	// Capabilities of phase 3 (containers, gameservers, backups, cluster tools).
+	CapabilityContainers   Capability = "containers"
+	CapabilityGameservers  Capability = "gameservers"
+	CapabilityBackups      Capability = "backups"
+	CapabilityClusterTools Capability = "clustertools"
 )
 
 // Allows reports whether the policy permits the capability.
@@ -539,6 +597,14 @@ func (p Policy) Allows(c Capability) bool {
 		return p.Services
 	case CapabilitySystem:
 		return p.System
+	case CapabilityContainers:
+		return p.Containers
+	case CapabilityGameservers:
+		return p.Gameservers
+	case CapabilityBackups:
+		return p.Backups
+	case CapabilityClusterTools:
+		return p.ClusterTools
 	}
 	// Unknown capabilities are denied (fail closed).
 	return false

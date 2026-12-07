@@ -1,0 +1,47 @@
+# Managed by ZenitDeck (gameserver demo, template palworld). Do not edit: changes are overwritten.
+[Unit]
+Description=ZenitDeck gameserver demo (Palworld)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=zd-gs-demo
+Group=zd-gs-demo
+WorkingDirectory=/srv/zenitdeck/gameservers/demo/server
+Environment="HOME=/srv/zenitdeck/gameservers/demo/home"
+ExecStart="/srv/zenitdeck/gameservers/demo/server/PalServer.sh" "-port=8211" "-players=32" "-useperfthreads" "-NoAsyncLoadingThread" "-UseMultithreadForDS"
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=zd-gs-demo
+KillSignal=SIGINT
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=10
+UMask=0027
+LimitNOFILE=65536
+# Hardening (docs/SECURITY.md 4.3): the game runs unprivileged and can only write its instance directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/zenitdeck/gameservers/demo
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

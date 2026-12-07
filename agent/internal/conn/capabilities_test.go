@@ -27,6 +27,7 @@ func TestCapabilitiesFromPolicy(t *testing.T) {
 			want: &agentv1.Capabilities{
 				Terminal: true, Files: true, Firewall: true, Packages: true, Users: true,
 				Services: true, Kubernetes: true, System: true,
+				Containers: true, Gameservers: true, Backups: true,
 				FileRoots: []string{"/etc", "/srv", "/var/log", "/home"},
 			},
 		},
@@ -34,6 +35,11 @@ func TestCapabilitiesFromPolicy(t *testing.T) {
 			name:   "services and system only",
 			policy: config.Policy{Services: true, System: true, Files: config.FilesPolicy{AllowedRoots: []string{"/srv"}}},
 			want:   &agentv1.Capabilities{Services: true, System: true},
+		},
+		{
+			name:   "phase 3 capabilities",
+			policy: config.Policy{Containers: true, Gameservers: true, Backups: true, ClusterTools: true},
+			want:   &agentv1.Capabilities{Containers: true, Gameservers: true, Backups: true, Clustertools: true},
 		},
 	}
 	for _, tt := range tests {

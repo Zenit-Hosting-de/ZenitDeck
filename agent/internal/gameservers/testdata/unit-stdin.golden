@@ -1,0 +1,61 @@
+# Managed by ZenitDeck (gameserver box, template custom). Do not edit: changes are overwritten.
+[Unit]
+Description=ZenitDeck gameserver box (Custom (stdin))
+After=network-online.target
+Wants=network-online.target
+Requires=zd-gs-box-console.socket
+After=zd-gs-box-console.socket
+
+[Service]
+Type=simple
+User=zd-gs-box
+Group=zd-gs-box
+WorkingDirectory=/srv/zenitdeck/gameservers/box/server
+Environment="HOME=/srv/zenitdeck/gameservers/box/home"
+Environment="A=1 2"
+ExecStart="/srv/zenitdeck/gameservers/box/server/run" "100%%" "a$$b" "q\"x" "back\\slash" ""
+Sockets=zd-gs-box-console.socket
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=zd-gs-box
+KillSignal=SIGTERM
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=10
+UMask=0027
+LimitNOFILE=65536
+# Hardening (docs/SECURITY.md 4.3): the game runs unprivileged and can only write its instance directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/zenitdeck/gameservers/box
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
+--- socket
+# Managed by ZenitDeck (gameserver box console). Do not edit: changes are overwritten.
+[Unit]
+Description=ZenitDeck gameserver box console
+
+[Socket]
+ListenFIFO=/run/zenitdeck/gameservers/box.fifo
+SocketMode=0600
+RemoveOnStop=yes
+Service=zd-gs-box.service

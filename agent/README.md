@@ -187,13 +187,19 @@ accepts; the panel cannot change it. Each flag is reported in
 | `users`          | `true`   | `users` (local users, groups, sudo drop-ins), `ssh_keys` (managed `authorized_keys` block) |
 | `firewall`       | `true`   | `firewall` (get, plan, apply with automatic rollback, confirm, rollback) |
 | `kubernetes`     | `true`   | `kubernetes` (k3s/RKE2 preflight, install, join, upgrade, etcd snapshots and restore, uninstall) |
+| `containers`     | `true`   | `containers` (Docker/Podman: containers, images, volumes, networks, Compose stacks), data streams `CONTAINER_LOGS` and `CONTAINER_EXEC`, container events |
+| `gameservers`    | `true`   | `gameservers` (install, update, start/stop, RCON/stdin console), data stream `GAMESERVER_CONSOLE` |
+| `backups`        | `true`   | `backups` (file and database backups to S3, restore, restore tests) |
+| `clustertools`   | `false`  | `clustertools` (Proxmox VE, Ceph, keepalived, Patroni, Redis Sentinel status and operations) |
 
-`services` and `system` were added after the first release. Their default
+`services`, `system`, `containers`, `gameservers` and `backups` were added
+after the first release. Their default
 `true` only applies to a configuration without a `policy` section. An
 existing `policy` section that does not name them (for example one written by
 an older agent or a pre-seeded restrictive policy) keeps them **off**; the agent
 logs `capability disabled` at start until the key is set explicitly. An agent
-update therefore never widens an existing local policy.
+update therefore never widens an existing local policy. `clustertools` is
+off by default everywhere and is meant for Proxmox, Ceph and HA nodes only.
 
 Settings of the features (all optional; missing keys keep their default):
 
@@ -255,7 +261,42 @@ Settings of the features (all optional; missing keys keep their default):
   OS, kernel and resource minimums. `state_dir` defaults to `k8sprov` below
   the agent state directory.
 
-Data streams (`journal_follow`, `terminal_open`) are opened on request of the
+- `containers`: `runtime` (`auto`, `docker`, `podman`), `socket_path`
+  (engine API socket, default `/var/run/docker.sock`), `compose_command`
+  (argument array, empty = `docker compose` / `podman compose`),
+  `compose_dir` (agent-managed projects, default `compose` below the agent
+  state directory when it is not the default one), size and time limits,
+  `protected` (names and labels of containers that cannot be changed; the
+  agent itself by default), `compose_policy` (privileged containers, host
+  namespaces, capabilities, devices, the engine socket and bind mounts outside
+  `allowed_bind_roots` are refused by default) and `events`: `disabled`,
+  `actions` (default `["die", "restart", "oom"]`), `max_per_minute` (120) and
+  `retry_seconds` (30). Engine events are reported as agent events
+  `container_<action>` (attributes `container_id`, `container_name`, `image`,
+  `compose_project`, `exit_code`); the panel turns repeated restarts into
+  `container_restart_loop` alerts. Without an engine the watcher retries
+  quietly. The engine API speaks only over the local unix socket; Compose
+  documents arrive as JSON (the panel converts YAML before signing).
+- `gameservers`: `root` (instance directories), `state_dir`, `unit_dir`,
+  `console_dir`, `steamcmd_path`, `java_path` (the agent installs neither),
+  `template_dir` (extra templates), program paths (`commands`),
+  `max_instances` and limits. Each instance runs as its own system user
+  `zd-gs-<instance>` in a hardened systemd unit. See
+  [docs/gameservers.md](../docs/gameservers.md).
+- `backups`: `allowed_roots` and `restore_roots`, `staging_dir`,
+  `restic_path` and `restic_cache_dir` (restic is used when installed,
+  otherwise the builtin encrypted tar engine), `allow_databases`, the dump
+  programs (`tools`), `allow_http_endpoints` (off: S3 over HTTPS only) and
+  limits. Credentials and passwords travel only in
+  the signed action and reach child processes through their environment. See
+  [docs/backups.md](../docs/backups.md).
+- `clustertools`: `read_only` (status only), timeouts and output limits,
+  and per tool (`pve`, `ceph`, `keepalived`, `patroni`, `redis_sentinel`) the
+  program paths and settings, e.g. the keepalived state file. See
+  [docs/cluster-plugins.md](../docs/cluster-plugins.md).
+
+Data streams (`journal_follow`, `terminal_open`, `container_logs`,
+`container_exec`, `gameserver_console`) are opened on request of the
 panel (`PanelMessage.open_stream`): the authorization is a signed action that
 passes the same checks as any other action, then the agent opens
 `AgentGatewayService.Stream` and answers with `ActionAck`.

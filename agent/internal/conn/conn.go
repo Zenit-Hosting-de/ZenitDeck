@@ -192,14 +192,18 @@ func (c *Client) Clock() *Clock { return c.clock }
 // CapabilitiesFromPolicy derives the Hello capabilities from the local policy.
 func CapabilitiesFromPolicy(p config.Policy) *agentv1.Capabilities {
 	caps := &agentv1.Capabilities{
-		Terminal:   p.Terminal,
-		Files:      p.Files.Enabled,
-		Firewall:   p.Firewall,
-		Packages:   p.Packages,
-		Users:      p.Users,
-		Kubernetes: p.Kubernetes,
-		Services:   p.Services,
-		System:     p.System,
+		Terminal:     p.Terminal,
+		Files:        p.Files.Enabled,
+		Firewall:     p.Firewall,
+		Packages:     p.Packages,
+		Users:        p.Users,
+		Kubernetes:   p.Kubernetes,
+		Services:     p.Services,
+		System:       p.System,
+		Containers:   p.Containers,
+		Gameservers:  p.Gameservers,
+		Backups:      p.Backups,
+		Clustertools: p.ClusterTools,
 	}
 	if p.Files.Enabled {
 		caps.FileRoots = append([]string(nil), p.Files.AllowedRoots...)

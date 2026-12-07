@@ -433,6 +433,11 @@ func registerFeatures(ctx context.Context, cfg config.Config, cfgPath, stateDir 
 	}
 	k8sactions.Register(d, k8sMgr)
 
+	if err := f.registerPhase3(ctx, cfg, stateDir, d, jr, log); err != nil {
+		f.close()
+		return nil, err
+	}
+
 	f.caps = conn.CapabilitiesFromPolicy(cfg.Policy)
 	f.caps.PackageManager = pkgHandler.ManagerName()
 	if cfg.Policy.Firewall {
@@ -443,7 +448,8 @@ func registerFeatures(ctx context.Context, cfg config.Config, cfgPath, stateDir 
 	}
 	log.Info("features", "package_manager", f.caps.GetPackageManager(), "firewall_backend", f.caps.GetFirewallBackend(),
 		"services", cfg.Policy.Services, "terminal", cfg.Policy.Terminal, "system", cfg.Policy.System,
-		"users", cfg.Policy.Users, "kubernetes", cfg.Policy.Kubernetes)
+		"users", cfg.Policy.Users, "kubernetes", cfg.Policy.Kubernetes, "containers", cfg.Policy.Containers,
+		"gameservers", cfg.Policy.Gameservers, "backups", cfg.Policy.Backups, "clustertools", cfg.Policy.ClusterTools)
 	return f, nil
 }
 

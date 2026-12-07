@@ -89,7 +89,7 @@ func TestStatus(t *testing.T) {
 					t.Fatalf("report %+v", r)
 				}
 				// The policy disables the terminal and restricts the file roots.
-				if got := strings.Join(r.Capabilities, ","); got != "files,firewall,packages,users,kubernetes,services" {
+				if got := strings.Join(r.Capabilities, ","); got != "files,firewall,packages,users,kubernetes,services,system,containers,gameservers,backups" {
 					t.Fatalf("capabilities %s", got)
 				}
 				if len(r.FileRoots) != 1 || r.FileRoots[0] != "/srv" {
