@@ -133,11 +133,16 @@ func ensurePolicy(ctx context.Context, tx pgx.Tx, relation, proc, key string, wa
 		count   int
 		matches bool
 	)
+	// Older TimescaleDB versions (e.g. 2.17) report continuous aggregate policies under the
+	// materialization hypertable, newer versions (e.g. 2.32) under the view itself:
+	// accept both, otherwise the policy is re-added on every start and fails.
 	err = tx.QueryRow(ctx, `
 		SELECT count(*), coalesce(bool_and((config->>$4)::interval = make_interval(secs => $5::float8)), false)
 		FROM timescaledb_information.jobs
-		WHERE proc_name = $1 AND hypertable_schema = $2 AND hypertable_name = $3`,
-		proc, schema, table, key, want.Seconds()).Scan(&count, &matches)
+		WHERE proc_name = $1
+		  AND ((hypertable_schema = $2 AND hypertable_name = $3)
+		    OR (hypertable_schema = current_schema() AND hypertable_name = $6))`,
+		proc, schema, table, key, want.Seconds(), relation).Scan(&count, &matches)
 	if err != nil {
 		return false, err
 	}
