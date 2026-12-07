@@ -250,10 +250,13 @@ type RegisterResponse struct {
 	CaBundlePem []byte `protobuf:"bytes,3,opt,name=ca_bundle_pem,json=caBundlePem,proto3" json:"ca_bundle_pem,omitempty"`
 	// host:port of the agent gateway.
 	GatewayEndpoint string `protobuf:"bytes,4,opt,name=gateway_endpoint,json=gatewayEndpoint,proto3" json:"gateway_endpoint,omitempty"`
-	// Public keys the panel signs actions with.
-	SigningKeys   []*SigningKey `protobuf:"bytes,5,rep,name=signing_keys,json=signingKeys,proto3" json:"signing_keys,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Public keys the panel signs actions with, addressed to agent_id and signed
+	// with the key of the pinned ZenitDeck CA (key_id = CA fingerprint), so that
+	// the agent's root of trust for actions does not depend on the HTTPS
+	// channel of the enrollment, which may be only publicly trusted.
+	SignedSigningKeys *SignedKeySet `protobuf:"bytes,6,opt,name=signed_signing_keys,json=signedSigningKeys,proto3" json:"signed_signing_keys,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *RegisterResponse) Reset() {
@@ -314,9 +317,9 @@ func (x *RegisterResponse) GetGatewayEndpoint() string {
 	return ""
 }
 
-func (x *RegisterResponse) GetSigningKeys() []*SigningKey {
+func (x *RegisterResponse) GetSignedSigningKeys() *SignedKeySet {
 	if x != nil {
-		return x.SigningKeys
+		return x.SignedSigningKeys
 	}
 	return nil
 }
@@ -889,9 +892,11 @@ type Welcome struct {
 	PanelTime                *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=panel_time,json=panelTime,proto3" json:"panel_time,omitempty"`
 	HeartbeatIntervalSeconds uint32                 `protobuf:"varint,3,opt,name=heartbeat_interval_seconds,json=heartbeatIntervalSeconds,proto3" json:"heartbeat_interval_seconds,omitempty"`
 	MetricsIntervalSeconds   uint32                 `protobuf:"varint,4,opt,name=metrics_interval_seconds,json=metricsIntervalSeconds,proto3" json:"metrics_interval_seconds,omitempty"`
-	SigningKeys              []*SigningKey          `protobuf:"bytes,5,rep,name=signing_keys,json=signingKeys,proto3" json:"signing_keys,omitempty"`
-	unknownFields            protoimpl.UnknownFields
-	sizeCache                protoimpl.SizeCache
+	// Current action signing keys, signed with a key the agent already trusts
+	// (SECURITY.md 4.2). The agent ignores sets it cannot verify.
+	SignedSigningKeys *SignedKeySet `protobuf:"bytes,6,opt,name=signed_signing_keys,json=signedSigningKeys,proto3" json:"signed_signing_keys,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *Welcome) Reset() {
@@ -952,9 +957,9 @@ func (x *Welcome) GetMetricsIntervalSeconds() uint32 {
 	return 0
 }
 
-func (x *Welcome) GetSigningKeys() []*SigningKey {
+func (x *Welcome) GetSignedSigningKeys() *SignedKeySet {
 	if x != nil {
-		return x.SigningKeys
+		return x.SignedSigningKeys
 	}
 	return nil
 }
@@ -1375,11 +1380,12 @@ func (x *CertificateRenewal) GetCaBundlePem() []byte {
 	return nil
 }
 
+// SigningKeysUpdate rotates the action signing keys while connected.
 type SigningKeysUpdate struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SigningKeys   []*SigningKey          `protobuf:"bytes,1,rep,name=signing_keys,json=signingKeys,proto3" json:"signing_keys,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	SignedSigningKeys *SignedKeySet          `protobuf:"bytes,2,opt,name=signed_signing_keys,json=signedSigningKeys,proto3" json:"signed_signing_keys,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *SigningKeysUpdate) Reset() {
@@ -1412,11 +1418,137 @@ func (*SigningKeysUpdate) Descriptor() ([]byte, []int) {
 	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{14}
 }
 
-func (x *SigningKeysUpdate) GetSigningKeys() []*SigningKey {
+func (x *SigningKeysUpdate) GetSignedSigningKeys() *SignedKeySet {
 	if x != nil {
-		return x.SigningKeys
+		return x.SignedSigningKeys
 	}
 	return nil
+}
+
+// SigningKeySet is the complete set of action signing keys an agent must trust.
+type SigningKeySet struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Agent the set is addressed to; agents reject sets for other agents.
+	AgentId string `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	// Agents reject sets older than the newest set they have accepted (rollback protection).
+	IssuedAt      *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=issued_at,json=issuedAt,proto3" json:"issued_at,omitempty"`
+	Keys          []*SigningKey          `protobuf:"bytes,3,rep,name=keys,proto3" json:"keys,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SigningKeySet) Reset() {
+	*x = SigningKeySet{}
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SigningKeySet) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SigningKeySet) ProtoMessage() {}
+
+func (x *SigningKeySet) ProtoReflect() protoreflect.Message {
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SigningKeySet.ProtoReflect.Descriptor instead.
+func (*SigningKeySet) Descriptor() ([]byte, []int) {
+	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *SigningKeySet) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+func (x *SigningKeySet) GetIssuedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.IssuedAt
+	}
+	return nil
+}
+
+func (x *SigningKeySet) GetKeys() []*SigningKey {
+	if x != nil {
+		return x.Keys
+	}
+	return nil
+}
+
+// SignedKeySet carries a deterministically serialized SigningKeySet and an
+// Ed25519 signature over it, made with a key from the agent's current trust set.
+// Key rotation therefore never depends on the TLS channel alone.
+type SignedKeySet struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Payload       []byte                 `protobuf:"bytes,1,opt,name=payload,proto3" json:"payload,omitempty"`
+	Signature     []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"`
+	KeyId         string                 `protobuf:"bytes,3,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SignedKeySet) Reset() {
+	*x = SignedKeySet{}
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignedKeySet) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignedKeySet) ProtoMessage() {}
+
+func (x *SignedKeySet) ProtoReflect() protoreflect.Message {
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignedKeySet.ProtoReflect.Descriptor instead.
+func (*SignedKeySet) Descriptor() ([]byte, []int) {
+	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *SignedKeySet) GetPayload() []byte {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *SignedKeySet) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+func (x *SignedKeySet) GetKeyId() string {
+	if x != nil {
+		return x.KeyId
+	}
+	return ""
 }
 
 type Cancel struct {
@@ -1428,7 +1560,7 @@ type Cancel struct {
 
 func (x *Cancel) Reset() {
 	*x = Cancel{}
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[15]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1440,7 +1572,7 @@ func (x *Cancel) String() string {
 func (*Cancel) ProtoMessage() {}
 
 func (x *Cancel) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[15]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1453,7 +1585,7 @@ func (x *Cancel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Cancel.ProtoReflect.Descriptor instead.
 func (*Cancel) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{15}
+	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *Cancel) GetActionId() string {
@@ -1475,7 +1607,7 @@ type SignedAction struct {
 
 func (x *SignedAction) Reset() {
 	*x = SignedAction{}
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[16]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1487,7 +1619,7 @@ func (x *SignedAction) String() string {
 func (*SignedAction) ProtoMessage() {}
 
 func (x *SignedAction) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[16]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1500,7 +1632,7 @@ func (x *SignedAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignedAction.ProtoReflect.Descriptor instead.
 func (*SignedAction) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{16}
+	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *SignedAction) GetPayload() []byte {
@@ -1544,7 +1676,7 @@ type ActionEnvelope struct {
 
 func (x *ActionEnvelope) Reset() {
 	*x = ActionEnvelope{}
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[17]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1556,7 +1688,7 @@ func (x *ActionEnvelope) String() string {
 func (*ActionEnvelope) ProtoMessage() {}
 
 func (x *ActionEnvelope) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[17]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1569,7 +1701,7 @@ func (x *ActionEnvelope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionEnvelope.ProtoReflect.Descriptor instead.
 func (*ActionEnvelope) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{17}
+	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ActionEnvelope) GetActionId() string {
@@ -1671,7 +1803,7 @@ type PingAction struct {
 
 func (x *PingAction) Reset() {
 	*x = PingAction{}
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[18]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1683,7 +1815,7 @@ func (x *PingAction) String() string {
 func (*PingAction) ProtoMessage() {}
 
 func (x *PingAction) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[18]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1696,7 +1828,7 @@ func (x *PingAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PingAction.ProtoReflect.Descriptor instead.
 func (*PingAction) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{18}
+	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *PingAction) GetPayload() string {
@@ -1714,7 +1846,7 @@ type InventoryAction struct {
 
 func (x *InventoryAction) Reset() {
 	*x = InventoryAction{}
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[19]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1726,7 +1858,7 @@ func (x *InventoryAction) String() string {
 func (*InventoryAction) ProtoMessage() {}
 
 func (x *InventoryAction) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[19]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1739,7 +1871,7 @@ func (x *InventoryAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InventoryAction.ProtoReflect.Descriptor instead.
 func (*InventoryAction) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{19}
+	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{21}
 }
 
 type ActionAck struct {
@@ -1753,7 +1885,7 @@ type ActionAck struct {
 
 func (x *ActionAck) Reset() {
 	*x = ActionAck{}
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[20]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1765,7 +1897,7 @@ func (x *ActionAck) String() string {
 func (*ActionAck) ProtoMessage() {}
 
 func (x *ActionAck) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[20]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1778,7 +1910,7 @@ func (x *ActionAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionAck.ProtoReflect.Descriptor instead.
 func (*ActionAck) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{20}
+	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ActionAck) GetActionId() string {
@@ -1813,7 +1945,7 @@ type ActionProgress struct {
 
 func (x *ActionProgress) Reset() {
 	*x = ActionProgress{}
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[21]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1825,7 +1957,7 @@ func (x *ActionProgress) String() string {
 func (*ActionProgress) ProtoMessage() {}
 
 func (x *ActionProgress) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[21]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1838,7 +1970,7 @@ func (x *ActionProgress) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionProgress.ProtoReflect.Descriptor instead.
 func (*ActionProgress) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{21}
+	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ActionProgress) GetActionId() string {
@@ -1878,7 +2010,7 @@ type ActionResult struct {
 
 func (x *ActionResult) Reset() {
 	*x = ActionResult{}
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[22]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1890,7 +2022,7 @@ func (x *ActionResult) String() string {
 func (*ActionResult) ProtoMessage() {}
 
 func (x *ActionResult) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[22]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1903,7 +2035,7 @@ func (x *ActionResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionResult.ProtoReflect.Descriptor instead.
 func (*ActionResult) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{22}
+	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ActionResult) GetActionId() string {
@@ -1978,7 +2110,7 @@ type PingResult struct {
 
 func (x *PingResult) Reset() {
 	*x = PingResult{}
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[23]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1990,7 +2122,7 @@ func (x *PingResult) String() string {
 func (*PingResult) ProtoMessage() {}
 
 func (x *PingResult) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[23]
+	mi := &file_zenitdeck_agent_v1_agent_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2003,7 +2135,7 @@ func (x *PingResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PingResult.ProtoReflect.Descriptor instead.
 func (*PingResult) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{23}
+	return file_zenitdeck_agent_v1_agent_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *PingResult) GetPayload() string {
@@ -2029,13 +2161,13 @@ const file_zenitdeck_agent_v1_agent_proto_rawDesc = "" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x17\n" +
 	"\acsr_pem\x18\x02 \x01(\fR\x06csrPem\x121\n" +
 	"\x04kind\x18\x03 \x01(\x0e2\x1d.zenitdeck.agent.v1.AgentKindR\x04kind\x12;\n" +
-	"\tinventory\x18\x04 \x01(\v2\x1d.zenitdeck.agent.v1.InventoryR\tinventory\"\xe8\x01\n" +
+	"\tinventory\x18\x04 \x01(\v2\x1d.zenitdeck.agent.v1.InventoryR\tinventory\"\x8b\x02\n" +
 	"\x10RegisterResponse\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12'\n" +
 	"\x0fcertificate_pem\x18\x02 \x01(\fR\x0ecertificatePem\x12\"\n" +
 	"\rca_bundle_pem\x18\x03 \x01(\fR\vcaBundlePem\x12)\n" +
-	"\x10gateway_endpoint\x18\x04 \x01(\tR\x0fgatewayEndpoint\x12A\n" +
-	"\fsigning_keys\x18\x05 \x03(\v2\x1e.zenitdeck.agent.v1.SigningKeyR\vsigningKeys\"B\n" +
+	"\x10gateway_endpoint\x18\x04 \x01(\tR\x0fgatewayEndpoint\x12P\n" +
+	"\x13signed_signing_keys\x18\x06 \x01(\v2 .zenitdeck.agent.v1.SignedKeySetR\x11signedSigningKeysJ\x04\b\x05\x10\x06R\fsigning_keys\"B\n" +
 	"\n" +
 	"SigningKey\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x1d\n" +
@@ -2080,14 +2212,14 @@ const file_zenitdeck_agent_v1_agent_proto_rawDesc = "" +
 	"file_roots\x18\b \x03(\tR\tfileRoots\x12'\n" +
 	"\x0fpackage_manager\x18\t \x01(\tR\x0epackageManager\x12)\n" +
 	"\x10firewall_backend\x18\n" +
-	" \x01(\tR\x0ffirewallBackend\"\x9a\x02\n" +
+	" \x01(\tR\x0ffirewallBackend\"\xbd\x02\n" +
 	"\aWelcome\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x129\n" +
 	"\n" +
 	"panel_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\tpanelTime\x12<\n" +
 	"\x1aheartbeat_interval_seconds\x18\x03 \x01(\rR\x18heartbeatIntervalSeconds\x128\n" +
-	"\x18metrics_interval_seconds\x18\x04 \x01(\rR\x16metricsIntervalSeconds\x12A\n" +
-	"\fsigning_keys\x18\x05 \x03(\v2\x1e.zenitdeck.agent.v1.SigningKeyR\vsigningKeys\"X\n" +
+	"\x18metrics_interval_seconds\x18\x04 \x01(\rR\x16metricsIntervalSeconds\x12P\n" +
+	"\x13signed_signing_keys\x18\x06 \x01(\v2 .zenitdeck.agent.v1.SignedKeySetR\x11signedSigningKeysJ\x04\b\x05\x10\x06R\fsigning_keys\"X\n" +
 	"\tHeartbeat\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x129\n" +
 	"\n" +
@@ -2129,9 +2261,17 @@ const file_zenitdeck_agent_v1_agent_proto_rawDesc = "" +
 	"\acsr_pem\x18\x01 \x01(\fR\x06csrPem\"a\n" +
 	"\x12CertificateRenewal\x12'\n" +
 	"\x0fcertificate_pem\x18\x01 \x01(\fR\x0ecertificatePem\x12\"\n" +
-	"\rca_bundle_pem\x18\x02 \x01(\fR\vcaBundlePem\"V\n" +
-	"\x11SigningKeysUpdate\x12A\n" +
-	"\fsigning_keys\x18\x01 \x03(\v2\x1e.zenitdeck.agent.v1.SigningKeyR\vsigningKeys\"%\n" +
+	"\rca_bundle_pem\x18\x02 \x01(\fR\vcaBundlePem\"y\n" +
+	"\x11SigningKeysUpdate\x12P\n" +
+	"\x13signed_signing_keys\x18\x02 \x01(\v2 .zenitdeck.agent.v1.SignedKeySetR\x11signedSigningKeysJ\x04\b\x01\x10\x02R\fsigning_keys\"\x97\x01\n" +
+	"\rSigningKeySet\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\x127\n" +
+	"\tissued_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\bissuedAt\x122\n" +
+	"\x04keys\x18\x03 \x03(\v2\x1e.zenitdeck.agent.v1.SigningKeyR\x04keys\"]\n" +
+	"\fSignedKeySet\x12\x18\n" +
+	"\apayload\x18\x01 \x01(\fR\apayload\x12\x1c\n" +
+	"\tsignature\x18\x02 \x01(\fR\tsignature\x12\x15\n" +
+	"\x06key_id\x18\x03 \x01(\tR\x05keyId\"%\n" +
 	"\x06Cancel\x12\x1b\n" +
 	"\taction_id\x18\x01 \x01(\tR\bactionId\"]\n" +
 	"\fSignedAction\x12\x18\n" +
@@ -2209,7 +2349,7 @@ func file_zenitdeck_agent_v1_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_zenitdeck_agent_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_zenitdeck_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_zenitdeck_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
 var file_zenitdeck_agent_v1_agent_proto_goTypes = []any{
 	(AgentKind)(0),                // 0: zenitdeck.agent.v1.AgentKind
 	(AckStatus)(0),                // 1: zenitdeck.agent.v1.AckStatus
@@ -2229,66 +2369,70 @@ var file_zenitdeck_agent_v1_agent_proto_goTypes = []any{
 	(*CertificateRequest)(nil),    // 15: zenitdeck.agent.v1.CertificateRequest
 	(*CertificateRenewal)(nil),    // 16: zenitdeck.agent.v1.CertificateRenewal
 	(*SigningKeysUpdate)(nil),     // 17: zenitdeck.agent.v1.SigningKeysUpdate
-	(*Cancel)(nil),                // 18: zenitdeck.agent.v1.Cancel
-	(*SignedAction)(nil),          // 19: zenitdeck.agent.v1.SignedAction
-	(*ActionEnvelope)(nil),        // 20: zenitdeck.agent.v1.ActionEnvelope
-	(*PingAction)(nil),            // 21: zenitdeck.agent.v1.PingAction
-	(*InventoryAction)(nil),       // 22: zenitdeck.agent.v1.InventoryAction
-	(*ActionAck)(nil),             // 23: zenitdeck.agent.v1.ActionAck
-	(*ActionProgress)(nil),        // 24: zenitdeck.agent.v1.ActionProgress
-	(*ActionResult)(nil),          // 25: zenitdeck.agent.v1.ActionResult
-	(*PingResult)(nil),            // 26: zenitdeck.agent.v1.PingResult
-	nil,                           // 27: zenitdeck.agent.v1.Event.AttributesEntry
-	(*MetricsBatch)(nil),          // 28: zenitdeck.agent.v1.MetricsBatch
-	(*timestamppb.Timestamp)(nil), // 29: google.protobuf.Timestamp
+	(*SigningKeySet)(nil),         // 18: zenitdeck.agent.v1.SigningKeySet
+	(*SignedKeySet)(nil),          // 19: zenitdeck.agent.v1.SignedKeySet
+	(*Cancel)(nil),                // 20: zenitdeck.agent.v1.Cancel
+	(*SignedAction)(nil),          // 21: zenitdeck.agent.v1.SignedAction
+	(*ActionEnvelope)(nil),        // 22: zenitdeck.agent.v1.ActionEnvelope
+	(*PingAction)(nil),            // 23: zenitdeck.agent.v1.PingAction
+	(*InventoryAction)(nil),       // 24: zenitdeck.agent.v1.InventoryAction
+	(*ActionAck)(nil),             // 25: zenitdeck.agent.v1.ActionAck
+	(*ActionProgress)(nil),        // 26: zenitdeck.agent.v1.ActionProgress
+	(*ActionResult)(nil),          // 27: zenitdeck.agent.v1.ActionResult
+	(*PingResult)(nil),            // 28: zenitdeck.agent.v1.PingResult
+	nil,                           // 29: zenitdeck.agent.v1.Event.AttributesEntry
+	(*MetricsBatch)(nil),          // 30: zenitdeck.agent.v1.MetricsBatch
+	(*timestamppb.Timestamp)(nil), // 31: google.protobuf.Timestamp
 }
 var file_zenitdeck_agent_v1_agent_proto_depIdxs = []int32{
 	0,  // 0: zenitdeck.agent.v1.RegisterRequest.kind:type_name -> zenitdeck.agent.v1.AgentKind
 	12, // 1: zenitdeck.agent.v1.RegisterRequest.inventory:type_name -> zenitdeck.agent.v1.Inventory
-	5,  // 2: zenitdeck.agent.v1.RegisterResponse.signing_keys:type_name -> zenitdeck.agent.v1.SigningKey
+	19, // 2: zenitdeck.agent.v1.RegisterResponse.signed_signing_keys:type_name -> zenitdeck.agent.v1.SignedKeySet
 	8,  // 3: zenitdeck.agent.v1.AgentMessage.hello:type_name -> zenitdeck.agent.v1.Hello
 	11, // 4: zenitdeck.agent.v1.AgentMessage.heartbeat:type_name -> zenitdeck.agent.v1.Heartbeat
 	12, // 5: zenitdeck.agent.v1.AgentMessage.inventory:type_name -> zenitdeck.agent.v1.Inventory
-	23, // 6: zenitdeck.agent.v1.AgentMessage.action_ack:type_name -> zenitdeck.agent.v1.ActionAck
-	24, // 7: zenitdeck.agent.v1.AgentMessage.action_progress:type_name -> zenitdeck.agent.v1.ActionProgress
-	25, // 8: zenitdeck.agent.v1.AgentMessage.action_result:type_name -> zenitdeck.agent.v1.ActionResult
+	25, // 6: zenitdeck.agent.v1.AgentMessage.action_ack:type_name -> zenitdeck.agent.v1.ActionAck
+	26, // 7: zenitdeck.agent.v1.AgentMessage.action_progress:type_name -> zenitdeck.agent.v1.ActionProgress
+	27, // 8: zenitdeck.agent.v1.AgentMessage.action_result:type_name -> zenitdeck.agent.v1.ActionResult
 	14, // 9: zenitdeck.agent.v1.AgentMessage.event:type_name -> zenitdeck.agent.v1.Event
 	15, // 10: zenitdeck.agent.v1.AgentMessage.certificate_request:type_name -> zenitdeck.agent.v1.CertificateRequest
-	28, // 11: zenitdeck.agent.v1.AgentMessage.metrics:type_name -> zenitdeck.agent.v1.MetricsBatch
+	30, // 11: zenitdeck.agent.v1.AgentMessage.metrics:type_name -> zenitdeck.agent.v1.MetricsBatch
 	10, // 12: zenitdeck.agent.v1.PanelMessage.welcome:type_name -> zenitdeck.agent.v1.Welcome
-	19, // 13: zenitdeck.agent.v1.PanelMessage.action:type_name -> zenitdeck.agent.v1.SignedAction
-	18, // 14: zenitdeck.agent.v1.PanelMessage.cancel:type_name -> zenitdeck.agent.v1.Cancel
+	21, // 13: zenitdeck.agent.v1.PanelMessage.action:type_name -> zenitdeck.agent.v1.SignedAction
+	20, // 14: zenitdeck.agent.v1.PanelMessage.cancel:type_name -> zenitdeck.agent.v1.Cancel
 	16, // 15: zenitdeck.agent.v1.PanelMessage.certificate_renewal:type_name -> zenitdeck.agent.v1.CertificateRenewal
 	17, // 16: zenitdeck.agent.v1.PanelMessage.signing_keys_update:type_name -> zenitdeck.agent.v1.SigningKeysUpdate
 	9,  // 17: zenitdeck.agent.v1.Hello.capabilities:type_name -> zenitdeck.agent.v1.Capabilities
-	29, // 18: zenitdeck.agent.v1.Hello.agent_time:type_name -> google.protobuf.Timestamp
+	31, // 18: zenitdeck.agent.v1.Hello.agent_time:type_name -> google.protobuf.Timestamp
 	12, // 19: zenitdeck.agent.v1.Hello.inventory:type_name -> zenitdeck.agent.v1.Inventory
-	29, // 20: zenitdeck.agent.v1.Welcome.panel_time:type_name -> google.protobuf.Timestamp
-	5,  // 21: zenitdeck.agent.v1.Welcome.signing_keys:type_name -> zenitdeck.agent.v1.SigningKey
-	29, // 22: zenitdeck.agent.v1.Heartbeat.agent_time:type_name -> google.protobuf.Timestamp
+	31, // 20: zenitdeck.agent.v1.Welcome.panel_time:type_name -> google.protobuf.Timestamp
+	19, // 21: zenitdeck.agent.v1.Welcome.signed_signing_keys:type_name -> zenitdeck.agent.v1.SignedKeySet
+	31, // 22: zenitdeck.agent.v1.Heartbeat.agent_time:type_name -> google.protobuf.Timestamp
 	13, // 23: zenitdeck.agent.v1.Inventory.interfaces:type_name -> zenitdeck.agent.v1.NetworkInterface
-	29, // 24: zenitdeck.agent.v1.Inventory.boot_time:type_name -> google.protobuf.Timestamp
-	27, // 25: zenitdeck.agent.v1.Event.attributes:type_name -> zenitdeck.agent.v1.Event.AttributesEntry
-	29, // 26: zenitdeck.agent.v1.Event.time:type_name -> google.protobuf.Timestamp
-	5,  // 27: zenitdeck.agent.v1.SigningKeysUpdate.signing_keys:type_name -> zenitdeck.agent.v1.SigningKey
-	29, // 28: zenitdeck.agent.v1.ActionEnvelope.issued_at:type_name -> google.protobuf.Timestamp
-	29, // 29: zenitdeck.agent.v1.ActionEnvelope.expires_at:type_name -> google.protobuf.Timestamp
-	21, // 30: zenitdeck.agent.v1.ActionEnvelope.ping:type_name -> zenitdeck.agent.v1.PingAction
-	22, // 31: zenitdeck.agent.v1.ActionEnvelope.inventory:type_name -> zenitdeck.agent.v1.InventoryAction
-	1,  // 32: zenitdeck.agent.v1.ActionAck.status:type_name -> zenitdeck.agent.v1.AckStatus
-	2,  // 33: zenitdeck.agent.v1.ActionResult.status:type_name -> zenitdeck.agent.v1.ResultStatus
-	26, // 34: zenitdeck.agent.v1.ActionResult.ping:type_name -> zenitdeck.agent.v1.PingResult
-	12, // 35: zenitdeck.agent.v1.ActionResult.inventory:type_name -> zenitdeck.agent.v1.Inventory
-	29, // 36: zenitdeck.agent.v1.PingResult.agent_time:type_name -> google.protobuf.Timestamp
-	6,  // 37: zenitdeck.agent.v1.AgentGatewayService.Control:input_type -> zenitdeck.agent.v1.AgentMessage
-	3,  // 38: zenitdeck.agent.v1.EnrollmentService.Register:input_type -> zenitdeck.agent.v1.RegisterRequest
-	7,  // 39: zenitdeck.agent.v1.AgentGatewayService.Control:output_type -> zenitdeck.agent.v1.PanelMessage
-	4,  // 40: zenitdeck.agent.v1.EnrollmentService.Register:output_type -> zenitdeck.agent.v1.RegisterResponse
-	39, // [39:41] is the sub-list for method output_type
-	37, // [37:39] is the sub-list for method input_type
-	37, // [37:37] is the sub-list for extension type_name
-	37, // [37:37] is the sub-list for extension extendee
-	0,  // [0:37] is the sub-list for field type_name
+	31, // 24: zenitdeck.agent.v1.Inventory.boot_time:type_name -> google.protobuf.Timestamp
+	29, // 25: zenitdeck.agent.v1.Event.attributes:type_name -> zenitdeck.agent.v1.Event.AttributesEntry
+	31, // 26: zenitdeck.agent.v1.Event.time:type_name -> google.protobuf.Timestamp
+	19, // 27: zenitdeck.agent.v1.SigningKeysUpdate.signed_signing_keys:type_name -> zenitdeck.agent.v1.SignedKeySet
+	31, // 28: zenitdeck.agent.v1.SigningKeySet.issued_at:type_name -> google.protobuf.Timestamp
+	5,  // 29: zenitdeck.agent.v1.SigningKeySet.keys:type_name -> zenitdeck.agent.v1.SigningKey
+	31, // 30: zenitdeck.agent.v1.ActionEnvelope.issued_at:type_name -> google.protobuf.Timestamp
+	31, // 31: zenitdeck.agent.v1.ActionEnvelope.expires_at:type_name -> google.protobuf.Timestamp
+	23, // 32: zenitdeck.agent.v1.ActionEnvelope.ping:type_name -> zenitdeck.agent.v1.PingAction
+	24, // 33: zenitdeck.agent.v1.ActionEnvelope.inventory:type_name -> zenitdeck.agent.v1.InventoryAction
+	1,  // 34: zenitdeck.agent.v1.ActionAck.status:type_name -> zenitdeck.agent.v1.AckStatus
+	2,  // 35: zenitdeck.agent.v1.ActionResult.status:type_name -> zenitdeck.agent.v1.ResultStatus
+	28, // 36: zenitdeck.agent.v1.ActionResult.ping:type_name -> zenitdeck.agent.v1.PingResult
+	12, // 37: zenitdeck.agent.v1.ActionResult.inventory:type_name -> zenitdeck.agent.v1.Inventory
+	31, // 38: zenitdeck.agent.v1.PingResult.agent_time:type_name -> google.protobuf.Timestamp
+	6,  // 39: zenitdeck.agent.v1.AgentGatewayService.Control:input_type -> zenitdeck.agent.v1.AgentMessage
+	3,  // 40: zenitdeck.agent.v1.EnrollmentService.Register:input_type -> zenitdeck.agent.v1.RegisterRequest
+	7,  // 41: zenitdeck.agent.v1.AgentGatewayService.Control:output_type -> zenitdeck.agent.v1.PanelMessage
+	4,  // 42: zenitdeck.agent.v1.EnrollmentService.Register:output_type -> zenitdeck.agent.v1.RegisterResponse
+	41, // [41:43] is the sub-list for method output_type
+	39, // [39:41] is the sub-list for method input_type
+	39, // [39:39] is the sub-list for extension type_name
+	39, // [39:39] is the sub-list for extension extendee
+	0,  // [0:39] is the sub-list for field type_name
 }
 
 func init() { file_zenitdeck_agent_v1_agent_proto_init() }
@@ -2315,11 +2459,11 @@ func file_zenitdeck_agent_v1_agent_proto_init() {
 		(*PanelMessage_CertificateRenewal)(nil),
 		(*PanelMessage_SigningKeysUpdate)(nil),
 	}
-	file_zenitdeck_agent_v1_agent_proto_msgTypes[17].OneofWrappers = []any{
+	file_zenitdeck_agent_v1_agent_proto_msgTypes[19].OneofWrappers = []any{
 		(*ActionEnvelope_Ping)(nil),
 		(*ActionEnvelope_Inventory)(nil),
 	}
-	file_zenitdeck_agent_v1_agent_proto_msgTypes[22].OneofWrappers = []any{
+	file_zenitdeck_agent_v1_agent_proto_msgTypes[24].OneofWrappers = []any{
 		(*ActionResult_Ping)(nil),
 		(*ActionResult_Inventory)(nil),
 	}
@@ -2329,7 +2473,7 @@ func file_zenitdeck_agent_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_zenitdeck_agent_v1_agent_proto_rawDesc), len(file_zenitdeck_agent_v1_agent_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   25,
+			NumMessages:   27,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

@@ -85,3 +85,50 @@ func (v *Verifier) Verify(sa *agentv1.SignedAction) (*agentv1.ActionEnvelope, er
 	}
 	return env, nil
 }
+
+// ErrKeySetAgent is returned when a signed key set is addressed to another agent.
+var ErrKeySetAgent = errors.New("signing key set addressed to another agent")
+
+// SignKeySet serializes set deterministically and signs it with priv.
+func SignKeySet(priv ed25519.PrivateKey, keyID string, set *agentv1.SigningKeySet) (*agentv1.SignedKeySet, error) {
+	if len(priv) != ed25519.PrivateKeySize {
+		return nil, errors.New("invalid ed25519 private key")
+	}
+	payload, err := proto.MarshalOptions{Deterministic: true}.Marshal(set)
+	if err != nil {
+		return nil, fmt.Errorf("marshal signing key set: %w", err)
+	}
+	return &agentv1.SignedKeySet{Payload: payload, Signature: ed25519.Sign(priv, payload), KeyId: keyID}, nil
+}
+
+// VerifyKeySet checks that sk is signed by a currently trusted key, is
+// addressed to agentID and contains at least one valid key. It does not check
+// issued_at against previously accepted sets; callers must do that.
+func (v *Verifier) VerifyKeySet(sk *agentv1.SignedKeySet, agentID string) (*agentv1.SigningKeySet, error) {
+	v.mu.RLock()
+	pub, ok := v.keys[sk.GetKeyId()]
+	v.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownKey, sk.GetKeyId())
+	}
+	if !ed25519.Verify(pub, sk.GetPayload(), sk.GetSignature()) {
+		return nil, ErrBadSignature
+	}
+	set := &agentv1.SigningKeySet{}
+	if err := proto.Unmarshal(sk.GetPayload(), set); err != nil {
+		return nil, fmt.Errorf("decode signing key set: %w", err)
+	}
+	if set.GetAgentId() != agentID {
+		return nil, fmt.Errorf("%w: %q", ErrKeySetAgent, set.GetAgentId())
+	}
+	if set.GetIssuedAt() == nil {
+		return nil, errors.New("signing key set without issued_at")
+	}
+	if len(set.GetKeys()) == 0 {
+		return nil, errors.New("empty signing key set")
+	}
+	if _, err := NewVerifier(set.GetKeys()); err != nil {
+		return nil, err
+	}
+	return set, nil
+}

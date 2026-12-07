@@ -34,6 +34,9 @@ message RegisterRequest {
 }
 
 message RegisterResponse {
+  reserved 5;
+  reserved "signing_keys";
+
   string agent_id = 1;
   // PEM encoded client certificate.
   bytes certificate_pem = 2;
@@ -41,8 +44,11 @@ message RegisterResponse {
   bytes ca_bundle_pem = 3;
   // host:port of the agent gateway.
   string gateway_endpoint = 4;
-  // Public keys the panel signs actions with.
-  repeated SigningKey signing_keys = 5;
+  // Public keys the panel signs actions with, addressed to agent_id and signed
+  // with the key of the pinned ZenitDeck CA (key_id = CA fingerprint), so that
+  // the agent's root of trust for actions does not depend on the HTTPS
+  // channel of the enrollment, which may be only publicly trusted.
+  SignedKeySet signed_signing_keys = 6;
 }
 
 message SigningKey {
@@ -101,11 +107,16 @@ message Capabilities {
 }
 
 message Welcome {
+  reserved 5;
+  reserved "signing_keys";
+
   string agent_id = 1;
   google.protobuf.Timestamp panel_time = 2;
   uint32 heartbeat_interval_seconds = 3;
   uint32 metrics_interval_seconds = 4;
-  repeated SigningKey signing_keys = 5;
+  // Current action signing keys, signed with a key the agent already trusts
+  // (SECURITY.md 4.2). The agent ignores sets it cannot verify.
+  SignedKeySet signed_signing_keys = 6;
 }
 
 message Heartbeat {
@@ -151,8 +162,30 @@ message CertificateRenewal {
   bytes ca_bundle_pem = 2;
 }
 
+// SigningKeysUpdate rotates the action signing keys while connected.
 message SigningKeysUpdate {
-  repeated SigningKey signing_keys = 1;
+  reserved 1;
+  reserved "signing_keys";
+
+  SignedKeySet signed_signing_keys = 2;
+}
+
+// SigningKeySet is the complete set of action signing keys an agent must trust.
+message SigningKeySet {
+  // Agent the set is addressed to; agents reject sets for other agents.
+  string agent_id = 1;
+  // Agents reject sets older than the newest set they have accepted (rollback protection).
+  google.protobuf.Timestamp issued_at = 2;
+  repeated SigningKey keys = 3;
+}
+
+// SignedKeySet carries a deterministically serialized SigningKeySet and an
+// Ed25519 signature over it, made with a key from the agent's current trust set.
+// Key rotation therefore never depends on the TLS channel alone.
+message SignedKeySet {
+  bytes payload = 1;
+  bytes signature = 2;
+  string key_id = 3;
 }
 
 message Cancel {

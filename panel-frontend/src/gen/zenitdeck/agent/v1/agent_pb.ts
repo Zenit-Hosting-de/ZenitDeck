@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file zenitdeck/agent/v1/agent.proto.
  */
 export const file_zenitdeck_agent_v1_agent: GenFile = /*@__PURE__*/
-  fileDesc("Ch56ZW5pdGRlY2svYWdlbnQvdjEvYWdlbnQucHJvdG8SEnplbml0ZGVjay5hZ2VudC52MSKQAQoPUmVnaXN0ZXJSZXF1ZXN0Eg0KBXRva2VuGAEgASgJEg8KB2Nzcl9wZW0YAiABKAwSKwoEa2luZBgDIAEoDjIdLnplbml0ZGVjay5hZ2VudC52MS5BZ2VudEtpbmQSMAoJaW52ZW50b3J5GAQgASgLMh0uemVuaXRkZWNrLmFnZW50LnYxLkludmVudG9yeSKkAQoQUmVnaXN0ZXJSZXNwb25zZRIQCghhZ2VudF9pZBgBIAEoCRIXCg9jZXJ0aWZpY2F0ZV9wZW0YAiABKAwSFQoNY2FfYnVuZGxlX3BlbRgDIAEoDBIYChBnYXRld2F5X2VuZHBvaW50GAQgASgJEjQKDHNpZ25pbmdfa2V5cxgFIAMoCzIeLnplbml0ZGVjay5hZ2VudC52MS5TaWduaW5nS2V5IjAKClNpZ25pbmdLZXkSDgoGa2V5X2lkGAEgASgJEhIKCnB1YmxpY19rZXkYAiABKAwigAQKDEFnZW50TWVzc2FnZRIqCgVoZWxsbxgBIAEoCzIZLnplbml0ZGVjay5hZ2VudC52MS5IZWxsb0gAEjIKCWhlYXJ0YmVhdBgCIAEoCzIdLnplbml0ZGVjay5hZ2VudC52MS5IZWFydGJlYXRIABIyCglpbnZlbnRvcnkYAyABKAsyHS56ZW5pdGRlY2suYWdlbnQudjEuSW52ZW50b3J5SAASMwoKYWN0aW9uX2FjaxgEIAEoCzIdLnplbml0ZGVjay5hZ2VudC52MS5BY3Rpb25BY2tIABI9Cg9hY3Rpb25fcHJvZ3Jlc3MYBSABKAsyIi56ZW5pdGRlY2suYWdlbnQudjEuQWN0aW9uUHJvZ3Jlc3NIABI5Cg1hY3Rpb25fcmVzdWx0GAYgASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLkFjdGlvblJlc3VsdEgAEioKBWV2ZW50GAcgASgLMhkuemVuaXRkZWNrLmFnZW50LnYxLkV2ZW50SAASRQoTY2VydGlmaWNhdGVfcmVxdWVzdBgIIAEoCzImLnplbml0ZGVjay5hZ2VudC52MS5DZXJ0aWZpY2F0ZVJlcXVlc3RIABIzCgdtZXRyaWNzGAkgASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLk1ldHJpY3NCYXRjaEgAQgUKA21zZyK0AgoMUGFuZWxNZXNzYWdlEi4KB3dlbGNvbWUYASABKAsyGy56ZW5pdGRlY2suYWdlbnQudjEuV2VsY29tZUgAEjIKBmFjdGlvbhgCIAEoCzIgLnplbml0ZGVjay5hZ2VudC52MS5TaWduZWRBY3Rpb25IABIsCgZjYW5jZWwYAyABKAsyGi56ZW5pdGRlY2suYWdlbnQudjEuQ2FuY2VsSAASRQoTY2VydGlmaWNhdGVfcmVuZXdhbBgEIAEoCzImLnplbml0ZGVjay5hZ2VudC52MS5DZXJ0aWZpY2F0ZVJlbmV3YWxIABJEChNzaWduaW5nX2tleXNfdXBkYXRlGAUgASgLMiUuemVuaXRkZWNrLmFnZW50LnYxLlNpZ25pbmdLZXlzVXBkYXRlSABCBQoDbXNnIrgBCgVIZWxsbxIVCg1hZ2VudF92ZXJzaW9uGAEgASgJEjYKDGNhcGFiaWxpdGllcxgCIAEoCzIgLnplbml0ZGVjay5hZ2VudC52MS5DYXBhYmlsaXRpZXMSLgoKYWdlbnRfdGltZRgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASMAoJaW52ZW50b3J5GAQgASgLMh0uemVuaXRkZWNrLmFnZW50LnYxLkludmVudG9yeSLPAQoMQ2FwYWJpbGl0aWVzEhAKCHRlcm1pbmFsGAEgASgIEg0KBWZpbGVzGAIgASgIEhAKCGZpcmV3YWxsGAMgASgIEhAKCHBhY2thZ2VzGAQgASgIEg0KBXVzZXJzGAUgASgIEhAKCHNlcnZpY2VzGAYgASgIEhIKCmt1YmVybmV0ZXMYByABKAgSEgoKZmlsZV9yb290cxgIIAMoCRIXCg9wYWNrYWdlX21hbmFnZXIYCSABKAkSGAoQZmlyZXdhbGxfYmFja2VuZBgKIAEoCSLHAQoHV2VsY29tZRIQCghhZ2VudF9pZBgBIAEoCRIuCgpwYW5lbF90aW1lGAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIiChpoZWFydGJlYXRfaW50ZXJ2YWxfc2Vjb25kcxgDIAEoDRIgChhtZXRyaWNzX2ludGVydmFsX3NlY29uZHMYBCABKA0SNAoMc2lnbmluZ19rZXlzGAUgAygLMh4uemVuaXRkZWNrLmFnZW50LnYxLlNpZ25pbmdLZXkiSAoJSGVhcnRiZWF0EgsKA3NlcRgBIAEoBBIuCgphZ2VudF90aW1lGAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCLGAgoJSW52ZW50b3J5EhAKCGhvc3RuYW1lGAEgASgJEhIKCm1hY2hpbmVfaWQYAiABKAkSDQoFb3NfaWQYAyABKAkSDwoHb3NfbmFtZRgEIAEoCRISCgpvc192ZXJzaW9uGAUgASgJEg4KBmtlcm5lbBgGIAEoCRIMCgRhcmNoGAcgASgJEhEKCWNwdV9jb3VudBgIIAEoDRIRCgljcHVfbW9kZWwYCSABKAkSGgoSbWVtb3J5X3RvdGFsX2J5dGVzGAogASgEEjgKCmludGVyZmFjZXMYCyADKAsyJC56ZW5pdGRlY2suYWdlbnQudjEuTmV0d29ya0ludGVyZmFjZRItCglib290X3RpbWUYDCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhYKDnZpcnR1YWxpemF0aW9uGA0gASgJIkAKEE5ldHdvcmtJbnRlcmZhY2USDAoEbmFtZRgBIAEoCRILCgNtYWMYAiABKAkSEQoJYWRkcmVzc2VzGAMgAygJIsIBCgVFdmVudBIMCgRraW5kGAEgASgJEg8KB21lc3NhZ2UYAiABKAkSPQoKYXR0cmlidXRlcxgDIAMoCzIpLnplbml0ZGVjay5hZ2VudC52MS5FdmVudC5BdHRyaWJ1dGVzRW50cnkSKAoEdGltZRgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAaMQoPQXR0cmlidXRlc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiJQoSQ2VydGlmaWNhdGVSZXF1ZXN0Eg8KB2Nzcl9wZW0YASABKAwiRAoSQ2VydGlmaWNhdGVSZW5ld2FsEhcKD2NlcnRpZmljYXRlX3BlbRgBIAEoDBIVCg1jYV9idW5kbGVfcGVtGAIgASgMIkkKEVNpZ25pbmdLZXlzVXBkYXRlEjQKDHNpZ25pbmdfa2V5cxgBIAMoCzIeLnplbml0ZGVjay5hZ2VudC52MS5TaWduaW5nS2V5IhsKBkNhbmNlbBIRCglhY3Rpb25faWQYASABKAkiQgoMU2lnbmVkQWN0aW9uEg8KB3BheWxvYWQYASABKAwSEQoJc2lnbmF0dXJlGAIgASgMEg4KBmtleV9pZBgDIAEoCSK/AgoOQWN0aW9uRW52ZWxvcGUSEQoJYWN0aW9uX2lkGAEgASgJEhAKCGFnZW50X2lkGAIgASgJEi0KCWlzc3VlZF9hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLgoKZXhwaXJlc19hdBgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDQoFbm9uY2UYBSABKAwSFAoMcmVxdWVzdGVkX2J5GAYgASgJEhAKCGF1ZGl0X2lkGAcgASgJEi4KBHBpbmcYCiABKAsyHi56ZW5pdGRlY2suYWdlbnQudjEuUGluZ0FjdGlvbkgAEjgKCWludmVudG9yeRgLIAEoCzIjLnplbml0ZGVjay5hZ2VudC52MS5JbnZlbnRvcnlBY3Rpb25IAEIICgZhY3Rpb24iHQoKUGluZ0FjdGlvbhIPCgdwYXlsb2FkGAEgASgJIhEKD0ludmVudG9yeUFjdGlvbiJdCglBY3Rpb25BY2sSEQoJYWN0aW9uX2lkGAEgASgJEi0KBnN0YXR1cxgCIAEoDjIdLnplbml0ZGVjay5hZ2VudC52MS5BY2tTdGF0dXMSDgoGcmVhc29uGAMgASgJIkUKDkFjdGlvblByb2dyZXNzEhEKCWFjdGlvbl9pZBgBIAEoCRIPCgdtZXNzYWdlGAIgASgJEg8KB3BlcmNlbnQYAyABKA0i0AEKDEFjdGlvblJlc3VsdBIRCglhY3Rpb25faWQYASABKAkSMAoGc3RhdHVzGAIgASgOMiAuemVuaXRkZWNrLmFnZW50LnYxLlJlc3VsdFN0YXR1cxINCgVlcnJvchgDIAEoCRIuCgRwaW5nGAogASgLMh4uemVuaXRkZWNrLmFnZW50LnYxLlBpbmdSZXN1bHRIABIyCglpbnZlbnRvcnkYCyABKAsyHS56ZW5pdGRlY2suYWdlbnQudjEuSW52ZW50b3J5SABCCAoGcmVzdWx0Ik0KClBpbmdSZXN1bHQSDwoHcGF5bG9hZBgBIAEoCRIuCgphZ2VudF90aW1lGAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCpUCglBZ2VudEtpbmQSGgoWQUdFTlRfS0lORF9VTlNQRUNJRklFRBAAEhMKD0FHRU5UX0tJTkRfTk9ERRABEhYKEkFHRU5UX0tJTkRfQ0xVU1RFUhACKlkKCUFja1N0YXR1cxIaChZBQ0tfU1RBVFVTX1VOU1BFQ0lGSUVEEAASFwoTQUNLX1NUQVRVU19BQ0NFUFRFRBABEhcKE0FDS19TVEFUVVNfUkVKRUNURUQQAip4CgxSZXN1bHRTdGF0dXMSHQoZUkVTVUxUX1NUQVRVU19VTlNQRUNJRklFRBAAEhQKEFJFU1VMVF9TVEFUVVNfT0sQARIXChNSRVNVTFRfU1RBVFVTX0VSUk9SEAISGgoWUkVTVUxUX1NUQVRVU19DQU5DRUxFRBADMmgKE0FnZW50R2F0ZXdheVNlcnZpY2USUQoHQ29udHJvbBIgLnplbml0ZGVjay5hZ2VudC52MS5BZ2VudE1lc3NhZ2UaIC56ZW5pdGRlY2suYWdlbnQudjEuUGFuZWxNZXNzYWdlKAEwATJqChFFbnJvbGxtZW50U2VydmljZRJVCghSZWdpc3RlchIjLnplbml0ZGVjay5hZ2VudC52MS5SZWdpc3RlclJlcXVlc3QaJC56ZW5pdGRlY2suYWdlbnQudjEuUmVnaXN0ZXJSZXNwb25zZWIGcHJvdG8z", [file_google_protobuf_timestamp, file_zenitdeck_agent_v1_metrics]);
+  fileDesc("Ch56ZW5pdGRlY2svYWdlbnQvdjEvYWdlbnQucHJvdG8SEnplbml0ZGVjay5hZ2VudC52MSKQAQoPUmVnaXN0ZXJSZXF1ZXN0Eg0KBXRva2VuGAEgASgJEg8KB2Nzcl9wZW0YAiABKAwSKwoEa2luZBgDIAEoDjIdLnplbml0ZGVjay5hZ2VudC52MS5BZ2VudEtpbmQSMAoJaW52ZW50b3J5GAQgASgLMh0uemVuaXRkZWNrLmFnZW50LnYxLkludmVudG9yeSLBAQoQUmVnaXN0ZXJSZXNwb25zZRIQCghhZ2VudF9pZBgBIAEoCRIXCg9jZXJ0aWZpY2F0ZV9wZW0YAiABKAwSFQoNY2FfYnVuZGxlX3BlbRgDIAEoDBIYChBnYXRld2F5X2VuZHBvaW50GAQgASgJEj0KE3NpZ25lZF9zaWduaW5nX2tleXMYBiABKAsyIC56ZW5pdGRlY2suYWdlbnQudjEuU2lnbmVkS2V5U2V0SgQIBRAGUgxzaWduaW5nX2tleXMiMAoKU2lnbmluZ0tleRIOCgZrZXlfaWQYASABKAkSEgoKcHVibGljX2tleRgCIAEoDCKABAoMQWdlbnRNZXNzYWdlEioKBWhlbGxvGAEgASgLMhkuemVuaXRkZWNrLmFnZW50LnYxLkhlbGxvSAASMgoJaGVhcnRiZWF0GAIgASgLMh0uemVuaXRkZWNrLmFnZW50LnYxLkhlYXJ0YmVhdEgAEjIKCWludmVudG9yeRgDIAEoCzIdLnplbml0ZGVjay5hZ2VudC52MS5JbnZlbnRvcnlIABIzCgphY3Rpb25fYWNrGAQgASgLMh0uemVuaXRkZWNrLmFnZW50LnYxLkFjdGlvbkFja0gAEj0KD2FjdGlvbl9wcm9ncmVzcxgFIAEoCzIiLnplbml0ZGVjay5hZ2VudC52MS5BY3Rpb25Qcm9ncmVzc0gAEjkKDWFjdGlvbl9yZXN1bHQYBiABKAsyIC56ZW5pdGRlY2suYWdlbnQudjEuQWN0aW9uUmVzdWx0SAASKgoFZXZlbnQYByABKAsyGS56ZW5pdGRlY2suYWdlbnQudjEuRXZlbnRIABJFChNjZXJ0aWZpY2F0ZV9yZXF1ZXN0GAggASgLMiYuemVuaXRkZWNrLmFnZW50LnYxLkNlcnRpZmljYXRlUmVxdWVzdEgAEjMKB21ldHJpY3MYCSABKAsyIC56ZW5pdGRlY2suYWdlbnQudjEuTWV0cmljc0JhdGNoSABCBQoDbXNnIrQCCgxQYW5lbE1lc3NhZ2USLgoHd2VsY29tZRgBIAEoCzIbLnplbml0ZGVjay5hZ2VudC52MS5XZWxjb21lSAASMgoGYWN0aW9uGAIgASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLlNpZ25lZEFjdGlvbkgAEiwKBmNhbmNlbBgDIAEoCzIaLnplbml0ZGVjay5hZ2VudC52MS5DYW5jZWxIABJFChNjZXJ0aWZpY2F0ZV9yZW5ld2FsGAQgASgLMiYuemVuaXRkZWNrLmFnZW50LnYxLkNlcnRpZmljYXRlUmVuZXdhbEgAEkQKE3NpZ25pbmdfa2V5c191cGRhdGUYBSABKAsyJS56ZW5pdGRlY2suYWdlbnQudjEuU2lnbmluZ0tleXNVcGRhdGVIAEIFCgNtc2ciuAEKBUhlbGxvEhUKDWFnZW50X3ZlcnNpb24YASABKAkSNgoMY2FwYWJpbGl0aWVzGAIgASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLkNhcGFiaWxpdGllcxIuCgphZ2VudF90aW1lGAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIwCglpbnZlbnRvcnkYBCABKAsyHS56ZW5pdGRlY2suYWdlbnQudjEuSW52ZW50b3J5Is8BCgxDYXBhYmlsaXRpZXMSEAoIdGVybWluYWwYASABKAgSDQoFZmlsZXMYAiABKAgSEAoIZmlyZXdhbGwYAyABKAgSEAoIcGFja2FnZXMYBCABKAgSDQoFdXNlcnMYBSABKAgSEAoIc2VydmljZXMYBiABKAgSEgoKa3ViZXJuZXRlcxgHIAEoCBISCgpmaWxlX3Jvb3RzGAggAygJEhcKD3BhY2thZ2VfbWFuYWdlchgJIAEoCRIYChBmaXJld2FsbF9iYWNrZW5kGAogASgJIuQBCgdXZWxjb21lEhAKCGFnZW50X2lkGAEgASgJEi4KCnBhbmVsX3RpbWUYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEiIKGmhlYXJ0YmVhdF9pbnRlcnZhbF9zZWNvbmRzGAMgASgNEiAKGG1ldHJpY3NfaW50ZXJ2YWxfc2Vjb25kcxgEIAEoDRI9ChNzaWduZWRfc2lnbmluZ19rZXlzGAYgASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLlNpZ25lZEtleVNldEoECAUQBlIMc2lnbmluZ19rZXlzIkgKCUhlYXJ0YmVhdBILCgNzZXEYASABKAQSLgoKYWdlbnRfdGltZRgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAixgIKCUludmVudG9yeRIQCghob3N0bmFtZRgBIAEoCRISCgptYWNoaW5lX2lkGAIgASgJEg0KBW9zX2lkGAMgASgJEg8KB29zX25hbWUYBCABKAkSEgoKb3NfdmVyc2lvbhgFIAEoCRIOCgZrZXJuZWwYBiABKAkSDAoEYXJjaBgHIAEoCRIRCgljcHVfY291bnQYCCABKA0SEQoJY3B1X21vZGVsGAkgASgJEhoKEm1lbW9yeV90b3RhbF9ieXRlcxgKIAEoBBI4CgppbnRlcmZhY2VzGAsgAygLMiQuemVuaXRkZWNrLmFnZW50LnYxLk5ldHdvcmtJbnRlcmZhY2USLQoJYm9vdF90aW1lGAwgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIWCg52aXJ0dWFsaXphdGlvbhgNIAEoCSJAChBOZXR3b3JrSW50ZXJmYWNlEgwKBG5hbWUYASABKAkSCwoDbWFjGAIgASgJEhEKCWFkZHJlc3NlcxgDIAMoCSLCAQoFRXZlbnQSDAoEa2luZBgBIAEoCRIPCgdtZXNzYWdlGAIgASgJEj0KCmF0dHJpYnV0ZXMYAyADKAsyKS56ZW5pdGRlY2suYWdlbnQudjEuRXZlbnQuQXR0cmlidXRlc0VudHJ5EigKBHRpbWUYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wGjEKD0F0dHJpYnV0ZXNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIiUKEkNlcnRpZmljYXRlUmVxdWVzdBIPCgdjc3JfcGVtGAEgASgMIkQKEkNlcnRpZmljYXRlUmVuZXdhbBIXCg9jZXJ0aWZpY2F0ZV9wZW0YASABKAwSFQoNY2FfYnVuZGxlX3BlbRgCIAEoDCJmChFTaWduaW5nS2V5c1VwZGF0ZRI9ChNzaWduZWRfc2lnbmluZ19rZXlzGAIgASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLlNpZ25lZEtleVNldEoECAEQAlIMc2lnbmluZ19rZXlzIn4KDVNpZ25pbmdLZXlTZXQSEAoIYWdlbnRfaWQYASABKAkSLQoJaXNzdWVkX2F0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIsCgRrZXlzGAMgAygLMh4uemVuaXRkZWNrLmFnZW50LnYxLlNpZ25pbmdLZXkiQgoMU2lnbmVkS2V5U2V0Eg8KB3BheWxvYWQYASABKAwSEQoJc2lnbmF0dXJlGAIgASgMEg4KBmtleV9pZBgDIAEoCSIbCgZDYW5jZWwSEQoJYWN0aW9uX2lkGAEgASgJIkIKDFNpZ25lZEFjdGlvbhIPCgdwYXlsb2FkGAEgASgMEhEKCXNpZ25hdHVyZRgCIAEoDBIOCgZrZXlfaWQYAyABKAkivwIKDkFjdGlvbkVudmVsb3BlEhEKCWFjdGlvbl9pZBgBIAEoCRIQCghhZ2VudF9pZBgCIAEoCRItCglpc3N1ZWRfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCmV4cGlyZXNfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEg0KBW5vbmNlGAUgASgMEhQKDHJlcXVlc3RlZF9ieRgGIAEoCRIQCghhdWRpdF9pZBgHIAEoCRIuCgRwaW5nGAogASgLMh4uemVuaXRkZWNrLmFnZW50LnYxLlBpbmdBY3Rpb25IABI4CglpbnZlbnRvcnkYCyABKAsyIy56ZW5pdGRlY2suYWdlbnQudjEuSW52ZW50b3J5QWN0aW9uSABCCAoGYWN0aW9uIh0KClBpbmdBY3Rpb24SDwoHcGF5bG9hZBgBIAEoCSIRCg9JbnZlbnRvcnlBY3Rpb24iXQoJQWN0aW9uQWNrEhEKCWFjdGlvbl9pZBgBIAEoCRItCgZzdGF0dXMYAiABKA4yHS56ZW5pdGRlY2suYWdlbnQudjEuQWNrU3RhdHVzEg4KBnJlYXNvbhgDIAEoCSJFCg5BY3Rpb25Qcm9ncmVzcxIRCglhY3Rpb25faWQYASABKAkSDwoHbWVzc2FnZRgCIAEoCRIPCgdwZXJjZW50GAMgASgNItABCgxBY3Rpb25SZXN1bHQSEQoJYWN0aW9uX2lkGAEgASgJEjAKBnN0YXR1cxgCIAEoDjIgLnplbml0ZGVjay5hZ2VudC52MS5SZXN1bHRTdGF0dXMSDQoFZXJyb3IYAyABKAkSLgoEcGluZxgKIAEoCzIeLnplbml0ZGVjay5hZ2VudC52MS5QaW5nUmVzdWx0SAASMgoJaW52ZW50b3J5GAsgASgLMh0uemVuaXRkZWNrLmFnZW50LnYxLkludmVudG9yeUgAQggKBnJlc3VsdCJNCgpQaW5nUmVzdWx0Eg8KB3BheWxvYWQYASABKAkSLgoKYWdlbnRfdGltZRgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAqVAoJQWdlbnRLaW5kEhoKFkFHRU5UX0tJTkRfVU5TUEVDSUZJRUQQABITCg9BR0VOVF9LSU5EX05PREUQARIWChJBR0VOVF9LSU5EX0NMVVNURVIQAipZCglBY2tTdGF0dXMSGgoWQUNLX1NUQVRVU19VTlNQRUNJRklFRBAAEhcKE0FDS19TVEFUVVNfQUNDRVBURUQQARIXChNBQ0tfU1RBVFVTX1JFSkVDVEVEEAIqeAoMUmVzdWx0U3RhdHVzEh0KGVJFU1VMVF9TVEFUVVNfVU5TUEVDSUZJRUQQABIUChBSRVNVTFRfU1RBVFVTX09LEAESFwoTUkVTVUxUX1NUQVRVU19FUlJPUhACEhoKFlJFU1VMVF9TVEFUVVNfQ0FOQ0VMRUQQAzJoChNBZ2VudEdhdGV3YXlTZXJ2aWNlElEKB0NvbnRyb2wSIC56ZW5pdGRlY2suYWdlbnQudjEuQWdlbnRNZXNzYWdlGiAuemVuaXRkZWNrLmFnZW50LnYxLlBhbmVsTWVzc2FnZSgBMAEyagoRRW5yb2xsbWVudFNlcnZpY2USVQoIUmVnaXN0ZXISIy56ZW5pdGRlY2suYWdlbnQudjEuUmVnaXN0ZXJSZXF1ZXN0GiQuemVuaXRkZWNrLmFnZW50LnYxLlJlZ2lzdGVyUmVzcG9uc2ViBnByb3RvMw", [file_google_protobuf_timestamp, file_zenitdeck_agent_v1_metrics]);
 
 /**
  * @generated from message zenitdeck.agent.v1.RegisterRequest
@@ -81,11 +81,14 @@ export type RegisterResponse = Message<"zenitdeck.agent.v1.RegisterResponse"> & 
   gatewayEndpoint: string;
 
   /**
-   * Public keys the panel signs actions with.
+   * Public keys the panel signs actions with, addressed to agent_id and signed
+   * with the key of the pinned ZenitDeck CA (key_id = CA fingerprint), so that
+   * the agent's root of trust for actions does not depend on the HTTPS
+   * channel of the enrollment, which may be only publicly trusted.
    *
-   * @generated from field: repeated zenitdeck.agent.v1.SigningKey signing_keys = 5;
+   * @generated from field: zenitdeck.agent.v1.SignedKeySet signed_signing_keys = 6;
    */
-  signingKeys: SigningKey[];
+  signedSigningKeys?: SignedKeySet | undefined;
 };
 
 /**
@@ -358,9 +361,12 @@ export type Welcome = Message<"zenitdeck.agent.v1.Welcome"> & {
   metricsIntervalSeconds: number;
 
   /**
-   * @generated from field: repeated zenitdeck.agent.v1.SigningKey signing_keys = 5;
+   * Current action signing keys, signed with a key the agent already trusts
+   * (SECURITY.md 4.2). The agent ignores sets it cannot verify.
+   *
+   * @generated from field: zenitdeck.agent.v1.SignedKeySet signed_signing_keys = 6;
    */
-  signingKeys: SigningKey[];
+  signedSigningKeys?: SignedKeySet | undefined;
 };
 
 /**
@@ -568,13 +574,15 @@ export const CertificateRenewalSchema: GenMessage<CertificateRenewal> = /*@__PUR
   messageDesc(file_zenitdeck_agent_v1_agent, 13);
 
 /**
+ * SigningKeysUpdate rotates the action signing keys while connected.
+ *
  * @generated from message zenitdeck.agent.v1.SigningKeysUpdate
  */
 export type SigningKeysUpdate = Message<"zenitdeck.agent.v1.SigningKeysUpdate"> & {
   /**
-   * @generated from field: repeated zenitdeck.agent.v1.SigningKey signing_keys = 1;
+   * @generated from field: zenitdeck.agent.v1.SignedKeySet signed_signing_keys = 2;
    */
-  signingKeys: SigningKey[];
+  signedSigningKeys?: SignedKeySet | undefined;
 };
 
 /**
@@ -583,6 +591,70 @@ export type SigningKeysUpdate = Message<"zenitdeck.agent.v1.SigningKeysUpdate"> 
  */
 export const SigningKeysUpdateSchema: GenMessage<SigningKeysUpdate> = /*@__PURE__*/
   messageDesc(file_zenitdeck_agent_v1_agent, 14);
+
+/**
+ * SigningKeySet is the complete set of action signing keys an agent must trust.
+ *
+ * @generated from message zenitdeck.agent.v1.SigningKeySet
+ */
+export type SigningKeySet = Message<"zenitdeck.agent.v1.SigningKeySet"> & {
+  /**
+   * Agent the set is addressed to; agents reject sets for other agents.
+   *
+   * @generated from field: string agent_id = 1;
+   */
+  agentId: string;
+
+  /**
+   * Agents reject sets older than the newest set they have accepted (rollback protection).
+   *
+   * @generated from field: google.protobuf.Timestamp issued_at = 2;
+   */
+  issuedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: repeated zenitdeck.agent.v1.SigningKey keys = 3;
+   */
+  keys: SigningKey[];
+};
+
+/**
+ * Describes the message zenitdeck.agent.v1.SigningKeySet.
+ * Use `create(SigningKeySetSchema)` to create a new message.
+ */
+export const SigningKeySetSchema: GenMessage<SigningKeySet> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_agent_v1_agent, 15);
+
+/**
+ * SignedKeySet carries a deterministically serialized SigningKeySet and an
+ * Ed25519 signature over it, made with a key from the agent's current trust set.
+ * Key rotation therefore never depends on the TLS channel alone.
+ *
+ * @generated from message zenitdeck.agent.v1.SignedKeySet
+ */
+export type SignedKeySet = Message<"zenitdeck.agent.v1.SignedKeySet"> & {
+  /**
+   * @generated from field: bytes payload = 1;
+   */
+  payload: Uint8Array;
+
+  /**
+   * @generated from field: bytes signature = 2;
+   */
+  signature: Uint8Array;
+
+  /**
+   * @generated from field: string key_id = 3;
+   */
+  keyId: string;
+};
+
+/**
+ * Describes the message zenitdeck.agent.v1.SignedKeySet.
+ * Use `create(SignedKeySetSchema)` to create a new message.
+ */
+export const SignedKeySetSchema: GenMessage<SignedKeySet> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_agent_v1_agent, 16);
 
 /**
  * @generated from message zenitdeck.agent.v1.Cancel
@@ -599,7 +671,7 @@ export type Cancel = Message<"zenitdeck.agent.v1.Cancel"> & {
  * Use `create(CancelSchema)` to create a new message.
  */
 export const CancelSchema: GenMessage<Cancel> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_agent_v1_agent, 15);
+  messageDesc(file_zenitdeck_agent_v1_agent, 17);
 
 /**
  * SignedAction carries a serialized ActionEnvelope and an Ed25519 signature over it.
@@ -628,7 +700,7 @@ export type SignedAction = Message<"zenitdeck.agent.v1.SignedAction"> & {
  * Use `create(SignedActionSchema)` to create a new message.
  */
 export const SignedActionSchema: GenMessage<SignedAction> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_agent_v1_agent, 16);
+  messageDesc(file_zenitdeck_agent_v1_agent, 18);
 
 /**
  * @generated from message zenitdeck.agent.v1.ActionEnvelope
@@ -692,7 +764,7 @@ export type ActionEnvelope = Message<"zenitdeck.agent.v1.ActionEnvelope"> & {
  * Use `create(ActionEnvelopeSchema)` to create a new message.
  */
 export const ActionEnvelopeSchema: GenMessage<ActionEnvelope> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_agent_v1_agent, 17);
+  messageDesc(file_zenitdeck_agent_v1_agent, 19);
 
 /**
  * @generated from message zenitdeck.agent.v1.PingAction
@@ -709,7 +781,7 @@ export type PingAction = Message<"zenitdeck.agent.v1.PingAction"> & {
  * Use `create(PingActionSchema)` to create a new message.
  */
 export const PingActionSchema: GenMessage<PingAction> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_agent_v1_agent, 18);
+  messageDesc(file_zenitdeck_agent_v1_agent, 20);
 
 /**
  * @generated from message zenitdeck.agent.v1.InventoryAction
@@ -722,7 +794,7 @@ export type InventoryAction = Message<"zenitdeck.agent.v1.InventoryAction"> & {
  * Use `create(InventoryActionSchema)` to create a new message.
  */
 export const InventoryActionSchema: GenMessage<InventoryAction> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_agent_v1_agent, 19);
+  messageDesc(file_zenitdeck_agent_v1_agent, 21);
 
 /**
  * @generated from message zenitdeck.agent.v1.ActionAck
@@ -749,7 +821,7 @@ export type ActionAck = Message<"zenitdeck.agent.v1.ActionAck"> & {
  * Use `create(ActionAckSchema)` to create a new message.
  */
 export const ActionAckSchema: GenMessage<ActionAck> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_agent_v1_agent, 20);
+  messageDesc(file_zenitdeck_agent_v1_agent, 22);
 
 /**
  * @generated from message zenitdeck.agent.v1.ActionProgress
@@ -776,7 +848,7 @@ export type ActionProgress = Message<"zenitdeck.agent.v1.ActionProgress"> & {
  * Use `create(ActionProgressSchema)` to create a new message.
  */
 export const ActionProgressSchema: GenMessage<ActionProgress> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_agent_v1_agent, 21);
+  messageDesc(file_zenitdeck_agent_v1_agent, 23);
 
 /**
  * @generated from message zenitdeck.agent.v1.ActionResult
@@ -820,7 +892,7 @@ export type ActionResult = Message<"zenitdeck.agent.v1.ActionResult"> & {
  * Use `create(ActionResultSchema)` to create a new message.
  */
 export const ActionResultSchema: GenMessage<ActionResult> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_agent_v1_agent, 22);
+  messageDesc(file_zenitdeck_agent_v1_agent, 24);
 
 /**
  * @generated from message zenitdeck.agent.v1.PingResult
@@ -842,7 +914,7 @@ export type PingResult = Message<"zenitdeck.agent.v1.PingResult"> & {
  * Use `create(PingResultSchema)` to create a new message.
  */
 export const PingResultSchema: GenMessage<PingResult> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_agent_v1_agent, 23);
+  messageDesc(file_zenitdeck_agent_v1_agent, 25);
 
 /**
  * @generated from enum zenitdeck.agent.v1.AgentKind
