@@ -1,0 +1,138 @@
+<div class="z-stack">
+  @if (loadError(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehlerTitel" data-testid="enroll-tokens-error">
+      {{ error.message }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="refresh()">
+        {{ T.erneutLaden }}
+      </button>
+    </z-alert>
+  }
+
+  <z-panel
+    [title]="T.titel"
+    headingLevel="2"
+    flush
+    [busy]="tokens.isLoading()"
+    [attr.aria-label]="tokens.isLoading() ? T.laedt : null"
+    data-testid="enroll-tokens"
+  >
+    <button
+      zPanelActions
+      zBtn="ghost"
+      iconOnly
+      size="sm"
+      type="button"
+      [attr.aria-label]="T.aktualisieren"
+      [zTooltip]="T.aktualisieren"
+      (click)="refresh()"
+    >
+      <z-icon name="refresh" />
+    </button>
+
+    @if (showSkeleton()) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.spalten.name }}</th>
+              <th>{{ T.spalten.labels }}</th>
+              <th>{{ T.spalten.erstelltVon }}</th>
+              <th>{{ T.spalten.erstelltAm }}</th>
+              <th>{{ T.spalten.laeuftAb }}</th>
+              @if (canRevoke()) {
+                <th><span class="z-visually-hidden">{{ T.spalten.aktion }}</span></th>
+              }
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of skeletonRows; track row) {
+              <tr>
+                <td><z-skeleton width="120px" /></td>
+                <td><z-skeleton width="96px" /></td>
+                <td><z-skeleton width="72px" /></td>
+                <td><z-skeleton width="80px" /></td>
+                <td><z-skeleton width="80px" /></td>
+                @if (canRevoke()) {
+                  <td><z-skeleton width="88px" /></td>
+                }
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    } @else if (tokens.hasValue() && rows().length === 0) {
+      <z-empty-state [title]="T.leerTitel">{{ T.leerText }}</z-empty-state>
+    } @else if (rows().length > 0) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.spalten.name }}</th>
+              <th>{{ T.spalten.labels }}</th>
+              <th>{{ T.spalten.erstelltVon }}</th>
+              <th>{{ T.spalten.erstelltAm }}</th>
+              <th>{{ T.spalten.laeuftAb }}</th>
+              @if (canRevoke()) {
+                <th><span class="z-visually-hidden">{{ T.spalten.aktion }}</span></th>
+              }
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of rows(); track row.id) {
+              <tr>
+                <td>
+                  @if (row.name) {
+                    {{ row.name }}
+                  } @else {
+                    <span class="z-muted">{{ T.hostname }}</span>
+                  }
+                </td>
+                <td>
+                  <span class="z-cluster">
+                    @for (label of row.labels; track label) {
+                      <z-badge class="z-mono">{{ label }}</z-badge>
+                    } @empty {
+                      <span class="z-subtle">{{ T.keineLabels }}</span>
+                    }
+                  </span>
+                </td>
+                <td>
+                  @if (row.createdBy) {
+                    {{ row.createdBy }}
+                  } @else {
+                    <span class="z-muted">{{ T.unbekannterNutzer }}</span>
+                  }
+                </td>
+                <td>
+                  @if (row.createdAt; as t) {
+                    <time [attr.datetime]="t.iso" [title]="t.title">{{ t.text }}</time>
+                  }
+                </td>
+                <td>
+                  @if (row.expiresAt; as t) {
+                    <time [attr.datetime]="t.iso" [title]="t.title">{{ t.text }}</time>
+                  }
+                </td>
+                @if (canRevoke()) {
+                  <td>
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="T.widerrufenLabel(row.displayName)"
+                      [loading]="revoking() === row.id"
+                      [disabled]="revoking() !== undefined"
+                      (click)="revoke(row)"
+                    >
+                      {{ T.widerrufen }}
+                    </button>
+                  </td>
+                }
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    }
+  </z-panel>
+</div>

@@ -322,6 +322,21 @@ export const TEXTE = {
     fertig: 'Fertig',
     befehlLabel: 'Installationsbefehl',
     befehlHinweis: 'Führe den Befehl als root auf dem neuen Server aus.',
+    installArten: 'Art der Installation',
+    schnellTab: 'Schnellinstallation',
+    geprueftTab: 'Geprüfte Installation',
+    geprueftText:
+      'Lädt install.sh zuerst in eine Datei, zeigt den Fingerprint des Release-Keys, mit dem das Script den Agent prüft, und startet die Installation erst danach.',
+    fingerprintLabel: 'Fingerprint des Release-Keys',
+    fingerprintHinweis:
+      'Vergleiche ihn mit dem unabhängig veröffentlichten Fingerprint, etwa von der Release-Seite oder aus der internen Dokumentation, nicht mit diesem Panel. Weicht er ab, brich die Installation ab.',
+    geprueftBefehlLabel: 'Befehle für die geprüfte Installation',
+    geprueftBefehlHinweis:
+      'Nacheinander als root auf dem neuen Server ausführen. Die zweite Zeile muss genau den Fingerprint oben ausgeben.',
+    geprueftKopieren: 'Befehle kopieren',
+    keinReleaseKeyTitel: 'Im Panel ist kein Release-Key hinterlegt.',
+    keinReleaseKeyText:
+      'Eine geprüfte Installation mit Fingerprint-Vergleich ist deshalb nicht möglich. Hinterlege den öffentlichen Release-Key im Release-Verzeichnis des Panels (docs/RELEASES.md).',
     kopieren: 'Befehl kopieren',
     kopiert: 'Befehl kopiert',
     kopierenFehler: 'Kopieren nicht möglich. Markiere den Befehl und kopiere ihn von Hand.',
@@ -352,6 +367,35 @@ export const TEXTE = {
       const minuten = Math.round(sekunden / 60);
       return `${minuten} ${minuten === 1 ? 'Minute' : 'Minuten'}`;
     },
+  },
+  enrollTokens: {
+    titel: 'Offene Registrierungstokens',
+    tabelleRegion: 'Offene Registrierungstokens, seitlich scrollbar',
+    laedt: 'Registrierungstokens werden geladen',
+    aktualisieren: 'Tokens aktualisieren',
+    spalten: {
+      name: 'Name',
+      labels: 'Labels',
+      erstelltVon: 'Erstellt von',
+      erstelltAm: 'Erstellt',
+      laeuftAb: 'Läuft ab',
+      aktion: 'Aktion',
+    },
+    hostname: 'Hostname des Servers',
+    unbekannterNutzer: 'gelöschter Benutzer',
+    keineLabels: '–',
+    leerTitel: 'Keine offenen Tokens',
+    leerText: 'Jedes Token aus „Server hinzufügen“ erscheint hier, bis es benutzt wird oder abläuft.',
+    ladeFehlerTitel: 'Die Registrierungstokens konnten nicht geladen werden.',
+    erneutLaden: 'Erneut laden',
+    widerrufen: 'Widerrufen',
+    widerrufenLabel: (name: string) => `Token für ${name} widerrufen`,
+    widerrufenTitel: (name: string) => `Token für „${name}“ widerrufen?`,
+    widerrufenText:
+      'Ein Server kann sich mit diesem Token danach nicht mehr registrieren. Lief der Installationsbefehl bereits, schlägt seine Registrierung fehl.',
+    widerrufenBestaetigen: 'Token widerrufen',
+    abbrechen: 'Abbrechen',
+    widerrufenOk: (name: string) => `Token für „${name}“ widerrufen.`,
   },
   stepUp: {
     titel: 'Zweiten Faktor bestätigen',

@@ -45,6 +45,7 @@ import { fieldError } from '../../shared/forms';
 import { parseLabelFilter, sameLabels } from '../../shared/label-editor/labels';
 import { PhUsageMeter } from '../../placeholders/usage-meter/usage-meter';
 import { EnrollDialog } from './enroll-dialog';
+import { EnrollTokens } from './enroll-tokens';
 import { sortServerRows, toServerRows } from './server-rows';
 
 /** Delay before skeleton rows replace an empty table, per zenit-ui guidance. */
@@ -55,10 +56,12 @@ const SKELETON_DELAY_MS = 300;
  * live CPU, RAM, disk, network, load and uptime, OS data and last contact, a
  * label filter and an automatic refresh. The live values come from the
  * `WatchLatest` stream (with reconnect and a polling fallback, see `LiveFeed`).
+ * Operators and admins also see the open enrollment tokens below the table.
  */
 @Component({
   selector: 'app-server-list',
   imports: [
+    EnrollTokens,
     FormField,
     PhUsageMeter,
     RouterLink,

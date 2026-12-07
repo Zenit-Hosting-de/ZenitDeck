@@ -1,6 +1,6 @@
 <z-dialog [title]="T.titel">
   @if (token(); as created) {
-    <div class="z-stack">
+    <ng-template #quickInstall>
       <app-ph-code-block
         [code]="created.installCommand"
         [label]="T.befehlLabel"
@@ -10,6 +10,58 @@
         (copied)="copied()"
         (copyFailed)="copyFailed()"
       />
+    </ng-template>
+    <div class="z-stack">
+      @if (verified(); as v) {
+        <z-tab-group [ariaLabel]="T.installArten" [(value)]="installTab">
+          <z-tab-panel value="schnell" [label]="T.schnellTab">
+            <div class="z-stack">
+              <ng-container [ngTemplateOutlet]="quickInstall" />
+            </div>
+          </z-tab-panel>
+          <z-tab-panel value="geprueft" [label]="T.geprueftTab">
+            <div class="z-stack" data-testid="enroll-verified">
+              <p class="body-sm">{{ T.geprueftText }}</p>
+              @if (v.fingerprint) {
+                <z-field
+                  [label]="T.fingerprintLabel"
+                  for="enroll-release-key"
+                  [hint]="T.fingerprintHinweis"
+                >
+                  <input
+                    zInput
+                    mono
+                    readonly
+                    id="enroll-release-key"
+                    spellcheck="false"
+                    [value]="v.fingerprint"
+                  />
+                </z-field>
+              }
+              @if (v.command) {
+                <app-ph-code-block
+                  [code]="v.command"
+                  [label]="T.geprueftBefehlLabel"
+                  [hint]="T.geprueftBefehlHinweis"
+                  [copyLabel]="T.geprueftKopieren"
+                  [rows]="5"
+                  (copied)="copied()"
+                  (copyFailed)="copyFailed()"
+                />
+              }
+            </div>
+          </z-tab-panel>
+        </z-tab-group>
+      } @else {
+        <ng-container [ngTemplateOutlet]="quickInstall" />
+        <z-alert
+          status="warning"
+          icon="key_off"
+          [title]="T.keinReleaseKeyTitel"
+          data-testid="enroll-no-release-key"
+          >{{ T.keinReleaseKeyText }}</z-alert
+        >
+      }
       <p class="body-sm">{{ expiry() }}</p>
       <z-alert status="info" icon="info" [title]="T.einmaligTitel">{{ T.einmaligText }}</z-alert>
       <div

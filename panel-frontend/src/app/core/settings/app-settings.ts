@@ -56,6 +56,12 @@ export interface AppSettings {
    * expires or the dialog closes.
    */
   readonly enrollRegistrationPollMs: number;
+  /**
+   * Interval of the automatic refresh of the open enrollment tokens on the
+   * server overview, in milliseconds; expired tokens also leave the list
+   * locally at their expiry time.
+   */
+  readonly enrollTokensRefreshMs: number;
   /** Maximum length of a server name. */
   readonly serverNameMaxLength: number;
   /** Maximum length of a label key. */

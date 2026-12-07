@@ -1,8 +1,9 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import { createClient } from '@connectrpc/connect';
 import {
   ServerService,
   type CreateEnrollTokenResponse,
+  type EnrollToken,
   type Server,
 } from '../../../gen/zenitdeck/api/v1/server_pb';
 import { CONNECT_TRANSPORT } from './transport';
@@ -23,6 +24,13 @@ export interface EnrollTokenParams {
 @Injectable({ providedIn: 'root' })
 export class ServerApi {
   private readonly client = createClient(ServerService, inject(CONNECT_TRANSPORT));
+  private readonly tokenChanges = signal(0);
+
+  /**
+   * Counter that grows whenever this client created or revoked an enrollment
+   * token, so views of the open tokens can reload without knowing each other.
+   */
+  readonly enrollTokensChanged = this.tokenChanges.asReadonly();
 
   /** Lists servers whose labels contain every entry of `labels`. */
   async listServers(labels: Labels, signal?: AbortSignal): Promise<Server[]> {
@@ -59,12 +67,29 @@ export class ServerApi {
     return res.roundTripMs;
   }
 
-  /** Creates a one-time enrollment token together with the install command. */
-  createEnrollToken(params: EnrollTokenParams): Promise<CreateEnrollTokenResponse> {
-    return this.client.createEnrollToken({
+  /**
+   * Creates a one-time enrollment token together with the install command,
+   * the verified install command and the release key fingerprint.
+   */
+  async createEnrollToken(params: EnrollTokenParams): Promise<CreateEnrollTokenResponse> {
+    const res = await this.client.createEnrollToken({
       name: params.name,
       labels: params.labels,
       ttlSeconds: params.ttlSeconds,
     });
+    this.tokenChanges.update((n) => n + 1);
+    return res;
+  }
+
+  /** Lists the open enrollment tokens (neither used nor expired), never their values. */
+  async listEnrollTokens(signal?: AbortSignal): Promise<EnrollToken[]> {
+    const res = await this.client.listEnrollTokens({}, { signal });
+    return res.tokens;
+  }
+
+  /** Revokes an open enrollment token (admins); a registration with it then fails. */
+  async revokeEnrollToken(id: string): Promise<void> {
+    await this.client.revokeEnrollToken({ id });
+    this.tokenChanges.update((n) => n + 1);
   }
 }

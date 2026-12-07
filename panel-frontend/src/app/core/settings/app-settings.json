@@ -8,6 +8,7 @@
   ],
   "enrollTokenDefaultTtlSeconds": 3600,
   "enrollRegistrationPollMs": 3000,
+  "enrollTokensRefreshMs": 30000,
   "labelKeyMaxLength": 63,
   "labelValueMaxLength": 63,
   "locale": "de-DE",

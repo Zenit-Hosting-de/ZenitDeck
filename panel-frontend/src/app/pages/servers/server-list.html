@@ -243,4 +243,8 @@
       </z-table-container>
     }
   </z-panel>
+
+  @if (canWrite()) {
+    <app-enroll-tokens />
+  }
 </div>

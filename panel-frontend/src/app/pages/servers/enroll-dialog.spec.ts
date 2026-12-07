@@ -13,7 +13,7 @@ import { ServerApi } from '../../core/api/server-api';
 import { APP_SETTINGS, DEFAULT_APP_SETTINGS } from '../../core/settings/app-settings';
 import { TEXTE } from '../../i18n/texte';
 import { testServer } from '../../testing/fixtures';
-import { EnrollDialog, findRegistered } from './enroll-dialog';
+import { EnrollDialog, findRegistered, verifiedInstall } from './enroll-dialog';
 
 const T = TEXTE.enroll;
 const POLL_MS = 20;
@@ -26,9 +26,16 @@ interface Setup {
   lists: (Server[] | Error)[];
   /** Lifetime of the token from now, in milliseconds. */
   validForMs?: number;
+  /** Verified install path returned with the token; empty fields mean no release key. */
+  release?: { releaseKeyFingerprint: string; verifiedInstallCommand: string };
 }
 
-async function setup({ lists, validForMs = 3_600_000 }: Setup) {
+const RELEASE = {
+  releaseKeyFingerprint: 'sha256:ab12cd34',
+  verifiedInstallCommand: 'curl -fsSL -o install.sh https://deck.example/install.sh\nbash install.sh --show-key',
+};
+
+async function setup({ lists, validForMs = 3_600_000, release = RELEASE }: Setup) {
   const answers = [...lists];
   const api = {
     listServers: vi.fn(async () => {
@@ -43,6 +50,7 @@ async function setup({ lists, validForMs = 3_600_000 }: Setup) {
         token: 'tok',
         installCommand: 'curl … | sh',
         expiresAt: timestampFromDate(new Date(Date.now() + validForMs)),
+        ...release,
       }),
     ),
   };
@@ -128,6 +136,57 @@ describe('EnrollDialog registration status', () => {
       lists: [new Error('snapshot failed'), [existing], [existing], [existing, fresh()]],
     });
     await settle(() => expect(region().textContent).toContain(T.registriertTitel('db-02')));
+  });
+});
+
+describe('EnrollDialog verified install', () => {
+  it('offers the verified install with the release key fingerprint in a second tab', async () => {
+    const { el, fixture } = await setup({ lists: [[existing]] });
+    const tabs = [...el.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    expect(tabs.map((t) => t.textContent?.trim())).toEqual([T.schnellTab, T.geprueftTab]);
+    const quick = el.querySelector<HTMLTextAreaElement>('textarea')!;
+    expect(quick.value).toBe('curl … | sh');
+    expect(el.querySelector('[data-testid="enroll-no-release-key"]')).toBeNull();
+
+    tabs[1].click();
+    await fixture.whenStable();
+    const section = el.querySelector<HTMLElement>('[data-testid="enroll-verified"]')!;
+    const fingerprint = section.querySelector<HTMLInputElement>('#enroll-release-key')!;
+    expect(fingerprint.value).toBe(RELEASE.releaseKeyFingerprint);
+    expect(fingerprint.readOnly).toBe(true);
+    expect(section.querySelector(`label[for="enroll-release-key"]`)?.textContent).toContain(T.fingerprintLabel);
+    expect(section.textContent).toContain(T.fingerprintHinweis);
+    expect(section.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe(RELEASE.verifiedInstallCommand);
+    const copy = [...section.querySelectorAll('button')].find((b) => b.textContent?.includes(T.geprueftKopieren));
+    expect(copy).toBeDefined();
+  });
+
+  it('hides the verified install and warns when no release key is configured', async () => {
+    const { el } = await setup({
+      lists: [[existing]],
+      release: { releaseKeyFingerprint: '', verifiedInstallCommand: '' },
+    });
+    expect(el.querySelector('[role="tab"]')).toBeNull();
+    expect(el.querySelector('[data-testid="enroll-verified"]')).toBeNull();
+    expect(el.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('curl … | sh');
+    const warning = el.querySelector<HTMLElement>('[data-testid="enroll-no-release-key"]')!;
+    expect(warning.classList).toContain('z-alert--warning');
+    expect(warning.textContent).toContain(T.keinReleaseKeyTitel);
+  });
+});
+
+describe('verifiedInstall', () => {
+  const token = (releaseKeyFingerprint: string, verifiedInstallCommand: string) =>
+    create(CreateEnrollTokenResponseSchema, { releaseKeyFingerprint, verifiedInstallCommand });
+
+  it.each([
+    { name: 'both fields', fp: 'sha256:aa', cmd: 'bash install.sh', want: { fingerprint: 'sha256:aa', command: 'bash install.sh' } },
+    { name: 'only the fingerprint', fp: 'sha256:aa', cmd: '', want: { fingerprint: 'sha256:aa', command: '' } },
+    { name: 'only the command', fp: '', cmd: 'bash install.sh', want: { fingerprint: '', command: 'bash install.sh' } },
+    { name: 'no release key', fp: '', cmd: '', want: undefined },
+    { name: 'blank fields', fp: '  ', cmd: '\n', want: undefined },
+  ])('handles $name', ({ fp, cmd, want }) => {
+    expect(verifiedInstall(token(fp, cmd))).toEqual(want);
   });
 });
 

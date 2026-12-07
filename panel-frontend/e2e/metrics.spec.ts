@@ -41,6 +41,12 @@ const sample = (cpu: number, diskUsedPercent: number) => ({
   processCount: 123,
 });
 
+const VERIFIED_COMMAND = [
+  'curl -fsSL -o install.sh https://deck.example/install.sh',
+  'bash install.sh --show-key   # must print sha256:5f1e9a',
+  'sudo env ZENITDECK_ENROLL_TOKEN=tok-1 bash install.sh --ca sha256:ca',
+].join('\n');
+
 const SERVERS = [server('srv-1', 'web-01', { env: 'prod' }), server('srv-2', 'db-01', { env: 'dev' })];
 const LATEST: Record<string, ReturnType<typeof sample>> = {
   'srv-1': sample(42.5, 97),
@@ -74,6 +80,7 @@ function baseHandlers(ranges: { from: string; to: string }[]): Record<string, Co
       };
     },
     'ServerService/GetServer': (body) => ({ server: SERVERS.find((s) => s.id === (body as { id: string }).id) }),
+    'ServerService/ListEnrollTokens': () => ({ tokens: [] }),
     'MetricsService/GetLatest': () => ({ latest: LATEST }),
     'MetricsService/QueryRange': (body) => {
       const req = body as { from: string; to: string };
@@ -186,10 +193,24 @@ test('enroll waits for the new server and links to it', async ({ page }) => {
       names.push((body as { name?: string }).name ?? '');
       return {
         token: 'tok-1',
+        id: 'tok-id-1',
         expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
         installCommand: 'curl -fsSL https://deck.example/install.sh | sh -s -- --token tok-1',
+        releaseKeyFingerprint: 'sha256:5f1e9a',
+        verifiedInstallCommand: VERIFIED_COMMAND,
       };
     },
+    // The new token is open once created; the list reloads right after the creation.
+    'ServerService/ListEnrollTokens': () => ({
+      tokens: created.map(() => ({
+        id: 'tok-id-1',
+        name: 'cache-01',
+        labels: {},
+        createdBy: 'admin',
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      })),
+    }),
     // The agent registers about a second after the token was handed out.
     'ServerService/ListServers': () => ({
       servers: created.length > 0 && Date.now() - created[0] > 1000 ? [...SERVERS, fresh] : SERVERS,
@@ -205,6 +226,15 @@ test('enroll waits for the new server and links to it', async ({ page }) => {
   await dialog.getByLabel('Name (optional)').fill('cache-01');
   await dialog.getByRole('button', { name: 'Installationsbefehl erzeugen' }).click();
 
+  // Quick install first, the verified install with the release key fingerprint in a second tab.
+  await expect(dialog.getByLabel('Installationsbefehl', { exact: true })).toHaveValue(/--token tok-1/);
+  await dialog.getByRole('tab', { name: 'Geprüfte Installation' }).click();
+  await expect(dialog.getByLabel('Fingerprint des Release-Keys')).toHaveValue('sha256:5f1e9a');
+  await expect(dialog.getByLabel('Befehle für die geprüfte Installation')).toHaveValue(VERIFIED_COMMAND);
+  await expect(dialog.getByRole('button', { name: 'Befehle kopieren' })).toBeVisible();
+  await expect(dialog.getByTestId('enroll-no-release-key')).toHaveCount(0);
+  await expect(page.getByTestId('enroll-tokens')).toContainText('cache-01');
+
   const status = dialog.getByTestId('enroll-registration');
   await expect(status).toHaveAttribute('aria-live', 'polite');
   await expect(status).toContainText('Warte auf Registrierung');
@@ -217,6 +247,82 @@ test('enroll waits for the new server and links to it', async ({ page }) => {
   await expect(page).toHaveURL(/\/servers\/srv-3$/);
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 1, name: 'cache-01' })).toBeVisible();
+});
+
+test('enroll without a release key warns instead of offering the verified install', async ({ page }) => {
+  await mockConnect(page, {
+    ...baseHandlers([]),
+    'MetricsService/WatchLatest': () => new ConnectStream([]),
+    'ServerService/CreateEnrollToken': () => ({
+      token: 'tok-2',
+      id: 'tok-id-2',
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      installCommand: 'curl -fsSL https://deck.example/install.sh | sh -s -- --token tok-2',
+    }),
+  });
+  await login(page);
+  await page.getByRole('button', { name: 'Server hinzufügen' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Installationsbefehl erzeugen' }).click();
+  await expect(dialog.getByLabel('Installationsbefehl', { exact: true })).toHaveValue(/--token tok-2/);
+  await expect(dialog.getByRole('tab')).toHaveCount(0);
+  await expect(dialog.getByTestId('enroll-no-release-key')).toContainText('Im Panel ist kein Release-Key hinterlegt.');
+});
+
+test('an admin revokes an open enrollment token', async ({ page }) => {
+  const revoked: unknown[] = [];
+  const open = {
+    id: 'tok-id-9',
+    name: 'leaked-01',
+    labels: { env: 'prod' },
+    createdBy: 'ops',
+    createdAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+    expiresAt: new Date(Date.now() + 45 * 60_000).toISOString(),
+  };
+  await mockConnect(page, {
+    ...baseHandlers([]),
+    'MetricsService/WatchLatest': () => new ConnectStream([]),
+    'ServerService/ListEnrollTokens': () => ({ tokens: revoked.length > 0 ? [] : [open] }),
+    'ServerService/RevokeEnrollToken': (body) => {
+      revoked.push(body);
+      return {};
+    },
+  });
+  await login(page);
+
+  const panel = page.getByTestId('enroll-tokens');
+  await expect(panel.getByRole('heading', { level: 2, name: 'Offene Registrierungstokens' })).toBeVisible();
+  const row = panel.getByRole('row', { name: /leaked-01/ });
+  await expect(row).toContainText('env=prod');
+  await expect(row).toContainText('ops');
+  await expect(row).toContainText('vor 10 Minuten');
+  await expect(row).toContainText('in 45 Minuten');
+
+  await row.getByRole('button', { name: 'Token für leaked-01 widerrufen' }).click();
+  const confirm = page.getByRole('alertdialog').or(page.getByRole('dialog'));
+  await expect(confirm).toContainText('Token für „leaked-01“ widerrufen?');
+  await confirm.getByRole('button', { name: 'Token widerrufen' }).click();
+
+  await expect(page.getByText('Token für „leaked-01“ widerrufen.')).toBeVisible();
+  await expect(panel).toContainText('Keine offenen Tokens');
+  expect(revoked).toEqual([{ id: 'tok-id-9' }]);
+});
+
+test('read-only users do not see the open enrollment tokens', async ({ page }) => {
+  let listed = 0;
+  await mockConnect(page, {
+    ...baseHandlers([]),
+    'AuthService/VerifyTotp': () => ({ user: { ...user, role: 'ROLE_READONLY' } }),
+    'MetricsService/WatchLatest': () => new ConnectStream([]),
+    'ServerService/ListEnrollTokens': () => {
+      listed++;
+      return { tokens: [] };
+    },
+  });
+  await login(page);
+  await expect(page.getByRole('row', { name: /web-01/ })).toBeVisible();
+  await expect(page.getByTestId('enroll-tokens')).toHaveCount(0);
+  expect(listed).toBe(0);
 });
 
 test('delete asks for a fresh second factor and repeats once', async ({ page }) => {

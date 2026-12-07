@@ -30,6 +30,11 @@ describe('ServerApi', () => {
           record('enroll', { name: req.name, labels: req.labels, ttl: req.ttlSeconds });
           return { token: 't', installCommand: 'curl … | sh' };
         },
+        listEnrollTokens: () => ({ tokens: [{ id: 'tok-1', name: 'db-01', createdBy: 'ada' }] }),
+        revokeEnrollToken: (req) => {
+          record('revoke', req.id);
+          return {};
+        },
       }),
     );
     TestBed.configureTestingModule({ providers: [{ provide: CONNECT_TRANSPORT, useValue: transport }] });
@@ -58,5 +63,18 @@ describe('ServerApi', () => {
     });
     expect(res.installCommand).toBe('curl … | sh');
     expect(calls['enroll']).toEqual([{ name: 'db-01', labels: { env: 'dev' }, ttl: 900 }]);
+  });
+
+  it('lists and revokes enrollment tokens and reports every change', async () => {
+    const api = TestBed.inject(ServerApi);
+    expect(api.enrollTokensChanged()).toBe(0);
+    const tokens = await api.listEnrollTokens();
+    expect(tokens.map((t) => [t.id, t.createdBy])).toEqual([['tok-1', 'ada']]);
+    expect(api.enrollTokensChanged()).toBe(0);
+    await api.createEnrollToken({ name: '', labels: {}, ttlSeconds: 0 });
+    expect(api.enrollTokensChanged()).toBe(1);
+    await api.revokeEnrollToken('tok-1');
+    expect(calls['revoke']).toEqual(['tok-1']);
+    expect(api.enrollTokensChanged()).toBe(2);
   });
 });

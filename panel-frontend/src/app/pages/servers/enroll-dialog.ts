@@ -1,4 +1,5 @@
 import { DialogRef } from '@angular/cdk/dialog';
+import { NgTemplateOutlet } from '@angular/common';
 import { Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
 import { apply, form, FormField, maxLength, submit } from '@angular/forms/signals';
 import { RouterLink } from '@angular/router';
@@ -12,6 +13,8 @@ import {
   ZField,
   ZInput,
   ZSelect,
+  ZTabGroup,
+  ZTabPanel,
   ZToast,
 } from 'zenit-ui';
 import type { CreateEnrollTokenResponse, Server } from '../../../gen/zenitdeck/api/v1/server_pb';
@@ -32,6 +35,24 @@ export interface EnrollModel {
   name: string;
   labels: LabelRow[];
   ttlSeconds: string;
+}
+
+/** The verified install path of a created token (SECURITY.md 4.10, docs/RELEASES.md). */
+export interface VerifiedInstall {
+  /** "sha256:<hex>" of the release key install.sh verifies the agent with; may be empty. */
+  readonly fingerprint: string;
+  /** Download, show key, run with the token in the environment; may be empty. */
+  readonly command: string;
+}
+
+/**
+ * The verified install path of `token`, or `undefined` when the panel has no
+ * release key configured (both fields empty).
+ */
+export function verifiedInstall(token: CreateEnrollTokenResponse): VerifiedInstall | undefined {
+  const fingerprint = token.releaseKeyFingerprint.trim();
+  const command = token.verifiedInstallCommand.trim();
+  return fingerprint || command ? { fingerprint, command } : undefined;
 }
 
 /** What the dialog knows about the registration once the token exists. */
@@ -60,7 +81,10 @@ export function findRegistered(
 /**
  * "Add server" dialog: name (optional), labels and token lifetime; after
  * creation it shows the one-time install command with a copy action and the
- * expiry. While the token is valid it polls ListServers in the interval of
+ * expiry. When the panel has a release key, a second tab "Geprüfte
+ * Installation" shows the verified install commands and the release key
+ * fingerprint to compare with an independent source; without one a warning
+ * says that no release key is configured. While the token is valid it polls ListServers in the interval of
  * `enrollRegistrationPollMs` and reports in a polite live region whether the
  * new server has registered (with its status and a link to it) or whether
  * the token expired unused. Polling stops when the token expires or the
@@ -71,6 +95,7 @@ export function findRegistered(
   imports: [
     FormField,
     LabelEditor,
+    NgTemplateOutlet,
     PhCodeBlock,
     ZAlert,
     ZButton,
@@ -82,6 +107,8 @@ export function findRegistered(
     ZAlertAction,
     ZBadge,
     ZSelect,
+    ZTabGroup,
+    ZTabPanel,
   ],
   templateUrl: './enroll-dialog.html',
   styleUrl: './enroll-dialog.scss',
@@ -116,6 +143,13 @@ export class EnrollDialog {
   protected readonly error = signal('');
   protected readonly token = signal<CreateEnrollTokenResponse | undefined>(undefined);
   private readonly expiresAt = computed(() => toDate(this.token()?.expiresAt));
+  /** Verified install path of the created token; `undefined` without a release key. */
+  protected readonly verified = computed(() => {
+    const token = this.token();
+    return token ? verifiedInstall(token) : undefined;
+  });
+  /** Active tab of the install commands ("schnell" or "geprueft"). */
+  protected readonly installTab = signal('schnell');
 
   /** Current time, advanced with every poll so the remaining validity follows. */
   private readonly now = signal(new Date());

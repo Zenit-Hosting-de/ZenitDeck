@@ -20,7 +20,12 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
     `copyFailed: unknown` (Zwischenablage verweigert; der Aufrufer erklärt den manuellen Weg)
   - Verhalten: Fokus markiert den ganzen Text; lange Zeilen brechen um, kein seitliches Scrollen;
     Knopf zeigt während des Kopierens den Spinner.
-- **Verwendet in:** Dialog „Server hinzufügen“ (`pages/servers/enroll-dialog.html`).
+- **Verwendet in:** Dialog „Server hinzufügen“ (`pages/servers/enroll-dialog.html`):
+  Installationsbefehl im Tab „Schnellinstallation“ und die mehrzeiligen Befehle im Tab
+  „Geprüfte Installation“.
+- **Wunsch über den Platzhalter hinaus:** eine einzeilige Variante für kurze Werte wie den
+  Fingerprint des Release-Keys (heute `input[zInput] mono readonly` in `z-field`, ohne
+  Kopieren-Knopf), damit Werte zum Vergleichen nicht wie Befehle aussehen.
 
 ### Zeitreihen-Diagramm
 
