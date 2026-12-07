@@ -1,20 +1,27 @@
 package conn
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions"
@@ -71,10 +78,17 @@ type fakeConn struct {
 	in   chan *agentv1.AgentMessage
 	out  chan *agentv1.PanelMessage
 	done chan struct{}
+	// cert is the client certificate the agent connected with.
+	cert *x509.Certificate
 }
 
 func (g *fakeGateway) Control(stream agentv1.AgentGatewayService_ControlServer) error {
 	c := &fakeConn{in: make(chan *agentv1.AgentMessage, 256), out: make(chan *agentv1.PanelMessage, 16), done: make(chan struct{})}
+	if p, ok := peer.FromContext(stream.Context()); ok {
+		if info, ok := p.AuthInfo.(credentials.TLSInfo); ok && len(info.State.PeerCertificates) > 0 {
+			c.cert = info.State.PeerCertificates[0]
+		}
+	}
 	g.conns <- c
 	go func() {
 		for {
@@ -97,6 +111,18 @@ func (g *fakeGateway) Control(stream agentv1.AgentGatewayService_ControlServer) 
 				return err
 			}
 		}
+	}
+}
+
+// nextConn waits for the next control stream.
+func nextConn(t *testing.T, gw *fakeGateway) *fakeConn {
+	t.Helper()
+	select {
+	case c := <-gw.conns:
+		return c
+	case <-time.After(10 * time.Second):
+		t.Fatal("timeout waiting for a new control stream")
+		return nil
 	}
 }
 
@@ -285,6 +311,16 @@ func TestClientEndToEnd(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	// The agent ends the session and reconnects with the renewed certificate.
+	conn = nextConn(t, gw)
+	if conn.cert == nil || time.Until(conn.cert.NotAfter) < 80*24*time.Hour {
+		t.Fatalf("reconnected with certificate %v, want the renewed one", conn.cert)
+	}
+	conn.expect(t, "hello after renewal", func(m *agentv1.AgentMessage) bool { return m.GetHello() != nil })
+	conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Welcome{Welcome: &agentv1.Welcome{
+		AgentId: agentID, PanelTime: timestamppb.New(time.Now().Add(panelOffset)), HeartbeatIntervalSeconds: 1,
+	}}}
+	conn.expect(t, "heartbeat after renewal", func(m *agentv1.AgentMessage) bool { return m.GetHeartbeat() != nil })
 
 	// Signing key rotation via SigningKeysUpdate: only sets signed by a trusted
 	// key, addressed to this agent and not older than the last accepted set are
@@ -358,7 +394,7 @@ func TestClientEndToEnd(t *testing.T) {
 
 	// Reconnect: the panel drops the stream, the agent reconnects with the renewed certificate.
 	close(conn.done)
-	conn2 := <-gw.conns
+	conn2 := nextConn(t, gw)
 	conn2.expect(t, "hello after reconnect", func(m *agentv1.AgentMessage) bool { return m.GetHello() != nil })
 	conn2.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Welcome{Welcome: &agentv1.Welcome{
 		AgentId: agentID, PanelTime: timestamppb.Now(), HeartbeatIntervalSeconds: 1,
@@ -369,7 +405,7 @@ func TestClientEndToEnd(t *testing.T) {
 	// is reported but not applied to signed actions, so an old (captured)
 	// action cannot be brought back into its validity window.
 	close(conn2.done)
-	conn3 := <-gw.conns
+	conn3 := nextConn(t, gw)
 	conn3.expect(t, "hello after second reconnect", func(m *agentv1.AgentMessage) bool { return m.GetHello() != nil })
 	past := time.Now().Add(-72 * time.Hour)
 	conn3.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Welcome{Welcome: &agentv1.Welcome{
@@ -505,5 +541,121 @@ func TestWelcomeForOtherAgentDisconnects(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("session did not end")
+	}
+}
+
+// TestReconnectAfterRenewal checks that a stored renewal ends the session and
+// the agent reconnects at once with the new certificate, even with a long
+// reconnect backoff.
+func TestReconnectAfterRenewal(t *testing.T) {
+	ca := testpki.NewCA(t, "ca")
+	const agentID = "0193a1b2-0000-7000-8000-000000000002"
+	signPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	creds := credentials.NewTLS(&tls.Config{
+		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{ca.ServerCert(t)},
+		ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: ca.Pool(),
+	})
+	gw := &fakeGateway{conns: make(chan *fakeConn, 4)}
+	srv := grpc.NewServer(grpc.Creds(creds))
+	agentv1.RegisterAgentGatewayServiceServer(srv, gw)
+	lis, _ := net.Listen("tcp", "127.0.0.1:0")
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	store, _ := identity.NewStore(t.TempDir())
+	key, _ := store.GenerateKey()
+	// Past two thirds of its lifetime: the agent asks for a renewal at once.
+	_ = store.SaveCertificate(ca.Issue(t, key.Public(), agentID, time.Now().Add(-2*time.Hour), 3*time.Hour))
+	_ = store.SaveCABundle(ca.PEM())
+	_ = store.SaveIdentity(identity.Identity{AgentID: agentID, SigningKeys: []identity.SigningKey{{KeyID: "k1", PublicKey: signPub}}})
+	cfg := config.Default()
+	cfg.Panel = config.Panel{EnrollURL: "https://127.0.0.1", AgentEndpoint: lis.Addr().String(), CAFingerprint: ca.Fingerprint()}
+	nc, _ := nonce.Open("")
+	client, err := New(Options{
+		Config: cfg, Store: store, Dispatcher: actions.NewDispatcher(), Nonces: nc,
+		Inventory: func(context.Context) *agentv1.Inventory { return &agentv1.Inventory{} },
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Backoff:   &Backoff{Min: time.Hour, Max: time.Hour},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = client.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	tests := []struct {
+		name      string
+		renewal   func(csr []byte) *agentv1.CertificateRenewal
+		reconnect bool
+	}{
+		{"invalid renewal keeps the session", func([]byte) *agentv1.CertificateRenewal {
+			return &agentv1.CertificateRenewal{CertificatePem: []byte("garbage")}
+		}, false},
+		{"stored renewal reconnects at once", func(csr []byte) *agentv1.CertificateRenewal {
+			return &agentv1.CertificateRenewal{
+				CertificatePem: ca.SignCSR(t, csr, agentID, time.Now().Add(-time.Minute), 90*24*time.Hour), CaBundlePem: ca.PEM(),
+			}
+		}, true},
+	}
+	conn := nextConn(t, gw)
+	conn.expect(t, "hello", func(m *agentv1.AgentMessage) bool { return m.GetHello() != nil })
+	conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Welcome{Welcome: &agentv1.Welcome{
+		AgentId: agentID, PanelTime: timestamppb.Now(), HeartbeatIntervalSeconds: 1,
+	}}}
+	csr := conn.expect(t, "certificate request", func(m *agentv1.AgentMessage) bool { return m.GetCertificateRequest() != nil }).
+		GetCertificateRequest().GetCsrPem()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_CertificateRenewal{CertificateRenewal: tt.renewal(csr)}}
+			if !tt.reconnect {
+				// The session stays up: heartbeats keep coming on it.
+				conn.expect(t, "heartbeat", func(m *agentv1.AgentMessage) bool { return m.GetHeartbeat() != nil })
+				conn.expect(t, "another heartbeat", func(m *agentv1.AgentMessage) bool { return m.GetHeartbeat() != nil })
+				select {
+				case <-gw.conns:
+					t.Fatal("agent reconnected after an invalid renewal")
+				default:
+				}
+				return
+			}
+			start := time.Now()
+			next := nextConn(t, gw)
+			if d := time.Since(start); d > 5*time.Second {
+				t.Fatalf("reconnect took %s", d)
+			}
+			if next.cert == nil || time.Until(next.cert.NotAfter) < 80*24*time.Hour {
+				t.Fatalf("reconnected with %v, want the renewed certificate", next.cert)
+			}
+			next.expect(t, "hello on the new connection", func(m *agentv1.AgentMessage) bool { return m.GetHello() != nil })
+		})
+	}
+}
+
+// TestDescribeStreamError checks that only a rejected certificate produces
+// the re-enroll hint; an unavailable panel (e.g. database outage) does not.
+func TestDescribeStreamError(t *testing.T) {
+	tests := []struct {
+		name     string
+		err      error
+		wantHint bool
+	}{
+		{"certificate rejected", status.Error(codes.PermissionDenied, "certificate not accepted"), true},
+		{"panel unavailable", status.Error(codes.Unavailable, "panel temporarily unavailable, retry later"), false},
+		{"wrapped unavailable", fmt.Errorf("send hello: %w", status.Error(codes.Unavailable, "x")), false},
+		{"transport error", errors.New("connection refused"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			c := &Client{log: slog.New(slog.NewTextHandler(&buf, nil))}
+			if got := c.describeStreamError(tt.err); !errors.Is(got, tt.err) {
+				t.Fatalf("error changed: %v", got)
+			}
+			if hint := strings.Contains(buf.String(), "enroll --force"); hint != tt.wantHint {
+				t.Fatalf("re-enroll hint = %v, want %v (log: %s)", hint, tt.wantHint, buf.String())
+			}
+		})
 	}
 }

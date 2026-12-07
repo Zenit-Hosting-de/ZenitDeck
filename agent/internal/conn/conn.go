@@ -55,6 +55,11 @@ const (
 	stableSession = 10 * time.Second
 )
 
+// errCertRenewed ends a session after a renewed client certificate was
+// stored: the agent reconnects at once (without backoff) so that the panel
+// sees the new certificate and retires the old one (SECURITY.md 4.1).
+var errCertRenewed = errors.New("certificate renewed")
+
 // Options configures a Client.
 type Options struct {
 	Config     config.Config
@@ -202,6 +207,10 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 		if welcomed && time.Since(start) >= stableSession {
 			b.Reset()
+		}
+		if errors.Is(err, errCertRenewed) {
+			c.log.Info("reconnecting with the renewed client certificate")
+			continue
 		}
 		d := b.Next()
 		c.log.Warn("control stream disconnected", "err", err, "retry_in", d.Round(time.Millisecond))
@@ -739,7 +748,11 @@ func (s *session) readLoop() error {
 		case *agentv1.PanelMessage_Cancel:
 			s.client.cancelAction(m.Cancel.GetActionId())
 		case *agentv1.PanelMessage_CertificateRenewal:
-			s.client.handleRenewal(m.CertificateRenewal)
+			if s.client.handleRenewal(m.CertificateRenewal) {
+				// Running actions continue; their results go to the next
+				// session or the outbox.
+				s.cancel(errCertRenewed)
+			}
 		case *agentv1.PanelMessage_SigningKeysUpdate:
 			s.client.updateSigningKeys(m.SigningKeysUpdate.GetSignedSigningKeys(), "signing_keys_update")
 		case *agentv1.PanelMessage_Welcome:
@@ -832,14 +845,16 @@ func (c *Client) cancelAction(id string) {
 	cancel()
 }
 
-// handleRenewal validates and stores a renewed client certificate. It is used
-// for the next connection. A CA bundle in the renewal is only stored if it
-// still contains the pinned CA.
-func (c *Client) handleRenewal(r *agentv1.CertificateRenewal) {
+// handleRenewal validates and stores a renewed client certificate and reports
+// whether it was stored; the caller then ends the session so that the next
+// connection uses it. A CA bundle in the renewal is only stored if it still
+// contains the pinned CA.
+func (c *Client) handleRenewal(r *agentv1.CertificateRenewal) bool {
 	if err := c.storeRenewal(r); err != nil {
 		c.log.Error("rejecting certificate renewal", "err", err)
-		return
+		return false
 	}
+	return true
 }
 
 func (c *Client) storeRenewal(r *agentv1.CertificateRenewal) error {
@@ -889,6 +904,6 @@ func (c *Client) storeRenewal(r *agentv1.CertificateRenewal) error {
 	c.mu.Lock()
 	c.lastCSR = time.Time{}
 	c.mu.Unlock()
-	c.log.Info("client certificate renewed; used for the next connection", "not_after", cert.NotAfter)
+	c.log.Info("client certificate renewed; reconnecting with it", "not_after", cert.NotAfter)
 	return nil
 }

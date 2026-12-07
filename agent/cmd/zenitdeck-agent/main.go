@@ -4,6 +4,7 @@
 //
 //	zenitdeck-agent enroll --panel <url> --token <tok> --ca <sha256:...> [--config path] [--state-dir dir] [--force]
 //	zenitdeck-agent run [--config path] [--state-dir dir]
+//	zenitdeck-agent status [--config path] [--state-dir dir] [--json]
 //	zenitdeck-agent version
 //
 // Defaults: --config /etc/zenitdeck/agent.json, --state-dir /var/lib/zenitdeck.
@@ -53,10 +54,13 @@ func usage(w io.Writer) {
 	fmt.Fprintf(w, `usage:
   zenitdeck-agent enroll --panel <url> --token <token> --ca <sha256:...> [--config path] [--state-dir dir] [--force]
   zenitdeck-agent run [--config path] [--state-dir dir]
+  zenitdeck-agent status [--config path] [--state-dir dir] [--json]
   zenitdeck-agent version
 
 defaults: --config %s --state-dir %s
 the token may also be passed in $%s
+status reads only local files (no network, no changes) and exits non-zero
+when the agent has no identity or its certificate has expired
 `, config.DefaultPath, config.DefaultStateDir, EnvToken)
 }
 
@@ -70,6 +74,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return cmdEnroll(ctx, args[1:], stdout, stderr)
 	case "run":
 		return cmdRun(ctx, args[1:], stderr)
+	case "status":
+		return cmdStatus(args[1:], stdout, stderr, time.Now)
 	case "version", "--version":
 		fmt.Fprintln(stdout, "zenitdeck-agent", version.String())
 		return nil
@@ -138,7 +144,7 @@ func cmdEnroll(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	}
 	log := newLogger(stderr, slog.LevelInfo)
 
-	inv := inventory.Collector{}.Collect(ctx)
+	inv := inventory.Collector{Limits: inventoryLimits(cfg.Inventory)}.Collect(ctx)
 	log.Info("enrolling", "panel", *panelURL, "hostname", inv.GetHostname())
 	res, err := enroll.Enroll(ctx, enroll.Options{
 		PanelURL:      *panelURL,
@@ -192,7 +198,7 @@ func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 
 	clock := conn.NewClock(time.Duration(cfg.Clock.MaxCorrectionSeconds) * time.Second)
-	collector := inventory.Collector{}
+	collector := inventory.Collector{Limits: inventoryLimits(cfg.Inventory)}
 	dispatcher := actions.NewDispatcher()
 	actions.RegisterBuiltin(dispatcher, clock.Now, collector.Collect)
 
@@ -250,6 +256,20 @@ func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	log.Info("zenitdeck-agent stopped")
 	return err
+}
+
+// inventoryLimits converts the inventory section; values outside the valid
+// range (only possible in an unvalidated file during enroll) fall back to the
+// defaults of the inventory package.
+func inventoryLimits(c config.Inventory) inventory.Limits {
+	l := inventory.Limits{MaxInterfaces: c.MaxInterfaces, MaxAddressesPerInterface: c.MaxAddressesPerInterface}
+	if l.MaxInterfaces > config.MaxInventoryMaxInterfaces {
+		l.MaxInterfaces = 0
+	}
+	if l.MaxAddressesPerInterface > config.MaxInventoryMaxAddressesPerInterface {
+		l.MaxAddressesPerInterface = 0
+	}
+	return l
 }
 
 // metricsOptions builds the collector options from the agent configuration;

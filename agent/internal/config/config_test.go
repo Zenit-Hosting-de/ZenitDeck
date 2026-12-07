@@ -1,10 +1,13 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/inventory"
 )
 
 const validFP = "sha256:3f1c000000000000000000000000000000000000000000000000000000000abc"
@@ -88,6 +91,20 @@ func TestParse(t *testing.T) {
 					t.Fatalf("outbox %+v", c.Outbox)
 				}
 			}},
+		{name: "inventory default", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}}`,
+			check: func(t *testing.T, c Config) {
+				if c.Inventory.MaxInterfaces != DefaultInventoryMaxInterfaces || c.Inventory.MaxAddressesPerInterface != DefaultInventoryMaxAddressesPerInterface {
+					t.Fatalf("inventory %+v", c.Inventory)
+				}
+			}},
+		{name: "inventory overrides", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "inventory": {"max_interfaces": 8, "max_addresses_per_interface": 2}}`,
+			check: func(t *testing.T, c Config) {
+				if c.Inventory.MaxInterfaces != 8 || c.Inventory.MaxAddressesPerInterface != 2 {
+					t.Fatalf("inventory %+v", c.Inventory)
+				}
+			}},
+		{name: "inventory without interfaces", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "inventory": {"max_interfaces": 0}}`, wantErr: "inventory.max_interfaces"},
+		{name: "inventory too many addresses", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "inventory": {"max_addresses_per_interface": 257}}`, wantErr: "inventory.max_addresses_per_interface"},
 		{name: "outbox without entries", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "outbox": {"max_entries": 0}}`, wantErr: "outbox.max_entries"},
 		{name: "outbox too small", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "outbox": {"max_bytes": 1024}}`, wantErr: "outbox.max_bytes"},
 		{name: "bad level", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "log": {"level": "loud"}}`, wantErr: "log.level"},
@@ -194,5 +211,34 @@ func TestLoadForUpdate(t *testing.T) {
 				tt.check(t, c)
 			}
 		})
+	}
+}
+
+// TestInventoryDefaultsMatch keeps the documented config defaults and the
+// fallbacks of the inventory package in sync.
+func TestInventoryDefaultsMatch(t *testing.T) {
+	if DefaultInventoryMaxInterfaces != inventory.DefaultMaxInterfaces ||
+		DefaultInventoryMaxAddressesPerInterface != inventory.DefaultMaxAddressesPerInterface ||
+		MaxInventoryMaxInterfaces != inventory.MaxMaxInterfaces ||
+		MaxInventoryMaxAddressesPerInterface != inventory.MaxMaxAddressesPerInterface {
+		t.Fatal("inventory limits in config and inventory package differ")
+	}
+}
+
+var agentExamplePath = filepath.Join("..", "..", "..", "deploy", "config", "agent.example.json")
+
+// TestAgentExample keeps deploy/config/agent.example.json loadable and equal
+// to the defaults (it documents them), apart from the panel section.
+func TestAgentExample(t *testing.T) {
+	c, err := Load(agentExamplePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Default()
+	want.Panel = c.Panel
+	got, _ := json.Marshal(c)
+	exp, _ := json.Marshal(want)
+	if string(got) != string(exp) {
+		t.Fatalf("agent.example.json differs from the defaults:\n got %s\nwant %s", got, exp)
 	}
 }

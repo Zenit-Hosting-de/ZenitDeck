@@ -262,3 +262,38 @@ func (o *Outbox) restoreDropped(n uint64) {
 	o.dropped += n
 	o.mu.Unlock()
 }
+
+// OutboxStats describes the content of an outbox directory.
+type OutboxStats struct {
+	Entries     int   `json:"entries"`
+	Bytes       int64 `json:"bytes"`
+	Quarantined int   `json:"quarantined"`
+}
+
+// InspectOutbox counts the stored results and quarantined files of the outbox
+// directory dir without creating or changing anything. A missing directory is
+// an empty outbox.
+func InspectOutbox(dir string) (OutboxStats, error) {
+	var st OutboxStats
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return st, nil
+	}
+	files, err := (&Outbox{dir: dir}).files()
+	if err != nil {
+		return st, err
+	}
+	for _, f := range files {
+		st.Entries++
+		st.Bytes += f.size
+	}
+	des, err := os.ReadDir(filepath.Join(dir, quarantineDir))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return st, fmt.Errorf("outbox: %w", err)
+	}
+	for _, de := range des {
+		if !de.IsDir() && !strings.HasPrefix(de.Name(), ".") {
+			st.Quarantined++
+		}
+	}
+	return st, nil
+}

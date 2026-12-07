@@ -35,8 +35,10 @@ type Config struct {
 	Metrics Metrics `json:"metrics"`
 	Clock   Clock   `json:"clock"`
 	Outbox  Outbox  `json:"outbox"`
-	Policy  Policy  `json:"policy"`
-	Log     Log     `json:"log"`
+	// Inventory bounds the network part of the inventory sent to the panel.
+	Inventory Inventory `json:"inventory"`
+	Policy    Policy    `json:"policy"`
+	Log       Log       `json:"log"`
 }
 
 // Clock configures how far the agent follows the panel clock.
@@ -66,6 +68,25 @@ const (
 	MaxOutboxEntries        = 100000
 	MinOutboxBytes          = 64 << 10
 	MaxOutboxBytes          = 1 << 30
+)
+
+// Inventory bounds the reported network interfaces. Hosts with many virtual
+// interfaces (containers) would otherwise exceed the inventory size the panel
+// accepts. Physical interfaces and interfaces with a global address are kept
+// first; the number of left-out entries is reported (interfaces_omitted,
+// addresses_omitted).
+type Inventory struct {
+	MaxInterfaces            int `json:"max_interfaces"`
+	MaxAddressesPerInterface int `json:"max_addresses_per_interface"`
+}
+
+// Defaults and limits for the inventory section (same values as the
+// inventory package, which applies them).
+const (
+	DefaultInventoryMaxInterfaces            = 64
+	DefaultInventoryMaxAddressesPerInterface = 16
+	MaxInventoryMaxInterfaces                = 1024
+	MaxInventoryMaxAddressesPerInterface     = 256
 )
 
 // Defaults and limits for the clock section.
@@ -144,6 +165,10 @@ func Default() Config {
 		},
 		Clock:  Clock{MaxCorrectionSeconds: DefaultClockMaxCorrectionSeconds},
 		Outbox: Outbox{MaxEntries: DefaultOutboxMaxEntries, MaxBytes: DefaultOutboxMaxBytes},
+		Inventory: Inventory{
+			MaxInterfaces:            DefaultInventoryMaxInterfaces,
+			MaxAddressesPerInterface: DefaultInventoryMaxAddressesPerInterface,
+		},
 		Policy: Policy{
 			Terminal:   true,
 			Files:      FilesPolicy{Enabled: true, AllowedRoots: []string{"/etc", "/srv", "/var/log", "/home"}},
@@ -308,6 +333,12 @@ func (c Config) Validate() error {
 	}
 	if c.Outbox.MaxBytes < MinOutboxBytes || c.Outbox.MaxBytes > MaxOutboxBytes {
 		add("outbox.max_bytes", fmt.Errorf("must be between %d and %d", MinOutboxBytes, MaxOutboxBytes))
+	}
+	if c.Inventory.MaxInterfaces < 1 || c.Inventory.MaxInterfaces > MaxInventoryMaxInterfaces {
+		add("inventory.max_interfaces", fmt.Errorf("must be between 1 and %d", MaxInventoryMaxInterfaces))
+	}
+	if c.Inventory.MaxAddressesPerInterface < 1 || c.Inventory.MaxAddressesPerInterface > MaxInventoryMaxAddressesPerInterface {
+		add("inventory.max_addresses_per_interface", fmt.Errorf("must be between 1 and %d", MaxInventoryMaxAddressesPerInterface))
 	}
 	for i, r := range c.Policy.Files.AllowedRoots {
 		if !filepath.IsAbs(r) || filepath.Clean(r) != r {

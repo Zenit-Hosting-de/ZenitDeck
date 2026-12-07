@@ -34,6 +34,9 @@ type Collector struct {
 	Interfaces func() ([]*agentv1.NetworkInterface, error)
 	// Uname returns kernel release and machine; nil uses uname(2).
 	Uname func() (release, machine string, err error)
+	// Limits bounds the reported interfaces and addresses; zero fields use
+	// the defaults (config inventory section).
+	Limits Limits
 }
 
 func (c Collector) read(path string) string {
@@ -94,6 +97,7 @@ func (c Collector) Collect(ctx context.Context) *agentv1.Inventory {
 	if list, err := ifaces(); err == nil {
 		inv.Interfaces = list
 	}
+	Limit(inv, c.Limits)
 
 	detect := c.DetectVirt
 	if detect == nil {
@@ -129,7 +133,12 @@ func ParseDetectVirt(out string) string {
 	return strings.TrimSpace(strings.SplitN(strings.TrimSpace(out), "\n", 2)[0])
 }
 
-// SystemInterfaces lists the network interfaces of the host (loopback excluded).
+// sysClassNet is where the kernel lists network interfaces; an interface with
+// a "device" link is backed by hardware.
+const sysClassNet = "/sys/class/net"
+
+// SystemInterfaces lists the network interfaces of the host (loopback
+// excluded). The list is not bounded here; Collect applies Limits.
 func SystemInterfaces() ([]*agentv1.NetworkInterface, error) {
 	ifs, err := net.Interfaces()
 	if err != nil {
@@ -140,7 +149,7 @@ func SystemInterfaces() ([]*agentv1.NetworkInterface, error) {
 		if i.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		ni := &agentv1.NetworkInterface{Name: i.Name, Mac: i.HardwareAddr.String()}
+		ni := &agentv1.NetworkInterface{Name: i.Name, Mac: i.HardwareAddr.String(), Physical: isPhysical(sysClassNet, i.Name)}
 		addrs, err := i.Addrs()
 		if err == nil {
 			for _, a := range addrs {
@@ -150,6 +159,15 @@ func SystemInterfaces() ([]*agentv1.NetworkInterface, error) {
 		out = append(out, ni)
 	}
 	return out, nil
+}
+
+// isPhysical reports whether the interface has a backing device in sysfs.
+func isPhysical(root, name string) bool {
+	if name == "" || strings.ContainsAny(name, "/") || name == "." || name == ".." {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(root, name, "device"))
+	return err == nil
 }
 
 // ParseOSRelease parses os-release(5) content into a key/value map. Values may

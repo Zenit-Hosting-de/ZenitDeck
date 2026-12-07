@@ -1,0 +1,37 @@
+{
+  "panel": {
+    "enroll_url": "https://deck.example.org",
+    "agent_endpoint": "deck.example.org:8443",
+    "ca_fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "metrics": {
+    "interval_seconds": 10,
+    "buffer_max_minutes": 60,
+    "batch_max_samples": 60
+  },
+  "clock": {
+    "max_correction_seconds": 600
+  },
+  "outbox": {
+    "max_entries": 256,
+    "max_bytes": 16777216
+  },
+  "inventory": {
+    "max_interfaces": 64,
+    "max_addresses_per_interface": 16
+  },
+  "policy": {
+    "terminal": true,
+    "files": {
+      "enabled": true,
+      "allowed_roots": ["/etc", "/srv", "/var/log", "/home"]
+    },
+    "firewall": true,
+    "packages": true,
+    "users": true,
+    "kubernetes": true
+  },
+  "log": {
+    "level": "info"
+  }
+}

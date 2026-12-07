@@ -11,6 +11,7 @@ executes typed, Ed25519-signed actions that pass the local policy. See
 ```
 zenitdeck-agent enroll --panel <url> --token <token> --ca <sha256:...> [--config path] [--state-dir dir] [--force]
 zenitdeck-agent run [--config path] [--state-dir dir]
+zenitdeck-agent status [--config path] [--state-dir dir] [--json]
 zenitdeck-agent version
 ```
 
@@ -23,7 +24,39 @@ With custom paths the agent works without root (that is how the tests use it).
 You can pass the token in `ZENITDECK_ENROLL_TOKEN` instead of `--token` to keep
 it out of the process list.
 
+A full example configuration with all defaults is
+[`deploy/config/agent.example.json`](../deploy/config/agent.example.json)
+(the test `TestAgentExample` keeps it in sync with the defaults).
+
+### Status
+
+`zenitdeck-agent status` reads only `agent.json` and the state directory. It
+makes no network calls and changes nothing (a missing state directory is not
+created). It prints:
+
+- `agent_id`, the gateway endpoint and the pinned CA fingerprint,
+- serial and `not_after` of the client certificate, when renewal is due
+  (2/3 of the lifetime) and whether that time has passed, and whether the
+  certificate has expired,
+- the `key_id`s of the trusted action signing keys and `signing_keys_issued_at`,
+- the outbox: stored results, their bytes and quarantined files,
+- the capabilities the local policy allows (and the file manager roots).
+
+`--json` prints the same as a JSON object (with a `problems` list). The
+command exits non-zero if the agent has no identity or certificate, or if the
+certificate has expired; an expired agent must be re-enrolled
+(`zenitdeck-agent enroll --force` with a new token).
+
 ### Enrollment
+
+Usually `install.sh` from the panel installs the agent and runs `enroll`
+(`docs/RELEASES.md`). To make sure the script verifies the binary with the
+genuine release key, save it first, run `bash install.sh --show-key`, compare
+the printed fingerprint with the published one, and only then run
+`sudo env ZENITDECK_ENROLL_TOKEN=zdt_... bash install.sh --ca sha256:...`
+(`docs/RELEASES.md`, "Geprüfte Installation"). The panel shows these commands
+when it creates a token.
+
 
 1. The agent generates an Ed25519 key locally. The key never leaves the server.
 2. It calls `EnrollmentService.Register` on the panel URL (Connect protocol)
@@ -86,7 +119,8 @@ All files are written atomically (temporary file, fsync, rename, directory fsync
   and `metrics.disk_devices` override the collector defaults.
 - If the panel refuses the certificate (server deleted, certificate revoked),
   the agent logs `PermissionDenied` with a hint to re-enroll and keeps
-  retrying with backoff.
+  retrying with backoff. `Unavailable` (for example the panel database is
+  down) is retried without that hint.
 - Every `SignedAction` goes through these checks, in this order: signature
   with a known `key_id`, `agent_id` equals our own, then
   `issued_at-30s <= now+offset <= expires_at+30s` with a lifetime of at most
@@ -114,8 +148,17 @@ All files are written atomically (temporary file, fsync, rename, directory fsync
 - Certificate renewal starts at 2/3 of the certificate lifetime. The agent
   sends a `CertificateRequest` with a CSR from the same key. On
   `CertificateRenewal` it checks the certificate (same key, pinned CA, same
-  agent id) and stores it for the next connection. A CA bundle in the renewal
-  is stored only if it still contains the pinned CA.
+  agent id) and stores it. The agent then ends the stream and reconnects
+  at once (no backoff) with the new certificate; the panel revokes the older
+  certificates of the agent when it accepts that connection. A CA bundle in
+  the renewal is stored only if it still contains the pinned CA.
+- Inventory: the network part is limited to `inventory.max_interfaces`
+  interfaces (default 64, at most 1024) with `inventory.max_addresses_per_interface`
+  addresses each (default 16, at most 256). Physical interfaces
+  (`/sys/class/net/<name>/device` exists) are kept first, then interfaces
+  with a global address, then by name; global addresses come before
+  link-local ones. The numbers left out are sent in `interfaces_omitted` and
+  `addresses_omitted`.
 - Every action is logged locally (slog to stderr, so journald picks it up).
   The log includes `action_id`, `kind`, `requested_by`, `audit_id` and the
   result or the rejection reason. Under systemd (`JOURNAL_STREAM` set),

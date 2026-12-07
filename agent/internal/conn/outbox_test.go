@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -361,5 +362,50 @@ func TestResultsDroppedEvent(t *testing.T) {
 	}).GetEvent()
 	if ev.GetAttributes()["count"] != "1" || len(got) != 16 || got[0] != "b" {
 		t.Fatalf("event %v, results %v", ev, got)
+	}
+}
+
+func TestInspectOutbox(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, dir string)
+		want  OutboxStats
+	}{
+		{"missing directory", func(*testing.T, string) {}, OutboxStats{}},
+		{"results, temporary files and quarantine", func(t *testing.T, dir string) {
+			write := func(name string, size int) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, name), make([]byte, size), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("00000000000000000001-a.pb", 10)
+			write("00000000000000000002-b.pb", 5)
+			write(".tmp-00000000000000000003-c.pb", 100)
+			write("notes.txt", 7)
+			write("quarantine/00000000000000000000-x.pb", 3)
+			write("quarantine/00000000000000000004-y.pb", 3)
+		}, OutboxStats{Entries: 2, Bytes: 15, Quarantined: 2}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), OutboxDir)
+			tt.setup(t, dir)
+			got, err := InspectOutbox(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Fatalf("InspectOutbox = %+v, want %+v", got, tt.want)
+			}
+			if tt.want == (OutboxStats{}) {
+				if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("InspectOutbox created the directory")
+				}
+			}
+		})
 	}
 }
