@@ -143,3 +143,21 @@ test('fleet overview with label filter and bulk refresh', async ({ page }) => {
   await expect.poll(() => calls.refresh).toEqual(['srv-3']);
   await expect(page.getByText('Aktualisierung für 1 Server angestoßen.')).toBeVisible();
 });
+
+test('shows the policy notice and hides all actions when the agent disables packages', async ({
+  page,
+}) => {
+  const calls = await setup(page, { capabilities: { packages: false, services: true } });
+  await open(page, '/servers/srv-1/updates');
+
+  const notice = page.getByTestId('updates-policy');
+  await expect(notice).toContainText(
+    'Die lokale Richtlinie des Agents erlaubt auf diesem Server keine Paketverwaltung.',
+  );
+  await expect(notice).toContainText('policy.packages');
+  for (const action of ['refresh', 'install', 'reboot']) {
+    await expect(page.getByTestId(`action-${action}`)).toHaveCount(0);
+  }
+  await expect(packageNames(page)).toHaveCount(0);
+  expect(calls.list).toEqual([]);
+});

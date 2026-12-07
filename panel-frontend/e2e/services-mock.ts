@@ -54,6 +54,7 @@ export interface ServicesCalls {
   control: { unit: string; op: string }[];
   queries: Record<string, unknown>[];
   follows: Record<string, unknown>[];
+  lists: number;
 }
 
 /** Options of {@link servicesHandlers}. */
@@ -63,6 +64,8 @@ export interface ServicesMockOptions {
   control?: (unitName: string, op: string) => unknown;
   /** Messages of each FollowJournal call; the stream ends after them. */
   follow?: (call: number) => ConnectStream | ConnectFailure;
+  /** Capabilities GetServer reports; default: those of {@link SERVER}. */
+  capabilities?: Record<string, unknown>;
 }
 
 const STATE_AFTER: Record<string, Partial<MockUnit>> = {
@@ -88,11 +91,16 @@ export function servicesHandlers(options: ServicesMockOptions, calls: ServicesCa
       return { user: USER };
     },
     'ServerService/ListServers': () => ({ servers: [SERVER] }),
-    'ServerService/GetServer': () => ({ server: SERVER }),
+    'ServerService/GetServer': () => ({
+      server: options.capabilities ? { ...SERVER, capabilities: options.capabilities } : SERVER,
+    }),
     'MetricsService/GetLatest': () => ({ latest: {} }),
     'MetricsService/QueryRange': () => ({ series: [] }),
     'MetricsService/WatchLatest': () => new ConnectStream([]),
-    'ServiceUnitService/ListUnits': () => ({ units }),
+    'ServiceUnitService/ListUnits': () => {
+      calls.lists++;
+      return { units };
+    },
     'ServiceUnitService/GetUnit': (body) => {
       const name = (body as { unit: string }).unit;
       const found = units.find((u) => u.name === name);

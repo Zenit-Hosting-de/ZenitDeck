@@ -38,7 +38,9 @@ import {
   type ZSort,
 } from 'zenit-ui';
 import type { Unit } from '../../../gen/zenitdeck/agent/v1/services_pb';
+import { ServerApi } from '../../core/api/server-api';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { capabilityState, mayRequest } from '../../shared/capabilities/capability-state';
 import { fieldError } from '../../shared/forms';
 import { ServicesApi } from './services-api';
 import { servicesError } from './services-errors';
@@ -68,6 +70,11 @@ const DESTRUCTIVE: ReadonlySet<UnitOp> = new Set<UnitOp>(['stop', 'disable']);
  *
  * Inputs: `serverId` and `canWrite` (operator or admin; without it the row
  * actions are hidden, the panel enforces the role anyway).
+ *
+ * The tab loads the server first: if its agent announced capabilities without
+ * "services" (local policy, SECURITY 4.3), it requests nothing and shows a
+ * notice instead of the list. Unknown capabilities (agent never connected,
+ * server not loadable) leave the decision to the agent.
  */
 @Component({
   selector: 'app-services-tab',
@@ -105,6 +112,7 @@ export class ServicesTab {
   readonly canWrite = input(false);
 
   private readonly api = inject(ServicesApi);
+  private readonly serverApi = inject(ServerApi);
   private readonly dialog = inject(ZDialog);
   private readonly toast = inject(ZToast);
   private readonly locale = inject(APP_SETTINGS).locale;
@@ -140,8 +148,23 @@ export class ServicesTab {
   /** Reference time of the "since" column, advanced with every refresh. */
   private readonly now = signal(new Date());
 
-  protected readonly units = resource({
+  /** The server, for the capabilities its agent announced. */
+  private readonly server = resource({
     params: () => ({ serverId: this.serverId() }),
+    loader: ({ params, abortSignal }) => this.serverApi.getServer(params.serverId, abortSignal),
+  });
+
+  /** State of the capability "services" of the server. */
+  protected readonly capability = computed(() => capabilityState(this.server, 'services'));
+  /** The local agent policy switched the capability off: nothing is requested. */
+  protected readonly policyDisabled = computed(() => this.capability() === 'disabled');
+  /** True while the units are being loaded or the capabilities are not yet known. */
+  protected readonly loading = computed(
+    () => !this.units.hasValue() && (this.units.isLoading() || this.capability() === 'pending'),
+  );
+
+  protected readonly units = resource({
+    params: () => (mayRequest(this.capability()) ? { serverId: this.serverId() } : undefined),
     loader: ({ params, abortSignal }) => this.api.listUnits(params.serverId, {}, abortSignal),
   });
 
@@ -186,7 +209,7 @@ export class ServicesTab {
   /** Reloads the list unless a load is already running. */
   protected refresh(): void {
     this.now.set(new Date());
-    if (!this.units.isLoading()) {
+    if (mayRequest(this.capability()) && !this.units.isLoading()) {
       this.units.reload();
     }
   }

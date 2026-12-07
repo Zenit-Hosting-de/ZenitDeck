@@ -112,6 +112,8 @@ export function newCalls(): UpdatesCalls {
 export interface UpdatesMockOptions {
   /** RebootServer asks for a fresh second factor until VerifyTotp was called again. */
   freshMfaForReboot?: boolean;
+  /** Capabilities GetServer reports; default: none (agent never connected). */
+  capabilities?: Record<string, unknown>;
 }
 
 /** Events of a job: two progress lines, then success. */
@@ -179,7 +181,9 @@ export function updatesHandlers(
       return { user: USER };
     },
     'ServerService/ListServers': () => ({ servers: [SERVER] }),
-    'ServerService/GetServer': () => ({ server: SERVER }),
+    'ServerService/GetServer': () => ({
+      server: options.capabilities ? { ...SERVER, capabilities: options.capabilities } : SERVER,
+    }),
     'MetricsService/GetLatest': () => ({ latest: {} }),
     'MetricsService/QueryRange': () => ({ series: [] }),
     'MetricsService/WatchLatest': () => new ConnectStream([]),

@@ -14,7 +14,7 @@ import {
   type ServerUpdates,
 } from '../../../gen/zenitdeck/api/v1/updates_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
-import { InventorySchema } from '../../../gen/zenitdeck/agent/v1/agent_pb';
+import { CapabilitiesSchema, InventorySchema } from '../../../gen/zenitdeck/agent/v1/agent_pb';
 import { InstallDialog, type InstallChoice } from './install-dialog';
 import { StepUpDialog } from '../../shared/step-up/step-up-dialog';
 import { DEFAULT_UPDATES_SETTINGS, UPDATES_SETTINGS } from './updates-settings';
@@ -37,6 +37,8 @@ interface Setup {
   installChoice?: InstallChoice;
   totp?: boolean;
   confirm?: boolean;
+  /** Capability "packages" the agent announced; undefined: never connected. */
+  packages?: boolean;
 }
 
 async function setup(options: Setup = {}) {
@@ -109,6 +111,10 @@ async function setup(options: Setup = {}) {
           id: req.id,
           name: 'web-01',
           inventory: create(InventorySchema, { kernel: '6.1.0-18-amd64' }),
+          capabilities:
+            options.packages === undefined
+              ? undefined
+              : create(CapabilitiesSchema, { packages: options.packages }),
         }),
       }),
     });
@@ -150,6 +156,46 @@ const button = (el: HTMLElement, text: string) =>
   [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === text);
 
 describe('UpdatesTab', () => {
+  describe('capability "packages"', () => {
+    const cases: { name: string; packages?: boolean; loads: boolean }[] = [
+      { name: 'enabled', packages: true, loads: true },
+      { name: 'disabled by the agent policy', packages: false, loads: false },
+      { name: 'unknown (agent never connected)', loads: true },
+    ];
+    for (const c of cases) {
+      it(c.name, async () => {
+        const { el, fixture, calls } = await setup({
+          packages: c.packages,
+          state: testServerUpdates({ rebootRequired: true }),
+        });
+        const policy = el.querySelector('[data-testid="updates-policy"]');
+        const actions = ['refresh', 'install', 'reboot'].map((a) =>
+          el.querySelector(`[data-testid="action-${a}"]`),
+        );
+        if (c.loads) {
+          expect(calls).toContainEqual({ list: ['srv-1'] });
+          expect(calls).toContainEqual({
+            jobs: 'srv-1',
+            size: DEFAULT_UPDATES_SETTINGS.jobs.recentJobs,
+          });
+          expect(policy).toBeNull();
+          expect(actions.every((a) => a !== null)).toBe(true);
+          expect(rowNames(el)).toHaveLength(3);
+          return;
+        }
+        expect(policy?.textContent).toContain(T.deaktiviertTitel);
+        expect(policy?.textContent).toContain('policy.packages');
+        expect(actions.every((a) => a === null)).toBe(true);
+        expect(el.querySelector('[data-testid="reboot-alert"]')).toBeNull();
+        expect(el.querySelector('table')).toBeNull();
+        expect(el.querySelectorAll('button')).toHaveLength(0);
+        (fixture.componentInstance as unknown as { reload: () => void }).reload();
+        await settle(fixture);
+        expect(calls).toEqual([]);
+      });
+    }
+  });
+
   it('lists the updates, security first, with counts and refresh time', async () => {
     const { el, calls } = await setup();
     expect(rowNames(el)).toEqual(['linux-image-amd64', 'openssl', 'curl']);

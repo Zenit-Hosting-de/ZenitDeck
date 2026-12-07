@@ -4,6 +4,9 @@ import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { UnitOperation } from '../../../gen/zenitdeck/agent/v1/services_pb';
+import { create } from '@bufbuild/protobuf';
+import { CapabilitiesSchema } from '../../../gen/zenitdeck/agent/v1/agent_pb';
+import { ServerSchema, ServerService } from '../../../gen/zenitdeck/api/v1/server_pb';
 import { ServiceUnitService } from '../../../gen/zenitdeck/api/v1/services_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
 import { DEFAULT_SERVICES_SETTINGS, SERVICES_SETTINGS } from './services-settings';
@@ -22,13 +25,34 @@ interface Setup {
   canWrite?: boolean;
   confirm?: boolean;
   controlError?: ConnectError;
+  /** Capability "services" the agent announced; undefined: never connected. */
+  services?: boolean;
+  /** GetServer fails with this error. */
+  serverError?: ConnectError;
 }
 
 async function setup(options: Setup = {}) {
   const calls: unknown[] = [];
   const toast = { success: vi.fn(), error: vi.fn() };
   const dialog = { confirm: vi.fn(() => of(options.confirm ?? true)) };
-  const transport = createRouterTransport((router) =>
+  const transport = createRouterTransport((router) => {
+    router.service(ServerService, {
+      getServer: (req) => {
+        if (options.serverError) {
+          throw options.serverError;
+        }
+        return {
+          server: create(ServerSchema, {
+            id: req.id,
+            name: 'web-01',
+            capabilities:
+              options.services === undefined
+                ? undefined
+                : create(CapabilitiesSchema, { services: options.services }),
+          }),
+        };
+      },
+    });
     router.service(ServiceUnitService, {
       listUnits: (req) => {
         calls.push({ list: req.serverId });
@@ -54,8 +78,8 @@ async function setup(options: Setup = {}) {
         calls.push({ follow: req.unit });
         throw new ConnectError('no streams in tests', Code.Unimplemented);
       },
-    }),
-  );
+    });
+  });
   TestBed.configureTestingModule({
     providers: [
       provideRouter([]),
@@ -73,8 +97,10 @@ async function setup(options: Setup = {}) {
 }
 
 async function settle(fixture: ComponentFixture<unknown>): Promise<void> {
-  await fixture.whenStable();
-  fixture.detectChanges();
+  for (let i = 0; i < 3; i++) {
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
 }
 
 const rowNames = (el: HTMLElement) =>
@@ -90,6 +116,41 @@ function row(fixture: ComponentFixture<ServicesTab>, name: string): UnitRow {
 }
 
 describe('ServicesTab', () => {
+  describe('capability "services"', () => {
+    const cases: { name: string; setup: Setup; loads: boolean }[] = [
+      { name: 'enabled', setup: { services: true }, loads: true },
+      { name: 'disabled by the agent policy', setup: { services: false }, loads: false },
+      { name: 'unknown (agent never connected)', setup: {}, loads: true },
+      {
+        name: 'unknown (server not loadable)',
+        setup: { serverError: new ConnectError('down', Code.Unavailable) },
+        loads: true,
+      },
+    ];
+    for (const c of cases) {
+      it(c.name, async () => {
+        const { el, fixture, calls } = await setup({ canWrite: true, ...c.setup });
+        const policy = el.querySelector('[data-testid="services-policy"]');
+        if (c.loads) {
+          expect(calls).toEqual([{ list: 'srv-1' }]);
+          expect(policy).toBeNull();
+          expect(rowNames(el)).toHaveLength(3);
+          const actions = `[aria-label="${TEXTE.dienste.aktionenFuer('nginx.service')}"]`;
+          expect(el.querySelector(actions)).not.toBeNull();
+          return;
+        }
+        expect(policy?.textContent).toContain(TEXTE.dienste.deaktiviertTitel);
+        expect(policy?.textContent).toContain('policy.services');
+        expect(el.querySelector('table')).toBeNull();
+        expect(el.querySelector('#services-search')).toBeNull();
+        expect(el.querySelectorAll('button')).toHaveLength(0);
+        (fixture.componentInstance as unknown as { refresh: () => void }).refresh();
+        await settle(fixture);
+        expect(calls).toEqual([]);
+      });
+    }
+  });
+
   it('lists the units sorted by name with state and autostart', async () => {
     const { el, calls } = await setup();
     expect(calls).toEqual([{ list: 'srv-1' }]);

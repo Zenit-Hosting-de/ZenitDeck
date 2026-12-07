@@ -1,337 +1,343 @@
 <div class="z-stack">
-  @if (loadError(); as error) {
-    <z-alert status="danger" icon="error" [title]="T.ladeFehlerTitel">
-      {{ error.message }}
-      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reload()">
-        {{ T.erneutLaden }}
-      </button>
+  @if (policyDisabled()) {
+    <z-alert status="info" icon="block" [title]="T.deaktiviertTitel" data-testid="updates-policy">
+      {{ T.deaktiviertText }}
     </z-alert>
-  } @else if (view(); as v) {
-    @if (v.rebootRequired) {
-      <z-alert
-        status="warning"
-        icon="restart_alt"
-        [title]="T.neustartTitel"
-        data-testid="reboot-alert"
-      >
-        {{ T.neustartText }}
-        @if (v.rebootReasons.length > 0) {
-          {{ T.neustartGruende }}: <span class="z-mono">{{ v.rebootReasons.join(', ') }}</span>.
-        }
-        @if (runningKernel()) {
-          <span class="z-mono">{{ T.laufenderKernel(runningKernel()) }}</span>
-        }
-        @if (isAdmin()) {
+  } @else {
+    @if (loadError(); as error) {
+      <z-alert status="danger" icon="error" [title]="T.ladeFehlerTitel">
+        {{ error.message }}
+        <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reload()">
+          {{ T.erneutLaden }}
+        </button>
+      </z-alert>
+    } @else if (view(); as v) {
+      @if (v.rebootRequired) {
+        <z-alert
+          status="warning"
+          icon="restart_alt"
+          [title]="T.neustartTitel"
+          data-testid="reboot-alert"
+        >
+          {{ T.neustartText }}
+          @if (v.rebootReasons.length > 0) {
+            {{ T.neustartGruende }}: <span class="z-mono">{{ v.rebootReasons.join(', ') }}</span>.
+          }
+          @if (runningKernel()) {
+            <span class="z-mono">{{ T.laufenderKernel(runningKernel()) }}</span>
+          }
+          @if (isAdmin()) {
+            <button
+              zAlertAction
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="rebooting()"
+              (click)="reboot()"
+            >
+              {{ T.neustarten }}
+            </button>
+          }
+        </z-alert>
+      } @else if (v.refreshError) {
+        <z-alert status="danger" icon="error" [title]="T.aktualisierungFehlerTitel">
+          <span class="z-mono">{{ v.refreshError }}</span>
+        </z-alert>
+      } @else if (v.state && !v.connected) {
+        <z-alert status="info" icon="cloud_off">{{ T.offlineHinweis }}</z-alert>
+      }
+    }
+
+    <z-panel
+      [title]="T.panelUpdates"
+      headingLevel="3"
+      [flush]="rows().length > 0"
+      [busy]="loading() || state.isLoading()"
+      [attr.aria-label]="loading() || state.isLoading() ? T.laedt : null"
+    >
+      <ng-container zPanelActions>
+        <button
+          zBtn="ghost"
+          iconOnly
+          size="sm"
+          type="button"
+          [attr.aria-label]="T.neuLaden"
+          [zTooltip]="T.automatisch(refreshSeconds)"
+          (click)="reload()"
+        >
+          <z-icon name="refresh" />
+        </button>
+        @if (canWrite()) {
           <button
-            zAlertAction
             zBtn="secondary"
             size="sm"
             type="button"
+            data-testid="action-refresh"
+            [loading]="refreshing()"
+            (click)="refresh()"
+          >
+            <z-icon name="sync" />{{ T.aktualisieren }}
+          </button>
+          <button
+            zBtn="primary"
+            size="sm"
+            type="button"
+            [disabled]="!view() || (view()?.total ?? 0) === 0"
+            data-testid="action-install"
+            [loading]="installing()"
+            (click)="install()"
+          >
+            <z-icon name="system_update_alt" />{{ T.installieren }}
+          </button>
+        }
+        @if (isAdmin()) {
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            data-testid="action-reboot"
             [loading]="rebooting()"
             (click)="reboot()"
           >
-            {{ T.neustarten }}
+            <z-icon name="restart_alt" />{{ T.neustarten }}
           </button>
         }
-      </z-alert>
-    } @else if (v.refreshError) {
-      <z-alert status="danger" icon="error" [title]="T.aktualisierungFehlerTitel">
-        <span class="z-mono">{{ v.refreshError }}</span>
-      </z-alert>
-    } @else if (v.state && !v.connected) {
-      <z-alert status="info" icon="cloud_off">{{ T.offlineHinweis }}</z-alert>
-    }
-  }
+      </ng-container>
 
-  <z-panel
-    [title]="T.panelUpdates"
-    headingLevel="3"
-    [flush]="rows().length > 0"
-    [busy]="state.isLoading()"
-    [attr.aria-label]="state.isLoading() ? T.laedt : null"
-  >
-    <ng-container zPanelActions>
-      <button
-        zBtn="ghost"
-        iconOnly
-        size="sm"
-        type="button"
-        [attr.aria-label]="T.neuLaden"
-        [zTooltip]="T.automatisch(refreshSeconds)"
-        (click)="reload()"
-      >
-        <z-icon name="refresh" />
-      </button>
-      @if (canWrite()) {
-        <button
-          zBtn="secondary"
-          size="sm"
-          type="button"
-          data-testid="action-refresh"
-          [loading]="refreshing()"
-          (click)="refresh()"
-        >
-          <z-icon name="sync" />{{ T.aktualisieren }}
-        </button>
-        <button
-          zBtn="primary"
-          size="sm"
-          type="button"
-          [disabled]="!view() || (view()?.total ?? 0) === 0"
-          data-testid="action-install"
-          [loading]="installing()"
-          (click)="install()"
-        >
-          <z-icon name="system_update_alt" />{{ T.installieren }}
-        </button>
-      }
-      @if (isAdmin()) {
-        <button
-          zBtn="secondary"
-          size="sm"
-          type="button"
-          data-testid="action-reboot"
-          [loading]="rebooting()"
-          (click)="reboot()"
-        >
-          <z-icon name="restart_alt" />{{ T.neustarten }}
-        </button>
-      }
-    </ng-container>
-
-    @if (view(); as v) {
-      <div class="z-stack">
-        <z-metrics>
-          <z-metric [label]="T.zaehler.gesamt" [value]="v.totalText" />
-          <z-metric
-            [label]="T.zaehler.sicherheit"
-            [value]="v.securityText"
-            [sub]="v.securityInfoAvailable ? '' : T.keineSicherheitsInfo"
-          />
-          @if (canWrite()) {
-            <z-metric [label]="T.zaehler.ausgewaehlt" [value]="v.selectedText" />
-          }
-          <z-metric
-            [label]="T.zaehler.neustart"
-            [value]="v.rebootRequired ? T.zaehler.neustartNoetig : T.zaehler.neustartNichtNoetig"
-          />
-        </z-metrics>
-        <p class="caption z-subtle" data-testid="refreshed-at">
-          {{ v.refreshedText }}
-          @if (v.manager) {
-            · {{ T.paketverwaltung(v.manager) }}
-          }
-        </p>
-
-        @if (v.total > 0) {
-          <div class="z-cluster">
-            <z-field
-              [label]="T.suche"
-              for="updates-search"
-              [hint]="T.sucheHinweis"
-              [error]="fieldError(searchForm.search())"
-            >
-              <z-input-group icon="search">
-                <input
-                  zInput
-                  mono
-                  id="updates-search"
-                  type="search"
-                  autocomplete="off"
-                  spellcheck="false"
-                  placeholder="openssl"
-                  [formField]="searchForm.search"
-                />
-              </z-input-group>
-            </z-field>
-            <z-segment [options]="filterOptions" [(value)]="filter" [ariaLabel]="T.ansichtFilter" />
-            <span class="caption z-subtle" data-testid="updates-count">{{ countText() }}</span>
-            @if (canWrite() && selection().size > 0) {
-              <span class="caption" data-testid="updates-selected">{{
-                T.ausgewaehlt(selection().size)
-              }}</span>
-              <button zBtn="ghost" size="sm" type="button" (click)="clearSelection()">
-                {{ T.auswahlAufheben }}
-              </button>
+      @if (view(); as v) {
+        <div class="z-stack">
+          <z-metrics>
+            <z-metric [label]="T.zaehler.gesamt" [value]="v.totalText" />
+            <z-metric
+              [label]="T.zaehler.sicherheit"
+              [value]="v.securityText"
+              [sub]="v.securityInfoAvailable ? '' : T.keineSicherheitsInfo"
+            />
+            @if (canWrite()) {
+              <z-metric [label]="T.zaehler.ausgewaehlt" [value]="v.selectedText" />
             }
-          </div>
-        }
-      </div>
-    }
-
-    @if (state.isLoading() && !state.hasValue()) {
-      <z-table-container [ariaLabel]="T.tabelleRegion">
-        <table zTable>
-          <thead>
-            <tr>
-              <th>{{ T.spalten.paket }}</th>
-              <th>{{ T.spalten.version }}</th>
-              <th>{{ T.spalten.quelle }}</th>
-              <th>{{ T.spalten.art }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            @for (row of skeletonRows; track row) {
-              <tr>
-                <td><z-skeleton width="140px" /></td>
-                <td><z-skeleton width="200px" /></td>
-                <td><z-skeleton width="120px" /></td>
-                <td><z-skeleton width="72px" /></td>
-              </tr>
+            <z-metric
+              [label]="T.zaehler.neustart"
+              [value]="v.rebootRequired ? T.zaehler.neustartNoetig : T.zaehler.neustartNichtNoetig"
+            />
+          </z-metrics>
+          <p class="caption z-subtle" data-testid="refreshed-at">
+            {{ v.refreshedText }}
+            @if (v.manager) {
+              · {{ T.paketverwaltung(v.manager) }}
             }
-          </tbody>
-        </table>
-      </z-table-container>
-    } @else if (view(); as v) {
-      @if (rows().length > 0) {
+          </p>
+
+          @if (v.total > 0) {
+            <div class="z-cluster">
+              <z-field
+                [label]="T.suche"
+                for="updates-search"
+                [hint]="T.sucheHinweis"
+                [error]="fieldError(searchForm.search())"
+              >
+                <z-input-group icon="search">
+                  <input
+                    zInput
+                    mono
+                    id="updates-search"
+                    type="search"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="openssl"
+                    [formField]="searchForm.search"
+                  />
+                </z-input-group>
+              </z-field>
+              <z-segment [options]="filterOptions" [(value)]="filter" [ariaLabel]="T.ansichtFilter" />
+              <span class="caption z-subtle" data-testid="updates-count">{{ countText() }}</span>
+              @if (canWrite() && selection().size > 0) {
+                <span class="caption" data-testid="updates-selected">{{
+                  T.ausgewaehlt(selection().size)
+                }}</span>
+                <button zBtn="ghost" size="sm" type="button" (click)="clearSelection()">
+                  {{ T.auswahlAufheben }}
+                </button>
+              }
+            </div>
+          }
+        </div>
+      }
+
+      @if (loading()) {
         <z-table-container [ariaLabel]="T.tabelleRegion">
-          <table zTable [(sort)]="sort">
+          <table zTable>
             <thead>
               <tr>
-                @if (canWrite()) {
-                  <th>
-                    <z-checkbox
-                      [ariaLabel]="T.alleAuswaehlen"
-                      [checked]="selectAll().checked"
-                      [indeterminate]="selectAll().indeterminate"
-                      (checkedChange)="toggleAll($event)"
-                    />
-                  </th>
-                }
-                <th zSortHeader="name">{{ T.spalten.paket }}</th>
-                <th zSortHeader="version">{{ T.spalten.version }}</th>
-                <th zSortHeader="origin">{{ T.spalten.quelle }}</th>
-                <th zSortHeader="security" sortStart="desc">{{ T.spalten.art }}</th>
+                <th>{{ T.spalten.paket }}</th>
+                <th>{{ T.spalten.version }}</th>
+                <th>{{ T.spalten.quelle }}</th>
+                <th>{{ T.spalten.art }}</th>
               </tr>
             </thead>
             <tbody>
-              @for (row of rows(); track row.key) {
-                <tr
-                  [attr.aria-selected]="canWrite() ? isSelected(row) : null"
-                  data-testid="update-row"
-                >
-                  @if (canWrite()) {
-                    <td>
-                      <z-checkbox
-                        [ariaLabel]="T.paketAuswaehlen(row.key)"
-                        [checked]="isSelected(row)"
-                        (checkedChange)="toggle(row, $event)"
-                      />
-                    </td>
-                  }
-                  <td class="z-mono">
-                    <span data-testid="package-name">{{ row.name }}</span>
-                    @if (row.arch) {
-                      <span class="z-subtle">{{ row.arch }}</span>
-                    }
-                  </td>
-                  <td class="z-mono" [attr.aria-label]="row.versionLabel">{{ row.versionText }}</td>
-                  <td class="z-mono z-muted">{{ row.origin || '–' }}</td>
-                  <td>
-                    <div class="z-cluster">
-                      @if (row.security) {
-                        <z-badge status="danger" dot>{{ T.sicherheit }}</z-badge>
-                      } @else {
-                        <z-badge>{{ T.normal }}</z-badge>
-                      }
-                      @if (row.severity) {
-                        <z-badge [status]="row.severityStatus">{{
-                          T.schweregrad(row.severity)
-                        }}</z-badge>
-                      }
-                    </div>
-                  </td>
+              @for (row of skeletonRows; track row) {
+                <tr>
+                  <td><z-skeleton width="140px" /></td>
+                  <td><z-skeleton width="200px" /></td>
+                  <td><z-skeleton width="120px" /></td>
+                  <td><z-skeleton width="72px" /></td>
                 </tr>
               }
             </tbody>
           </table>
         </z-table-container>
-      } @else if (filterActive() && v.total > 0) {
-        <z-empty-state [title]="T.keinTrefferTitel">
-          {{ T.keinTrefferText }}
-          <button zEmptyAction zBtn="secondary" type="button" (click)="resetFilter()">
-            {{ T.filterZuruecksetzen }}
-          </button>
-        </z-empty-state>
-      } @else if (v.refreshed) {
-        <z-empty-state [title]="T.leerTitel">{{ T.leerText }}</z-empty-state>
-      }
-    }
-  </z-panel>
-
-  @if (activeJob(); as jobId) {
-    <app-job-progress
-      [jobId]="jobId"
-      [canWrite]="canWrite()"
-      (finished)="jobFinished($event)"
-      (closed)="activeJob.set(undefined)"
-    />
-  }
-
-  <z-panel
-    [title]="T.panelAuftraege"
-    headingLevel="3"
-    [flush]="jobRows().length > 0"
-    [busy]="jobs.isLoading()"
-  >
-    @if (jobsError(); as error) {
-      <z-alert status="danger" icon="error" [title]="T.auftraegeFehler">{{
-        error.message
-      }}</z-alert>
-    } @else if (jobRows().length > 0) {
-      <z-table-container [ariaLabel]="T.auftraegeRegion">
-        <table zTable>
-          <thead>
-            <tr>
-              <th>{{ T.auftragSpalten.art }}</th>
-              <th>{{ T.auftragSpalten.zustand }}</th>
-              <th>{{ T.auftragSpalten.start }}</th>
-              <th>{{ T.auftragSpalten.von }}</th>
-              <th>{{ T.auftragSpalten.meldung }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            @for (job of jobRows(); track job.id) {
-              <tr
-                [attr.aria-current]="activeJob() === job.id ? 'true' : null"
-                data-testid="job-row"
-              >
-                <td>
-                  <button
-                    zBtn="ghost"
-                    size="sm"
-                    type="button"
-                    [attr.aria-label]="T.auftragAnzeigen(job.kindText, job.createdText)"
-                    (click)="showJob(job.id)"
+      } @else if (view(); as v) {
+        @if (rows().length > 0) {
+          <z-table-container [ariaLabel]="T.tabelleRegion">
+            <table zTable [(sort)]="sort">
+              <thead>
+                <tr>
+                  @if (canWrite()) {
+                    <th>
+                      <z-checkbox
+                        [ariaLabel]="T.alleAuswaehlen"
+                        [checked]="selectAll().checked"
+                        [indeterminate]="selectAll().indeterminate"
+                        (checkedChange)="toggleAll($event)"
+                      />
+                    </th>
+                  }
+                  <th zSortHeader="name">{{ T.spalten.paket }}</th>
+                  <th zSortHeader="version">{{ T.spalten.version }}</th>
+                  <th zSortHeader="origin">{{ T.spalten.quelle }}</th>
+                  <th zSortHeader="security" sortStart="desc">{{ T.spalten.art }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (row of rows(); track row.key) {
+                  <tr
+                    [attr.aria-selected]="canWrite() ? isSelected(row) : null"
+                    data-testid="update-row"
                   >
-                    {{ job.kindText }}
-                  </button>
-                </td>
-                <td>
-                  <z-badge [status]="job.state.badge" dot>{{ job.state.text }}</z-badge>
-                </td>
-                <td class="z-mono">{{ job.startText }}</td>
-                <td>{{ job.createdBy }}</td>
-                <td class="z-muted">{{ job.message }}</td>
-              </tr>
-            }
-          </tbody>
-        </table>
-      </z-table-container>
-    } @else if (jobs.hasValue()) {
-      <p class="body-sm z-muted">{{ T.keineAuftraege }}</p>
-    }
-  </z-panel>
-
-  @if (view()?.lastUpgrade; as last) {
-    <z-panel [title]="T.panelLetzteInstallation" headingLevel="3">
-      <div class="z-stack">
-        <div class="z-cluster">
-          <span class="caption z-muted">{{ T.letzteInstallation.status }}</span>
-          <z-badge [status]="last.status.badge" dot>{{ last.status.text }}</z-badge>
-        </div>
-        <z-spec-list [items]="last.items" />
-      </div>
+                    @if (canWrite()) {
+                      <td>
+                        <z-checkbox
+                          [ariaLabel]="T.paketAuswaehlen(row.key)"
+                          [checked]="isSelected(row)"
+                          (checkedChange)="toggle(row, $event)"
+                        />
+                      </td>
+                    }
+                    <td class="z-mono">
+                      <span data-testid="package-name">{{ row.name }}</span>
+                      @if (row.arch) {
+                        <span class="z-subtle">{{ row.arch }}</span>
+                      }
+                    </td>
+                    <td class="z-mono" [attr.aria-label]="row.versionLabel">{{ row.versionText }}</td>
+                    <td class="z-mono z-muted">{{ row.origin || '–' }}</td>
+                    <td>
+                      <div class="z-cluster">
+                        @if (row.security) {
+                          <z-badge status="danger" dot>{{ T.sicherheit }}</z-badge>
+                        } @else {
+                          <z-badge>{{ T.normal }}</z-badge>
+                        }
+                        @if (row.severity) {
+                          <z-badge [status]="row.severityStatus">{{
+                            T.schweregrad(row.severity)
+                          }}</z-badge>
+                        }
+                      </div>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+        } @else if (filterActive() && v.total > 0) {
+          <z-empty-state [title]="T.keinTrefferTitel">
+            {{ T.keinTrefferText }}
+            <button zEmptyAction zBtn="secondary" type="button" (click)="resetFilter()">
+              {{ T.filterZuruecksetzen }}
+            </button>
+          </z-empty-state>
+        } @else if (v.refreshed) {
+          <z-empty-state [title]="T.leerTitel">{{ T.leerText }}</z-empty-state>
+        }
+      }
     </z-panel>
+
+    @if (activeJob(); as jobId) {
+      <app-job-progress
+        [jobId]="jobId"
+        [canWrite]="canWrite()"
+        (finished)="jobFinished($event)"
+        (closed)="activeJob.set(undefined)"
+      />
+    }
+
+    <z-panel
+      [title]="T.panelAuftraege"
+      headingLevel="3"
+      [flush]="jobRows().length > 0"
+      [busy]="jobs.isLoading()"
+    >
+      @if (jobsError(); as error) {
+        <z-alert status="danger" icon="error" [title]="T.auftraegeFehler">{{
+          error.message
+        }}</z-alert>
+      } @else if (jobRows().length > 0) {
+        <z-table-container [ariaLabel]="T.auftraegeRegion">
+          <table zTable>
+            <thead>
+              <tr>
+                <th>{{ T.auftragSpalten.art }}</th>
+                <th>{{ T.auftragSpalten.zustand }}</th>
+                <th>{{ T.auftragSpalten.start }}</th>
+                <th>{{ T.auftragSpalten.von }}</th>
+                <th>{{ T.auftragSpalten.meldung }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (job of jobRows(); track job.id) {
+                <tr
+                  [attr.aria-current]="activeJob() === job.id ? 'true' : null"
+                  data-testid="job-row"
+                >
+                  <td>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="T.auftragAnzeigen(job.kindText, job.createdText)"
+                      (click)="showJob(job.id)"
+                    >
+                      {{ job.kindText }}
+                    </button>
+                  </td>
+                  <td>
+                    <z-badge [status]="job.state.badge" dot>{{ job.state.text }}</z-badge>
+                  </td>
+                  <td class="z-mono">{{ job.startText }}</td>
+                  <td>{{ job.createdBy }}</td>
+                  <td class="z-muted">{{ job.message }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      } @else if (jobs.hasValue()) {
+        <p class="body-sm z-muted">{{ T.keineAuftraege }}</p>
+      }
+    </z-panel>
+
+    @if (view()?.lastUpgrade; as last) {
+      <z-panel [title]="T.panelLetzteInstallation" headingLevel="3">
+        <div class="z-stack">
+          <div class="z-cluster">
+            <span class="caption z-muted">{{ T.letzteInstallation.status }}</span>
+            <z-badge [status]="last.status.badge" dot>{{ last.status.text }}</z-badge>
+          </div>
+          <z-spec-list [items]="last.items" />
+        </div>
+      </z-panel>
+    }
   }
 </div>

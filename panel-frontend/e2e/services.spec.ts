@@ -31,7 +31,7 @@ async function setup(
   page: Page,
   options: Partial<ServicesMockOptions> = {},
 ): Promise<ServicesCalls> {
-  const calls: ServicesCalls = { control: [], queries: [], follows: [] };
+  const calls: ServicesCalls = { control: [], queries: [], follows: [], lists: 0 };
   await mockConnect(page, servicesHandlers({ units: UNITS, ...options }, calls));
   await login(page);
   return calls;
@@ -158,4 +158,22 @@ test('maps an offline server and a denied action to readable errors', async ({ p
   await expect(
     page.getByText('Der Agent hat die Aktion abgelehnt', { exact: false }),
   ).toBeVisible();
+});
+
+test('shows the policy notice and requests nothing when the agent disables services', async ({
+  page,
+}) => {
+  const calls = await setup(page, { capabilities: { services: false, terminal: true } });
+  await openServices(page);
+
+  const notice = page.getByTestId('services-policy');
+  await expect(notice).toContainText(
+    'Die lokale Richtlinie des Agents erlaubt auf diesem Server keine Dienste.',
+  );
+  await expect(notice).toContainText('policy.services');
+  await expect(page.getByLabel('Units durchsuchen')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Systemprotokoll' })).toHaveCount(0);
+  expect(calls.lists).toBe(0);
+  expect(calls.queries).toEqual([]);
+  expect(calls.follows).toEqual([]);
 });

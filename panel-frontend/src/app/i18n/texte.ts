@@ -472,6 +472,9 @@ export const TEXTE = {
     keinTrefferText: 'Ändere die Suche oder den Zustandsfilter.',
     filterZuruecksetzen: 'Filter zurücksetzen',
     ladeFehlerTitel: 'Die Units konnten nicht geladen werden.',
+    deaktiviertTitel: 'Die lokale Richtlinie des Agents erlaubt auf diesem Server keine Dienste.',
+    deaktiviertText:
+      'Die Fähigkeit „services“ (policy.services) ist in /etc/zenitdeck/agent.json abgeschaltet. Units, Protokolle und ihre Steuerung sind deshalb nicht verfügbar; das Panel kann das nicht ändern.',
     erneutLaden: 'Erneut laden',
     detailsOeffnen: (unit: string) => `Details zu ${unit} anzeigen`,
     aktionenFuer: (unit: string) => `Aktionen für ${unit}`,
@@ -652,6 +655,9 @@ export const TEXTE = {
     erneutLaden: 'Erneut laden',
     offlineHinweis:
       'Der Agent ist nicht verbunden. Aktionen starten, sobald er sich wieder meldet.',
+    deaktiviertTitel: 'Die lokale Richtlinie des Agents erlaubt auf diesem Server keine Paketverwaltung.',
+    deaktiviertText:
+      'Die Fähigkeit „packages“ (policy.packages) ist in /etc/zenitdeck/agent.json abgeschaltet. Updates, ihre Installation und der Neustart über das Panel sind deshalb nicht verfügbar; das Panel kann das nicht ändern.',
     zaehler: {
       gesamt: 'Updates gesamt',
       sicherheit: 'Sicherheits-Updates',

@@ -33,6 +33,7 @@ import { JobState } from '../../../gen/zenitdeck/api/v1/updates_pb';
 import { ServerApi } from '../../core/api/server-api';
 import { formatDateTime, formatNumber } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { capabilityState, mayRequest } from '../../shared/capabilities/capability-state';
 import { fieldError } from '../../shared/forms';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { InstallDialog, type InstallChoice, type InstallDialogData } from './install-dialog';
@@ -66,6 +67,12 @@ import { TEXTE } from '../../i18n/texte';
  *
  * Inputs: `serverId`, `canWrite` (operator or admin) and `isAdmin`. Hidden
  * actions are a convenience only; the panel enforces roles anyway.
+ *
+ * The tab loads the server first: if its agent announced capabilities without
+ * "packages" (local policy, SECURITY 4.3), it requests neither updates nor
+ * jobs and shows a notice instead of the list and the actions. Unknown
+ * capabilities (agent never connected, server not loadable) leave the
+ * decision to the agent.
  */
 @Component({
   selector: 'app-updates-tab',
@@ -142,24 +149,33 @@ export class UpdatesTab {
   /** Reference time of relative texts, advanced with every reload. */
   private readonly now = signal(new Date());
 
-  protected readonly state = resource({
+  /** The server itself, for its name, running kernel and capabilities; failures are tolerated. */
+  private readonly server = resource({
     params: () => ({ serverId: this.serverId() }),
+    loader: ({ params, abortSignal }) => this.serverApi.getServer(params.serverId, abortSignal),
+  });
+
+  /** State of the capability "packages" of the server. */
+  protected readonly capability = computed(() => capabilityState(this.server, 'packages'));
+  /** The local agent policy switched the capability off: nothing is requested. */
+  protected readonly policyDisabled = computed(() => this.capability() === 'disabled');
+  /** True while the updates are being loaded or the capabilities are not yet known. */
+  protected readonly loading = computed(
+    () => !this.state.hasValue() && (this.state.isLoading() || this.capability() === 'pending'),
+  );
+
+  protected readonly state = resource({
+    params: () => (mayRequest(this.capability()) ? { serverId: this.serverId() } : undefined),
     loader: ({ params, abortSignal }) => this.api.getServerUpdates(params.serverId, abortSignal),
   });
 
   protected readonly jobs = resource({
-    params: () => ({ serverId: this.serverId() }),
+    params: () => (mayRequest(this.capability()) ? { serverId: this.serverId() } : undefined),
     loader: ({ params, abortSignal }) =>
       this.api.listJobs(
         { serverId: params.serverId, pageSize: this.settings.jobs.recentJobs },
         abortSignal,
       ),
-  });
-
-  /** The server itself, for its name and running kernel; failures are tolerated. */
-  private readonly server = resource({
-    params: () => ({ serverId: this.serverId() }),
-    loader: ({ params, abortSignal }) => this.serverApi.getServer(params.serverId, abortSignal),
   });
 
   protected readonly serverName = computed(() => {
@@ -266,6 +282,9 @@ export class UpdatesTab {
   /** Reloads state and jobs unless a load is already running. */
   protected reload(): void {
     this.now.set(new Date());
+    if (!mayRequest(this.capability())) {
+      return;
+    }
     if (!this.state.isLoading()) {
       this.state.reload();
     }
