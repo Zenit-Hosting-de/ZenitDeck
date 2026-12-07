@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file zenitdeck/api/v1/server.proto.
  */
 export const file_zenitdeck_api_v1_server: GenFile = /*@__PURE__*/
-  fileDesc("Ch16ZW5pdGRlY2svYXBpL3YxL3NlcnZlci5wcm90bxIQemVuaXRkZWNrLmFwaS52MSKgBAoGU2VydmVyEgoKAmlkGAEgASgJEgwKBG5hbWUYAiABKAkSLgoGc3RhdHVzGAMgASgOMh4uemVuaXRkZWNrLmFwaS52MS5TZXJ2ZXJTdGF0dXMSNAoGbGFiZWxzGAQgAygLMiQuemVuaXRkZWNrLmFwaS52MS5TZXJ2ZXIuTGFiZWxzRW50cnkSFQoNYWdlbnRfdmVyc2lvbhgFIAEoCRIwCgxsYXN0X3NlZW5fYXQYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCmNyZWF0ZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEjAKCWludmVudG9yeRgIIAEoCzIdLnplbml0ZGVjay5hZ2VudC52MS5JbnZlbnRvcnkSNgoMY2FwYWJpbGl0aWVzGAkgASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLkNhcGFiaWxpdGllcxI4CgtjZXJ0aWZpY2F0ZRgKIAEoCzIjLnplbml0ZGVjay5hcGkudjEuU2VydmVyQ2VydGlmaWNhdGUSHAoPY2xvY2tfb2Zmc2V0X21zGAsgASgDSACIAQESGAoQYWN0aW9uc19jbG9ja19vaxgMIAEoCBotCgtMYWJlbHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBQhIKEF9jbG9ja19vZmZzZXRfbXMitQEKEVNlcnZlckNlcnRpZmljYXRlEg4KBnNlcmlhbBgBIAEoCRItCglpc3N1ZWRfYXQYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi0KCW5vdF9hZnRlchgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASMgoOcmVuZXdhbF9kdWVfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIrQBChhDcmVhdGVFbnJvbGxUb2tlblJlcXVlc3QSDAoEbmFtZRgBIAEoCRJGCgZsYWJlbHMYAiADKAsyNi56ZW5pdGRlY2suYXBpLnYxLkNyZWF0ZUVucm9sbFRva2VuUmVxdWVzdC5MYWJlbHNFbnRyeRITCgt0dGxfc2Vjb25kcxgDIAEoDRotCgtMYWJlbHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIsIBChlDcmVhdGVFbnJvbGxUb2tlblJlc3BvbnNlEg0KBXRva2VuGAEgASgJEi4KCmV4cGlyZXNfYXQYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhcKD2luc3RhbGxfY29tbWFuZBgDIAEoCRIKCgJpZBgEIAEoCRIfChdyZWxlYXNlX2tleV9maW5nZXJwcmludBgFIAEoCRIgChh2ZXJpZmllZF9pbnN0YWxsX2NvbW1hbmQYBiABKAkihQIKC0Vucm9sbFRva2VuEgoKAmlkGAEgASgJEgwKBG5hbWUYAiABKAkSOQoGbGFiZWxzGAMgAygLMikuemVuaXRkZWNrLmFwaS52MS5FbnJvbGxUb2tlbi5MYWJlbHNFbnRyeRISCgpjcmVhdGVkX2J5GAQgASgJEi4KCmNyZWF0ZWRfYXQYBSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCmV4cGlyZXNfYXQYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wGi0KC0xhYmVsc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiGQoXTGlzdEVucm9sbFRva2Vuc1JlcXVlc3QiSQoYTGlzdEVucm9sbFRva2Vuc1Jlc3BvbnNlEi0KBnRva2VucxgBIAMoCzIdLnplbml0ZGVjay5hcGkudjEuRW5yb2xsVG9rZW4iJgoYUmV2b2tlRW5yb2xsVG9rZW5SZXF1ZXN0EgoKAmlkGAEgASgJIhsKGVJldm9rZUVucm9sbFRva2VuUmVzcG9uc2UihQEKEkxpc3RTZXJ2ZXJzUmVxdWVzdBJACgZsYWJlbHMYASADKAsyMC56ZW5pdGRlY2suYXBpLnYxLkxpc3RTZXJ2ZXJzUmVxdWVzdC5MYWJlbHNFbnRyeRotCgtMYWJlbHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIkAKE0xpc3RTZXJ2ZXJzUmVzcG9uc2USKQoHc2VydmVycxgBIAMoCzIYLnplbml0ZGVjay5hcGkudjEuU2VydmVyIh4KEEdldFNlcnZlclJlcXVlc3QSCgoCaWQYASABKAkiPQoRR2V0U2VydmVyUmVzcG9uc2USKAoGc2VydmVyGAEgASgLMhguemVuaXRkZWNrLmFwaS52MS5TZXJ2ZXIinwEKGVVwZGF0ZVNlcnZlckxhYmVsc1JlcXVlc3QSCgoCaWQYASABKAkSRwoGbGFiZWxzGAIgAygLMjcuemVuaXRkZWNrLmFwaS52MS5VcGRhdGVTZXJ2ZXJMYWJlbHNSZXF1ZXN0LkxhYmVsc0VudHJ5Gi0KC0xhYmVsc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiRgoaVXBkYXRlU2VydmVyTGFiZWxzUmVzcG9uc2USKAoGc2VydmVyGAEgASgLMhguemVuaXRkZWNrLmFwaS52MS5TZXJ2ZXIiNwoTRGVsZXRlU2VydmVyUmVxdWVzdBIKCgJpZBgBIAEoCRIUCgxjb25maXJtX25hbWUYAiABKAkiFgoURGVsZXRlU2VydmVyUmVzcG9uc2UiHwoRUGluZ1NlcnZlclJlcXVlc3QSCgoCaWQYASABKAkiKwoSUGluZ1NlcnZlclJlc3BvbnNlEhUKDXJvdW5kX3RyaXBfbXMYASABKA0qYgoMU2VydmVyU3RhdHVzEh0KGVNFUlZFUl9TVEFUVVNfVU5TUEVDSUZJRUQQABIYChRTRVJWRVJfU1RBVFVTX09OTElORRABEhkKFVNFUlZFUl9TVEFUVVNfT0ZGTElORRACMrEGCg1TZXJ2ZXJTZXJ2aWNlEmwKEUNyZWF0ZUVucm9sbFRva2VuEiouemVuaXRkZWNrLmFwaS52MS5DcmVhdGVFbnJvbGxUb2tlblJlcXVlc3QaKy56ZW5pdGRlY2suYXBpLnYxLkNyZWF0ZUVucm9sbFRva2VuUmVzcG9uc2USaQoQTGlzdEVucm9sbFRva2VucxIpLnplbml0ZGVjay5hcGkudjEuTGlzdEVucm9sbFRva2Vuc1JlcXVlc3QaKi56ZW5pdGRlY2suYXBpLnYxLkxpc3RFbnJvbGxUb2tlbnNSZXNwb25zZRJsChFSZXZva2VFbnJvbGxUb2tlbhIqLnplbml0ZGVjay5hcGkudjEuUmV2b2tlRW5yb2xsVG9rZW5SZXF1ZXN0GisuemVuaXRkZWNrLmFwaS52MS5SZXZva2VFbnJvbGxUb2tlblJlc3BvbnNlEloKC0xpc3RTZXJ2ZXJzEiQuemVuaXRkZWNrLmFwaS52MS5MaXN0U2VydmVyc1JlcXVlc3QaJS56ZW5pdGRlY2suYXBpLnYxLkxpc3RTZXJ2ZXJzUmVzcG9uc2USVAoJR2V0U2VydmVyEiIuemVuaXRkZWNrLmFwaS52MS5HZXRTZXJ2ZXJSZXF1ZXN0GiMuemVuaXRkZWNrLmFwaS52MS5HZXRTZXJ2ZXJSZXNwb25zZRJvChJVcGRhdGVTZXJ2ZXJMYWJlbHMSKy56ZW5pdGRlY2suYXBpLnYxLlVwZGF0ZVNlcnZlckxhYmVsc1JlcXVlc3QaLC56ZW5pdGRlY2suYXBpLnYxLlVwZGF0ZVNlcnZlckxhYmVsc1Jlc3BvbnNlEl0KDERlbGV0ZVNlcnZlchIlLnplbml0ZGVjay5hcGkudjEuRGVsZXRlU2VydmVyUmVxdWVzdBomLnplbml0ZGVjay5hcGkudjEuRGVsZXRlU2VydmVyUmVzcG9uc2USVwoKUGluZ1NlcnZlchIjLnplbml0ZGVjay5hcGkudjEuUGluZ1NlcnZlclJlcXVlc3QaJC56ZW5pdGRlY2suYXBpLnYxLlBpbmdTZXJ2ZXJSZXNwb25zZWIGcHJvdG8z", [file_google_protobuf_timestamp, file_zenitdeck_agent_v1_agent]);
+  fileDesc("Ch16ZW5pdGRlY2svYXBpL3YxL3NlcnZlci5wcm90bxIQemVuaXRkZWNrLmFwaS52MSKgBAoGU2VydmVyEgoKAmlkGAEgASgJEgwKBG5hbWUYAiABKAkSLgoGc3RhdHVzGAMgASgOMh4uemVuaXRkZWNrLmFwaS52MS5TZXJ2ZXJTdGF0dXMSNAoGbGFiZWxzGAQgAygLMiQuemVuaXRkZWNrLmFwaS52MS5TZXJ2ZXIuTGFiZWxzRW50cnkSFQoNYWdlbnRfdmVyc2lvbhgFIAEoCRIwCgxsYXN0X3NlZW5fYXQYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCmNyZWF0ZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEjAKCWludmVudG9yeRgIIAEoCzIdLnplbml0ZGVjay5hZ2VudC52MS5JbnZlbnRvcnkSNgoMY2FwYWJpbGl0aWVzGAkgASgLMiAuemVuaXRkZWNrLmFnZW50LnYxLkNhcGFiaWxpdGllcxI4CgtjZXJ0aWZpY2F0ZRgKIAEoCzIjLnplbml0ZGVjay5hcGkudjEuU2VydmVyQ2VydGlmaWNhdGUSHAoPY2xvY2tfb2Zmc2V0X21zGAsgASgDSACIAQESGAoQYWN0aW9uc19jbG9ja19vaxgMIAEoCBotCgtMYWJlbHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBQhIKEF9jbG9ja19vZmZzZXRfbXMitQEKEVNlcnZlckNlcnRpZmljYXRlEg4KBnNlcmlhbBgBIAEoCRItCglpc3N1ZWRfYXQYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi0KCW5vdF9hZnRlchgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASMgoOcmVuZXdhbF9kdWVfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIscBChhDcmVhdGVFbnJvbGxUb2tlblJlcXVlc3QSDAoEbmFtZRgBIAEoCRJGCgZsYWJlbHMYAiADKAsyNi56ZW5pdGRlY2suYXBpLnYxLkNyZWF0ZUVucm9sbFRva2VuUmVxdWVzdC5MYWJlbHNFbnRyeRITCgt0dGxfc2Vjb25kcxgDIAEoDRIRCglzZXJ2ZXJfaWQYBCABKAkaLQoLTGFiZWxzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASLCAQoZQ3JlYXRlRW5yb2xsVG9rZW5SZXNwb25zZRINCgV0b2tlbhgBIAEoCRIuCgpleHBpcmVzX2F0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIXCg9pbnN0YWxsX2NvbW1hbmQYAyABKAkSCgoCaWQYBCABKAkSHwoXcmVsZWFzZV9rZXlfZmluZ2VycHJpbnQYBSABKAkSIAoYdmVyaWZpZWRfaW5zdGFsbF9jb21tYW5kGAYgASgJIq0CCgtFbnJvbGxUb2tlbhIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEjkKBmxhYmVscxgDIAMoCzIpLnplbml0ZGVjay5hcGkudjEuRW5yb2xsVG9rZW4uTGFiZWxzRW50cnkSEgoKY3JlYXRlZF9ieRgEIAEoCRIuCgpjcmVhdGVkX2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIuCgpleHBpcmVzX2F0GAYgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIRCglzZXJ2ZXJfaWQYByABKAkSEwoLc2VydmVyX25hbWUYCCABKAkaLQoLTGFiZWxzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASIZChdMaXN0RW5yb2xsVG9rZW5zUmVxdWVzdCJJChhMaXN0RW5yb2xsVG9rZW5zUmVzcG9uc2USLQoGdG9rZW5zGAEgAygLMh0uemVuaXRkZWNrLmFwaS52MS5FbnJvbGxUb2tlbiImChhSZXZva2VFbnJvbGxUb2tlblJlcXVlc3QSCgoCaWQYASABKAkiGwoZUmV2b2tlRW5yb2xsVG9rZW5SZXNwb25zZSKZAQoSTGlzdFNlcnZlcnNSZXF1ZXN0EkAKBmxhYmVscxgBIAMoCzIwLnplbml0ZGVjay5hcGkudjEuTGlzdFNlcnZlcnNSZXF1ZXN0LkxhYmVsc0VudHJ5EhIKCmNsdXN0ZXJfaWQYAiABKAkaLQoLTGFiZWxzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASJAChNMaXN0U2VydmVyc1Jlc3BvbnNlEikKB3NlcnZlcnMYASADKAsyGC56ZW5pdGRlY2suYXBpLnYxLlNlcnZlciIeChBHZXRTZXJ2ZXJSZXF1ZXN0EgoKAmlkGAEgASgJIj0KEUdldFNlcnZlclJlc3BvbnNlEigKBnNlcnZlchgBIAEoCzIYLnplbml0ZGVjay5hcGkudjEuU2VydmVyIp8BChlVcGRhdGVTZXJ2ZXJMYWJlbHNSZXF1ZXN0EgoKAmlkGAEgASgJEkcKBmxhYmVscxgCIAMoCzI3Lnplbml0ZGVjay5hcGkudjEuVXBkYXRlU2VydmVyTGFiZWxzUmVxdWVzdC5MYWJlbHNFbnRyeRotCgtMYWJlbHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIkYKGlVwZGF0ZVNlcnZlckxhYmVsc1Jlc3BvbnNlEigKBnNlcnZlchgBIAEoCzIYLnplbml0ZGVjay5hcGkudjEuU2VydmVyIjcKE0RlbGV0ZVNlcnZlclJlcXVlc3QSCgoCaWQYASABKAkSFAoMY29uZmlybV9uYW1lGAIgASgJIhYKFERlbGV0ZVNlcnZlclJlc3BvbnNlIh8KEVBpbmdTZXJ2ZXJSZXF1ZXN0EgoKAmlkGAEgASgJIisKElBpbmdTZXJ2ZXJSZXNwb25zZRIVCg1yb3VuZF90cmlwX21zGAEgASgNIkIKHlJldm9rZUFnZW50Q2VydGlmaWNhdGVzUmVxdWVzdBIKCgJpZBgBIAEoCRIUCgxjb25maXJtX25hbWUYAiABKAkiMgofUmV2b2tlQWdlbnRDZXJ0aWZpY2F0ZXNSZXNwb25zZRIPCgdyZXZva2VkGAEgASgNIjQKF0xpc3RTZXJ2ZXJFdmVudHNSZXF1ZXN0EgoKAmlkGAEgASgJEg0KBWxpbWl0GAIgASgNIkkKGExpc3RTZXJ2ZXJFdmVudHNSZXNwb25zZRItCgZldmVudHMYASADKAsyHS56ZW5pdGRlY2suYXBpLnYxLlNlcnZlckV2ZW50IvwBCgtTZXJ2ZXJFdmVudBIoCgR0aW1lGAEgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIMCgRraW5kGAIgASgJEg8KB21lc3NhZ2UYAyABKAkSQQoKYXR0cmlidXRlcxgEIAMoCzItLnplbml0ZGVjay5hcGkudjEuU2VydmVyRXZlbnQuQXR0cmlidXRlc0VudHJ5Ei4KCmFnZW50X3RpbWUYBSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wGjEKD0F0dHJpYnV0ZXNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBKmIKDFNlcnZlclN0YXR1cxIdChlTRVJWRVJfU1RBVFVTX1VOU1BFQ0lGSUVEEAASGAoUU0VSVkVSX1NUQVRVU19PTkxJTkUQARIZChVTRVJWRVJfU1RBVFVTX09GRkxJTkUQAjKcCAoNU2VydmVyU2VydmljZRJsChFDcmVhdGVFbnJvbGxUb2tlbhIqLnplbml0ZGVjay5hcGkudjEuQ3JlYXRlRW5yb2xsVG9rZW5SZXF1ZXN0GisuemVuaXRkZWNrLmFwaS52MS5DcmVhdGVFbnJvbGxUb2tlblJlc3BvbnNlEmkKEExpc3RFbnJvbGxUb2tlbnMSKS56ZW5pdGRlY2suYXBpLnYxLkxpc3RFbnJvbGxUb2tlbnNSZXF1ZXN0GiouemVuaXRkZWNrLmFwaS52MS5MaXN0RW5yb2xsVG9rZW5zUmVzcG9uc2USbAoRUmV2b2tlRW5yb2xsVG9rZW4SKi56ZW5pdGRlY2suYXBpLnYxLlJldm9rZUVucm9sbFRva2VuUmVxdWVzdBorLnplbml0ZGVjay5hcGkudjEuUmV2b2tlRW5yb2xsVG9rZW5SZXNwb25zZRJaCgtMaXN0U2VydmVycxIkLnplbml0ZGVjay5hcGkudjEuTGlzdFNlcnZlcnNSZXF1ZXN0GiUuemVuaXRkZWNrLmFwaS52MS5MaXN0U2VydmVyc1Jlc3BvbnNlElQKCUdldFNlcnZlchIiLnplbml0ZGVjay5hcGkudjEuR2V0U2VydmVyUmVxdWVzdBojLnplbml0ZGVjay5hcGkudjEuR2V0U2VydmVyUmVzcG9uc2USbwoSVXBkYXRlU2VydmVyTGFiZWxzEisuemVuaXRkZWNrLmFwaS52MS5VcGRhdGVTZXJ2ZXJMYWJlbHNSZXF1ZXN0GiwuemVuaXRkZWNrLmFwaS52MS5VcGRhdGVTZXJ2ZXJMYWJlbHNSZXNwb25zZRJdCgxEZWxldGVTZXJ2ZXISJS56ZW5pdGRlY2suYXBpLnYxLkRlbGV0ZVNlcnZlclJlcXVlc3QaJi56ZW5pdGRlY2suYXBpLnYxLkRlbGV0ZVNlcnZlclJlc3BvbnNlElcKClBpbmdTZXJ2ZXISIy56ZW5pdGRlY2suYXBpLnYxLlBpbmdTZXJ2ZXJSZXF1ZXN0GiQuemVuaXRkZWNrLmFwaS52MS5QaW5nU2VydmVyUmVzcG9uc2USfgoXUmV2b2tlQWdlbnRDZXJ0aWZpY2F0ZXMSMC56ZW5pdGRlY2suYXBpLnYxLlJldm9rZUFnZW50Q2VydGlmaWNhdGVzUmVxdWVzdBoxLnplbml0ZGVjay5hcGkudjEuUmV2b2tlQWdlbnRDZXJ0aWZpY2F0ZXNSZXNwb25zZRJpChBMaXN0U2VydmVyRXZlbnRzEikuemVuaXRkZWNrLmFwaS52MS5MaXN0U2VydmVyRXZlbnRzUmVxdWVzdBoqLnplbml0ZGVjay5hcGkudjEuTGlzdFNlcnZlckV2ZW50c1Jlc3BvbnNlYgZwcm90bzM", [file_google_protobuf_timestamp, file_zenitdeck_agent_v1_agent]);
 
 /**
  * @generated from message zenitdeck.api.v1.Server
@@ -66,16 +66,27 @@ export type Server = Message<"zenitdeck.api.v1.Server"> & {
   capabilities?: Capabilities | undefined;
 
   /**
+   * Newest unrevoked certificate of the agent. Unset when every certificate
+   * was revoked (RevokeAgentCertificates, DeleteServer): the agent cannot
+   * connect until it is enrolled again.
+   *
    * @generated from field: zenitdeck.api.v1.ServerCertificate certificate = 10;
    */
   certificate?: ServerCertificate | undefined;
 
   /**
+   * Clock offset of the connected agent (agent time minus panel time when it
+   * connected, positive: agent ahead). Unset while the agent is not connected.
+   *
    * @generated from field: optional int64 clock_offset_ms = 11;
    */
   clockOffsetMs?: bigint | undefined;
 
   /**
+   * Whether the connected agent accepts signed actions at this offset (it
+   * corrects its time base by at most its clock.max_correction_seconds).
+   * Only meaningful when clock_offset_ms is set.
+   *
    * @generated from field: bool actions_clock_ok = 12;
    */
   actionsClockOk: boolean;
@@ -89,6 +100,8 @@ export const ServerSchema: GenMessage<Server> = /*@__PURE__*/
   messageDesc(file_zenitdeck_api_v1_server, 0);
 
 /**
+ * ServerCertificate describes an agent client certificate.
+ *
  * @generated from message zenitdeck.api.v1.ServerCertificate
  */
 export type ServerCertificate = Message<"zenitdeck.api.v1.ServerCertificate"> & {
@@ -108,6 +121,9 @@ export type ServerCertificate = Message<"zenitdeck.api.v1.ServerCertificate"> & 
   notAfter?: Timestamp | undefined;
 
   /**
+   * Time from which the panel issues a renewal (agent.renewal_fraction of
+   * the lifetime, minus agent.renewal_slack); the agent asks at 2/3.
+   *
    * @generated from field: google.protobuf.Timestamp renewal_due_at = 4;
    */
   renewalDueAt?: Timestamp | undefined;
@@ -142,6 +158,18 @@ export type CreateEnrollTokenRequest = Message<"zenitdeck.api.v1.CreateEnrollTok
    * @generated from field: uint32 ttl_seconds = 3;
    */
   ttlSeconds: number;
+
+  /**
+   * Optional: re-enroll this existing server instead of creating a new one
+   * (zenitdeck-agent enroll --force, e.g. after a revoked or expired
+   * certificate or a missed signing key rotation). The server keeps its id,
+   * name, labels and history; all its previous certificates are revoked at
+   * registration. name and labels must be empty. Admin only, fresh second
+   * factor.
+   *
+   * @generated from field: string server_id = 4;
+   */
+  serverId: string;
 };
 
 /**
@@ -245,6 +273,19 @@ export type EnrollToken = Message<"zenitdeck.api.v1.EnrollToken"> & {
    * @generated from field: google.protobuf.Timestamp expires_at = 6;
    */
   expiresAt?: Timestamp | undefined;
+
+  /**
+   * Set for re-enrollment tokens: the server the token re-enrolls and its
+   * name (empty when the server was deleted since).
+   *
+   * @generated from field: string server_id = 7;
+   */
+  serverId: string;
+
+  /**
+   * @generated from field: string server_name = 8;
+   */
+  serverName: string;
 };
 
 /**
@@ -324,6 +365,13 @@ export type ListServersRequest = Message<"zenitdeck.api.v1.ListServersRequest"> 
    * @generated from field: map<string, string> labels = 1;
    */
   labels: { [key: string]: string };
+
+  /**
+   * Only members of this logical cluster (UUID); empty lists all servers.
+   *
+   * @generated from field: string cluster_id = 2;
+   */
+  clusterId: string;
 };
 
 /**
@@ -493,6 +541,135 @@ export const PingServerResponseSchema: GenMessage<PingServerResponse> = /*@__PUR
   messageDesc(file_zenitdeck_api_v1_server, 18);
 
 /**
+ * @generated from message zenitdeck.api.v1.RevokeAgentCertificatesRequest
+ */
+export type RevokeAgentCertificatesRequest = Message<"zenitdeck.api.v1.RevokeAgentCertificatesRequest"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string confirm_name = 2;
+   */
+  confirmName: string;
+};
+
+/**
+ * Describes the message zenitdeck.api.v1.RevokeAgentCertificatesRequest.
+ * Use `create(RevokeAgentCertificatesRequestSchema)` to create a new message.
+ */
+export const RevokeAgentCertificatesRequestSchema: GenMessage<RevokeAgentCertificatesRequest> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_api_v1_server, 19);
+
+/**
+ * @generated from message zenitdeck.api.v1.RevokeAgentCertificatesResponse
+ */
+export type RevokeAgentCertificatesResponse = Message<"zenitdeck.api.v1.RevokeAgentCertificatesResponse"> & {
+  /**
+   * Number of certificates that were revoked by this call.
+   *
+   * @generated from field: uint32 revoked = 1;
+   */
+  revoked: number;
+};
+
+/**
+ * Describes the message zenitdeck.api.v1.RevokeAgentCertificatesResponse.
+ * Use `create(RevokeAgentCertificatesResponseSchema)` to create a new message.
+ */
+export const RevokeAgentCertificatesResponseSchema: GenMessage<RevokeAgentCertificatesResponse> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_api_v1_server, 20);
+
+/**
+ * @generated from message zenitdeck.api.v1.ListServerEventsRequest
+ */
+export type ListServerEventsRequest = Message<"zenitdeck.api.v1.ListServerEventsRequest"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * Maximum number of events; 0 returns all stored events.
+   *
+   * @generated from field: uint32 limit = 2;
+   */
+  limit: number;
+};
+
+/**
+ * Describes the message zenitdeck.api.v1.ListServerEventsRequest.
+ * Use `create(ListServerEventsRequestSchema)` to create a new message.
+ */
+export const ListServerEventsRequestSchema: GenMessage<ListServerEventsRequest> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_api_v1_server, 21);
+
+/**
+ * @generated from message zenitdeck.api.v1.ListServerEventsResponse
+ */
+export type ListServerEventsResponse = Message<"zenitdeck.api.v1.ListServerEventsResponse"> & {
+  /**
+   * Newest first.
+   *
+   * @generated from field: repeated zenitdeck.api.v1.ServerEvent events = 1;
+   */
+  events: ServerEvent[];
+};
+
+/**
+ * Describes the message zenitdeck.api.v1.ListServerEventsResponse.
+ * Use `create(ListServerEventsResponseSchema)` to create a new message.
+ */
+export const ListServerEventsResponseSchema: GenMessage<ListServerEventsResponse> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_api_v1_server, 22);
+
+/**
+ * ServerEvent is an event reported by the agent (ARCHITECTURE.md 3.3), e.g.
+ * metrics_dropped, results_dropped or clock_skew. All strings come from the
+ * agent and are length-bounded; render them as text only.
+ *
+ * @generated from message zenitdeck.api.v1.ServerEvent
+ */
+export type ServerEvent = Message<"zenitdeck.api.v1.ServerEvent"> & {
+  /**
+   * Time the panel received the event.
+   *
+   * @generated from field: google.protobuf.Timestamp time = 1;
+   */
+  time?: Timestamp | undefined;
+
+  /**
+   * @generated from field: string kind = 2;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: string message = 3;
+   */
+  message: string;
+
+  /**
+   * @generated from field: map<string, string> attributes = 4;
+   */
+  attributes: { [key: string]: string };
+
+  /**
+   * Time reported by the agent (its corrected clock); unset when missing.
+   *
+   * @generated from field: google.protobuf.Timestamp agent_time = 5;
+   */
+  agentTime?: Timestamp | undefined;
+};
+
+/**
+ * Describes the message zenitdeck.api.v1.ServerEvent.
+ * Use `create(ServerEventSchema)` to create a new message.
+ */
+export const ServerEventSchema: GenMessage<ServerEvent> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_api_v1_server, 23);
+
+/**
  * @generated from enum zenitdeck.api.v1.ServerStatus
  */
 export enum ServerStatus {
@@ -596,6 +773,31 @@ export const ServerService: GenService<{
     methodKind: "unary";
     input: typeof PingServerRequestSchema;
     output: typeof PingServerResponseSchema;
+  },
+  /**
+   * RevokeAgentCertificates revokes every certificate of the server's agent
+   * and closes its connection at once; the server record (labels, metric
+   * history, audit context) stays. The agent has to be enrolled again
+   * (CreateEnrollToken with server_id). Admin only, fresh second factor;
+   * confirm_name must equal the server name (SECURITY.md 4.6).
+   *
+   * @generated from rpc zenitdeck.api.v1.ServerService.RevokeAgentCertificates
+   */
+  revokeAgentCertificates: {
+    methodKind: "unary";
+    input: typeof RevokeAgentCertificatesRequestSchema;
+    output: typeof RevokeAgentCertificatesResponseSchema;
+  },
+  /**
+   * ListServerEvents returns the newest stored agent events of a server
+   * (at most agent.events_keep per server).
+   *
+   * @generated from rpc zenitdeck.api.v1.ServerService.ListServerEvents
+   */
+  listServerEvents: {
+    methodKind: "unary";
+    input: typeof ListServerEventsRequestSchema;
+    output: typeof ListServerEventsResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_zenitdeck_api_v1_server, 0);
