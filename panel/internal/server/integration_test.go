@@ -165,6 +165,8 @@ type fakeAgent struct {
 	tlsConf *tls.Config
 	keys    []*agentv1.SigningKey
 	key     ed25519.PrivateKey
+	// version is sent in Hello ("0.0.0-test" if empty).
+	version string
 	pings   atomic.Int32
 	// renewals counts CertificateRenewal messages received.
 	renewals atomic.Int32
@@ -256,8 +258,12 @@ func (f *fakeAgent) connect(ctx context.Context) (agentv1.AgentGatewayService_Co
 		cc.Close()
 		return nil, nil, err
 	}
+	version := f.version
+	if version == "" {
+		version = "0.0.0-test"
+	}
 	err = stream.Send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_Hello{Hello: &agentv1.Hello{
-		AgentVersion: "0.0.0-test",
+		AgentVersion: version,
 		AgentTime:    timestamppb.Now(),
 		Capabilities: &agentv1.Capabilities{Services: true, PackageManager: "apt"},
 		Inventory:    &agentv1.Inventory{Hostname: "web01.example.org", OsId: "debian", Arch: "amd64", CpuCount: 2},

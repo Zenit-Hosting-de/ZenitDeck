@@ -18,6 +18,11 @@ func TestClientIPMiddleware(t *testing.T) {
 		{"untrusted proxy ignored", nil, "1.2.3.4:5000", "9.9.9.9", "1.2.3.4"},
 		{"trusted proxy", []string{"10.0.0.1"}, "10.0.0.1:5000", "9.9.9.9", "9.9.9.9"},
 		{"spoofed left entry", []string{"10.0.0.0/8"}, "10.0.0.1:5000", "6.6.6.6, 9.9.9.9, 10.0.0.2", "9.9.9.9"},
+		{"ipv6 proxy range", []string{"2001:db8::/32"}, "[2001:db8::1]:5000", "2001:db8:1::5, 9.9.9.9", "9.9.9.9"},
+		{"mapped peer matches ipv4 entry", []string{"10.0.0.1"}, "[::ffff:10.0.0.1]:5000", "9.9.9.9", "9.9.9.9"},
+		{"mapped peer reported as ipv4", nil, "[::ffff:1.2.3.4]:5000", "", "1.2.3.4"},
+		{"garbage xff stops walk", []string{"10.0.0.1"}, "10.0.0.1:5000", "9.9.9.9, junk", "10.0.0.1"},
+		{"invalid entry trusts nobody", []string{"10.0.0.300"}, "10.0.0.1:5000", "9.9.9.9", "10.0.0.1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -33,6 +38,39 @@ func TestClientIPMiddleware(t *testing.T) {
 			h.ServeHTTP(httptest.NewRecorder(), r)
 			if got != tt.want {
 				t.Fatalf("got %q want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseTrustedProxy(t *testing.T) {
+	tests := []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{"10.0.0.1", "10.0.0.1/32", false},
+		{" 10.0.0.0/8 ", "10.0.0.0/8", false},
+		{"10.1.2.3/8", "10.0.0.0/8", false},
+		{"2001:db8::1", "2001:db8::1/128", false},
+		{"2001:db8::/32", "2001:db8::/32", false},
+		{"::ffff:10.0.0.1", "10.0.0.1/32", false},
+		{"::ffff:10.0.0.0/104", "10.0.0.0/8", false},
+		{"10.0.0.300", "", true},
+		{"foo", "", true},
+		{"10.0.0.0/33", "", true},
+		{"2001:db8::/129", "", true},
+		{"fe80::1%eth0", "", true},
+		{"", "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			got, err := ParseTrustedProxy(tt.in)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err == nil && got.String() != tt.want {
+				t.Fatalf("got %s, want %s", got, tt.want)
 			}
 		})
 	}

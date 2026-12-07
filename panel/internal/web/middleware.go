@@ -3,8 +3,10 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 )
@@ -24,23 +26,53 @@ func WithClientIP(ctx context.Context, ip string) context.Context {
 	return context.WithValue(ctx, clientIPKey, ip)
 }
 
-// ClientIPMiddleware determines the client IP. X-Forwarded-For is only honored when
-// the direct peer is a trusted proxy.
-func ClientIPMiddleware(trusted []string, next http.Handler) http.Handler {
-	var nets []*net.IPNet
-	for _, t := range trusted {
-		if !strings.Contains(t, "/") {
-			if strings.Contains(t, ":") {
-				t += "/128"
-			} else {
-				t += "/32"
-			}
+// ParseTrustedProxy parses an entry of http.trusted_proxies: a single IP
+// address (without zone) or a CIDR range. IPv4-mapped IPv6 addresses are
+// treated as IPv4.
+func ParseTrustedProxy(s string) (netip.Prefix, error) {
+	s = strings.TrimSpace(s)
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return netip.Prefix{}, err
 		}
-		if _, n, err := net.ParseCIDR(t); err == nil {
-			nets = append(nets, n)
+		if p.Addr().Is4In6() && p.Bits() >= 96 {
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+		}
+		return p.Masked(), nil
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	if a.Zone() != "" {
+		return netip.Prefix{}, fmt.Errorf("address %q must not have a zone", s)
+	}
+	a = a.Unmap()
+	return netip.PrefixFrom(a, a.BitLen()), nil
+}
+
+// parseIP parses a peer or X-Forwarded-For address; IPv4-mapped addresses
+// become IPv4 and zones are dropped.
+func parseIP(s string) (netip.Addr, bool) {
+	a, err := netip.ParseAddr(strings.TrimSpace(s))
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return a.Unmap().WithZone(""), true
+}
+
+// ClientIPMiddleware determines the client IP. X-Forwarded-For is only honored when
+// the direct peer is a trusted proxy. trusted must have been validated with
+// ParseTrustedProxy (the configuration does); invalid entries trust nobody.
+func ClientIPMiddleware(trusted []string, next http.Handler) http.Handler {
+	var nets []netip.Prefix
+	for _, t := range trusted {
+		if p, err := ParseTrustedProxy(t); err == nil {
+			nets = append(nets, p)
 		}
 	}
-	isTrusted := func(ip net.IP) bool {
+	isTrusted := func(ip netip.Addr) bool {
 		for _, n := range nets {
 			if n.Contains(ip) {
 				return true
@@ -54,19 +86,21 @@ func ClientIPMiddleware(trusted []string, next http.Handler) http.Handler {
 			host = r.RemoteAddr
 		}
 		client := host
-		if ip := net.ParseIP(host); ip != nil && isTrusted(ip) {
-			if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-				parts := strings.Split(xff, ",")
-				// Walk from the right, skipping trusted proxies.
-				for i := len(parts) - 1; i >= 0; i-- {
-					cand := strings.TrimSpace(parts[i])
-					cip := net.ParseIP(cand)
-					if cip == nil {
-						break
-					}
-					client = cand
-					if !isTrusted(cip) {
-						break
+		if ip, ok := parseIP(host); ok {
+			client = ip.String()
+			if isTrusted(ip) {
+				if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+					parts := strings.Split(xff, ",")
+					// Walk from the right, skipping trusted proxies.
+					for i := len(parts) - 1; i >= 0; i-- {
+						cip, ok := parseIP(parts[i])
+						if !ok {
+							break
+						}
+						client = cip.String()
+						if !isTrusted(cip) {
+							break
+						}
 					}
 				}
 			}

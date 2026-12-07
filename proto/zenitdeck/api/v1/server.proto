@@ -21,6 +21,15 @@ service ServerService {
   // confirm_name must equal the server name.
   rpc DeleteServer(DeleteServerRequest) returns (DeleteServerResponse);
   rpc PingServer(PingServerRequest) returns (PingServerResponse);
+  // RevokeAgentCertificates revokes every certificate of the server's agent
+  // and closes its connection at once; the server record (labels, metric
+  // history, audit context) stays. The agent has to be enrolled again
+  // (CreateEnrollToken with server_id). Admin only, fresh second factor;
+  // confirm_name must equal the server name (SECURITY.md 4.6).
+  rpc RevokeAgentCertificates(RevokeAgentCertificatesRequest) returns (RevokeAgentCertificatesResponse);
+  // ListServerEvents returns the newest stored agent events of a server
+  // (at most agent.events_keep per server).
+  rpc ListServerEvents(ListServerEventsRequest) returns (ListServerEventsResponse);
 }
 
 enum ServerStatus {
@@ -39,6 +48,27 @@ message Server {
   google.protobuf.Timestamp created_at = 7;
   zenitdeck.agent.v1.Inventory inventory = 8;
   zenitdeck.agent.v1.Capabilities capabilities = 9;
+  // Newest unrevoked certificate of the agent. Unset when every certificate
+  // was revoked (RevokeAgentCertificates, DeleteServer): the agent cannot
+  // connect until it is enrolled again.
+  ServerCertificate certificate = 10;
+  // Clock offset of the connected agent (agent time minus panel time when it
+  // connected, positive: agent ahead). Unset while the agent is not connected.
+  optional int64 clock_offset_ms = 11;
+  // Whether the connected agent accepts signed actions at this offset (it
+  // corrects its time base by at most its clock.max_correction_seconds).
+  // Only meaningful when clock_offset_ms is set.
+  bool actions_clock_ok = 12;
+}
+
+// ServerCertificate describes an agent client certificate.
+message ServerCertificate {
+  string serial = 1;
+  google.protobuf.Timestamp issued_at = 2;
+  google.protobuf.Timestamp not_after = 3;
+  // Time from which the panel issues a renewal (agent.renewal_fraction of
+  // the lifetime, minus agent.renewal_slack); the agent asks at 2/3.
+  google.protobuf.Timestamp renewal_due_at = 4;
 }
 
 message CreateEnrollTokenRequest {
@@ -47,6 +77,13 @@ message CreateEnrollTokenRequest {
   map<string, string> labels = 2;
   // Lifetime in seconds; 0 uses the configured default.
   uint32 ttl_seconds = 3;
+  // Optional: re-enroll this existing server instead of creating a new one
+  // (zenitdeck-agent enroll --force, e.g. after a revoked or expired
+  // certificate or a missed signing key rotation). The server keeps its id,
+  // name, labels and history; all its previous certificates are revoked at
+  // registration. name and labels must be empty. Admin only, fresh second
+  // factor.
+  string server_id = 4;
 }
 
 message CreateEnrollTokenResponse {
@@ -77,6 +114,10 @@ message EnrollToken {
   string created_by = 4;
   google.protobuf.Timestamp created_at = 5;
   google.protobuf.Timestamp expires_at = 6;
+  // Set for re-enrollment tokens: the server the token re-enrolls and its
+  // name (empty when the server was deleted since).
+  string server_id = 7;
+  string server_name = 8;
 }
 
 message ListEnrollTokensRequest {}
@@ -130,4 +171,38 @@ message PingServerRequest {
 
 message PingServerResponse {
   uint32 round_trip_ms = 1;
+}
+
+message RevokeAgentCertificatesRequest {
+  string id = 1;
+  string confirm_name = 2;
+}
+
+message RevokeAgentCertificatesResponse {
+  // Number of certificates that were revoked by this call.
+  uint32 revoked = 1;
+}
+
+message ListServerEventsRequest {
+  string id = 1;
+  // Maximum number of events; 0 returns all stored events.
+  uint32 limit = 2;
+}
+
+message ListServerEventsResponse {
+  // Newest first.
+  repeated ServerEvent events = 1;
+}
+
+// ServerEvent is an event reported by the agent (ARCHITECTURE.md 3.3), e.g.
+// metrics_dropped, results_dropped or clock_skew. All strings come from the
+// agent and are length-bounded; render them as text only.
+message ServerEvent {
+  // Time the panel received the event.
+  google.protobuf.Timestamp time = 1;
+  string kind = 2;
+  string message = 3;
+  map<string, string> attributes = 4;
+  // Time reported by the agent (its corrected clock); unset when missing.
+  google.protobuf.Timestamp agent_time = 5;
 }

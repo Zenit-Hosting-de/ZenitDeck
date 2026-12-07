@@ -6,6 +6,10 @@ RETURNING *;
 -- name: GetServer :one
 SELECT * FROM servers WHERE id = $1;
 
+-- name: LockServer :one
+-- Locks the server row until the end of the transaction.
+SELECT * FROM servers WHERE id = $1 FOR UPDATE;
+
 -- name: ListServers :many
 SELECT * FROM servers ORDER BY name;
 

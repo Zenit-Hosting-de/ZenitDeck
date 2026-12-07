@@ -96,21 +96,28 @@ func TestBound(t *testing.T) {
 	}
 }
 
-func TestTruncateUTF8(t *testing.T) {
+// TestBoundRemovesNUL checks that NUL characters (rejected by jsonb) are
+// removed from every string field and the inventory is marked shortened.
+func TestBoundRemovesNUL(t *testing.T) {
 	tests := []struct {
-		in   string
-		n    int
+		name string
+		inv  *agentv1.Inventory
 		want string
 	}{
-		{"abc", 5, "abc"},
-		{"abcdef", 3, "abc"},
-		{"aää", 2, "a"},
-		{"aää", 3, "aä"},
+		{"hostname", &agentv1.Inventory{Hostname: "a\x00b"}, `"hostname":"ab"`},
+		{"interface", &agentv1.Inventory{Interfaces: []*agentv1.NetworkInterface{{Name: "\x00eth0"}}}, `"name":"eth0"`},
+		{"address", &agentv1.Inventory{Interfaces: []*agentv1.NetworkInterface{{Name: "e", Addresses: []string{"10.0.0.1\x00"}}}}, `"10.0.0.1"`},
 	}
 	for _, tt := range tests {
-		if got := truncateUTF8(tt.in, tt.n); got != tt.want {
-			t.Errorf("truncateUTF8(%q, %d) = %q, want %q", tt.in, tt.n, got, tt.want)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			res, err := Bound(tt.inv, MaxBytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(res.JSON), `\u0000`) || !strings.Contains(string(res.JSON), tt.want) || !res.Truncated {
+				t.Fatalf("got %s (truncated=%v), want %s without NUL", res.JSON, res.Truncated, tt.want)
+			}
+		})
 	}
 }
 

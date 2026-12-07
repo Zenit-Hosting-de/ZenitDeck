@@ -2,49 +2,115 @@
 package ratelimit
 
 import (
+	"container/list"
+	"net/netip"
 	"sync"
 	"time"
 
 	"golang.org/x/time/rate"
 )
 
-// Limiter limits events per key (e.g. client IP).
+// DefaultMaxKeys is the key limit of New.
+const DefaultMaxKeys = 100000
+
+// idleTTL is how long an unused key is kept; idle keys are removed every gcEvery.
+const (
+	idleTTL = 30 * time.Minute
+	gcEvery = 10 * time.Minute
+)
+
+// Limiter limits events per key (e.g. ClientKey of the client IP). It tracks
+// at most maxKeys keys: when a new key arrives at the limit, the least
+// recently seen key is forgotten (its next event starts with a full bucket).
+// Memory use is therefore bounded however many distinct keys clients send.
 type Limiter struct {
 	mu      sync.Mutex
 	limit   rate.Limit
 	burst   int
-	entries map[string]*entry
+	maxKeys int
+	entries map[string]*list.Element // value: *entry
+	lru     *list.List               // front: most recently seen
 	lastGC  time.Time
+	now     func() time.Time
 }
 
 type entry struct {
+	key  string
 	l    *rate.Limiter
 	seen time.Time
 }
 
-// New allows `burst` events immediately and then one event every `every`.
+// New allows `burst` events immediately and then one event every `every`,
+// per key, for at most DefaultMaxKeys keys.
 func New(every time.Duration, burst int) *Limiter {
-	return &Limiter{limit: rate.Every(every), burst: burst, entries: map[string]*entry{}, lastGC: time.Now()}
+	return NewWithMax(every, burst, DefaultMaxKeys)
+}
+
+// NewWithMax is New with a key limit (values below 1 are treated as 1).
+func NewWithMax(every time.Duration, burst, maxKeys int) *Limiter {
+	return &Limiter{limit: rate.Every(every), burst: burst, maxKeys: max(maxKeys, 1),
+		entries: map[string]*list.Element{}, lru: list.New(), lastGC: time.Now(), now: time.Now}
 }
 
 // Allow reports whether an event for key may happen now.
 func (l *Limiter) Allow(key string) bool {
-	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if now.Sub(l.lastGC) > 10*time.Minute {
-		for k, e := range l.entries {
-			if now.Sub(e.seen) > 30*time.Minute {
-				delete(l.entries, k)
-			}
+	now := l.now()
+	if now.Sub(l.lastGC) > gcEvery {
+		l.gc(now)
+	}
+	el, ok := l.entries[key]
+	if ok {
+		l.lru.MoveToFront(el)
+	} else {
+		for len(l.entries) >= l.maxKeys {
+			l.remove(l.lru.Back())
 		}
-		l.lastGC = now
+		el = l.lru.PushFront(&entry{key: key, l: rate.NewLimiter(l.limit, l.burst)})
+		l.entries[key] = el
 	}
-	e, ok := l.entries[key]
-	if !ok {
-		e = &entry{l: rate.NewLimiter(l.limit, l.burst)}
-		l.entries[key] = e
-	}
+	e := el.Value.(*entry)
 	e.seen = now
 	return e.l.AllowN(now, 1)
+}
+
+// Len returns the number of tracked keys.
+func (l *Limiter) Len() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.entries)
+}
+
+// gc removes the keys not seen for idleTTL (they are at the back of the list).
+func (l *Limiter) gc(now time.Time) {
+	for el := l.lru.Back(); el != nil; el = l.lru.Back() {
+		if now.Sub(el.Value.(*entry).seen) <= idleTTL {
+			break
+		}
+		l.remove(el)
+	}
+	l.lastGC = now
+}
+
+func (l *Limiter) remove(el *list.Element) {
+	l.lru.Remove(el)
+	delete(l.entries, el.Value.(*entry).key)
+}
+
+// ClientKey returns the rate limit key of a client address: IPv4 addresses
+// (also IPv4-mapped IPv6 addresses) as they are, IPv6 addresses as their /64
+// prefix. A single IPv6 client usually controls a whole /64 and could
+// otherwise rotate addresses to get a fresh bucket for every attempt. Values
+// that are not an IP address are returned unchanged.
+func ClientKey(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	a = a.WithZone("").Unmap()
+	if a.Is4() {
+		return a.String()
+	}
+	return netip.PrefixFrom(a, 64).Masked().String()
 }

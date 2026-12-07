@@ -174,10 +174,19 @@ func TestRenewCertificateDB(t *testing.T) {
 			if a["old_serial"] != serial || a["new_serial"] != pki.SerialString(certs2.SerialNumber) || a["old_not_after"] == "" || a["new_not_after"] == "" {
 				t.Fatalf("audit details %v", a)
 			}
-			// A second request right away is too frequent.
-			g.handle(ctx, quiet, c, &agentv1.AgentMessage{Msg: &agentv1.AgentMessage_CertificateRequest{
+			// A second request right away is dropped by the per-connection
+			// limit (agent.cert_request_min_interval) ...
+			again := &agentv1.AgentMessage{Msg: &agentv1.AgentMessage_CertificateRequest{
 				CertificateRequest: &agentv1.CertificateRequest{CsrPem: csrPEM(t, key)},
-			}})
+			}}
+			g.handle(ctx, quiet, c, again)
+			if got := testutil.ToFloat64(g.tm.AgentMessagesDropped.WithLabelValues(telemetry.DropCertificateRequest)); got != 1 {
+				t.Fatalf("second request not dropped (%v)", got)
+			}
+			// ... and, past that limit (e.g. on a new connection), rejected as
+			// too frequent by the renewal policy.
+			c.certRequestGate = minInterval{}
+			g.handle(ctx, quiet, c, again)
 			if got := testutil.ToFloat64(g.tm.AgentCertRenewals.WithLabelValues(telemetry.RenewalTooFrequent)); got != 1 {
 				t.Fatalf("second renewal not rejected as too frequent (%v)", got)
 			}

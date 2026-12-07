@@ -179,6 +179,27 @@ func (q *Queries) ListServers(ctx context.Context) ([]Server, error) {
 	return items, nil
 }
 
+const lockServer = `-- name: LockServer :one
+SELECT id, name, status, agent_version, inventory, capabilities, last_seen_at, created_at FROM servers WHERE id = $1 FOR UPDATE
+`
+
+// Locks the server row until the end of the transaction.
+func (q *Queries) LockServer(ctx context.Context, id uuid.UUID) (Server, error) {
+	row := q.db.QueryRow(ctx, lockServer, id)
+	var i Server
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Status,
+		&i.AgentVersion,
+		&i.Inventory,
+		&i.Capabilities,
+		&i.LastSeenAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const serverNameExists = `-- name: ServerNameExists :one
 SELECT EXISTS (SELECT 1 FROM servers WHERE name = $1)
 `

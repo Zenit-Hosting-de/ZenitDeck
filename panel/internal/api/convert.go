@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
@@ -108,6 +110,35 @@ func userToProto(u sqlc.User) (*apiv1.User, error) {
 		Role:        role.Proto(),
 		LastLoginAt: timestampOrNil(u.LastLoginAt),
 	}, nil
+}
+
+// certificateToProto describes the active certificate of an agent. The
+// renewal point follows the gateway's renewal policy: fraction of the
+// lifetime, minus slack (issued_at stands in for NotBefore).
+func certificateToProto(c sqlc.AgentCert, fraction float64, slack time.Duration) *apiv1.ServerCertificate {
+	lifetime := c.NotAfter.Sub(c.CreatedAt)
+	due := c.CreatedAt.Add(time.Duration(float64(lifetime) * fraction)).Add(-slack)
+	return &apiv1.ServerCertificate{
+		Serial:       c.Serial,
+		IssuedAt:     timestamppb.New(c.CreatedAt),
+		NotAfter:     timestamppb.New(c.NotAfter),
+		RenewalDueAt: timestamppb.New(due),
+	}
+}
+
+// eventToProto converts a stored agent event. Details that cannot be
+// decoded are left out rather than failing the whole list.
+func eventToProto(e sqlc.AgentEvent) *apiv1.ServerEvent {
+	out := &apiv1.ServerEvent{Time: timestamppb.New(e.Time), Kind: e.Kind, Message: e.Message}
+	var d gateway.EventDetails
+	if err := json.Unmarshal(e.Details, &d); err != nil {
+		return out
+	}
+	out.Attributes = d.Attributes
+	if t, err := time.Parse(time.RFC3339Nano, d.AgentTime); err == nil {
+		out.AgentTime = timestamppb.New(t)
+	}
+	return out
 }
 
 func timestampOrNil(t *time.Time) *timestamppb.Timestamp {

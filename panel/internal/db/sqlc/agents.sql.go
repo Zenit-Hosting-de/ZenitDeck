@@ -12,11 +12,31 @@ import (
 	"github.com/google/uuid"
 )
 
+const activeAgentCert = `-- name: ActiveAgentCert :one
+SELECT serial, agent_id, agent_kind, not_after, created_at, revoked_at FROM agent_certs WHERE agent_id = $1 AND revoked_at IS NULL
+ORDER BY created_at DESC, serial DESC LIMIT 1
+`
+
+// Newest unrevoked certificate of an agent.
+func (q *Queries) ActiveAgentCert(ctx context.Context, agentID uuid.UUID) (AgentCert, error) {
+	row := q.db.QueryRow(ctx, activeAgentCert, agentID)
+	var i AgentCert
+	err := row.Scan(
+		&i.Serial,
+		&i.AgentID,
+		&i.AgentKind,
+		&i.NotAfter,
+		&i.CreatedAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
 const consumeEnrollToken = `-- name: ConsumeEnrollToken :one
 UPDATE enroll_tokens
 SET used_at = now()
 WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
-RETURNING id, token_hash, kind, name, labels, expires_at, used_at, created_by, created_at
+RETURNING id, token_hash, kind, name, labels, expires_at, used_at, created_by, created_at, server_id
 `
 
 func (q *Queries) ConsumeEnrollToken(ctx context.Context, tokenHash []byte) (EnrollToken, error) {
@@ -32,14 +52,15 @@ func (q *Queries) ConsumeEnrollToken(ctx context.Context, tokenHash []byte) (Enr
 		&i.UsedAt,
 		&i.CreatedBy,
 		&i.CreatedAt,
+		&i.ServerID,
 	)
 	return i, err
 }
 
 const createEnrollToken = `-- name: CreateEnrollToken :one
-INSERT INTO enroll_tokens (id, token_hash, kind, name, labels, expires_at, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, token_hash, kind, name, labels, expires_at, used_at, created_by, created_at
+INSERT INTO enroll_tokens (id, token_hash, kind, name, labels, expires_at, created_by, server_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING id, token_hash, kind, name, labels, expires_at, used_at, created_by, created_at, server_id
 `
 
 type CreateEnrollTokenParams struct {
@@ -50,6 +71,7 @@ type CreateEnrollTokenParams struct {
 	Labels    []byte
 	ExpiresAt time.Time
 	CreatedBy uuid.NullUUID
+	ServerID  uuid.NullUUID
 }
 
 func (q *Queries) CreateEnrollToken(ctx context.Context, arg CreateEnrollTokenParams) (EnrollToken, error) {
@@ -61,6 +83,7 @@ func (q *Queries) CreateEnrollToken(ctx context.Context, arg CreateEnrollTokenPa
 		arg.Labels,
 		arg.ExpiresAt,
 		arg.CreatedBy,
+		arg.ServerID,
 	)
 	var i EnrollToken
 	err := row.Scan(
@@ -73,6 +96,7 @@ func (q *Queries) CreateEnrollToken(ctx context.Context, arg CreateEnrollTokenPa
 		&i.UsedAt,
 		&i.CreatedBy,
 		&i.CreatedAt,
+		&i.ServerID,
 	)
 	return i, err
 }
@@ -200,22 +224,59 @@ func (q *Queries) LatestAgentCertIssuedAt(ctx context.Context, agentID uuid.UUID
 	return created_at, err
 }
 
+const listActiveAgentCerts = `-- name: ListActiveAgentCerts :many
+SELECT DISTINCT ON (agent_id) serial, agent_id, agent_kind, not_after, created_at, revoked_at FROM agent_certs WHERE revoked_at IS NULL
+ORDER BY agent_id, created_at DESC, serial DESC
+`
+
+// Newest unrevoked certificate of every agent.
+func (q *Queries) ListActiveAgentCerts(ctx context.Context) ([]AgentCert, error) {
+	rows, err := q.db.Query(ctx, listActiveAgentCerts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AgentCert
+	for rows.Next() {
+		var i AgentCert
+		if err := rows.Scan(
+			&i.Serial,
+			&i.AgentID,
+			&i.AgentKind,
+			&i.NotAfter,
+			&i.CreatedAt,
+			&i.RevokedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOpenEnrollTokens = `-- name: ListOpenEnrollTokens :many
-SELECT t.id, t.kind, t.name, t.labels, t.expires_at, t.created_at, COALESCE(u.username, '')::text AS created_by
+SELECT t.id, t.kind, t.name, t.labels, t.expires_at, t.created_at, COALESCE(u.username, '')::text AS created_by,
+       t.server_id, COALESCE(s.name, '')::text AS server_name
 FROM enroll_tokens AS t
 LEFT JOIN users AS u ON u.id = t.created_by
+LEFT JOIN servers AS s ON s.id = t.server_id
 WHERE t.used_at IS NULL AND t.expires_at > now()
 ORDER BY t.created_at DESC, t.id
 `
 
 type ListOpenEnrollTokensRow struct {
-	ID        uuid.UUID
-	Kind      string
-	Name      string
-	Labels    []byte
-	ExpiresAt time.Time
-	CreatedAt time.Time
-	CreatedBy string
+	ID         uuid.UUID
+	Kind       string
+	Name       string
+	Labels     []byte
+	ExpiresAt  time.Time
+	CreatedAt  time.Time
+	CreatedBy  string
+	ServerID   uuid.NullUUID
+	ServerName string
 }
 
 // Enrollment tokens that can still be used, newest first (never the hash).
@@ -236,6 +297,8 @@ func (q *Queries) ListOpenEnrollTokens(ctx context.Context) ([]ListOpenEnrollTok
 			&i.ExpiresAt,
 			&i.CreatedAt,
 			&i.CreatedBy,
+			&i.ServerID,
+			&i.ServerName,
 		); err != nil {
 			return nil, err
 		}

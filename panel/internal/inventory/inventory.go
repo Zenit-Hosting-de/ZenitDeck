@@ -11,10 +11,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"unicode/utf8"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -51,7 +52,9 @@ func Bound(inv *agentv1.Inventory, limit int) (Result, error) {
 	if inv == nil {
 		inv = &agentv1.Inventory{}
 	}
-	if b, err := encode(inv); err == nil && StoredSize(b) <= limit {
+	// PostgreSQL rejects \u0000 in jsonb: such inventories take the slow
+	// path, which removes NUL characters (textutil.Clean).
+	if b, err := encode(inv); err == nil && StoredSize(b) <= limit && !bytes.Contains(b, []byte(`\u0000`)) {
 		return Result{JSON: b}, nil
 	}
 	c, ok := proto.Clone(inv).(*agentv1.Inventory)
@@ -138,8 +141,8 @@ func StoredSize(b []byte) int {
 func clampFields(inv *agentv1.Inventory) bool {
 	changed := false
 	clamp := func(s *string, n int) {
-		if len(*s) > n {
-			*s = truncateUTF8(*s, n)
+		if c := textutil.Clean(*s, n); c != *s {
+			*s = c
 			changed = true
 		}
 	}
@@ -160,15 +163,4 @@ func clampFields(inv *agentv1.Inventory) bool {
 		}
 	}
 	return changed
-}
-
-// truncateUTF8 cuts s to at most n bytes without splitting a rune.
-func truncateUTF8(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
 }

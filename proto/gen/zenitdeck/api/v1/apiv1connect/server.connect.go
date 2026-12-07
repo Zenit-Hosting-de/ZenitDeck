@@ -56,6 +56,12 @@ const (
 	// ServerServicePingServerProcedure is the fully-qualified name of the ServerService's PingServer
 	// RPC.
 	ServerServicePingServerProcedure = "/zenitdeck.api.v1.ServerService/PingServer"
+	// ServerServiceRevokeAgentCertificatesProcedure is the fully-qualified name of the ServerService's
+	// RevokeAgentCertificates RPC.
+	ServerServiceRevokeAgentCertificatesProcedure = "/zenitdeck.api.v1.ServerService/RevokeAgentCertificates"
+	// ServerServiceListServerEventsProcedure is the fully-qualified name of the ServerService's
+	// ListServerEvents RPC.
+	ServerServiceListServerEventsProcedure = "/zenitdeck.api.v1.ServerService/ListServerEvents"
 )
 
 // ServerServiceClient is a client for the zenitdeck.api.v1.ServerService service.
@@ -74,6 +80,15 @@ type ServerServiceClient interface {
 	// confirm_name must equal the server name.
 	DeleteServer(context.Context, *connect.Request[v1.DeleteServerRequest]) (*connect.Response[v1.DeleteServerResponse], error)
 	PingServer(context.Context, *connect.Request[v1.PingServerRequest]) (*connect.Response[v1.PingServerResponse], error)
+	// RevokeAgentCertificates revokes every certificate of the server's agent
+	// and closes its connection at once; the server record (labels, metric
+	// history, audit context) stays. The agent has to be enrolled again
+	// (CreateEnrollToken with server_id). Admin only, fresh second factor;
+	// confirm_name must equal the server name (SECURITY.md 4.6).
+	RevokeAgentCertificates(context.Context, *connect.Request[v1.RevokeAgentCertificatesRequest]) (*connect.Response[v1.RevokeAgentCertificatesResponse], error)
+	// ListServerEvents returns the newest stored agent events of a server
+	// (at most agent.events_keep per server).
+	ListServerEvents(context.Context, *connect.Request[v1.ListServerEventsRequest]) (*connect.Response[v1.ListServerEventsResponse], error)
 }
 
 // NewServerServiceClient constructs a client for the zenitdeck.api.v1.ServerService service. By
@@ -135,19 +150,33 @@ func NewServerServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithSchema(serverServiceMethods.ByName("PingServer")),
 			connect.WithClientOptions(opts...),
 		),
+		revokeAgentCertificates: connect.NewClient[v1.RevokeAgentCertificatesRequest, v1.RevokeAgentCertificatesResponse](
+			httpClient,
+			baseURL+ServerServiceRevokeAgentCertificatesProcedure,
+			connect.WithSchema(serverServiceMethods.ByName("RevokeAgentCertificates")),
+			connect.WithClientOptions(opts...),
+		),
+		listServerEvents: connect.NewClient[v1.ListServerEventsRequest, v1.ListServerEventsResponse](
+			httpClient,
+			baseURL+ServerServiceListServerEventsProcedure,
+			connect.WithSchema(serverServiceMethods.ByName("ListServerEvents")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // serverServiceClient implements ServerServiceClient.
 type serverServiceClient struct {
-	createEnrollToken  *connect.Client[v1.CreateEnrollTokenRequest, v1.CreateEnrollTokenResponse]
-	listEnrollTokens   *connect.Client[v1.ListEnrollTokensRequest, v1.ListEnrollTokensResponse]
-	revokeEnrollToken  *connect.Client[v1.RevokeEnrollTokenRequest, v1.RevokeEnrollTokenResponse]
-	listServers        *connect.Client[v1.ListServersRequest, v1.ListServersResponse]
-	getServer          *connect.Client[v1.GetServerRequest, v1.GetServerResponse]
-	updateServerLabels *connect.Client[v1.UpdateServerLabelsRequest, v1.UpdateServerLabelsResponse]
-	deleteServer       *connect.Client[v1.DeleteServerRequest, v1.DeleteServerResponse]
-	pingServer         *connect.Client[v1.PingServerRequest, v1.PingServerResponse]
+	createEnrollToken       *connect.Client[v1.CreateEnrollTokenRequest, v1.CreateEnrollTokenResponse]
+	listEnrollTokens        *connect.Client[v1.ListEnrollTokensRequest, v1.ListEnrollTokensResponse]
+	revokeEnrollToken       *connect.Client[v1.RevokeEnrollTokenRequest, v1.RevokeEnrollTokenResponse]
+	listServers             *connect.Client[v1.ListServersRequest, v1.ListServersResponse]
+	getServer               *connect.Client[v1.GetServerRequest, v1.GetServerResponse]
+	updateServerLabels      *connect.Client[v1.UpdateServerLabelsRequest, v1.UpdateServerLabelsResponse]
+	deleteServer            *connect.Client[v1.DeleteServerRequest, v1.DeleteServerResponse]
+	pingServer              *connect.Client[v1.PingServerRequest, v1.PingServerResponse]
+	revokeAgentCertificates *connect.Client[v1.RevokeAgentCertificatesRequest, v1.RevokeAgentCertificatesResponse]
+	listServerEvents        *connect.Client[v1.ListServerEventsRequest, v1.ListServerEventsResponse]
 }
 
 // CreateEnrollToken calls zenitdeck.api.v1.ServerService.CreateEnrollToken.
@@ -190,6 +219,16 @@ func (c *serverServiceClient) PingServer(ctx context.Context, req *connect.Reque
 	return c.pingServer.CallUnary(ctx, req)
 }
 
+// RevokeAgentCertificates calls zenitdeck.api.v1.ServerService.RevokeAgentCertificates.
+func (c *serverServiceClient) RevokeAgentCertificates(ctx context.Context, req *connect.Request[v1.RevokeAgentCertificatesRequest]) (*connect.Response[v1.RevokeAgentCertificatesResponse], error) {
+	return c.revokeAgentCertificates.CallUnary(ctx, req)
+}
+
+// ListServerEvents calls zenitdeck.api.v1.ServerService.ListServerEvents.
+func (c *serverServiceClient) ListServerEvents(ctx context.Context, req *connect.Request[v1.ListServerEventsRequest]) (*connect.Response[v1.ListServerEventsResponse], error) {
+	return c.listServerEvents.CallUnary(ctx, req)
+}
+
 // ServerServiceHandler is an implementation of the zenitdeck.api.v1.ServerService service.
 type ServerServiceHandler interface {
 	CreateEnrollToken(context.Context, *connect.Request[v1.CreateEnrollTokenRequest]) (*connect.Response[v1.CreateEnrollTokenResponse], error)
@@ -206,6 +245,15 @@ type ServerServiceHandler interface {
 	// confirm_name must equal the server name.
 	DeleteServer(context.Context, *connect.Request[v1.DeleteServerRequest]) (*connect.Response[v1.DeleteServerResponse], error)
 	PingServer(context.Context, *connect.Request[v1.PingServerRequest]) (*connect.Response[v1.PingServerResponse], error)
+	// RevokeAgentCertificates revokes every certificate of the server's agent
+	// and closes its connection at once; the server record (labels, metric
+	// history, audit context) stays. The agent has to be enrolled again
+	// (CreateEnrollToken with server_id). Admin only, fresh second factor;
+	// confirm_name must equal the server name (SECURITY.md 4.6).
+	RevokeAgentCertificates(context.Context, *connect.Request[v1.RevokeAgentCertificatesRequest]) (*connect.Response[v1.RevokeAgentCertificatesResponse], error)
+	// ListServerEvents returns the newest stored agent events of a server
+	// (at most agent.events_keep per server).
+	ListServerEvents(context.Context, *connect.Request[v1.ListServerEventsRequest]) (*connect.Response[v1.ListServerEventsResponse], error)
 }
 
 // NewServerServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -263,6 +311,18 @@ func NewServerServiceHandler(svc ServerServiceHandler, opts ...connect.HandlerOp
 		connect.WithSchema(serverServiceMethods.ByName("PingServer")),
 		connect.WithHandlerOptions(opts...),
 	)
+	serverServiceRevokeAgentCertificatesHandler := connect.NewUnaryHandler(
+		ServerServiceRevokeAgentCertificatesProcedure,
+		svc.RevokeAgentCertificates,
+		connect.WithSchema(serverServiceMethods.ByName("RevokeAgentCertificates")),
+		connect.WithHandlerOptions(opts...),
+	)
+	serverServiceListServerEventsHandler := connect.NewUnaryHandler(
+		ServerServiceListServerEventsProcedure,
+		svc.ListServerEvents,
+		connect.WithSchema(serverServiceMethods.ByName("ListServerEvents")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/zenitdeck.api.v1.ServerService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ServerServiceCreateEnrollTokenProcedure:
@@ -281,6 +341,10 @@ func NewServerServiceHandler(svc ServerServiceHandler, opts ...connect.HandlerOp
 			serverServiceDeleteServerHandler.ServeHTTP(w, r)
 		case ServerServicePingServerProcedure:
 			serverServicePingServerHandler.ServeHTTP(w, r)
+		case ServerServiceRevokeAgentCertificatesProcedure:
+			serverServiceRevokeAgentCertificatesHandler.ServeHTTP(w, r)
+		case ServerServiceListServerEventsProcedure:
+			serverServiceListServerEventsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -320,4 +384,12 @@ func (UnimplementedServerServiceHandler) DeleteServer(context.Context, *connect.
 
 func (UnimplementedServerServiceHandler) PingServer(context.Context, *connect.Request[v1.PingServerRequest]) (*connect.Response[v1.PingServerResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("zenitdeck.api.v1.ServerService.PingServer is not implemented"))
+}
+
+func (UnimplementedServerServiceHandler) RevokeAgentCertificates(context.Context, *connect.Request[v1.RevokeAgentCertificatesRequest]) (*connect.Response[v1.RevokeAgentCertificatesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("zenitdeck.api.v1.ServerService.RevokeAgentCertificates is not implemented"))
+}
+
+func (UnimplementedServerServiceHandler) ListServerEvents(context.Context, *connect.Request[v1.ListServerEventsRequest]) (*connect.Response[v1.ListServerEventsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("zenitdeck.api.v1.ServerService.ListServerEvents is not implemented"))
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/enroll"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
@@ -33,6 +34,7 @@ type AgentGateway interface {
 	Capabilities(agentID uuid.UUID) (*agentv1.Capabilities, bool)
 	Disconnect(agentID uuid.UUID, reason string)
 	Execute(ctx context.Context, r gateway.Request) (*agentv1.ActionResult, error)
+	Clock(agentID uuid.UUID) (gateway.ClockStatus, bool)
 }
 
 var _ AgentGateway = (*gateway.Gateway)(nil)
@@ -46,7 +48,17 @@ type ServerOptions struct {
 	// FreshMFAWindow is how recent the last second factor verification must be for
 	// dangerous actions such as deleting a server.
 	FreshMFAWindow time.Duration
+	// RenewalFraction and RenewalSlack are the renewal policy of agent
+	// certificates (gateway.Options); they only derive renewal_due_at.
+	RenewalFraction float64
+	RenewalSlack    time.Duration
 }
+
+// Bounds of ListServerEvents.
+const (
+	defaultEventsLimit = 50
+	maxEventsLimit     = 1000
+)
 
 // ServerHandler implements apiv1connect.ServerServiceHandler.
 type ServerHandler struct {
@@ -64,12 +76,16 @@ var _ apiv1connect.ServerServiceHandler = (*ServerHandler)(nil)
 
 // NewServerHandler returns the handler.
 func NewServerHandler(pool *pgxpool.Pool, es *enroll.Service, gw AgentGateway, al *audit.Logger, log *slog.Logger, opts ServerOptions) *ServerHandler {
+	if opts.RenewalFraction <= 0 {
+		opts.RenewalFraction = gateway.DefaultRenewalFraction
+	}
 	return &ServerHandler{pool: pool, q: sqlc.New(pool), enroll: es, gw: gw, audit: al, log: log, opts: opts, now: time.Now}
 }
 
 var (
 	errNotFound    = connect.NewError(connect.CodeNotFound, errors.New("server not found"))
 	errConfirmName = errors.New("confirm_name does not match the server name")
+	errFreshMFA    = errors.New("fresh second factor required: verify your TOTP code again")
 )
 
 // CreateEnrollToken creates a one-time enrollment token and returns the install command.
@@ -79,11 +95,35 @@ func (h *ServerHandler) CreateEnrollToken(ctx context.Context, req *connect.Requ
 	entry.TargetKind = "enroll_token"
 	entry.Details = map[string]any{"name": req.Msg.GetName(), "labels": req.Msg.GetLabels(), "ttl_seconds": req.Msg.GetTtlSeconds()}
 
+	// A re-enrollment token lets whoever uses it take over an existing
+	// server record (its id, labels and history): admins only, with a
+	// fresh second factor (SECURITY.md 4.1).
+	var serverID uuid.UUID
+	if sid := req.Msg.GetServerId(); sid != "" {
+		var err error
+		if serverID, err = parseID(sid); err != nil {
+			return nil, err
+		}
+		entry.Action = "enroll_token.create_reenroll"
+		entry.Details["server_id"] = serverID.String()
+		if p.Role < auth.RoleAdmin {
+			return nil, h.deny(ctx, entry, connect.CodePermissionDenied, errors.New("re-enrollment tokens require the admin role"))
+		}
+		if !freshMFA(p, h.now(), h.opts.FreshMFAWindow) {
+			return nil, h.deny(ctx, entry, connect.CodePermissionDenied, errFreshMFA)
+		}
+	}
+
 	var tok enroll.Token
 	err := pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
 		var err error
-		tok, err = h.enroll.CreateToken(ctx, sqlc.New(tx), req.Msg.GetName(), req.Msg.GetLabels(),
-			time.Duration(req.Msg.GetTtlSeconds())*time.Second, p.UserID)
+		tok, err = h.enroll.CreateToken(ctx, sqlc.New(tx), enroll.TokenRequest{
+			Name: req.Msg.GetName(), Labels: req.Msg.GetLabels(), TTL: time.Duration(req.Msg.GetTtlSeconds()) * time.Second,
+			ServerID: serverID, CreatedBy: p.UserID,
+		})
+		if errors.Is(err, enroll.ErrServerNotFound) {
+			return errNotFound
+		}
 		if err != nil {
 			return err
 		}
@@ -122,7 +162,15 @@ func enrollTokenToProto(t enroll.OpenToken) *apiv1.EnrollToken {
 	return &apiv1.EnrollToken{
 		Id: t.ID.String(), Name: t.Name, Labels: t.Labels, CreatedBy: t.CreatedBy,
 		CreatedAt: timestamppb.New(t.CreatedAt), ExpiresAt: timestamppb.New(t.ExpiresAt),
+		ServerId: uuidOrEmpty(t.ServerID), ServerName: t.ServerName,
 	}
+}
+
+func uuidOrEmpty(id uuid.UUID) string {
+	if id == uuid.Nil {
+		return ""
+	}
+	return id.String()
 }
 
 var errTokenNotFound = connect.NewError(connect.CodeNotFound, enroll.ErrTokenNotFound)
@@ -170,6 +218,14 @@ func (h *ServerHandler) ListServers(ctx context.Context, req *connect.Request[ap
 	if err != nil {
 		return nil, h.internal("list server labels", err)
 	}
+	certRows, err := h.q.ListActiveAgentCerts(ctx)
+	if err != nil {
+		return nil, h.internal("list agent certificates", err)
+	}
+	certs := make(map[uuid.UUID]*sqlc.AgentCert, len(certRows))
+	for i := range certRows {
+		certs[certRows[i].AgentID] = &certRows[i]
+	}
 	byServer := map[uuid.UUID]map[string]string{}
 	for _, l := range labelRows {
 		m := byServer[l.ServerID]
@@ -184,7 +240,7 @@ func (h *ServerHandler) ListServers(ctx context.Context, req *connect.Request[ap
 		if !matchLabels(byServer[s.ID], selector) {
 			continue
 		}
-		ps, err := h.toProto(s, byServer[s.ID])
+		ps, err := h.toProto(s, byServer[s.ID], certs[s.ID])
 		if err != nil {
 			return nil, h.internal("convert server", err)
 		}
@@ -265,7 +321,7 @@ func (h *ServerHandler) DeleteServer(ctx context.Context, req *connect.Request[a
 		if err := h.audit.Write(ctx, entry); err != nil {
 			return nil, connect.NewError(connect.CodeInternal, errors.New("audit failed"))
 		}
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("fresh second factor required: verify your TOTP code again"))
+		return nil, connect.NewError(connect.CodePermissionDenied, errFreshMFA)
 	}
 
 	err = pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
@@ -322,6 +378,10 @@ func (h *ServerHandler) PingServer(ctx context.Context, req *connect.Request[api
 	p := mustPrincipal(ctx)
 	entry := actorEntry(ctx, p, "server.ping")
 	entry.TargetKind, entry.TargetID = "server", id.String()
+	// The audit id travels in the signed envelope, so the agent's journal
+	// entry of the action can be matched with the panel's audit record.
+	auditID := audit.NewActionID()
+	entry.Details = map[string]any{audit.DetailAuditID: auditID}
 
 	nonce := make([]byte, 8)
 	if _, err := rand.Read(nonce); err != nil {
@@ -334,6 +394,7 @@ func (h *ServerHandler) PingServer(ctx context.Context, req *connect.Request[api
 	res, err := h.gw.Execute(pctx, gateway.Request{
 		AgentID:     id,
 		RequestedBy: p.Username,
+		AuditID:     auditID,
 		Set: func(e *agentv1.ActionEnvelope) {
 			e.Action = &agentv1.ActionEnvelope_Ping{Ping: &agentv1.PingAction{Payload: payload}}
 		},
@@ -348,17 +409,94 @@ func (h *ServerHandler) PingServer(ctx context.Context, req *connect.Request[api
 		return nil, pingError(err)
 	}
 	ms := uint32(rtt / time.Millisecond)
-	entry.Details = map[string]any{"round_trip_ms": ms}
+	entry.Details["round_trip_ms"] = ms
 	if err := h.audit.Write(ctx, entry); err != nil {
 		h.log.Error("audit ping", "err", err)
 	}
 	return connect.NewResponse(&apiv1.PingServerResponse{RoundTripMs: ms}), nil
 }
 
+// maxAgentErrorLen bounds an agent reported error in API errors and audit records.
+const maxAgentErrorLen = 1024
+
+// RevokeAgentCertificates revokes every certificate of the server's agent
+// and closes its connection; the server stays listed and can be enrolled
+// again with a re-enrollment token. Like DeleteServer it needs the typed
+// server name and a fresh second factor. Audited as agent.cert_revoke.
+func (h *ServerHandler) RevokeAgentCertificates(ctx context.Context, req *connect.Request[apiv1.RevokeAgentCertificatesRequest]) (*connect.Response[apiv1.RevokeAgentCertificatesResponse], error) {
+	id, err := parseID(req.Msg.GetId())
+	if err != nil {
+		return nil, err
+	}
+	p := mustPrincipal(ctx)
+	entry := actorEntry(ctx, p, "agent.cert_revoke")
+	entry.TargetKind, entry.TargetID = "server", id.String()
+	entry.Details = map[string]any{"confirm_name": req.Msg.GetConfirmName()}
+	if !freshMFA(p, h.now(), h.opts.FreshMFAWindow) {
+		return nil, h.deny(ctx, entry, connect.CodePermissionDenied, errFreshMFA)
+	}
+
+	var revoked int64
+	err = pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
+		q := sqlc.New(tx)
+		s, err := q.LockServer(ctx, id)
+		if err != nil {
+			return err
+		}
+		entry.Details["name"] = s.Name
+		if req.Msg.GetConfirmName() != s.Name {
+			return errConfirmName
+		}
+		if revoked, err = q.RevokeAgentCerts(ctx, id); err != nil {
+			return err
+		}
+		e := entry
+		e.Details["revoked"] = revoked
+		return h.audit.WriteTx(ctx, tx, e)
+	})
+	if errors.Is(err, errConfirmName) {
+		return nil, h.deny(ctx, entry, connect.CodeFailedPrecondition, errConfirmName)
+	}
+	if err != nil {
+		return nil, h.writeFailed(ctx, entry, err)
+	}
+	// New connections are refused from now on; close the current one.
+	h.gw.Disconnect(id, "agent certificates revoked")
+	h.log.Info("agent certificates revoked", "server_id", id, "revoked", revoked, "by", p.Username)
+	return connect.NewResponse(&apiv1.RevokeAgentCertificatesResponse{Revoked: uint32(min(revoked, 1<<32-1))}), nil // #nosec G115 -- clamped
+}
+
+// ListServerEvents returns the newest stored agent events of a server.
+func (h *ServerHandler) ListServerEvents(ctx context.Context, req *connect.Request[apiv1.ListServerEventsRequest]) (*connect.Response[apiv1.ListServerEventsResponse], error) {
+	id, err := parseID(req.Msg.GetId())
+	if err != nil {
+		return nil, err
+	}
+	if _, err := h.q.GetServer(ctx, id); errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound
+	} else if err != nil {
+		return nil, h.internal("get server", err)
+	}
+	limit := req.Msg.GetLimit()
+	if limit == 0 {
+		limit = defaultEventsLimit
+	}
+	limit = min(limit, maxEventsLimit)
+	rows, err := h.q.ListAgentEvents(ctx, sqlc.ListAgentEventsParams{ServerID: id, Limit: int32(limit)}) // #nosec G115 -- at most maxEventsLimit
+	if err != nil {
+		return nil, h.internal("list agent events", err)
+	}
+	out := make([]*apiv1.ServerEvent, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, eventToProto(r))
+	}
+	return connect.NewResponse(&apiv1.ListServerEventsResponse{Events: out}), nil
+}
+
 // checkPingResult verifies that the agent echoed the payload successfully.
 func checkPingResult(res *agentv1.ActionResult, payload string) error {
 	if res.GetStatus() != agentv1.ResultStatus_RESULT_STATUS_OK {
-		return fmt.Errorf("ping failed on agent: %s %s", res.GetStatus(), res.GetError())
+		return fmt.Errorf("ping failed on agent: %s %s", res.GetStatus(), textutil.Clean(res.GetError(), maxAgentErrorLen))
 	}
 	if res.GetPing().GetPayload() != payload {
 		return errors.New("ping returned an unexpected payload")
@@ -396,20 +534,48 @@ func (h *ServerHandler) load(ctx context.Context, q *sqlc.Queries, id uuid.UUID)
 	if err != nil {
 		return nil, h.internal("list labels", err)
 	}
-	out, err := h.toProto(s, labelsToMap(labels))
+	var cert *sqlc.AgentCert
+	switch c, err := q.ActiveAgentCert(ctx, id); {
+	case err == nil:
+		cert = &c
+	case !errors.Is(err, pgx.ErrNoRows):
+		return nil, h.internal("get agent certificate", err)
+	}
+	out, err := h.toProto(s, labelsToMap(labels), cert)
 	if err != nil {
 		return nil, h.internal("convert server", err)
 	}
 	return out, nil
 }
 
-func (h *ServerHandler) toProto(s sqlc.Server, labels map[string]string) (*apiv1.Server, error) {
+func (h *ServerHandler) toProto(s sqlc.Server, labels map[string]string, cert *sqlc.AgentCert) (*apiv1.Server, error) {
 	connected := h.gw.IsConnected(s.ID)
 	var live *agentv1.Capabilities
 	if connected {
 		live, _ = h.gw.Capabilities(s.ID)
 	}
-	return serverToProto(s, labels, connected, live)
+	out, err := serverToProto(s, labels, connected, live)
+	if err != nil {
+		return nil, err
+	}
+	if cert != nil {
+		out.Certificate = certificateToProto(*cert, h.opts.RenewalFraction, h.opts.RenewalSlack)
+	}
+	if clock, ok := h.gw.Clock(s.ID); ok {
+		ms := clock.Offset.Milliseconds()
+		out.ClockOffsetMs = &ms
+		out.ActionsClockOk = clock.ActionsOK
+	}
+	return out, nil
+}
+
+// deny audits a refused request and returns the Connect error.
+func (h *ServerHandler) deny(ctx context.Context, e audit.Entry, code connect.Code, reason error) error {
+	e.Result, e.Error = audit.ResultDenied, reason.Error()
+	if err := h.audit.Write(ctx, e); err != nil {
+		return connect.NewError(connect.CodeInternal, errors.New("audit failed"))
+	}
+	return connect.NewError(code, reason)
 }
 
 // writeFailed audits a failed write and maps the error.

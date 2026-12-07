@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -36,6 +37,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/metrics"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/pki"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -58,13 +60,33 @@ var (
 	errCertExpired      = errors.New("client certificate expired")
 )
 
-// Default renewal policy (config agent.renewal_*).
+// Defaults of the options (config agent.*), used when an option is zero.
 const (
-	DefaultRenewalFraction    = 2.0 / 3.0
-	DefaultRenewalSlack       = time.Hour
-	DefaultRenewalMinInterval = time.Hour
-	DefaultEventLogPerMinute  = 30
-	DefaultDBTimeout          = 5 * time.Second
+	DefaultRenewalFraction         = 2.0 / 3.0
+	DefaultRenewalSlack            = time.Hour
+	DefaultRenewalMinInterval      = time.Hour
+	DefaultEventLogPerMinute       = 30
+	DefaultDBTimeout               = 5 * time.Second
+	DefaultInventoryMinInterval    = 30 * time.Second
+	DefaultCertRequestMinInterval  = time.Minute
+	DefaultHandshakeTimeout        = 10 * time.Second
+	DefaultMaxConnections          = 10000
+	DefaultMaxStreamsPerConnection = 16
+	DefaultMaxMessageBytes         = 8 << 20
+	DefaultKeepaliveTime           = 30 * time.Second
+	DefaultKeepaliveTimeout        = 10 * time.Second
+	DefaultServerCertValidity      = 365 * 24 * time.Hour
+	DefaultServerCertRenewBefore   = 30 * 24 * time.Hour
+	DefaultEventsKeep              = 100
+	// keepaliveMinTime is the shortest client keepalive interval the
+	// listener tolerates (agents ping every 30 s at most).
+	keepaliveMinTime = 10 * time.Second
+	// DefaultClockMaxCorrection is the agent's clock.max_correction_seconds
+	// default, assumed for agents that do not report their setting.
+	DefaultClockMaxCorrection = 10 * time.Minute
+	// ActionClockSkew is the tolerance of the agent's time window check of
+	// signed actions (protocol constant, ARCHITECTURE.md 3.4).
+	ActionClockSkew = 30 * time.Second
 )
 
 // Options configures the gateway.
@@ -92,14 +114,42 @@ type Options struct {
 	RenewalSlack    time.Duration
 	// RenewalMinInterval is the minimum time between two certificates of one agent.
 	RenewalMinInterval time.Duration
-	// EventLogPerMinute bounds the logged agent events per connection.
+	// EventLogPerMinute bounds the logged and stored agent events per connection.
 	EventLogPerMinute int
+	// EventsKeep is the number of agent events kept per server (agent_events).
+	EventsKeep int
+
+	// InventoryMinInterval and CertRequestMinInterval are the minimum
+	// distances between two Inventory or CertificateRequest messages of a
+	// connection; earlier ones are dropped without a database call.
+	InventoryMinInterval   time.Duration
+	CertRequestMinInterval time.Duration
+
+	// Transport limits of the agent listener (GRPCServer, Listener).
+	HandshakeTimeout        time.Duration
+	MaxConnections          int
+	MaxStreamsPerConnection uint32
+	MaxMessageBytes         int
+	KeepaliveTime           time.Duration
+	KeepaliveTimeout        time.Duration
+	// ServerCertValidity is the lifetime of the gateway server certificate
+	// issued from the internal CA; it is replaced ServerCertRenewBefore its expiry.
+	ServerCertValidity    time.Duration
+	ServerCertRenewBefore time.Duration
 
 	// Audit records agent-originated changes (certificate renewals); nil
 	// disables auditing (tests only).
 	Audit *audit.Logger
 	// Telemetry records the gateway metrics; nil discards them.
 	Telemetry *telemetry.Metrics
+}
+
+// agentStore is the database access of the per-message handlers (tests
+// replace it to count calls).
+type agentStore interface {
+	TouchServer(ctx context.Context, id uuid.UUID) error
+	SetServerInventory(ctx context.Context, arg sqlc.SetServerInventoryParams) error
+	LatestAgentCertIssuedAt(ctx context.Context, agentID uuid.UUID) (time.Time, error)
 }
 
 // MetricsIngester stores agent metrics (implemented by *metrics.Ingester).
@@ -113,6 +163,7 @@ type Gateway struct {
 
 	pool   *pgxpool.Pool
 	q      *sqlc.Queries
+	store  agentStore
 	ca     *pki.CA
 	signer *keystore.Signer
 	log    *slog.Logger
@@ -121,12 +172,20 @@ type Gateway struct {
 	tm  *telemetry.Metrics
 	now func() time.Time
 
+	// mu only guards the registry (conns, closing); it is never held during
+	// database calls. Registration changes of one agent are serialized by
+	// agentLocks instead.
 	mu      sync.RWMutex
 	conns   map[uuid.UUID]*conn
 	closing bool // set by Shutdown; new streams are refused
 
+	agentLocks agentLocks
+
 	certMu     sync.Mutex
 	serverCert *tls.Certificate
+
+	// events stores agent events (agent_events); nil disables storage.
+	events *EventStore
 
 	// invWarns throttles the warnings about inventories the gateway had to
 	// shorten (across all agents: Hello happens once per connection).
@@ -160,9 +219,42 @@ func New(pool *pgxpool.Pool, ca *pki.CA, signer *keystore.Signer, log *slog.Logg
 	if opts.EventLogPerMinute == 0 {
 		opts.EventLogPerMinute = DefaultEventLogPerMinute
 	}
-	return &Gateway{pool: pool, q: sqlc.New(pool), ca: ca, signer: signer, log: log, opts: opts,
+	setDefaults(&opts)
+	q := sqlc.New(pool)
+	g := &Gateway{pool: pool, q: q, store: q, ca: ca, signer: signer, log: log, opts: opts,
 		tm: telemetry.Discard(opts.Telemetry), now: time.Now, conns: map[uuid.UUID]*conn{},
 		invWarns: logthrottle.New(time.Minute, inventoryWarnsPerMinute)}
+	if pool != nil {
+		g.events = NewEventStore(pool, opts.EventsKeep)
+	}
+	return g
+}
+
+func setDefaults(o *Options) {
+	def := func(d *time.Duration, v time.Duration) {
+		if *d == 0 {
+			*d = v
+		}
+	}
+	def(&o.InventoryMinInterval, DefaultInventoryMinInterval)
+	def(&o.CertRequestMinInterval, DefaultCertRequestMinInterval)
+	def(&o.HandshakeTimeout, DefaultHandshakeTimeout)
+	def(&o.KeepaliveTime, DefaultKeepaliveTime)
+	def(&o.KeepaliveTimeout, DefaultKeepaliveTimeout)
+	def(&o.ServerCertValidity, DefaultServerCertValidity)
+	def(&o.ServerCertRenewBefore, DefaultServerCertRenewBefore)
+	if o.MaxConnections == 0 {
+		o.MaxConnections = DefaultMaxConnections
+	}
+	if o.MaxStreamsPerConnection == 0 {
+		o.MaxStreamsPerConnection = DefaultMaxStreamsPerConnection
+	}
+	if o.MaxMessageBytes == 0 {
+		o.MaxMessageBytes = DefaultMaxMessageBytes
+	}
+	if o.EventsKeep == 0 {
+		o.EventsKeep = DefaultEventsKeep
+	}
 }
 
 // TLSConfig returns the server TLS configuration: TLS 1.3 only, client certificate
@@ -180,26 +272,48 @@ func (g *Gateway) TLSConfig() *tls.Config {
 func (g *Gateway) getCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	g.certMu.Lock()
 	defer g.certMu.Unlock()
-	if g.serverCert == nil || time.Until(g.serverCert.Leaf.NotAfter) < 30*24*time.Hour {
-		c, err := g.ca.IssueServerCert(g.opts.Hostnames, 365*24*time.Hour)
+	if g.serverCert == nil || g.now().Add(g.opts.ServerCertRenewBefore).After(g.serverCert.Leaf.NotAfter) {
+		c, err := g.ca.IssueServerCert(g.opts.Hostnames, g.opts.ServerCertValidity)
 		if err != nil {
 			return nil, err
 		}
 		g.serverCert = &c
+		g.tm.SetCertificateExpiry(telemetry.CertAgentGateway, c.Leaf.NotAfter)
 	}
 	return g.serverCert, nil
 }
 
-// GRPCServer returns a gRPC server with the gateway registered.
+// PrepareServerCertificate issues the gateway server certificate now (it is
+// otherwise issued on the first handshake), so that its expiry is exported
+// from startup on.
+func (g *Gateway) PrepareServerCertificate() error {
+	_, err := g.getCertificate(nil)
+	return err
+}
+
+// GRPCServer returns a gRPC server with the gateway registered. The TLS
+// handshake of a new connection must finish within agent.handshake_timeout,
+// and a connection may carry at most agent.max_streams_per_connection
+// concurrent streams (HTTP/2 SETTINGS_MAX_CONCURRENT_STREAMS; excess streams
+// are refused). Serve it on Listener(l) to also bound the number of
+// connections.
 func (g *Gateway) GRPCServer() *grpc.Server {
 	s := grpc.NewServer(
 		grpc.Creds(credentials.NewTLS(g.TLSConfig())),
-		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 10 * time.Second, PermitWithoutStream: true}),
-		grpc.KeepaliveParams(keepalive.ServerParameters{Time: 30 * time.Second, Timeout: 10 * time.Second}),
-		grpc.MaxRecvMsgSize(8<<20),
+		grpc.ConnectionTimeout(g.opts.HandshakeTimeout),
+		grpc.MaxConcurrentStreams(g.opts.MaxStreamsPerConnection),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: keepaliveMinTime, PermitWithoutStream: true}),
+		grpc.KeepaliveParams(keepalive.ServerParameters{Time: g.opts.KeepaliveTime, Timeout: g.opts.KeepaliveTimeout}),
+		grpc.MaxRecvMsgSize(g.opts.MaxMessageBytes),
 	)
 	agentv1.RegisterAgentGatewayServiceServer(s, g)
 	return s
+}
+
+// Listener wraps the agent listener with the connection limit
+// (agent.max_connections).
+func (g *Gateway) Listener(l net.Listener) net.Listener {
+	return LimitListener(l, g.opts.MaxConnections, g.tm.AgentConnectionsOpen)
 }
 
 // Start marks all servers offline (single instance) and runs the liveness checker until ctx ends.
@@ -274,7 +388,12 @@ func (g *Gateway) Capabilities(agentID uuid.UUID) (*agentv1.Capabilities, bool) 
 }
 
 // Disconnect closes the control stream of an agent (e.g. after revocation).
+// It waits for a registration of the agent that is in progress (at most
+// agent.db_timeout), so that a stream whose certificate was revoked while it
+// was being admitted is closed as well.
 func (g *Gateway) Disconnect(agentID uuid.UUID, reason string) {
+	unlock := g.agentLocks.lock(agentID)
+	defer unlock()
 	g.mu.RLock()
 	c := g.conns[agentID]
 	g.mu.RUnlock()
@@ -387,6 +506,7 @@ func (g *Gateway) Control(stream agentv1.AgentGatewayService_ControlServer) erro
 	defer cancel(nil)
 	c := g.newConn(agentID, serial, id.cert, hello, cancel, ctx.Done())
 	c.touch()
+	c.setClock(hello, g.now())
 
 	inv, capsJSON, err := helloJSON(hello)
 	if err != nil {
@@ -397,58 +517,15 @@ func (g *Gateway) Control(stream agentv1.AgentGatewayService_ControlServer) erro
 	g.warnInventoryShortened(log, "hello", inv)
 	invJSON := inv.JSON
 
-	// The status write and the registration happen in one critical section
-	// (the cleanup of a replaced connection writes "offline" under the same
-	// lock), so the database status always matches the registered conn.
-	g.mu.Lock()
-	if g.closing {
-		g.mu.Unlock()
-		g.rejectConn(telemetry.RejectShutdown)
-		return status.Error(codes.Unavailable, "panel shutting down")
+	if err := g.register(ctx, log, c, hello, invJSON, capsJSON); err != nil {
+		return err
 	}
-	dctx, dcancel := g.dbContext(ctx)
-	n, err := g.q.SetServerOnline(dctx, sqlc.SetServerOnlineParams{
-		ID: agentID, AgentVersion: truncate(hello.GetAgentVersion(), 64), Inventory: invJSON, Capabilities: capsJSON,
-	})
-	dcancel()
-	if err != nil {
-		g.mu.Unlock()
-		g.rejectConn(telemetry.RejectInternal)
-		log.Error("mark server online", "err", err)
-		return status.Error(codes.Internal, "internal error")
-	}
-	if n == 0 {
-		// The server was deleted after identify() (DeleteServer revokes the
-		// certificates and deletes the row in one transaction, then calls
-		// Disconnect, which may have run before this registration).
-		g.mu.Unlock()
-		g.rejectConn(telemetry.RejectServerDeleted)
-		log.Warn("agent connection rejected: server deleted")
-		return status.Error(codes.PermissionDenied, "certificate not accepted")
-	}
-	if old := g.conns[agentID]; old != nil {
-		old.close(errReplaced)
-	}
-	g.conns[agentID] = c
-	g.tm.AgentsConnected.Set(float64(len(g.conns)))
-	g.mu.Unlock()
 	g.tm.AgentConnections.WithLabelValues("accepted").Inc()
-	log.Info("agent connected", "version", hello.GetAgentVersion())
+	log.Info("agent connected", "version", textutil.Clean(hello.GetAgentVersion(), maxAgentVersionLen))
 	g.retirePredecessors(ctx, log, agentID, serial)
 
 	defer func() {
-		g.mu.Lock()
-		if g.conns[agentID] == c {
-			delete(g.conns, agentID)
-			g.tm.AgentsConnected.Set(float64(len(g.conns)))
-			// Use a fresh context: the stream context is already canceled.
-			dbctx, dbcancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if err := g.q.SetServerOffline(dbctx, agentID); err != nil {
-				log.Error("mark server offline", "err", err)
-			}
-			dbcancel()
-		}
-		g.mu.Unlock()
+		g.unregister(log, c)
 		c.failPending(ErrDisconnected)
 		g.flushEventSummary(log, c, true)
 		cause := context.Cause(ctx)
@@ -515,6 +592,97 @@ func (g *Gateway) Control(stream agentv1.AgentGatewayService_ControlServer) erro
 	}
 }
 
+// maxAgentVersionLen bounds the stored agent version (servers.agent_version).
+const maxAgentVersionLen = 64
+
+// register writes the online status of an accepted stream and adds it to the
+// registry, replacing an older stream of the same agent. The status write
+// and the registry change happen under the lock of this agent only (the
+// cleanup of a replaced stream writes "offline" under the same lock), so the
+// database status always matches the registered stream, while other agents,
+// IsConnected, Execute and the liveness check never wait for this database
+// call. It returns the status for the agent when the stream is refused.
+func (g *Gateway) register(ctx context.Context, log *slog.Logger, c *conn, hello *agentv1.Hello, invJSON, capsJSON []byte) error {
+	unlock := g.agentLocks.lock(c.agentID)
+	defer unlock()
+	if g.isClosing() {
+		g.rejectConn(telemetry.RejectShutdown)
+		return status.Error(codes.Unavailable, "panel shutting down")
+	}
+	dctx, dcancel := g.dbContext(ctx)
+	n, err := g.q.SetServerOnline(dctx, sqlc.SetServerOnlineParams{
+		ID: c.agentID, AgentVersion: textutil.Clean(hello.GetAgentVersion(), maxAgentVersionLen), Inventory: invJSON, Capabilities: capsJSON,
+	})
+	dcancel()
+	if err != nil {
+		g.tm.AgentDBErrors.WithLabelValues(telemetry.DBOpOnline).Inc()
+		g.rejectConn(telemetry.RejectInternal)
+		log.Error("mark server online", "err", err)
+		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			return status.Error(codes.Unavailable, "panel temporarily unavailable, retry later")
+		}
+		return status.Error(codes.Internal, "internal error")
+	}
+	if n == 0 {
+		// The server was deleted after identify() (DeleteServer revokes the
+		// certificates and deletes the row in one transaction, then calls
+		// Disconnect, which may have run before this registration).
+		g.rejectConn(telemetry.RejectServerDeleted)
+		log.Warn("agent connection rejected: server deleted")
+		return status.Error(codes.PermissionDenied, "certificate not accepted")
+	}
+	g.mu.Lock()
+	if g.closing {
+		// Shutdown ran during the status write and did not see this stream.
+		g.mu.Unlock()
+		g.writeOffline(log, c.agentID)
+		g.rejectConn(telemetry.RejectShutdown)
+		return status.Error(codes.Unavailable, "panel shutting down")
+	}
+	old := g.conns[c.agentID]
+	g.conns[c.agentID] = c
+	g.tm.AgentsConnected.Set(float64(len(g.conns)))
+	g.mu.Unlock()
+	if old != nil {
+		old.close(errReplaced)
+	}
+	return nil
+}
+
+// unregister removes a closed stream from the registry and, if it was still
+// the registered stream of its agent, writes the offline status.
+func (g *Gateway) unregister(log *slog.Logger, c *conn) {
+	unlock := g.agentLocks.lock(c.agentID)
+	defer unlock()
+	g.mu.Lock()
+	current := g.conns[c.agentID] == c
+	if current {
+		delete(g.conns, c.agentID)
+		g.tm.AgentsConnected.Set(float64(len(g.conns)))
+	}
+	g.mu.Unlock()
+	if current {
+		g.writeOffline(log, c.agentID)
+	}
+}
+
+// writeOffline marks a server offline. The stream context is already
+// canceled when this runs, so it uses its own, bounded by agent.db_timeout.
+func (g *Gateway) writeOffline(log *slog.Logger, agentID uuid.UUID) {
+	ctx, cancel := context.WithTimeout(context.Background(), g.opts.DBTimeout)
+	defer cancel()
+	if err := g.q.SetServerOffline(ctx, agentID); err != nil {
+		g.tm.AgentDBErrors.WithLabelValues(telemetry.DBOpOffline).Inc()
+		log.Error("mark server offline", "err", err)
+	}
+}
+
+func (g *Gateway) isClosing() bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.closing
+}
+
 // newConn creates the registry entry of an identified agent.
 func (g *Gateway) newConn(agentID uuid.UUID, serial string, cert *x509.Certificate, hello *agentv1.Hello, cancel context.CancelCauseFunc, done <-chan struct{}) *conn {
 	return &conn{
@@ -523,6 +691,7 @@ func (g *Gateway) newConn(agentID uuid.UUID, serial string, cert *x509.Certifica
 		events:     logthrottle.New(time.Minute, g.opts.EventLogPerMinute),
 		renewWarns: logthrottle.New(time.Minute, 1),
 		warns:      logthrottle.New(time.Minute, 1),
+		dropWarns:  logthrottle.New(time.Minute, 1),
 	}
 }
 
@@ -549,11 +718,16 @@ func (g *Gateway) handle(ctx context.Context, log *slog.Logger, c *conn, msg *ag
 		if c.shouldPersistHeartbeat() {
 			dctx, cancel := g.dbContext(ctx)
 			defer cancel()
-			if err := g.q.TouchServer(dctx, c.agentID); err != nil {
+			if err := g.store.TouchServer(dctx, c.agentID); err != nil {
+				g.tm.AgentDBErrors.WithLabelValues(telemetry.DBOpTouch).Inc()
 				log.Warn("touch server", "err", err)
 			}
 		}
 	case *agentv1.AgentMessage_Inventory:
+		if !c.inventoryGate.allow(g.now(), g.opts.InventoryMinInterval) {
+			g.dropMessage(log, c, telemetry.DropInventory, g.opts.InventoryMinInterval)
+			return
+		}
 		inv, err := inventory.Bound(m.Inventory, MaxInventoryBytes)
 		if err != nil {
 			g.warnThrottled(log, c, "inventory dropped", "err", err)
@@ -562,7 +736,8 @@ func (g *Gateway) handle(ctx context.Context, log *slog.Logger, c *conn, msg *ag
 		g.warnInventoryShortened(log, "inventory", inv)
 		dctx, cancel := g.dbContext(ctx)
 		defer cancel()
-		if err := g.q.SetServerInventory(dctx, sqlc.SetServerInventoryParams{ID: c.agentID, Inventory: inv.JSON}); err != nil {
+		if err := g.store.SetServerInventory(dctx, sqlc.SetServerInventoryParams{ID: c.agentID, Inventory: inv.JSON}); err != nil {
+			g.tm.AgentDBErrors.WithLabelValues(telemetry.DBOpInventory).Inc()
 			log.Warn("store inventory", "err", err)
 		}
 	case *agentv1.AgentMessage_ActionAck:
@@ -586,8 +761,12 @@ func (g *Gateway) handle(ctx context.Context, log *slog.Logger, c *conn, msg *ag
 	case *agentv1.AgentMessage_Metrics:
 		g.ingestMetrics(ctx, log, c, m.Metrics)
 	case *agentv1.AgentMessage_Event:
-		g.logAgentEvent(log, c, m.Event)
+		g.handleAgentEvent(ctx, log, c, m.Event)
 	case *agentv1.AgentMessage_CertificateRequest:
+		if !c.certRequestGate.allow(g.now(), g.opts.CertRequestMinInterval) {
+			g.dropMessage(log, c, telemetry.DropCertificateRequest, g.opts.CertRequestMinInterval)
+			return
+		}
 		dctx, cancel := g.dbContext(ctx)
 		defer cancel()
 		g.renewCertificate(dctx, log, c, m.CertificateRequest.GetCsrPem())
@@ -641,6 +820,16 @@ func (g *Gateway) ingestMetrics(ctx context.Context, log *slog.Logger, c *conn, 
 	}
 }
 
+// dropMessage counts an agent message dropped because it arrived within the
+// minimum interval of its kind and logs that at most once per minute and
+// connection.
+func (g *Gateway) dropMessage(log *slog.Logger, c *conn, kind string, interval time.Duration) {
+	g.tm.AgentMessagesDropped.WithLabelValues(kind).Inc()
+	if ok, suppressed, _ := c.dropWarns.Allow(g.now(), 0); ok {
+		log.Warn("agent message dropped: sent too often", "kind", kind, "min_interval", interval, "suppressed", suppressed)
+	}
+}
+
 // warnThrottled logs a warning caused by agent input at most once per minute
 // and connection, with the number of suppressed warnings.
 func (g *Gateway) warnThrottled(log *slog.Logger, c *conn, msg string, args ...any) {
@@ -653,19 +842,32 @@ func (g *Gateway) warnThrottled(log *slog.Logger, c *conn, msg string, args ...a
 // (anymore), at most once per minute and connection.
 func (g *Gateway) logUnknownAction(log *slog.Logger, c *conn, msg, actionID string, args ...any) {
 	if ok, suppressed, _ := c.unknown().Allow(g.now(), 0); ok {
-		log.Info(msg, append([]any{"action_id", truncate(actionID, 64), "suppressed", suppressed}, args...)...)
+		log.Info(msg, append([]any{"action_id", textutil.Clean(actionID, 64), "suppressed", suppressed}, args...)...)
 	}
 }
 
-// logAgentEvent logs an agent Event within the per-connection budget
-// (agent.event_log_per_minute). Excess events are counted and summarized in
-// one "agent events suppressed" record once the minute is over (or when the
-// agent disconnects).
-func (g *Gateway) logAgentEvent(log *slog.Logger, c *conn, ev *agentv1.Event) {
+// handleAgentEvent logs and stores an agent Event within the per-connection
+// budget (agent.event_log_per_minute). Excess events are neither logged nor
+// stored: they are counted (zenitdeck_agent_messages_dropped_total{kind=
+// "event"}) and summarized in one "agent events suppressed" record once the
+// minute is over (or when the agent disconnects), so a compromised agent can
+// flood neither the log nor the database.
+func (g *Gateway) handleAgentEvent(ctx context.Context, log *slog.Logger, c *conn, ev *agentv1.Event) {
 	now := g.now()
 	g.flushEventSummary(log, c, false)
-	if ok, _, _ := c.events.Allow(now, 0); ok {
-		logEvent(log, ev)
+	if ok, _, _ := c.events.Allow(now, 0); !ok {
+		g.tm.AgentMessagesDropped.WithLabelValues(telemetry.DropEvent).Inc()
+		return
+	}
+	logEvent(log, ev)
+	if g.events == nil {
+		return
+	}
+	dctx, cancel := g.dbContext(ctx)
+	defer cancel()
+	if err := g.events.Store(dctx, c.agentID, now, ev); err != nil {
+		g.tm.AgentDBErrors.WithLabelValues(telemetry.DBOpEvent).Inc()
+		g.warnThrottled(log, c, "store agent event", "err", err)
 	}
 }
 
@@ -719,7 +921,7 @@ func (g *Gateway) renewCertificate(ctx context.Context, log *slog.Logger, c *con
 	}
 	now := g.now()
 	last := c.lastRenewal()
-	if dbLast, err := g.q.LatestAgentCertIssuedAt(ctx, c.agentID); err == nil && dbLast.After(last) {
+	if dbLast, err := g.store.LatestAgentCertIssuedAt(ctx, c.agentID); err == nil && dbLast.After(last) {
 		last = dbLast
 	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		reject(telemetry.RenewalError, fmt.Errorf("load certificate history: %w", err))
@@ -788,6 +990,7 @@ func (g *Gateway) retirePredecessors(ctx context.Context, log *slog.Logger, agen
 		})
 	})
 	if err != nil {
+		g.tm.AgentDBErrors.WithLabelValues(telemetry.DBOpRetire).Inc()
 		log.Error("retire predecessor certificates", "err", err)
 		return
 	}
@@ -1060,7 +1263,70 @@ type conn struct {
 	events         *logthrottle.Window
 	renewWarns     *logthrottle.Window
 	warns          *logthrottle.Window
+	dropWarns      *logthrottle.Window
 	unknownActions *logthrottle.Window
+
+	// Minimum intervals of expensive agent messages (only used by the
+	// receive goroutine of the stream).
+	inventoryGate   minInterval
+	certRequestGate minInterval
+
+	// clockOffset is agent time minus panel time at Hello; clockMaxCorrection
+	// is the agent's clock.max_correction_seconds. Set before the conn is
+	// registered, read-only afterwards.
+	clockOffset        time.Duration
+	clockKnown         bool
+	clockMaxCorrection time.Duration
+}
+
+// minInterval lets one event pass per interval.
+type minInterval struct {
+	last time.Time
+}
+
+// allow reports whether an event at now is at least interval after the last
+// allowed one (the first event always passes) and records it if so.
+func (m *minInterval) allow(now time.Time, interval time.Duration) bool {
+	if !m.last.IsZero() && now.Sub(m.last) < interval {
+		return false
+	}
+	m.last = now
+	return true
+}
+
+// setClock records the clock offset of the agent from its Hello.
+func (c *conn) setClock(h *agentv1.Hello, now time.Time) {
+	c.clockMaxCorrection = DefaultClockMaxCorrection
+	if h.ClockMaxCorrectionSeconds != nil {
+		c.clockMaxCorrection = time.Duration(h.GetClockMaxCorrectionSeconds()) * time.Second
+	}
+	if t := h.GetAgentTime(); t != nil && t.IsValid() {
+		c.clockOffset = t.AsTime().Sub(now).Round(time.Millisecond)
+		c.clockKnown = true
+	}
+}
+
+// ClockStatus describes the clock of a connected agent.
+type ClockStatus struct {
+	// Offset is agent time minus panel time when the agent connected.
+	Offset time.Duration
+	// ActionsOK reports whether the agent accepts signed actions at this
+	// offset: it corrects its time base by at most its
+	// clock.max_correction_seconds and then allows ActionClockSkew.
+	ActionsOK bool
+}
+
+// Clock returns the clock status of a connected agent; ok is false when the
+// agent is not connected or did not send its time.
+func (g *Gateway) Clock(agentID uuid.UUID) (ClockStatus, bool) {
+	g.mu.RLock()
+	c := g.conns[agentID]
+	g.mu.RUnlock()
+	if c == nil || !c.clockKnown {
+		return ClockStatus{}, false
+	}
+	abs := c.clockOffset.Abs()
+	return ClockStatus{Offset: c.clockOffset, ActionsOK: abs <= ActionClockSkew || abs <= c.clockMaxCorrection}, true
 }
 
 func (c *conn) unknown() *logthrottle.Window {
@@ -1197,13 +1463,6 @@ func (c *conn) failPending(err error) {
 	}
 }
 
-func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
-	}
-	return s
-}
-
 // inventoryWarnsPerMinute bounds the "inventory shortened" warnings.
 const inventoryWarnsPerMinute = 10
 
@@ -1269,14 +1528,14 @@ func helloJSON(h *agentv1.Hello) (inv inventory.Result, caps []byte, err error) 
 
 // logEvent logs an agent event with all agent controlled strings truncated.
 func logEvent(log *slog.Logger, ev *agentv1.Event) {
-	args := []any{"kind", truncate(ev.GetKind(), maxEventKindLen), "message", truncate(ev.GetMessage(), maxEventMessageLen)}
+	args := []any{"kind", textutil.Clean(ev.GetKind(), maxEventKindLen), "message", textutil.Clean(ev.GetMessage(), maxEventMessageLen)}
 	n := 0
 	for k, v := range ev.GetAttributes() {
 		if n == maxEventAttributes {
 			args = append(args, "attributes_truncated", true)
 			break
 		}
-		args = append(args, "attr."+truncate(k, maxEventKindLen), truncate(v, maxEventAttrLen))
+		args = append(args, "attr."+textutil.Clean(k, maxEventKindLen), textutil.Clean(v, maxEventAttrLen))
 		n++
 	}
 	log.Info("agent event", args...)

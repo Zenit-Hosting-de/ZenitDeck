@@ -109,6 +109,44 @@ func TestLoad(t *testing.T) {
 		{name: "zero token retention", env: base, file: `{"enroll":{"token_retention":"0s"}}`},
 		{name: "db timeout too short", env: base, file: `{"agent":{"db_timeout":"1ms"}}`, wantErr: true},
 		{name: "db timeout too long", env: base, file: `{"agent":{"db_timeout":"2m"}}`, wantErr: true},
+		{name: "trusted proxies valid", env: base,
+			file: `{"http":{"trusted_proxies":["10.0.0.1","10.0.0.0/8","2001:db8::1","2001:db8::/32","::ffff:10.0.0.2"]}}`,
+			check: func(t *testing.T, c Config) {
+				if len(c.HTTP.TrustedProxies) != 5 {
+					t.Fatalf("trusted proxies %v", c.HTTP.TrustedProxies)
+				}
+			}},
+		{name: "trusted proxy octet out of range", env: base, file: `{"http":{"trusted_proxies":["10.0.0.300"]}}`, wantErr: true},
+		{name: "trusted proxy hostname", env: base, file: `{"http":{"trusted_proxies":["foo"]}}`, wantErr: true},
+		{name: "trusted proxy prefix too long", env: base, file: `{"http":{"trusted_proxies":["10.0.0.0/33"]}}`, wantErr: true},
+		{name: "trusted proxy empty entry", env: base, file: `{"http":{"trusted_proxies":[""]}}`, wantErr: true},
+		{name: "tls reload interval zero", env: base, file: `{"http":{"tls_reload_interval":"0s"}}`, wantErr: true},
+		{name: "rate limit keys too few", env: base, file: `{"auth":{"login_rate_limit":{"every":"1s","burst":1,"max_keys":1}}}`, wantErr: true},
+		{name: "enroll rate limit keys", env: base, file: `{"enroll":{"rate_limit":{"every":"1s","burst":1,"max_keys":500}}}`,
+			check: func(t *testing.T, c Config) {
+				if c.Enroll.RateLimit.MaxKeys != 500 || c.Auth.LoginRateLimit.MaxKeys != DefaultRateLimitMaxKeys {
+					t.Fatalf("max keys %d %d", c.Enroll.RateLimit.MaxKeys, c.Auth.LoginRateLimit.MaxKeys)
+				}
+			}},
+		{name: "inventory interval zero", env: base, file: `{"agent":{"inventory_min_interval":"0s"}}`, wantErr: true},
+		{name: "cert request interval too long", env: base, file: `{"agent":{"cert_request_min_interval":"2h"}}`, wantErr: true},
+		{name: "handshake timeout too long", env: base, file: `{"agent":{"handshake_timeout":"5m"}}`, wantErr: true},
+		{name: "no connections", env: base, file: `{"agent":{"max_connections":0}}`, wantErr: true},
+		{name: "no streams per connection", env: base, file: `{"agent":{"max_streams_per_connection":0}}`, wantErr: true},
+		{name: "message size below metrics batch", env: base, file: `{"agent":{"max_message_bytes":1048576}}`, wantErr: true},
+		{name: "keepalive below enforcement minimum", env: base, file: `{"agent":{"keepalive_time":"5s"}}`, wantErr: true},
+		{name: "server cert renew beyond half validity", env: base,
+			file: `{"agent":{"server_cert_validity":"720h","server_cert_renew_before":"500h"}}`, wantErr: true},
+		{name: "no events kept", env: base, file: `{"agent":{"events_keep":0}}`, wantErr: true},
+		{name: "agent limits", env: base,
+			file: `{"agent":{"inventory_min_interval":"1m","cert_request_min_interval":"5m","handshake_timeout":"5s","max_connections":100,"max_streams_per_connection":1,"events_keep":10}}`,
+			check: func(t *testing.T, c Config) {
+				a := c.Agent
+				if a.InventoryMinInterval.Duration != time.Minute || a.MaxStreamsPerConnection != 1 || a.EventsKeep != 10 ||
+					a.MaxMessageBytes != 8<<20 || a.ServerCertValidity.Duration != 365*24*time.Hour {
+					t.Fatalf("agent limits %+v", a)
+				}
+			}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

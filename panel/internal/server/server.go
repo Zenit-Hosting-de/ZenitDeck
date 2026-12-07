@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -112,6 +111,8 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 	}
 	a := &App{Deps: d, CA: ca, Signer: signer, keys: ks, Telemetry: telemetry.New()}
 	a.Telemetry.SetBuildInfo(version.Version, version.Commit)
+	a.Telemetry.SetCertificateExpiry(telemetry.CertInternalCA, ca.Certificate().NotAfter)
+	d.Audit.CountFailures(a.Telemetry.AuditWriteFailures)
 	a.Telemetry.RegisterDBPool(d.Pool.Stat)
 	a.streams = newShutdownSignal()
 	mlog := d.Log.With("component", "metrics")
@@ -134,7 +135,10 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 		RateBurst:       cfg.Enroll.RateLimit.Burst,
 
 		RateLimitAuditEvery: cfg.Enroll.RateLimitAuditInterval.Duration,
+		RateMaxKeys:         cfg.Enroll.RateLimit.MaxKeys,
 		Telemetry:           a.Telemetry,
+		// The previous certificates are revoked; close their connection.
+		OnReenrolled: func(id uuid.UUID) { a.Gateway.Disconnect(id, "agent enrolled again") },
 	})
 	a.Gateway = gateway.New(d.Pool, ca, signer, d.Log.With("component", "gateway"), gateway.Options{
 		Hostnames:         cfg.Agent.Hostnames,
@@ -153,12 +157,29 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 		RenewalSlack:       cfg.Agent.RenewalSlack.Duration,
 		RenewalMinInterval: cfg.Agent.RenewalMinInterval.Duration,
 		EventLogPerMinute:  cfg.Agent.EventLogPerMinute,
+		EventsKeep:         cfg.Agent.EventsKeep,
+
+		InventoryMinInterval:   cfg.Agent.InventoryMinInterval.Duration,
+		CertRequestMinInterval: cfg.Agent.CertRequestMinInterval.Duration,
+
+		HandshakeTimeout:        cfg.Agent.HandshakeTimeout.Duration,
+		MaxConnections:          cfg.Agent.MaxConnections,
+		MaxStreamsPerConnection: cfg.Agent.MaxStreamsPerConnection,
+		MaxMessageBytes:         cfg.Agent.MaxMessageBytes,
+		KeepaliveTime:           cfg.Agent.KeepaliveTime.Duration,
+		KeepaliveTimeout:        cfg.Agent.KeepaliveTimeout.Duration,
+		ServerCertValidity:      cfg.Agent.ServerCertValidity.Duration,
+		ServerCertRenewBefore:   cfg.Agent.ServerCertRenewBefore.Duration,
 
 		Audit:     d.Audit,
 		Telemetry: a.Telemetry,
 	})
+	// Issued now, so that its expiry is exported from the start.
+	if err := a.Gateway.PrepareServerCertificate(); err != nil {
+		return nil, fmt.Errorf("agent gateway certificate: %w", err)
+	}
 	if !cfg.HTTP.Insecure {
-		if a.publicTLS, err = publicTLSConfig(cfg, ca); err != nil {
+		if a.publicTLS, err = publicTLSConfig(cfg, ca, d.Log.With("component", "tls"), a.Telemetry); err != nil {
 			return nil, err
 		}
 	}
@@ -205,10 +226,14 @@ func (a *App) buildHandler() http.Handler {
 		PendingMFATimeout: cfg.Auth.PendingMFATimeout.Duration,
 		RateEvery:         cfg.Auth.LoginRateLimit.Every.Duration,
 		RateBurst:         cfg.Auth.LoginRateLimit.Burst,
+		RateMaxKeys:       cfg.Auth.LoginRateLimit.MaxKeys,
 	})
 	serverHandler := api.NewServerHandler(a.Pool, a.Enroll, a.Gateway, a.Audit, a.Log.With("component", "api"), api.ServerOptions{
 		PingTimeout:    cfg.Agent.ActionTTL.Duration,
 		FreshMFAWindow: cfg.Auth.FreshMFAWindow.Duration,
+
+		RenewalFraction: cfg.Agent.RenewalFraction,
+		RenewalSlack:    cfg.Agent.RenewalSlack.Duration,
 		OnDeleted: func(id uuid.UUID) {
 			a.MetricsHub.Forget(id)
 			a.MetricsIngester.Forget(id)
@@ -268,42 +293,6 @@ func (a *App) auditDenied(ctx context.Context, procedure string, p auth.Principa
 		e.Details["role"] = p.Role.String()
 	}
 	_ = a.Audit.Write(ctx, e)
-}
-
-// publicTLSConfig loads the configured certificate or issues one from the internal
-// CA for the host of public_url (renewed automatically before it expires).
-func publicTLSConfig(cfg config.Config, ca *pki.CA) (*tls.Config, error) {
-	tc := &tls.Config{MinVersion: tls.VersionTLS12}
-	if cfg.HTTP.TLSCertFile != "" {
-		cert, err := tls.LoadX509KeyPair(cfg.HTTP.TLSCertFile, cfg.HTTP.TLSKeyFile)
-		if err != nil {
-			return nil, fmt.Errorf("load public TLS certificate: %w", err)
-		}
-		tc.Certificates = []tls.Certificate{cert}
-		return tc, nil
-	}
-	u, err := url.Parse(cfg.PublicURL)
-	if err != nil {
-		return nil, err
-	}
-	host := u.Hostname()
-	var (
-		mu   sync.Mutex
-		cert *tls.Certificate
-	)
-	tc.GetCertificate = func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if cert == nil || time.Until(cert.Leaf.NotAfter) < 30*24*time.Hour {
-			c, err := ca.IssueServerCert([]string{host}, 365*24*time.Hour)
-			if err != nil {
-				return nil, err
-			}
-			cert = &c
-		}
-		return cert, nil
-	}
-	return tc, nil
 }
 
 // Listen binds the public, the agent and (unless disabled) the telemetry listener.
@@ -411,7 +400,7 @@ func (a *App) Serve(ctx context.Context) error {
 		}
 	}()
 	go func() {
-		if err := grpcSrv.Serve(a.agentLn); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+		if err := grpcSrv.Serve(a.Gateway.Listener(a.agentLn)); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			errCh <- fmt.Errorf("agent listener: %w", err)
 		}
 	}()

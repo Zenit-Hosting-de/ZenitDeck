@@ -8,8 +8,8 @@ SELECT * FROM agent_certs WHERE serial = $1;
 UPDATE agent_certs SET revoked_at = now() WHERE agent_id = $1 AND revoked_at IS NULL;
 
 -- name: CreateEnrollToken :one
-INSERT INTO enroll_tokens (id, token_hash, kind, name, labels, expires_at, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO enroll_tokens (id, token_hash, kind, name, labels, expires_at, created_by, server_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 RETURNING *;
 
 -- name: ConsumeEnrollToken :one
@@ -46,9 +46,11 @@ RETURNING c.serial;
 
 -- name: ListOpenEnrollTokens :many
 -- Enrollment tokens that can still be used, newest first (never the hash).
-SELECT t.id, t.kind, t.name, t.labels, t.expires_at, t.created_at, COALESCE(u.username, '')::text AS created_by
+SELECT t.id, t.kind, t.name, t.labels, t.expires_at, t.created_at, COALESCE(u.username, '')::text AS created_by,
+       t.server_id, COALESCE(s.name, '')::text AS server_name
 FROM enroll_tokens AS t
 LEFT JOIN users AS u ON u.id = t.created_by
+LEFT JOIN servers AS s ON s.id = t.server_id
 WHERE t.used_at IS NULL AND t.expires_at > now()
 ORDER BY t.created_at DESC, t.id;
 
@@ -60,3 +62,13 @@ RETURNING id, name, expires_at;
 -- name: DeleteStaleEnrollTokens :execrows
 -- Removes tokens that expired or were used before the cutoff.
 DELETE FROM enroll_tokens WHERE expires_at < sqlc.arg(cutoff) OR used_at < sqlc.arg(cutoff);
+
+-- name: ActiveAgentCert :one
+-- Newest unrevoked certificate of an agent.
+SELECT * FROM agent_certs WHERE agent_id = $1 AND revoked_at IS NULL
+ORDER BY created_at DESC, serial DESC LIMIT 1;
+
+-- name: ListActiveAgentCerts :many
+-- Newest unrevoked certificate of every agent.
+SELECT DISTINCT ON (agent_id) * FROM agent_certs WHERE revoked_at IS NULL
+ORDER BY agent_id, created_at DESC, serial DESC;

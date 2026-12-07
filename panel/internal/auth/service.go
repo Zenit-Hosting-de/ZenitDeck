@@ -18,6 +18,7 @@ import (
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/crypto"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // Errors returned by the service. ErrInvalidCredentials is deliberately generic.
@@ -124,6 +125,11 @@ func totpAAD(id uuid.UUID) []byte { return []byte("user_totp:" + id.String()) }
 // Login verifies username and password and returns a new session token whose
 // session still needs the second factor.
 func (s *Service) Login(ctx context.Context, username, password, ip, userAgent string) (string, sqlc.User, error) {
+	if !textutil.IsClean(username) {
+		// PostgreSQL rejects NUL and invalid UTF-8; no user has such a name.
+		_, _ = VerifyPassword(password, s.dummy)
+		return "", sqlc.User{}, ErrInvalidCredentials
+	}
 	u, err := s.q.GetUserByUsername(ctx, username)
 	if errors.Is(err, pgx.ErrNoRows) {
 		_, _ = VerifyPassword(password, s.dummy) // equalize timing
@@ -152,7 +158,7 @@ func (s *Service) Login(ctx context.Context, username, password, ip, userAgent s
 		return "", u, err
 	}
 	if err := s.q.CreateSession(ctx, sqlc.CreateSessionParams{
-		IDHash: hash, UserID: u.ID, ExpiresAt: now.Add(s.opts.PendingMFATimeout), Ip: ip, UserAgent: truncate(userAgent, 256),
+		IDHash: hash, UserID: u.ID, ExpiresAt: now.Add(s.opts.PendingMFATimeout), Ip: ip, UserAgent: textutil.Clean(userAgent, maxUserAgentLen),
 	}); err != nil {
 		return "", u, err
 	}
@@ -325,9 +331,5 @@ func constantTimeEqual(a, b string) bool {
 	return v == 0
 }
 
-func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
-	}
-	return s
-}
+// maxUserAgentLen bounds the stored User-Agent of a session.
+const maxUserAgentLen = 256

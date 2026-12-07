@@ -88,8 +88,15 @@ message PanelMessage {
 message Hello {
   string agent_version = 1;
   Capabilities capabilities = 2;
+  // Local (uncorrected) clock of the agent; the panel derives the clock
+  // offset shown for the server from it.
   google.protobuf.Timestamp agent_time = 3;
   Inventory inventory = 4;
+  // clock.max_correction_seconds of the agent (agent.json): how far it
+  // corrects its time base for signed actions (ARCHITECTURE.md 3.4). Lets the
+  // panel tell whether the agent accepts actions at its clock offset. Unset
+  // by agents that predate the field (the default 600 is assumed).
+  optional uint32 clock_max_correction_seconds = 5;
 }
 
 // Capabilities reflect the local policy of the agent. The panel cannot change them.

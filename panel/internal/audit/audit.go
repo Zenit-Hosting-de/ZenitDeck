@@ -9,6 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
+	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // Result values.
@@ -39,15 +43,62 @@ type Entry struct {
 	Error       string
 }
 
+// Length limits applied to every entry before it is hashed and stored. The
+// strings may come from clients or agents (usernames, hostnames, agent
+// errors); they are also made valid UTF-8 without NUL (textutil.Clean), which
+// PostgreSQL text and jsonb columns require.
+const (
+	MaxFieldLen       = 256  // actor, ip, action, target kind and id
+	MaxErrorLen       = 1024 // error
+	MaxDetailValueLen = 1024 // every string inside details
+)
+
+// DetailAuditID is the details key that carries the audit id sent to an agent
+// in ActionEnvelope.audit_id (see NewActionID).
+const DetailAuditID = "audit_id"
+
+// NewActionID returns a fresh audit id for an action sent to an agent. It is
+// allocated before the action is signed (ActionEnvelope.audit_id, logged by
+// the agent in its local action log) and stored in the details of the audit
+// entry written for the action (DetailAuditID), so both logs can be joined
+// (SECURITY.md 4.9).
+func NewActionID() string {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return uuid.NewString()
+	}
+	return id.String()
+}
+
+// FailureCounter counts failed audit writes (implemented by a Prometheus counter).
+type FailureCounter interface {
+	Inc()
+}
+
 // Logger writes audit entries.
 type Logger struct {
-	pool *pgxpool.Pool
-	log  *slog.Logger
+	pool     *pgxpool.Pool
+	log      *slog.Logger
+	failures atomic.Pointer[FailureCounter]
 }
 
 // New returns an audit logger.
 func New(pool *pgxpool.Pool, log *slog.Logger) *Logger {
 	return &Logger{pool: pool, log: log}
+}
+
+// CountFailures makes the logger increment c for every failed Write or
+// WriteTx (zenitdeck_audit_write_failures_total).
+func (l *Logger) CountFailures(c FailureCounter) {
+	l.failures.Store(&c)
+}
+
+func (l *Logger) failed(e Entry, err error) error {
+	if c := l.failures.Load(); c != nil {
+		(*c).Inc()
+	}
+	l.log.Error("audit write failed", "action", e.Action, "err", err)
+	return fmt.Errorf("audit: %w", err)
 }
 
 var genesis = make([]byte, sha256.Size)
@@ -58,8 +109,7 @@ var genesis = make([]byte, sha256.Size)
 func (l *Logger) Write(ctx context.Context, e Entry) error {
 	err := pgx.BeginFunc(ctx, l.pool, func(tx pgx.Tx) error { return l.append(ctx, tx, e) })
 	if err != nil {
-		l.log.Error("audit write failed", "action", e.Action, "err", err)
-		return fmt.Errorf("audit: %w", err)
+		return l.failed(e, err)
 	}
 	return nil
 }
@@ -69,8 +119,7 @@ func (l *Logger) Write(ctx context.Context, e Entry) error {
 // lock is held until tx ends; keep such transactions short.
 func (l *Logger) WriteTx(ctx context.Context, tx pgx.Tx, e Entry) error {
 	if err := l.append(ctx, tx, e); err != nil {
-		l.log.Error("audit write failed", "action", e.Action, "err", err)
-		return fmt.Errorf("audit: %w", err)
+		return l.failed(e, err)
 	}
 	return nil
 }
@@ -83,6 +132,7 @@ func (l *Logger) append(ctx context.Context, tx pgx.Tx, e Entry) error {
 	if e.Result == "" {
 		e.Result = ResultOK
 	}
+	e = sanitize(e)
 	details, err := json.Marshal(nonNil(e.Details))
 	if err != nil {
 		return fmt.Errorf("audit details: %w", err)
@@ -136,13 +186,110 @@ func (l *Logger) Verify(ctx context.Context) (int64, error) {
 	return 0, nil
 }
 
-// compact normalizes JSON so that jsonb re-serialization by Postgres does not break hashes.
+// sanitize makes every string of e storable (valid UTF-8, no NUL) and bounds
+// its length. It runs before the hash is computed, so the stored values are
+// exactly the hashed ones.
+func sanitize(e Entry) Entry {
+	e.Actor = textutil.Clean(e.Actor, MaxFieldLen)
+	e.IP = textutil.Clean(e.IP, MaxFieldLen)
+	e.Action = textutil.Clean(e.Action, MaxFieldLen)
+	e.TargetKind = textutil.Clean(e.TargetKind, MaxFieldLen)
+	e.TargetID = textutil.Clean(e.TargetID, MaxFieldLen)
+	e.Error = textutil.Clean(e.Error, MaxErrorLen)
+	e.Details = textutil.CleanMap(e.Details, MaxDetailValueLen)
+	return e
+}
+
+// compact normalizes JSON so that the re-serialization of jsonb by PostgreSQL
+// (key order, whitespace, escaping of <>&, number formatting) does not change
+// the hash: objects are re-encoded with sorted keys and numbers in a
+// canonical form (canonicalNumbers).
 func compact(b []byte) []byte {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
 	var v any
-	if err := json.Unmarshal(b, &v); err != nil {
+	if err := dec.Decode(&v); err != nil {
 		return b
 	}
-	out, _ := json.Marshal(v) // encoding/json sorts map keys
+	out, err := json.Marshal(canonicalNumbers(v)) // encoding/json sorts map keys
+	if err != nil {
+		return b
+	}
+	return out
+}
+
+// canonicalNumbers replaces every json.Number in v. A number that a float64
+// represents exactly becomes that float64 (encoded like encoding/json always
+// did, so hashes of existing entries stay valid). Any other number, e.g. an
+// integer above 2^53, keeps its exact value in a canonical decimal form
+// instead of being rounded, so that changing it is detected.
+func canonicalNumbers(v any) any {
+	switch t := v.(type) {
+	case json.Number:
+		return canonicalNumber(t)
+	case map[string]any:
+		for k, e := range t {
+			t[k] = canonicalNumbers(e)
+		}
+	case []any:
+		for i, e := range t {
+			t[i] = canonicalNumbers(e)
+		}
+	}
+	return v
+}
+
+// maxExactNumberLen bounds the numbers converted exactly (larger ones are
+// kept verbatim; they cannot be produced by the panel).
+const maxExactNumberLen = 64
+
+func canonicalNumber(n json.Number) any {
+	s := string(n)
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || len(s) > maxExactNumberLen {
+		return n
+	}
+	exact, ok := new(big.Rat).SetString(s)
+	if !ok {
+		return n
+	}
+	if asFloat := new(big.Rat).SetFloat64(f); asFloat != nil && asFloat.Cmp(exact) == 0 {
+		return f
+	}
+	if exact.IsInt() {
+		return json.Number(exact.Num().String())
+	}
+	return json.Number(exactDecimal(exact))
+}
+
+// exactDecimal formats a rational number with a terminating decimal expansion
+// (every number parsed from JSON has one) without trailing zeros.
+func exactDecimal(r *big.Rat) string {
+	d := new(big.Int).Set(r.Denom())
+	two, five := big.NewInt(2), big.NewInt(5)
+	digits := 0
+	for {
+		q, m := new(big.Int).QuoRem(d, two, new(big.Int))
+		if m.Sign() != 0 {
+			break
+		}
+		d = q
+		digits++
+	}
+	fives := 0
+	for {
+		q, m := new(big.Int).QuoRem(d, five, new(big.Int))
+		if m.Sign() != 0 {
+			break
+		}
+		d = q
+		fives++
+	}
+	digits = max(digits, fives)
+	out := r.FloatString(digits)
+	for len(out) > 1 && out[len(out)-1] == '0' {
+		out = out[:len(out)-1]
+	}
 	return out
 }
 

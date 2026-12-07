@@ -109,6 +109,15 @@ func TestPolicyRoles(t *testing.T) {
 		{"/zenitdeck.api.v1.ServerService/PingServer", operator, 0},
 		{"/zenitdeck.api.v1.ServerService/DeleteServer", operator, connect.CodePermissionDenied},
 		{"/zenitdeck.api.v1.ServerService/DeleteServer", admin, 0},
+		{"/zenitdeck.api.v1.ServerService/RevokeAgentCertificates", nil, connect.CodeUnauthenticated},
+		{"/zenitdeck.api.v1.ServerService/RevokeAgentCertificates", readonly, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.ServerService/RevokeAgentCertificates", operator, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.ServerService/RevokeAgentCertificates", pending, connect.CodeUnauthenticated},
+		{"/zenitdeck.api.v1.ServerService/RevokeAgentCertificates", admin, 0},
+		{"/zenitdeck.api.v1.ServerService/ListServerEvents", nil, connect.CodeUnauthenticated},
+		{"/zenitdeck.api.v1.ServerService/ListServerEvents", pending, connect.CodeUnauthenticated},
+		{"/zenitdeck.api.v1.ServerService/ListServerEvents", readonly, 0},
+		{"/zenitdeck.api.v1.ServerService/ListServerEvents", admin, 0},
 		{"/zenitdeck.api.v1.ServerService/DoesNotExist", admin, connect.CodePermissionDenied},
 	}
 	for _, tt := range tests {

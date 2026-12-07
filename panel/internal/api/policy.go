@@ -20,14 +20,16 @@ func Policy() map[string]auth.Access {
 		apiv1connect.AuthServiceMeProcedure:         {MinRole: auth.RoleReadonly},
 
 		// ServerService
-		apiv1connect.ServerServiceCreateEnrollTokenProcedure:  {MinRole: auth.RoleOperator},
-		apiv1connect.ServerServiceListEnrollTokensProcedure:   {MinRole: auth.RoleOperator},
-		apiv1connect.ServerServiceRevokeEnrollTokenProcedure:  {MinRole: auth.RoleAdmin},
-		apiv1connect.ServerServiceListServersProcedure:        {MinRole: auth.RoleReadonly},
-		apiv1connect.ServerServiceGetServerProcedure:          {MinRole: auth.RoleReadonly},
-		apiv1connect.ServerServiceUpdateServerLabelsProcedure: {MinRole: auth.RoleOperator},
-		apiv1connect.ServerServiceDeleteServerProcedure:       {MinRole: auth.RoleAdmin},
-		apiv1connect.ServerServicePingServerProcedure:         {MinRole: auth.RoleOperator},
+		apiv1connect.ServerServiceCreateEnrollTokenProcedure:       {MinRole: auth.RoleOperator},
+		apiv1connect.ServerServiceListEnrollTokensProcedure:        {MinRole: auth.RoleOperator},
+		apiv1connect.ServerServiceRevokeEnrollTokenProcedure:       {MinRole: auth.RoleAdmin},
+		apiv1connect.ServerServiceListServersProcedure:             {MinRole: auth.RoleReadonly},
+		apiv1connect.ServerServiceGetServerProcedure:               {MinRole: auth.RoleReadonly},
+		apiv1connect.ServerServiceUpdateServerLabelsProcedure:      {MinRole: auth.RoleOperator},
+		apiv1connect.ServerServiceDeleteServerProcedure:            {MinRole: auth.RoleAdmin},
+		apiv1connect.ServerServicePingServerProcedure:              {MinRole: auth.RoleOperator},
+		apiv1connect.ServerServiceRevokeAgentCertificatesProcedure: {MinRole: auth.RoleAdmin},
+		apiv1connect.ServerServiceListServerEventsProcedure:        {MinRole: auth.RoleReadonly},
 
 		// MetricsService (read only)
 		apiv1connect.MetricsServiceGetLatestProcedure:   {MinRole: auth.RoleReadonly},

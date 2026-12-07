@@ -29,6 +29,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/pki"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/ratelimit"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
@@ -43,6 +44,13 @@ const MaxInventoryBytes = inventory.MaxBytes
 
 // ErrInvalidRequest wraps validation errors of CreateToken (caller errors, not internal ones).
 var ErrInvalidRequest = errors.New("invalid request")
+
+// ErrServerNotFound is returned by CreateToken for a re-enrollment token of
+// an unknown server.
+var ErrServerNotFound = errors.New("server not found")
+
+// MaxHostnameLen bounds the agent reported hostname in audit records.
+const MaxHostnameLen = 256
 
 // Options configures the service.
 type Options struct {
@@ -60,8 +68,14 @@ type Options struct {
 	// RateLimitAuditEvery bounds the audit entries of rate limited attempts
 	// to one per client IP and interval.
 	RateLimitAuditEvery time.Duration
+	// RateMaxKeys bounds the number of client keys the rate limiters track
+	// (ratelimit.DefaultMaxKeys if 0).
+	RateMaxKeys int
 	// Telemetry counts registration attempts; nil discards them.
 	Telemetry *telemetry.Metrics
+	// OnReenrolled is called after a server was enrolled again (its previous
+	// certificates are revoked; e.g. to close the current agent connection).
+	OnReenrolled func(serverID uuid.UUID)
 }
 
 // Service creates tokens and handles registrations.
@@ -91,9 +105,12 @@ func NewService(pool *pgxpool.Pool, ca *pki.CA, signer *keystore.Signer, al *aud
 	if opts.RateLimitAuditEvery <= 0 {
 		opts.RateLimitAuditEvery = time.Minute
 	}
+	if opts.RateMaxKeys <= 0 {
+		opts.RateMaxKeys = ratelimit.DefaultMaxKeys
+	}
 	return &Service{pool: pool, ca: ca, signer: signer, audit: al, log: log, opts: opts,
-		limiter:      ratelimit.New(opts.RateEvery, opts.RateBurst),
-		limitedAudit: ratelimit.New(opts.RateLimitAuditEvery, 1),
+		limiter:      ratelimit.NewWithMax(opts.RateEvery, opts.RateBurst, opts.RateMaxKeys),
+		limitedAudit: ratelimit.NewWithMax(opts.RateLimitAuditEvery, 1, opts.RateMaxKeys),
 		tm:           telemetry.Discard(opts.Telemetry),
 		invWarns:     logthrottle.New(time.Minute, 10)}
 }
@@ -110,9 +127,22 @@ type Token struct {
 	VerifiedInstallCommand string
 }
 
+// TokenRequest describes a new enrollment token.
+type TokenRequest struct {
+	Name   string
+	Labels map[string]string
+	TTL    time.Duration
+	// ServerID, if set, makes the token a re-enrollment token: the agent
+	// registering with it takes over this existing server record (id, name
+	// and labels are kept). Name and Labels must be empty then.
+	ServerID  uuid.UUID
+	CreatedBy uuid.UUID
+}
+
 // CreateToken creates a one-time node enrollment token using q, which may be bound
 // to the caller's transaction (so the token and its audit record commit together).
-func (s *Service) CreateToken(ctx context.Context, q *sqlc.Queries, name string, labels map[string]string, ttl time.Duration, createdBy uuid.UUID) (Token, error) {
+func (s *Service) CreateToken(ctx context.Context, q *sqlc.Queries, r TokenRequest) (Token, error) {
+	name, labels, ttl, createdBy := r.Name, r.Labels, r.TTL, r.CreatedBy
 	if ttl <= 0 {
 		ttl = s.opts.DefaultTTL
 	}
@@ -126,6 +156,16 @@ func (s *Service) CreateToken(ctx context.Context, q *sqlc.Queries, name string,
 	}
 	if err := ValidateLabels(labels); err != nil {
 		return Token{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+	}
+	if r.ServerID != uuid.Nil {
+		if name != "" || len(labels) > 0 {
+			return Token{}, fmt.Errorf("%w: name and labels are kept from the existing server on re-enrollment", ErrInvalidRequest)
+		}
+		if _, err := q.GetServer(ctx, r.ServerID); errors.Is(err, pgx.ErrNoRows) {
+			return Token{}, ErrServerNotFound
+		} else if err != nil {
+			return Token{}, err
+		}
 	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
@@ -143,6 +183,7 @@ func (s *Service) CreateToken(ctx context.Context, q *sqlc.Queries, name string,
 	rec, err := q.CreateEnrollToken(ctx, sqlc.CreateEnrollTokenParams{
 		ID: id, TokenHash: hashToken(value), Kind: pki.KindNode, Name: name, Labels: labelsJSON,
 		ExpiresAt: time.Now().Add(ttl), CreatedBy: uuid.NullUUID{UUID: createdBy, Valid: createdBy != uuid.Nil},
+		ServerID: uuid.NullUUID{UUID: r.ServerID, Valid: r.ServerID != uuid.Nil},
 	})
 	if err != nil {
 		return Token{}, err
@@ -181,6 +222,9 @@ type OpenToken struct {
 	CreatedBy string
 	CreatedAt time.Time
 	ExpiresAt time.Time
+	// ServerID and ServerName are set for re-enrollment tokens.
+	ServerID   uuid.UUID
+	ServerName string
 }
 
 // ListOpenTokens returns the tokens that are neither used nor expired.
@@ -198,7 +242,8 @@ func (s *Service) ListOpenTokens(ctx context.Context, q *sqlc.Queries) ([]OpenTo
 		if err := json.Unmarshal(r.Labels, &labels); err != nil {
 			return nil, fmt.Errorf("labels of token %s: %w", r.ID, err)
 		}
-		out = append(out, OpenToken{ID: r.ID, Name: r.Name, Labels: labels, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt})
+		out = append(out, OpenToken{ID: r.ID, Name: r.Name, Labels: labels, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt,
+			ServerID: r.ServerID.UUID, ServerName: r.ServerName})
 	}
 	return out, nil
 }
@@ -246,15 +291,16 @@ func (s *Service) RunTokenCleanup(ctx context.Context, interval, retention time.
 // Register implements agentv1connect.EnrollmentServiceHandler.
 func (s *Service) Register(ctx context.Context, req *connect.Request[agentv1.RegisterRequest]) (*connect.Response[agentv1.RegisterResponse], error) {
 	ip := web.ClientIP(ctx)
+	key := ratelimit.ClientKey(ip)
 	fail := func(code connect.Code, result, reason string, details map[string]any) error {
 		s.tm.EnrollRegistrations.WithLabelValues(result).Inc()
 		_ = s.audit.Write(ctx, audit.Entry{Actor: "anonymous", IP: ip, Action: "agent.register", Result: audit.ResultDenied, Error: reason, Details: details})
 		return connect.NewError(code, errors.New(reason))
 	}
-	if !s.limiter.Allow(ip) {
+	if !s.limiter.Allow(key) {
 		// Audited, but at most once per IP and interval so that an attacker
 		// cannot flood the audit log through this unauthenticated endpoint.
-		if s.limitedAudit.Allow(ip) {
+		if s.limitedAudit.Allow(key) {
 			return nil, fail(connect.CodeResourceExhausted, telemetry.EnrollRateLimited, "rate limited", nil)
 		}
 		s.tm.EnrollRegistrations.WithLabelValues(telemetry.EnrollRateLimited).Inc()
@@ -297,7 +343,11 @@ func (s *Service) Register(ctx context.Context, req *connect.Request[agentv1.Reg
 		s.log.Info("server name taken by a concurrent registration, retrying", "name", reg.name, "attempt", attempt)
 	}
 	if errors.Is(err, errTokenInvalid) {
-		return nil, fail(connect.CodeUnauthenticated, telemetry.EnrollInvalidToken, "invalid or expired token", map[string]any{"hostname": inv.GetHostname()})
+		return nil, fail(connect.CodeUnauthenticated, telemetry.EnrollInvalidToken, "invalid or expired token", map[string]any{"hostname": textutil.Clean(inv.GetHostname(), MaxHostnameLen)})
+	}
+	if errors.Is(err, errServerGone) {
+		// The transaction was rolled back: the token stays unused.
+		return nil, fail(connect.CodeFailedPrecondition, telemetry.EnrollError, "the server of this re-enrollment token no longer exists", map[string]any{"hostname": textutil.Clean(inv.GetHostname(), MaxHostnameLen)})
 	}
 	if err != nil {
 		s.tm.EnrollRegistrations.WithLabelValues(telemetry.EnrollError).Inc()
@@ -305,7 +355,14 @@ func (s *Service) Register(ctx context.Context, req *connect.Request[agentv1.Reg
 		return nil, connect.NewError(connect.CodeInternal, errors.New("registration failed"))
 	}
 	s.tm.EnrollRegistrations.WithLabelValues(telemetry.EnrollOK).Inc()
-	s.log.Info("agent registered", "server_id", reg.id, "name", reg.name, "ip", ip)
+	if reg.reenrolled {
+		s.log.Info("agent enrolled again", "server_id", reg.id, "name", reg.name, "ip", ip, "revoked_certs", reg.revoked)
+		if s.opts.OnReenrolled != nil {
+			s.opts.OnReenrolled(reg.id)
+		}
+	} else {
+		s.log.Info("agent registered", "server_id", reg.id, "name", reg.name, "ip", ip)
+	}
 	return connect.NewResponse(&agentv1.RegisterResponse{
 		AgentId:           reg.id.String(),
 		CertificatePem:    reg.issued.PEM,
@@ -321,6 +378,10 @@ type registration struct {
 	name   string
 	issued pki.IssuedCert
 	keySet *agentv1.SignedKeySet
+	// reenrolled is set when an existing server record was taken over;
+	// revoked is the number of its certificates revoked then.
+	reenrolled bool
+	revoked    int64
 }
 
 // register consumes the token and creates the server, its labels, its
@@ -339,6 +400,10 @@ func (s *Service) register(ctx context.Context, m *agentv1.RegisterRequest, invJ
 		}
 		if tok.Kind != pki.KindNode {
 			return errTokenInvalid
+		}
+		if tok.ServerID.Valid {
+			reg, err = s.reenroll(ctx, tx, tok, m, invJSON, ip)
+			return err
 		}
 		reg.name, err = uniqueName(ctx, q, firstNonEmpty(tok.Name, SanitizeName(inv.GetHostname()), "server"))
 		if err != nil {
@@ -379,13 +444,57 @@ func (s *Service) register(ctx context.Context, m *agentv1.RegisterRequest, invJ
 		// The registration only commits together with its audit record.
 		return s.audit.WriteTx(ctx, tx, audit.Entry{
 			Actor: "agent:" + reg.id.String(), IP: ip, Action: "agent.register", TargetKind: "server", TargetID: reg.id.String(),
-			Details: map[string]any{"name": reg.name, "hostname": inv.GetHostname(), "cert_serial": reg.issued.Serial, "enroll_token_id": tok.ID.String()},
+			Details: map[string]any{"name": reg.name, "hostname": textutil.Clean(inv.GetHostname(), MaxHostnameLen), "cert_serial": reg.issued.Serial, "enroll_token_id": tok.ID.String()},
 		})
 	})
 	return reg, err
 }
 
-var errTokenInvalid = errors.New("token invalid")
+// reenroll lets the registering agent take over the existing server of a
+// re-enrollment token (in the registration transaction tx): id, name and
+// labels are kept, all previous certificates are revoked, the new one is
+// issued for the existing id and the inventory is replaced.
+func (s *Service) reenroll(ctx context.Context, tx pgx.Tx, tok sqlc.EnrollToken, m *agentv1.RegisterRequest, invJSON []byte, ip string) (registration, error) {
+	q := sqlc.New(tx)
+	reg := registration{id: tok.ServerID.UUID, reenrolled: true}
+	srv, err := q.LockServer(ctx, reg.id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return reg, errServerGone
+	}
+	if err != nil {
+		return reg, err
+	}
+	reg.name = srv.Name
+	if reg.revoked, err = q.RevokeAgentCerts(ctx, reg.id); err != nil {
+		return reg, err
+	}
+	if reg.issued, err = s.ca.SignAgentCSR(m.GetCsrPem(), reg.id, pki.KindNode, s.opts.CertValidity); err != nil {
+		return reg, err
+	}
+	if err := q.InsertAgentCert(ctx, sqlc.InsertAgentCertParams{Serial: reg.issued.Serial, AgentID: reg.id, AgentKind: pki.KindNode, NotAfter: reg.issued.NotAfter}); err != nil {
+		return reg, err
+	}
+	if err := q.SetServerInventory(ctx, sqlc.SetServerInventoryParams{ID: reg.id, Inventory: invJSON}); err != nil {
+		return reg, err
+	}
+	if reg.keySet, err = s.ca.SignKeySet(&agentv1.SigningKeySet{
+		AgentId: reg.id.String(), IssuedAt: timestamppb.Now(), Keys: s.signer.PublicKeys(),
+	}); err != nil {
+		return reg, err
+	}
+	return reg, s.audit.WriteTx(ctx, tx, audit.Entry{
+		Actor: "agent:" + reg.id.String(), IP: ip, Action: "agent.reenroll", TargetKind: "server", TargetID: reg.id.String(),
+		Details: map[string]any{
+			"name": reg.name, "hostname": textutil.Clean(m.GetInventory().GetHostname(), MaxHostnameLen),
+			"cert_serial": reg.issued.Serial, "revoked_certs": reg.revoked, "enroll_token_id": tok.ID.String(),
+		},
+	})
+}
+
+var (
+	errTokenInvalid = errors.New("token invalid")
+	errServerGone   = errors.New("server of the re-enrollment token no longer exists")
+)
 
 // registerAttempts bounds the retries of a registration whose server name was
 // taken by a concurrent registration.

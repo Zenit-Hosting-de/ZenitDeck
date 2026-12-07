@@ -1,6 +1,7 @@
 package ratelimit
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -17,5 +18,111 @@ func TestLimiter(t *testing.T) {
 		if got := l.Allow(tt.key); got != tt.want {
 			t.Fatalf("step %d key %s: got %v", i, tt.key, got)
 		}
+	}
+}
+
+func TestClientKey(t *testing.T) {
+	tests := []struct {
+		ip   string
+		want string
+	}{
+		{"10.0.0.1", "10.0.0.1"},
+		{"::ffff:10.0.0.1", "10.0.0.1"},
+		{"2001:db8::1", "2001:db8::/64"},
+		{"2001:db8::ffff", "2001:db8::/64"},
+		{"2001:db8:0:0:ffff:ffff:ffff:ffff", "2001:db8::/64"},
+		{"2001:db8:0:1::1", "2001:db8:0:1::/64"},
+		{"fe80::1%eth0", "fe80::/64"},
+		{"::1", "::/64"},
+		{"not-an-ip", "not-an-ip"},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.ip, func(t *testing.T) {
+			if got := ClientKey(tt.ip); got != tt.want {
+				t.Fatalf("ClientKey(%q) = %q, want %q", tt.ip, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestClientKeyBuckets checks that addresses of one IPv6 /64 share a bucket
+// and addresses of other networks do not.
+func TestClientKeyBuckets(t *testing.T) {
+	tests := []struct {
+		name        string
+		first, then string
+		sameBucket  bool
+	}{
+		{"same /64", "2001:db8::1", "2001:db8::ffff", true},
+		{"other /64", "2001:db8::1", "2001:db8:0:1::1", false},
+		{"mapped and plain IPv4", "::ffff:10.0.0.1", "10.0.0.1", true},
+		{"other IPv4", "10.0.0.1", "10.0.0.2", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := New(time.Hour, 1)
+			if !l.Allow(ClientKey(tt.first)) {
+				t.Fatal("first event denied")
+			}
+			if got := l.Allow(ClientKey(tt.then)); got == tt.sameBucket {
+				t.Fatalf("second event allowed=%v, want shared bucket=%v", got, tt.sameBucket)
+			}
+		})
+	}
+}
+
+func TestLimiterBounded(t *testing.T) {
+	tests := []struct {
+		name    string
+		maxKeys int
+		keys    int
+	}{
+		{"below limit", 10, 5},
+		{"at limit", 10, 10},
+		{"far above limit", 10, 10000},
+		{"single key", 1, 100},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := NewWithMax(time.Hour, 1, tt.maxKeys)
+			for i := 0; i < tt.keys; i++ {
+				l.Allow(fmt.Sprintf("k%d", i))
+				if l.Len() > tt.maxKeys {
+					t.Fatalf("limiter grew to %d keys (max %d)", l.Len(), tt.maxKeys)
+				}
+			}
+			if want := min(tt.keys, tt.maxKeys); l.Len() != want {
+				t.Fatalf("len %d, want %d", l.Len(), want)
+			}
+		})
+	}
+}
+
+// TestLimiterEvictsLeastRecentlySeen keeps a frequently seen key while
+// other keys are evicted.
+func TestLimiterEvictsLeastRecentlySeen(t *testing.T) {
+	l := NewWithMax(time.Hour, 1, 2)
+	l.Allow("hot")   // bucket of "hot" is now empty
+	l.Allow("cold1") // [cold1 hot]
+	l.Allow("hot")   // [hot cold1], denied
+	l.Allow("cold2") // evicts cold1: [cold2 hot]
+	if l.Allow("hot") {
+		t.Fatal("hot key was evicted (its bucket was reset)")
+	}
+	if !l.Allow("cold1") {
+		t.Fatal("evicted key did not start with a full bucket")
+	}
+}
+
+func TestLimiterIdleGC(t *testing.T) {
+	now := time.Now()
+	l := NewWithMax(time.Hour, 1, 100)
+	l.now = func() time.Time { return now }
+	l.Allow("old")
+	now = now.Add(idleTTL + gcEvery + time.Second)
+	l.Allow("new")
+	if l.Len() != 1 {
+		t.Fatalf("idle key not collected: %d keys", l.Len())
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/ratelimit"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
@@ -35,6 +36,9 @@ type AuthOptions struct {
 	// RateEvery and RateBurst limit login and second factor attempts per client IP.
 	RateEvery time.Duration
 	RateBurst int
+	// RateMaxKeys bounds the number of client keys each limiter tracks
+	// (ratelimit.DefaultMaxKeys if 0).
+	RateMaxKeys int
 }
 
 // AuthHandler implements apiv1connect.AuthServiceHandler.
@@ -58,10 +62,10 @@ var _ apiv1connect.AuthServiceHandler = (*AuthHandler)(nil)
 func NewAuthHandler(svc *auth.Service, q *sqlc.Queries, al *audit.Logger, log *slog.Logger, opts AuthOptions) *AuthHandler {
 	return &AuthHandler{
 		svc: svc, q: q, audit: al, log: log, opts: opts,
-		loginLimiter: ratelimit.New(opts.RateEvery, opts.RateBurst),
-		totpLimiter:  ratelimit.New(opts.RateEvery, opts.RateBurst),
+		loginLimiter: ratelimit.NewWithMax(opts.RateEvery, opts.RateBurst, opts.RateMaxKeys),
+		totpLimiter:  ratelimit.NewWithMax(opts.RateEvery, opts.RateBurst, opts.RateMaxKeys),
 
-		totpUserLimiter: ratelimit.New(opts.RateEvery, opts.RateBurst),
+		totpUserLimiter: ratelimit.NewWithMax(opts.RateEvery, opts.RateBurst, opts.RateMaxKeys),
 	}
 }
 
@@ -69,15 +73,17 @@ func NewAuthHandler(svc *auth.Service, q *sqlc.Queries, al *audit.Logger, log *s
 // needs the second factor.
 func (h *AuthHandler) Login(ctx context.Context, req *connect.Request[apiv1.LoginRequest]) (*connect.Response[apiv1.LoginResponse], error) {
 	ip := web.ClientIP(ctx)
-	if !h.loginLimiter.Allow(ip) {
+	if !h.loginLimiter.Allow(ratelimit.ClientKey(ip)) {
 		// Not audited: the password is not checked, and auditing would let an
 		// attacker flood the audit log.
 		h.log.Warn("login rate limited", "ip", ip)
 		return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("too many login attempts, try again later"))
 	}
 	username := strings.TrimSpace(req.Msg.GetUsername())
-	entry := audit.Entry{Actor: "anonymous", IP: ip, Action: "auth.login", Details: map[string]any{"username": truncate(username, maxUsernameLen)}}
-	if username == "" || len(username) > maxUsernameLen || len(req.Msg.GetPassword()) > maxPasswordLen {
+	entry := audit.Entry{Actor: "anonymous", IP: ip, Action: "auth.login", Details: map[string]any{"username": textutil.Clean(username, maxUsernameLen)}}
+	// Control characters such as NUL are never part of a username (and
+	// PostgreSQL rejects NUL in text): such input is denied like a wrong password.
+	if username == "" || len(username) > maxUsernameLen || !textutil.IsClean(username) || len(req.Msg.GetPassword()) > maxPasswordLen {
 		return nil, h.loginDenied(ctx, entry, "invalid input")
 	}
 
@@ -119,7 +125,7 @@ func (h *AuthHandler) loginDenied(ctx context.Context, e audit.Entry, reason str
 // on a full session the time of the last verification is refreshed.
 func (h *AuthHandler) VerifyTotp(ctx context.Context, req *connect.Request[apiv1.VerifyTotpRequest]) (*connect.Response[apiv1.VerifyTotpResponse], error) {
 	ip := web.ClientIP(ctx)
-	if !h.totpLimiter.Allow(ip) {
+	if !h.totpLimiter.Allow(ratelimit.ClientKey(ip)) {
 		h.log.Warn("second factor rate limited", "ip", ip)
 		return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("too many attempts, try again later"))
 	}
@@ -210,11 +216,4 @@ func (h *AuthHandler) currentUser(ctx context.Context, id uuid.UUID) (*apiv1.Use
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
 	return user, nil
-}
-
-func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
-	}
-	return s
 }

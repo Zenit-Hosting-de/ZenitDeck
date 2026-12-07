@@ -7,7 +7,8 @@
     "insecure": false,
     "trusted_proxies": [],
     "max_body_bytes": 1048576,
-    "shutdown_timeout": "10s"
+    "shutdown_timeout": "10s",
+    "tls_reload_interval": "1m"
   },
   "agent": {
     "listen": ":8443",
@@ -24,7 +25,18 @@
     "renewal_min_interval": "1h",
     "event_log_per_minute": 30,
     "signing_keys_reload_interval": "1m",
-    "db_timeout": "5s"
+    "db_timeout": "5s",
+    "inventory_min_interval": "30s",
+    "cert_request_min_interval": "1m",
+    "handshake_timeout": "10s",
+    "max_connections": 10000,
+    "max_streams_per_connection": 16,
+    "max_message_bytes": 8388608,
+    "keepalive_time": "30s",
+    "keepalive_timeout": "10s",
+    "server_cert_validity": "8760h",
+    "server_cert_renew_before": "720h",
+    "events_keep": 100
   },
   "database": {
     "url": "",
@@ -42,7 +54,8 @@
     "session_cleanup_interval": "10m",
     "login_rate_limit": {
       "every": "6s",
-      "burst": 10
+      "burst": 10,
+      "max_keys": 100000
     },
     "argon2": {
       "memory_kib": 65536,
@@ -60,7 +73,8 @@
     "max_token_ttl": "24h",
     "rate_limit": {
       "every": "6s",
-      "burst": 10
+      "burst": 10,
+      "max_keys": 100000
     },
     "rate_limit_audit_interval": "1m",
     "token_cleanup_interval": "1h",

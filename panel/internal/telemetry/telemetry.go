@@ -72,6 +72,33 @@ const (
 	RenewalError       = "error"
 )
 
+// Label values of zenitdeck_agent_db_errors_total{op}: failed database calls
+// of the agent gateway.
+const (
+	DBOpOnline    = "online"
+	DBOpOffline   = "offline"
+	DBOpTouch     = "touch"
+	DBOpInventory = "inventory"
+	DBOpRetire    = "retire"
+	DBOpEvent     = "event"
+)
+
+// Label values of zenitdeck_agent_messages_dropped_total{kind}: agent
+// messages the gateway dropped without touching the database because they
+// arrived faster than allowed (agent.*_min_interval, agent event budget).
+const (
+	DropInventory          = "inventory"
+	DropCertificateRequest = "certificate_request"
+	DropEvent              = "event"
+)
+
+// Label values of zenitdeck_certificate_not_after_timestamp_seconds{cert}.
+const (
+	CertPublicTLS    = "public_tls"
+	CertInternalCA   = "internal_ca"
+	CertAgentGateway = "agent_gateway"
+)
+
 // Metrics are the panel's own metrics.
 type Metrics struct {
 	registry *prometheus.Registry
@@ -91,6 +118,13 @@ type Metrics struct {
 	IngestDuration         prometheus.Histogram
 
 	EnrollRegistrations *prometheus.CounterVec // result
+
+	AgentDBErrors        *prometheus.CounterVec // op
+	AgentMessagesDropped *prometheus.CounterVec // kind
+	AgentConnectionsOpen prometheus.Gauge
+	AuditWriteFailures   prometheus.Counter
+	TLSReloadErrors      prometheus.Counter
+	CertificateNotAfter  *prometheus.GaugeVec // cert
 
 	RPCRequests *prometheus.CounterVec   // procedure, code
 	RPCDuration *prometheus.HistogramVec // procedure
@@ -135,6 +169,18 @@ func New() *Metrics {
 			[]float64{.001, .0025, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10}),
 		EnrollRegistrations: f.counterVec("enroll_registrations_total",
 			"Agent registration attempts by result.", "result"),
+		AgentDBErrors: f.counterVec("agent_db_errors_total",
+			"Failed database calls of the agent gateway by operation.", "op"),
+		AgentMessagesDropped: f.counterVec("agent_messages_dropped_total",
+			"Agent messages dropped by the gateway without a database call because they arrived too often.", "kind"),
+		AgentConnectionsOpen: f.gauge("agent_tcp_connections",
+			"Open TCP connections on the agent listener (handshakes included)."),
+		AuditWriteFailures: f.counter("audit_write_failures_total",
+			"Audit entries that could not be written."),
+		TLSReloadErrors: f.counter("tls_reload_errors_total",
+			"Failed reloads of the configured public TLS certificate (the previous certificate stays in use)."),
+		CertificateNotAfter: f.gaugeVec("certificate_not_after_timestamp_seconds",
+			"Expiry (Unix time) of the certificates the panel serves or signs with.", "cert"),
 		RPCRequests: f.counterVec("rpc_requests_total",
 			"Connect API requests (unary calls and streams) by procedure and status code.", "procedure", "code"),
 		RPCDuration: f.histogramVec("rpc_duration_seconds",
@@ -162,7 +208,19 @@ func New() *Metrics {
 	for _, r := range []string{RenewalIssued, RenewalNotDue, RenewalKeyMismatch, RenewalTooFrequent, RenewalInvalidCSR, RenewalError} {
 		m.AgentCertRenewals.WithLabelValues(r)
 	}
+	for _, op := range []string{DBOpOnline, DBOpOffline, DBOpTouch, DBOpInventory, DBOpRetire, DBOpEvent} {
+		m.AgentDBErrors.WithLabelValues(op)
+	}
+	for _, k := range []string{DropInventory, DropCertificateRequest, DropEvent} {
+		m.AgentMessagesDropped.WithLabelValues(k)
+	}
 	return m
+}
+
+// SetCertificateExpiry exports the expiry of a certificate
+// (zenitdeck_certificate_not_after_timestamp_seconds{cert}).
+func (m *Metrics) SetCertificateExpiry(cert string, notAfter time.Time) {
+	m.CertificateNotAfter.WithLabelValues(cert).Set(float64(notAfter.Unix()))
 }
 
 // SetBuildInfo exports zenitdeck_build_info{version,commit} = 1.
@@ -231,6 +289,12 @@ type factory struct{ r *prometheus.Registry }
 
 func (f factory) gauge(name, help string) prometheus.Gauge {
 	g := prometheus.NewGauge(prometheus.GaugeOpts{Namespace: namespace, Name: name, Help: help})
+	f.r.MustRegister(g)
+	return g
+}
+
+func (f factory) gaugeVec(name, help string, labels ...string) *prometheus.GaugeVec {
+	g := prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: namespace, Name: name, Help: help}, labels)
 	f.r.MustRegister(g)
 	return g
 }

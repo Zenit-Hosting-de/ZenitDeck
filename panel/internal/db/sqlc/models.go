@@ -19,6 +19,15 @@ type AgentCert struct {
 	RevokedAt *time.Time
 }
 
+type AgentEvent struct {
+	ID       int64
+	ServerID uuid.UUID
+	Time     time.Time
+	Kind     string
+	Message  string
+	Details  []byte
+}
+
 type AuditLog struct {
 	ID          int64
 	Ts          time.Time
@@ -45,6 +54,7 @@ type EnrollToken struct {
 	UsedAt    *time.Time
 	CreatedBy uuid.NullUUID
 	CreatedAt time.Time
+	ServerID  uuid.NullUUID
 }
 
 type PanelSecret struct {

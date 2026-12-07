@@ -159,7 +159,7 @@ func TestRegisterIntegration(t *testing.T) {
 	})
 	newToken := func(t *testing.T, name string) string {
 		t.Helper()
-		tok, err := svc.CreateToken(ctx, q, name, map[string]string{"env": "test"}, 0, uuid.Nil)
+		tok, err := svc.CreateToken(ctx, q, TokenRequest{Name: name, Labels: map[string]string{"env": "test"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -346,7 +346,7 @@ func TestRegisterIntegration(t *testing.T) {
 			return nil
 		}, 0, telemetry.EnrollOK, nil},
 		{"revoked token", func(t *testing.T, ip string) error {
-			tok, err := svc.CreateToken(ctx, q, "", nil, 0, uuid.Nil)
+			tok, err := svc.CreateToken(ctx, q, TokenRequest{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -472,7 +472,7 @@ func TestEnrollTokensIntegration(t *testing.T) {
 	insert(t, "expired-long-ago", now.Add(-30*24*time.Hour), nil)
 	insert(t, "used-recently", now.Add(time.Hour), ago(time.Minute))
 	insert(t, "used-long-ago", now.Add(-29*24*time.Hour), ago(30*24*time.Hour))
-	created, err := svc.CreateToken(ctx, q, "web01", map[string]string{"env": "prod"}, 0, uuid.Nil)
+	created, err := svc.CreateToken(ctx, q, TokenRequest{Name: "web01", Labels: map[string]string{"env": "prod"}})
 	if err != nil {
 		t.Fatal(err)
 	}

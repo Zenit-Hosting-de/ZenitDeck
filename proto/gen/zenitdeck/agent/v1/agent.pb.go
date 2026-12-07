@@ -702,13 +702,20 @@ func (*PanelMessage_CertificateRenewal) isPanelMessage_Msg() {}
 func (*PanelMessage_SigningKeysUpdate) isPanelMessage_Msg() {}
 
 type Hello struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AgentVersion  string                 `protobuf:"bytes,1,opt,name=agent_version,json=agentVersion,proto3" json:"agent_version,omitempty"`
-	Capabilities  *Capabilities          `protobuf:"bytes,2,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
-	AgentTime     *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=agent_time,json=agentTime,proto3" json:"agent_time,omitempty"`
-	Inventory     *Inventory             `protobuf:"bytes,4,opt,name=inventory,proto3" json:"inventory,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	AgentVersion string                 `protobuf:"bytes,1,opt,name=agent_version,json=agentVersion,proto3" json:"agent_version,omitempty"`
+	Capabilities *Capabilities          `protobuf:"bytes,2,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
+	// Local (uncorrected) clock of the agent; the panel derives the clock
+	// offset shown for the server from it.
+	AgentTime *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=agent_time,json=agentTime,proto3" json:"agent_time,omitempty"`
+	Inventory *Inventory             `protobuf:"bytes,4,opt,name=inventory,proto3" json:"inventory,omitempty"`
+	// clock.max_correction_seconds of the agent (agent.json): how far it
+	// corrects its time base for signed actions (ARCHITECTURE.md 3.4). Lets the
+	// panel tell whether the agent accepts actions at its clock offset. Unset
+	// by agents that predate the field (the default 600 is assumed).
+	ClockMaxCorrectionSeconds *uint32 `protobuf:"varint,5,opt,name=clock_max_correction_seconds,json=clockMaxCorrectionSeconds,proto3,oneof" json:"clock_max_correction_seconds,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *Hello) Reset() {
@@ -767,6 +774,13 @@ func (x *Hello) GetInventory() *Inventory {
 		return x.Inventory
 	}
 	return nil
+}
+
+func (x *Hello) GetClockMaxCorrectionSeconds() uint32 {
+	if x != nil && x.ClockMaxCorrectionSeconds != nil {
+		return *x.ClockMaxCorrectionSeconds
+	}
+	return 0
 }
 
 // Capabilities reflect the local policy of the agent. The panel cannot change them.
@@ -2222,13 +2236,15 @@ const file_zenitdeck_agent_v1_agent_proto_rawDesc = "" +
 	"\x06cancel\x18\x03 \x01(\v2\x1a.zenitdeck.agent.v1.CancelH\x00R\x06cancel\x12Y\n" +
 	"\x13certificate_renewal\x18\x04 \x01(\v2&.zenitdeck.agent.v1.CertificateRenewalH\x00R\x12certificateRenewal\x12W\n" +
 	"\x13signing_keys_update\x18\x05 \x01(\v2%.zenitdeck.agent.v1.SigningKeysUpdateH\x00R\x11signingKeysUpdateB\x05\n" +
-	"\x03msg\"\xea\x01\n" +
+	"\x03msg\"\xd1\x02\n" +
 	"\x05Hello\x12#\n" +
 	"\ragent_version\x18\x01 \x01(\tR\fagentVersion\x12D\n" +
 	"\fcapabilities\x18\x02 \x01(\v2 .zenitdeck.agent.v1.CapabilitiesR\fcapabilities\x129\n" +
 	"\n" +
 	"agent_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tagentTime\x12;\n" +
-	"\tinventory\x18\x04 \x01(\v2\x1d.zenitdeck.agent.v1.InventoryR\tinventory\"\xbd\x02\n" +
+	"\tinventory\x18\x04 \x01(\v2\x1d.zenitdeck.agent.v1.InventoryR\tinventory\x12D\n" +
+	"\x1cclock_max_correction_seconds\x18\x05 \x01(\rH\x00R\x19clockMaxCorrectionSeconds\x88\x01\x01B\x1f\n" +
+	"\x1d_clock_max_correction_seconds\"\xbd\x02\n" +
 	"\fCapabilities\x12\x1a\n" +
 	"\bterminal\x18\x01 \x01(\bR\bterminal\x12\x14\n" +
 	"\x05files\x18\x02 \x01(\bR\x05files\x12\x1a\n" +
@@ -2493,6 +2509,7 @@ func file_zenitdeck_agent_v1_agent_proto_init() {
 		(*PanelMessage_CertificateRenewal)(nil),
 		(*PanelMessage_SigningKeysUpdate)(nil),
 	}
+	file_zenitdeck_agent_v1_agent_proto_msgTypes[5].OneofWrappers = []any{}
 	file_zenitdeck_agent_v1_agent_proto_msgTypes[19].OneofWrappers = []any{
 		(*ActionEnvelope_Ping)(nil),
 		(*ActionEnvelope_Inventory)(nil),

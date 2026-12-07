@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/metrics"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 )
 
 // Config is the panel configuration.
@@ -50,8 +51,14 @@ type HTTPConfig struct {
 	// Insecure serves plain HTTP. Only for setups where a reverse proxy terminates TLS
 	// on the same host. Cookies are still marked Secure.
 	Insecure bool `json:"insecure"`
-	// TrustedProxies lists proxy addresses whose X-Forwarded-For header is honored.
+	// TrustedProxies lists proxy addresses (single IPs or CIDR ranges) whose
+	// X-Forwarded-For header is honored. Entries that do not parse are a
+	// configuration error.
 	TrustedProxies []string `json:"trusted_proxies"`
+	// TLSReloadInterval is how often the files of tls_cert_file/tls_key_file
+	// are checked for changes (modification time or size); a changed pair is
+	// loaded without a restart (e.g. after certbot renewed it).
+	TLSReloadInterval Duration `json:"tls_reload_interval"`
 	// MaxBodyBytes limits API request bodies.
 	MaxBodyBytes int64 `json:"max_body_bytes"`
 	// ShutdownTimeout bounds the graceful shutdown of open requests and streams.
@@ -94,6 +101,36 @@ type AgentConfig struct {
 	// agent message (heartbeat, inventory, certificate renewal), so that a
 	// hung query or an exhausted pool cannot stall an agent's stream.
 	DBTimeout Duration `json:"db_timeout"`
+	// InventoryMinInterval is the minimum time between two Inventory
+	// messages of an agent connection that are stored; earlier ones are
+	// dropped (counted in zenitdeck_agent_messages_dropped_total).
+	InventoryMinInterval Duration `json:"inventory_min_interval"`
+	// CertRequestMinInterval is the minimum time between two certificate
+	// renewal requests of an agent connection that are processed.
+	CertRequestMinInterval Duration `json:"cert_request_min_interval"`
+	// HandshakeTimeout bounds the TLS handshake of a new agent connection.
+	HandshakeTimeout Duration `json:"handshake_timeout"`
+	// MaxConnections bounds the open TCP connections of the agent listener
+	// (handshakes included); further connections wait in the backlog.
+	MaxConnections int `json:"max_connections"`
+	// MaxStreamsPerConnection bounds the concurrent gRPC streams of one
+	// agent connection (control stream plus data streams).
+	MaxStreamsPerConnection uint32 `json:"max_streams_per_connection"`
+	// MaxMessageBytes is the largest gRPC message accepted from an agent.
+	MaxMessageBytes int `json:"max_message_bytes"`
+	// KeepaliveTime and KeepaliveTimeout: the gateway pings an idle
+	// connection after KeepaliveTime and closes it when the ping is not
+	// answered within KeepaliveTimeout.
+	KeepaliveTime    Duration `json:"keepalive_time"`
+	KeepaliveTimeout Duration `json:"keepalive_timeout"`
+	// ServerCertValidity is the lifetime of the gateway server certificate
+	// (issued from the internal CA); it is replaced ServerCertRenewBefore
+	// its expiry.
+	ServerCertValidity    Duration `json:"server_cert_validity"`
+	ServerCertRenewBefore Duration `json:"server_cert_renew_before"`
+	// EventsKeep is the number of agent events stored per server (newest
+	// first; older ones are pruned).
+	EventsKeep int `json:"events_keep"`
 }
 
 // TelemetryConfig configures the Prometheus listener of the panel.
@@ -154,10 +191,14 @@ type Argon2Config struct {
 	Threads   uint8  `json:"threads"`
 }
 
-// RateLimit is a token bucket: Burst events at once, then one event every Every.
+// RateLimit is a token bucket per client: Burst events at once, then one
+// event every Every. Clients are keyed by IPv4 address or IPv6 /64.
 type RateLimit struct {
 	Every Duration `json:"every"`
 	Burst int      `json:"burst"`
+	// MaxKeys bounds the number of clients tracked at once; the least
+	// recently seen client is forgotten first.
+	MaxKeys int `json:"max_keys"`
 }
 
 // EnrollConfig configures enrollment tokens.
@@ -206,7 +247,8 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 func Default() Config {
 	return Config{
 		PublicURL: "https://localhost:8080",
-		HTTP:      HTTPConfig{Listen: ":8080", MaxBodyBytes: 1 << 20, ShutdownTimeout: Duration{10 * time.Second}},
+		HTTP: HTTPConfig{Listen: ":8080", MaxBodyBytes: 1 << 20, ShutdownTimeout: Duration{10 * time.Second},
+			TLSReloadInterval: Duration{time.Minute}},
 		Agent: AgentConfig{
 			Listen:                       ":8443",
 			HeartbeatIntervalSeconds:     15,
@@ -221,6 +263,17 @@ func Default() Config {
 			EventLogPerMinute:            30,
 			SigningKeysReloadInterval:    Duration{time.Minute},
 			DBTimeout:                    Duration{5 * time.Second},
+			InventoryMinInterval:         Duration{30 * time.Second},
+			CertRequestMinInterval:       Duration{time.Minute},
+			HandshakeTimeout:             Duration{10 * time.Second},
+			MaxConnections:               10000,
+			MaxStreamsPerConnection:      16,
+			MaxMessageBytes:              8 << 20,
+			KeepaliveTime:                Duration{30 * time.Second},
+			KeepaliveTimeout:             Duration{10 * time.Second},
+			ServerCertValidity:           Duration{365 * 24 * time.Hour},
+			ServerCertRenewBefore:        Duration{30 * 24 * time.Hour},
+			EventsKeep:                   100,
 		},
 		DB: DBConfig{MaxConns: 20},
 		Auth: AuthConfig{
@@ -230,7 +283,7 @@ func Default() Config {
 			MaxFailedLogins:        5,
 			LockoutBase:            Duration{time.Minute},
 			SessionCleanupInterval: Duration{10 * time.Minute},
-			LoginRateLimit:         RateLimit{Every: Duration{6 * time.Second}, Burst: 10},
+			LoginRateLimit:         RateLimit{Every: Duration{6 * time.Second}, Burst: 10, MaxKeys: DefaultRateLimitMaxKeys},
 			Argon2:                 Argon2Config{MemoryKiB: 64 * 1024, Time: 3, Threads: 2},
 			FreshMFAWindow:         Duration{10 * time.Minute},
 			Issuer:                 "ZenitDeck",
@@ -241,7 +294,7 @@ func Default() Config {
 		Enroll: EnrollConfig{
 			TokenTTL:    Duration{time.Hour},
 			MaxTokenTTL: Duration{24 * time.Hour},
-			RateLimit:   RateLimit{Every: Duration{6 * time.Second}, Burst: 10},
+			RateLimit:   RateLimit{Every: Duration{6 * time.Second}, Burst: 10, MaxKeys: DefaultRateLimitMaxKeys},
 			// One minute: the default rate limit refills in 6 s per attempt.
 			RateLimitAuditInterval: Duration{time.Minute},
 			TokenCleanupInterval:   Duration{time.Hour},
@@ -319,6 +372,9 @@ func splitList(s string) []string {
 	return out
 }
 
+// DefaultRateLimitMaxKeys is the default of *.rate_limit.max_keys.
+const DefaultRateLimitMaxKeys = 100000
+
 // Bounds for agent.cert_validity: agents renew well before expiry, so very
 // short lifetimes would never allow a stable connection.
 const (
@@ -352,11 +408,17 @@ func (c *Config) finalize() error {
 	if c.Enroll.TokenTTL.Duration > c.Enroll.MaxTokenTTL.Duration {
 		return errors.New("enroll.token_ttl exceeds enroll.max_token_ttl")
 	}
-	if c.Auth.LoginRateLimit.Every.Duration <= 0 || c.Auth.LoginRateLimit.Burst <= 0 {
-		return errors.New("auth.login_rate_limit needs a positive every and burst")
+	if err := c.Auth.LoginRateLimit.validate("auth.login_rate_limit"); err != nil {
+		return err
 	}
-	if c.Enroll.RateLimit.Every.Duration <= 0 || c.Enroll.RateLimit.Burst <= 0 {
-		return errors.New("enroll.rate_limit needs a positive every and burst")
+	if err := c.Enroll.RateLimit.validate("enroll.rate_limit"); err != nil {
+		return err
+	}
+	if err := validateTrustedProxies(c.HTTP.TrustedProxies); err != nil {
+		return err
+	}
+	if d := c.HTTP.TLSReloadInterval.Duration; d < time.Second || d > 24*time.Hour {
+		return errors.New("http.tls_reload_interval must be between 1s and 24h")
 	}
 	if c.Auth.Argon2.MemoryKiB < 8 || c.Auth.Argon2.Time < 1 || c.Auth.Argon2.Threads < 1 {
 		return errors.New("auth.argon2 parameters are invalid")
@@ -420,6 +482,9 @@ func (c *Config) finalize() error {
 	if d := c.Agent.DBTimeout.Duration; d < 100*time.Millisecond || d > time.Minute {
 		return errors.New("agent.db_timeout must be between 100ms and 1m")
 	}
+	if err := c.validateAgentLimits(); err != nil {
+		return err
+	}
 	if c.Telemetry.Listen != "" {
 		if _, port, err := net.SplitHostPort(c.Telemetry.Listen); err != nil || port == "" {
 			return fmt.Errorf("telemetry.listen %q must be host:port or empty", c.Telemetry.Listen)
@@ -446,6 +511,77 @@ func (c *Config) validateRenewal() error {
 	window := time.Duration(float64(validity) * (1 - a.RenewalFraction))
 	if a.RenewalMinInterval.Duration < time.Minute || a.RenewalMinInterval.Duration > window/2 {
 		return fmt.Errorf("agent.renewal_min_interval must be between 1m and half of the renewal window (%s)", window/2)
+	}
+	return nil
+}
+
+// Bounds of the rate limiter size.
+const (
+	minRateLimitKeys = 100
+	maxRateLimitKeys = 10_000_000
+)
+
+func (r RateLimit) validate(name string) error {
+	if r.Every.Duration <= 0 || r.Burst <= 0 {
+		return fmt.Errorf("%s needs a positive every and burst", name)
+	}
+	if r.MaxKeys < minRateLimitKeys || r.MaxKeys > maxRateLimitKeys {
+		return fmt.Errorf("%s.max_keys must be between %d and %d", name, minRateLimitKeys, maxRateLimitKeys)
+	}
+	return nil
+}
+
+// validateTrustedProxies rejects entries that are not an IP address or CIDR
+// range: silently ignoring a typo would trust nobody (all clients behind the
+// proxy share one rate limit bucket) or the wrong range.
+func validateTrustedProxies(list []string) error {
+	for _, e := range list {
+		if _, err := web.ParseTrustedProxy(e); err != nil {
+			return fmt.Errorf("http.trusted_proxies: %q is neither an IP address nor a CIDR range: %w", e, err)
+		}
+	}
+	return nil
+}
+
+// validateAgentLimits checks the throttling and transport settings of the
+// agent gateway.
+func (c *Config) validateAgentLimits() error {
+	a := c.Agent
+	between := func(name string, d, lo, hi time.Duration) error {
+		if d < lo || d > hi {
+			return fmt.Errorf("agent.%s must be between %s and %s", name, lo, hi)
+		}
+		return nil
+	}
+	for _, chk := range []error{
+		between("inventory_min_interval", a.InventoryMinInterval.Duration, time.Second, time.Hour),
+		between("cert_request_min_interval", a.CertRequestMinInterval.Duration, time.Second, time.Hour),
+		between("handshake_timeout", a.HandshakeTimeout.Duration, time.Second, 2*time.Minute),
+		between("keepalive_time", a.KeepaliveTime.Duration, 10*time.Second, 2*time.Hour),
+		between("keepalive_timeout", a.KeepaliveTimeout.Duration, time.Second, 5*time.Minute),
+		between("server_cert_validity", a.ServerCertValidity.Duration, 7*24*time.Hour, 825*24*time.Hour),
+	} {
+		if chk != nil {
+			return chk
+		}
+	}
+	if d := a.ServerCertRenewBefore.Duration; d < time.Hour || d > a.ServerCertValidity.Duration/2 {
+		return errors.New("agent.server_cert_renew_before must be between 1h and half of agent.server_cert_validity")
+	}
+	if a.MaxConnections < 1 || a.MaxConnections > 1_000_000 {
+		return errors.New("agent.max_connections must be between 1 and 1000000")
+	}
+	if a.MaxStreamsPerConnection < 1 || a.MaxStreamsPerConnection > 1000 {
+		return errors.New("agent.max_streams_per_connection must be between 1 and 1000")
+	}
+	if a.MaxMessageBytes < 64<<10 || a.MaxMessageBytes > 64<<20 {
+		return errors.New("agent.max_message_bytes must be between 65536 and 67108864")
+	}
+	if a.MaxMessageBytes < c.Metrics.MaxBatchBytes {
+		return errors.New("agent.max_message_bytes must be at least metrics.max_batch_bytes")
+	}
+	if a.EventsKeep < 1 || a.EventsKeep > 10000 {
+		return errors.New("agent.events_keep must be between 1 and 10000")
 	}
 	return nil
 }

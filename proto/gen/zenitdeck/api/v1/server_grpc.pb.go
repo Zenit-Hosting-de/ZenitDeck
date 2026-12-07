@@ -19,14 +19,16 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ServerService_CreateEnrollToken_FullMethodName  = "/zenitdeck.api.v1.ServerService/CreateEnrollToken"
-	ServerService_ListEnrollTokens_FullMethodName   = "/zenitdeck.api.v1.ServerService/ListEnrollTokens"
-	ServerService_RevokeEnrollToken_FullMethodName  = "/zenitdeck.api.v1.ServerService/RevokeEnrollToken"
-	ServerService_ListServers_FullMethodName        = "/zenitdeck.api.v1.ServerService/ListServers"
-	ServerService_GetServer_FullMethodName          = "/zenitdeck.api.v1.ServerService/GetServer"
-	ServerService_UpdateServerLabels_FullMethodName = "/zenitdeck.api.v1.ServerService/UpdateServerLabels"
-	ServerService_DeleteServer_FullMethodName       = "/zenitdeck.api.v1.ServerService/DeleteServer"
-	ServerService_PingServer_FullMethodName         = "/zenitdeck.api.v1.ServerService/PingServer"
+	ServerService_CreateEnrollToken_FullMethodName       = "/zenitdeck.api.v1.ServerService/CreateEnrollToken"
+	ServerService_ListEnrollTokens_FullMethodName        = "/zenitdeck.api.v1.ServerService/ListEnrollTokens"
+	ServerService_RevokeEnrollToken_FullMethodName       = "/zenitdeck.api.v1.ServerService/RevokeEnrollToken"
+	ServerService_ListServers_FullMethodName             = "/zenitdeck.api.v1.ServerService/ListServers"
+	ServerService_GetServer_FullMethodName               = "/zenitdeck.api.v1.ServerService/GetServer"
+	ServerService_UpdateServerLabels_FullMethodName      = "/zenitdeck.api.v1.ServerService/UpdateServerLabels"
+	ServerService_DeleteServer_FullMethodName            = "/zenitdeck.api.v1.ServerService/DeleteServer"
+	ServerService_PingServer_FullMethodName              = "/zenitdeck.api.v1.ServerService/PingServer"
+	ServerService_RevokeAgentCertificates_FullMethodName = "/zenitdeck.api.v1.ServerService/RevokeAgentCertificates"
+	ServerService_ListServerEvents_FullMethodName        = "/zenitdeck.api.v1.ServerService/ListServerEvents"
 )
 
 // ServerServiceClient is the client API for ServerService service.
@@ -49,6 +51,15 @@ type ServerServiceClient interface {
 	// confirm_name must equal the server name.
 	DeleteServer(ctx context.Context, in *DeleteServerRequest, opts ...grpc.CallOption) (*DeleteServerResponse, error)
 	PingServer(ctx context.Context, in *PingServerRequest, opts ...grpc.CallOption) (*PingServerResponse, error)
+	// RevokeAgentCertificates revokes every certificate of the server's agent
+	// and closes its connection at once; the server record (labels, metric
+	// history, audit context) stays. The agent has to be enrolled again
+	// (CreateEnrollToken with server_id). Admin only, fresh second factor;
+	// confirm_name must equal the server name (SECURITY.md 4.6).
+	RevokeAgentCertificates(ctx context.Context, in *RevokeAgentCertificatesRequest, opts ...grpc.CallOption) (*RevokeAgentCertificatesResponse, error)
+	// ListServerEvents returns the newest stored agent events of a server
+	// (at most agent.events_keep per server).
+	ListServerEvents(ctx context.Context, in *ListServerEventsRequest, opts ...grpc.CallOption) (*ListServerEventsResponse, error)
 }
 
 type serverServiceClient struct {
@@ -139,6 +150,26 @@ func (c *serverServiceClient) PingServer(ctx context.Context, in *PingServerRequ
 	return out, nil
 }
 
+func (c *serverServiceClient) RevokeAgentCertificates(ctx context.Context, in *RevokeAgentCertificatesRequest, opts ...grpc.CallOption) (*RevokeAgentCertificatesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RevokeAgentCertificatesResponse)
+	err := c.cc.Invoke(ctx, ServerService_RevokeAgentCertificates_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *serverServiceClient) ListServerEvents(ctx context.Context, in *ListServerEventsRequest, opts ...grpc.CallOption) (*ListServerEventsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListServerEventsResponse)
+	err := c.cc.Invoke(ctx, ServerService_ListServerEvents_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ServerServiceServer is the server API for ServerService service.
 // All implementations must embed UnimplementedServerServiceServer
 // for forward compatibility.
@@ -159,6 +190,15 @@ type ServerServiceServer interface {
 	// confirm_name must equal the server name.
 	DeleteServer(context.Context, *DeleteServerRequest) (*DeleteServerResponse, error)
 	PingServer(context.Context, *PingServerRequest) (*PingServerResponse, error)
+	// RevokeAgentCertificates revokes every certificate of the server's agent
+	// and closes its connection at once; the server record (labels, metric
+	// history, audit context) stays. The agent has to be enrolled again
+	// (CreateEnrollToken with server_id). Admin only, fresh second factor;
+	// confirm_name must equal the server name (SECURITY.md 4.6).
+	RevokeAgentCertificates(context.Context, *RevokeAgentCertificatesRequest) (*RevokeAgentCertificatesResponse, error)
+	// ListServerEvents returns the newest stored agent events of a server
+	// (at most agent.events_keep per server).
+	ListServerEvents(context.Context, *ListServerEventsRequest) (*ListServerEventsResponse, error)
 	mustEmbedUnimplementedServerServiceServer()
 }
 
@@ -192,6 +232,12 @@ func (UnimplementedServerServiceServer) DeleteServer(context.Context, *DeleteSer
 }
 func (UnimplementedServerServiceServer) PingServer(context.Context, *PingServerRequest) (*PingServerResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method PingServer not implemented")
+}
+func (UnimplementedServerServiceServer) RevokeAgentCertificates(context.Context, *RevokeAgentCertificatesRequest) (*RevokeAgentCertificatesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RevokeAgentCertificates not implemented")
+}
+func (UnimplementedServerServiceServer) ListServerEvents(context.Context, *ListServerEventsRequest) (*ListServerEventsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListServerEvents not implemented")
 }
 func (UnimplementedServerServiceServer) mustEmbedUnimplementedServerServiceServer() {}
 func (UnimplementedServerServiceServer) testEmbeddedByValue()                       {}
@@ -358,6 +404,42 @@ func _ServerService_PingServer_Handler(srv interface{}, ctx context.Context, dec
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ServerService_RevokeAgentCertificates_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeAgentCertificatesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ServerServiceServer).RevokeAgentCertificates(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ServerService_RevokeAgentCertificates_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ServerServiceServer).RevokeAgentCertificates(ctx, req.(*RevokeAgentCertificatesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ServerService_ListServerEvents_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListServerEventsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ServerServiceServer).ListServerEvents(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ServerService_ListServerEvents_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ServerServiceServer).ListServerEvents(ctx, req.(*ListServerEventsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ServerService_ServiceDesc is the grpc.ServiceDesc for ServerService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -396,6 +478,14 @@ var ServerService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "PingServer",
 			Handler:    _ServerService_PingServer_Handler,
+		},
+		{
+			MethodName: "RevokeAgentCertificates",
+			Handler:    _ServerService_RevokeAgentCertificates_Handler,
+		},
+		{
+			MethodName: "ListServerEvents",
+			Handler:    _ServerService_ListServerEvents_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
