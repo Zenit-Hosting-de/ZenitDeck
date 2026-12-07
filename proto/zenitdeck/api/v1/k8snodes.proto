@@ -1,0 +1,245 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// Kubernetes node management (Phase 2 step 4, docs/ARCHITECTURE.md 5.1, 6.4, 7)
+// ---------------------------------------------------------------------------
+
+// K8sNodeService lists the nodes of a Kubernetes cluster (with the linked
+// ZenitDeck server, its online status and latest metrics) and changes nodes:
+// cordon, uncordon, drain, labels and taints.
+//
+// Reads use the panel's read-only background identity; every change runs
+// impersonated as the acting user (zenitdeck:user:<name>, groups
+// zenitdeck:role:<role>), so Kubernetes RBAC decides and the Kubernetes audit
+// log names the user. Clusters imported in mode readonly refuse changes.
+//
+// Access (panel/internal/k8snodesapi.Policy): ListNodes / GetNode readonly;
+// all changes operator. DrainNode needs confirm_name (= node name, checked by
+// the backend). Every change is audited with its result.
+service K8sNodeService {
+  rpc ListNodes(ListK8sNodesRequest) returns (ListK8sNodesResponse);
+  // GetNode returns one node with the pods scheduled on it.
+  rpc GetNode(GetK8sNodeRequest) returns (GetK8sNodeResponse);
+  rpc CordonNode(CordonK8sNodeRequest) returns (CordonK8sNodeResponse);
+  rpc UncordonNode(UncordonK8sNodeRequest) returns (UncordonK8sNodeResponse);
+  // DrainNode cordons the node and evicts its pods through the eviction API
+  // (PodDisruptionBudgets are respected; DaemonSet pods and mirror pods are
+  // ignored) as a job. Progress per pod: UpdateService.WatchJob(job_id).
+  rpc DrainNode(DrainK8sNodeRequest) returns (DrainK8sNodeResponse);
+  // SetNodeLabels changes labels (merge: set and remove). Labels of the
+  // Kubernetes domains (kubernetes.io, k8s.io, except node-role.kubernetes.io)
+  // are protected (configurable).
+  rpc SetNodeLabels(SetK8sNodeLabelsRequest) returns (SetK8sNodeLabelsResponse);
+  // SetNodeTaints replaces the user taints of a node. Taints managed by
+  // Kubernetes (protected domains, e.g. node.kubernetes.io/unschedulable)
+  // are kept and cannot be set.
+  rpc SetNodeTaints(SetK8sNodeTaintsRequest) returns (SetK8sNodeTaintsResponse);
+}
+
+message K8sNodeConditionItem {
+  // Ready, MemoryPressure, DiskPressure, PIDPressure, NetworkUnavailable, ...
+  string type = 1;
+  // True, False or Unknown.
+  string status = 2;
+  string reason = 3;
+  string message = 4;
+  google.protobuf.Timestamp last_transition_time = 5;
+  google.protobuf.Timestamp last_heartbeat_time = 6;
+}
+
+message K8sNodeTaintItem {
+  string key = 1;
+  string value = 2;
+  // NoSchedule, PreferNoSchedule or NoExecute.
+  string effect = 3;
+  // Managed by Kubernetes (protected domain), read-only.
+  bool protected = 4;
+}
+
+// K8sNodeResourceList are quantities as Kubernetes strings plus parsed values.
+message K8sNodeResourceList {
+  // CPU in cores (millicores / 1000).
+  double cpu_cores = 1;
+  int64 memory_bytes = 2;
+  int64 pods = 3;
+  int64 ephemeral_storage_bytes = 4;
+}
+
+// K8sNodeUsage is the current usage from metrics.k8s.io (metrics-server).
+message K8sNodeUsage {
+  double cpu_cores = 1;
+  int64 memory_bytes = 2;
+  // Percent of allocatable.
+  double cpu_percent = 3;
+  double memory_percent = 4;
+  google.protobuf.Timestamp time = 5;
+}
+
+// K8sNodeLinkedServer is the ZenitDeck server linked to a node
+// (k8s_memberships, ARCHITECTURE.md 6.4).
+message K8sNodeLinkedServer {
+  string server_id = 1;
+  string server_name = 2;
+  // Membership role: control-plane, worker or etcd.
+  string role = 3;
+  // Server status: online / offline.
+  string status = 4;
+  google.protobuf.Timestamp last_seen_at = 5;
+  bool agent_connected = 6;
+  // Latest server metrics sample (absent without samples).
+  bool has_metrics = 7;
+  google.protobuf.Timestamp metrics_time = 8;
+  double cpu_percent = 9;
+  double memory_used_percent = 10;
+  double load1 = 11;
+  double disk_used_percent_max = 12;
+}
+
+message K8sNodeItem {
+  string name = 1;
+  // Roles from node-role.kubernetes.io/<role> labels (e.g. control-plane).
+  repeated string roles = 2;
+  // True when the Ready condition is True.
+  bool ready = 3;
+  // spec.unschedulable (cordoned).
+  bool unschedulable = 4;
+  string kubelet_version = 5;
+  string kube_proxy_version = 6;
+  string container_runtime_version = 7;
+  string os_image = 8;
+  string kernel_version = 9;
+  string architecture = 10;
+  string operating_system = 11;
+  string internal_ip = 12;
+  string external_ip = 13;
+  string hostname = 14;
+  repeated K8sNodeConditionItem conditions = 15;
+  repeated K8sNodeTaintItem taints = 16;
+  map<string, string> labels = 17;
+  // Annotations are not returned (they may be large); see GetNode.
+  K8sNodeResourceList capacity = 18;
+  K8sNodeResourceList allocatable = 19;
+  // Absent when metrics.k8s.io is not available.
+  K8sNodeUsage usage = 20;
+  K8sNodeLinkedServer server = 21;
+  google.protobuf.Timestamp created_at = 22;
+  string pod_cidr = 23;
+  string provider_id = 24;
+  // Number of pods scheduled on the node (GetNode, ListNodes when known).
+  uint32 pod_count = 25;
+}
+
+message K8sNodePodItem {
+  string namespace = 1;
+  string name = 2;
+  // Pending, Running, Succeeded, Failed, Unknown.
+  string phase = 3;
+  // Waiting/terminated reason of the first unhealthy container, e.g.
+  // CrashLoopBackOff.
+  string reason = 4;
+  uint32 restarts = 5;
+  bool ready = 6;
+  // Kind of the controlling owner (ReplicaSet, DaemonSet, StatefulSet, Job,
+  // ...; empty: unmanaged).
+  string owner_kind = 7;
+  string owner_name = 8;
+  // The pod uses emptyDir volumes (data is lost on drain).
+  bool uses_empty_dir = 9;
+  // Static pod mirror (ignored by drain).
+  bool mirror = 10;
+  google.protobuf.Timestamp created_at = 11;
+}
+
+message ListK8sNodesRequest {
+  string cluster_id = 1;
+}
+
+message ListK8sNodesResponse {
+  repeated K8sNodeItem nodes = 1;
+  // metrics.k8s.io is available (usage filled in).
+  bool metrics_available = 2;
+  // Why metrics are missing (e.g. metrics-server not installed).
+  string metrics_error = 3;
+  // Cluster imported in mode readonly: changes are refused.
+  bool readonly = 4;
+}
+
+message GetK8sNodeRequest {
+  string cluster_id = 1;
+  string name = 2;
+}
+
+message GetK8sNodeResponse {
+  K8sNodeItem node = 1;
+  repeated K8sNodePodItem pods = 2;
+  map<string, string> annotations = 3;
+  bool readonly = 4;
+}
+
+message CordonK8sNodeRequest {
+  string cluster_id = 1;
+  string name = 2;
+}
+
+message CordonK8sNodeResponse {
+  K8sNodeItem node = 1;
+}
+
+message UncordonK8sNodeRequest {
+  string cluster_id = 1;
+  string name = 2;
+}
+
+message UncordonK8sNodeResponse {
+  K8sNodeItem node = 1;
+}
+
+message DrainK8sNodeRequest {
+  string cluster_id = 1;
+  string name = 2;
+  // Must equal name (SECURITY.md 4.6, checked by the backend).
+  string confirm_name = 3;
+  // Evict pods with emptyDir volumes (their data is deleted). Without it
+  // such pods stop the drain before anything is evicted.
+  bool delete_emptydir_data = 4;
+  // Also delete pods without controller (they are not recreated).
+  bool force = 5;
+  // Overall timeout; 0 = kubernetes_nodes.drain_timeout.
+  uint32 timeout_seconds = 6;
+  // Grace period for the evicted pods in seconds (1-3600); 0 = the pods'
+  // own terminationGracePeriodSeconds (an immediate kill is not offered).
+  int32 grace_period_seconds = 7;
+}
+
+message DrainK8sNodeResponse {
+  // Job of kind "k8s.node_drain"; follow it with UpdateService.WatchJob.
+  string job_id = 1;
+}
+
+message SetK8sNodeLabelsRequest {
+  string cluster_id = 1;
+  string name = 2;
+  // Labels to add or change.
+  map<string, string> set = 3;
+  // Label keys to remove.
+  repeated string remove = 4;
+}
+
+message SetK8sNodeLabelsResponse {
+  K8sNodeItem node = 1;
+}
+
+message SetK8sNodeTaintsRequest {
+  string cluster_id = 1;
+  string name = 2;
+  // The desired user taints (protected taints are kept as they are).
+  repeated K8sNodeTaintItem taints = 3;
+}
+
+message SetK8sNodeTaintsResponse {
+  K8sNodeItem node = 1;
+}

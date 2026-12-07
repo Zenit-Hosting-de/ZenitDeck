@@ -1,0 +1,353 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// ProvisioningService installs and operates k3s and RKE2 clusters on managed
+// servers (docs/ARCHITECTURE.md 4.3, 8.1). The node agents do the work
+// (KubernetesAction, proto/zenitdeck/agent/v1/kubernetes.proto); the panel
+// plans, stores and executes the steps as the job "k8s.provision".
+//
+// Every change is two-phase: Plan* validates the input, runs the preflight
+// where applicable and stores a plan (valid for a configured time); the
+// matching action RPC confirms the plan by id and returns the run and job id.
+// Plans of destructive operations (remove, restore) require confirm_name
+// (= cluster name) and a fresh second factor (SECURITY.md 4.6).
+//
+// Access (SECURITY.md 3): reads read-only; preflight, upgrade and snapshots
+// operator; create, join, remove and restore admin.
+service ProvisioningService {
+  // GetDistributions lists k3s/RKE2 with the versions the panel configuration
+  // allows (empty = disabled) and the configuration JSON schema.
+  rpc GetDistributions(ProvGetDistributionsRequest) returns (ProvGetDistributionsResponse);
+  // PreflightCluster checks planned nodes (panel facts + agent preflight).
+  rpc PreflightCluster(ProvPreflightClusterRequest) returns (ProvPreflightClusterResponse);
+
+  rpc PlanCreateCluster(ProvPlanCreateClusterRequest) returns (ProvPlanCreateClusterResponse);
+  rpc CreateCluster(ProvCreateClusterRequest) returns (ProvCreateClusterResponse);
+
+  rpc PlanJoin(ProvPlanJoinRequest) returns (ProvPlanJoinResponse);
+  rpc JoinNodes(ProvJoinNodesRequest) returns (ProvJoinNodesResponse);
+
+  // Removing nodes does not drain them (see the plan warnings).
+  rpc PlanRemove(ProvPlanRemoveRequest) returns (ProvPlanRemoveResponse);
+  rpc RemoveNodes(ProvRemoveNodesRequest) returns (ProvRemoveNodesResponse);
+
+  rpc PlanUpgrade(ProvPlanUpgradeRequest) returns (ProvPlanUpgradeResponse);
+  rpc UpgradeCluster(ProvUpgradeClusterRequest) returns (ProvUpgradeClusterResponse);
+
+  rpc ListSnapshots(ProvListSnapshotsRequest) returns (ProvListSnapshotsResponse);
+  // CreateSnapshot plans and starts an on-demand etcd snapshot in one call.
+  rpc CreateSnapshot(ProvCreateSnapshotRequest) returns (ProvCreateSnapshotResponse);
+  // RestoreSnapshot plans a restore (plan_only) or confirms a restore plan.
+  rpc RestoreSnapshot(ProvRestoreSnapshotRequest) returns (ProvRestoreSnapshotResponse);
+
+  rpc GetProvisioningRun(GetProvisioningRunRequest) returns (GetProvisioningRunResponse);
+  rpc ListProvisioningRuns(ListProvisioningRunsRequest) returns (ListProvisioningRunsResponse);
+}
+
+// ---------------------------------------------------------------------------
+// Model
+// ---------------------------------------------------------------------------
+
+enum ProvNodeRole {
+  PROV_NODE_ROLE_UNSPECIFIED = 0;
+  PROV_NODE_ROLE_CONTROL_PLANE = 1;
+  PROV_NODE_ROLE_WORKER = 2;
+}
+
+message ProvDistribution {
+  // "k3s" or "rke2".
+  string name = 1;
+  // Allowed versions, newest first. Empty = not enabled.
+  repeated string versions = 2;
+  string default_version = 3;
+  // JSON schema of the cluster configuration (config_json).
+  string config_schema_json = 4;
+  repeated string cnis = 5;
+  repeated string ingresses = 6;
+  repeated string storage_classes = 7;
+  repeated string capabilities = 8;
+  // Informative: the node agents download from the mirror in their agent.json.
+  string artifact_mirror_url = 9;
+}
+
+message ProvMember {
+  string server_id = 1;
+  ProvNodeRole role = 2;
+}
+
+message ProvPreflightCheck {
+  string name = 1;
+  // Empty = cluster wide.
+  string server_id = 2;
+  bool ok = 3;
+  bool blocking = 4;
+  string message = 5;
+}
+
+message ProvPreflightReport {
+  // False if a blocking check failed.
+  bool ok = 1;
+  repeated ProvPreflightCheck checks = 2;
+}
+
+enum ProvRunStatus {
+  PROV_RUN_STATUS_UNSPECIFIED = 0;
+  PROV_RUN_STATUS_PLANNED = 1;
+  PROV_RUN_STATUS_QUEUED = 2;
+  PROV_RUN_STATUS_RUNNING = 3;
+  PROV_RUN_STATUS_SUCCEEDED = 4;
+  PROV_RUN_STATUS_FAILED = 5;
+  PROV_RUN_STATUS_CANCELED = 6;
+  PROV_RUN_STATUS_EXPIRED = 7;
+}
+
+message ProvStep {
+  int32 index = 1;
+  int32 batch = 2;
+  // agent | wait_ready | bootstrap | delete_node | membership_add |
+  // membership_remove | finalize
+  string kind = 3;
+  string name = 4;
+  string server_id = 5;
+  string node_name = 6;
+  // Agent op kind (install, upgrade, etcd_snapshot, ...) for agent steps.
+  string op = 7;
+  bool tolerable = 8;
+  int32 timeout_seconds = 9;
+  int32 pause_after_seconds = 10;
+  // pending | running | succeeded | failed | skipped
+  string status = 11;
+  string message = 12;
+  string error = 13;
+  google.protobuf.Timestamp started_at = 14;
+  google.protobuf.Timestamp finished_at = 15;
+}
+
+message ProvPlan {
+  string run_id = 1;
+  string cluster_id = 2;
+  string cluster_name = 3;
+  string distribution = 4;
+  // create | join | remove | upgrade | backup | restore
+  string operation = 5;
+  string summary = 6;
+  repeated string warnings = 7;
+  // Destructive plans need confirm_name and a fresh second factor.
+  bool destructive = 8;
+  int32 max_failures = 9;
+  string target_version = 10;
+  int32 batches = 11;
+  repeated ProvStep steps = 12;
+  google.protobuf.Timestamp expires_at = 13;
+}
+
+message ProvRun {
+  ProvPlan plan = 1;
+  ProvRunStatus status = 2;
+  string job_id = 3;
+  int32 current_batch = 4;
+  int32 failures = 5;
+  string error = 6;
+  string created_by = 7;
+  string confirmed_by = 8;
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp started_at = 10;
+  google.protobuf.Timestamp finished_at = 11;
+}
+
+message ProvRolloutStrategy {
+  // Workers per batch (1-100).
+  int32 batch_size = 1;
+  // Tolerated worker failures.
+  int32 max_failures = 2;
+  int32 pause_between_seconds = 3;
+  // Node ready timeout per batch (0 = configured default).
+  int32 health_wait_seconds = 4;
+}
+
+message ProvSnapshot {
+  string id = 1;
+  string cluster_id = 2;
+  string name = 3;
+  // local://<server-id>/<file> or s3://<endpoint>/<bucket>/<object>
+  string location = 4;
+  // local | s3
+  string storage = 5;
+  string server_id = 6;
+  int64 size_bytes = 7;
+  // manual | scheduled | pre_upgrade
+  string kind = 8;
+  string created_by = 9;
+  google.protobuf.Timestamp created_at = 10;
+}
+
+// ProvS3Credentials are write-only: stored encrypted, never returned.
+message ProvS3Credentials {
+  string access_key = 1;
+  string secret_key = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Requests
+// ---------------------------------------------------------------------------
+
+message ProvGetDistributionsRequest {}
+
+message ProvGetDistributionsResponse {
+  repeated ProvDistribution distributions = 1;
+}
+
+message ProvPreflightClusterRequest {
+  string distribution = 1;
+  // Cluster configuration (JSON, see ProvDistribution.config_schema_json).
+  string config_json = 2;
+  repeated ProvMember members = 3;
+}
+
+message ProvPreflightClusterResponse {
+  ProvPreflightReport report = 1;
+}
+
+message ProvPlanCreateClusterRequest {
+  string name = 1;
+  string distribution = 2;
+  string config_json = 3;
+  // The first control-plane member is the init server.
+  repeated ProvMember members = 4;
+  // Required when config_json has etcd_snapshots.s3.
+  ProvS3Credentials s3_credentials = 5;
+}
+
+message ProvPlanCreateClusterResponse {
+  ProvPlan plan = 1;
+  ProvPreflightReport report = 2;
+}
+
+message ProvCreateClusterRequest {
+  string run_id = 1;
+  // Must be true.
+  bool confirm = 2;
+}
+
+message ProvCreateClusterResponse {
+  ProvRun run = 1;
+}
+
+message ProvPlanJoinRequest {
+  string cluster_id = 1;
+  repeated ProvMember members = 2;
+}
+
+message ProvPlanJoinResponse {
+  ProvPlan plan = 1;
+  ProvPreflightReport report = 2;
+}
+
+message ProvJoinNodesRequest {
+  string run_id = 1;
+  bool confirm = 2;
+}
+
+message ProvJoinNodesResponse {
+  ProvRun run = 1;
+}
+
+message ProvPlanRemoveRequest {
+  string cluster_id = 1;
+  repeated string server_ids = 2;
+}
+
+message ProvPlanRemoveResponse {
+  ProvPlan plan = 1;
+}
+
+message ProvRemoveNodesRequest {
+  string run_id = 1;
+  bool confirm = 2;
+  // Must equal the cluster name.
+  string confirm_name = 3;
+}
+
+message ProvRemoveNodesResponse {
+  ProvRun run = 1;
+}
+
+message ProvPlanUpgradeRequest {
+  string cluster_id = 1;
+  string target_version = 2;
+  ProvRolloutStrategy strategy = 3;
+}
+
+message ProvPlanUpgradeResponse {
+  ProvPlan plan = 1;
+}
+
+message ProvUpgradeClusterRequest {
+  string run_id = 1;
+  bool confirm = 2;
+}
+
+message ProvUpgradeClusterResponse {
+  ProvRun run = 1;
+}
+
+message ProvListSnapshotsRequest {
+  string cluster_id = 1;
+  // 1-500, default 100.
+  int32 limit = 2;
+}
+
+message ProvListSnapshotsResponse {
+  repeated ProvSnapshot snapshots = 1;
+  google.protobuf.Timestamp synced_at = 2;
+}
+
+message ProvCreateSnapshotRequest {
+  string cluster_id = 1;
+  // local (default) | s3
+  string storage = 2;
+}
+
+message ProvCreateSnapshotResponse {
+  ProvRun run = 1;
+}
+
+message ProvRestoreSnapshotRequest {
+  string cluster_id = 1;
+  string snapshot_id = 2;
+  // plan_only returns the plan (no confirmation needed). Otherwise run_id
+  // names the plan to confirm.
+  bool plan_only = 3;
+  string run_id = 4;
+  bool confirm = 5;
+  // Must equal the cluster name.
+  string confirm_name = 6;
+}
+
+message ProvRestoreSnapshotResponse {
+  ProvPlan plan = 1;
+  // Set when the plan was confirmed.
+  ProvRun run = 2;
+}
+
+message GetProvisioningRunRequest {
+  string run_id = 1;
+}
+
+message GetProvisioningRunResponse {
+  ProvRun run = 1;
+}
+
+message ListProvisioningRunsRequest {
+  // Optional.
+  string cluster_id = 1;
+  // 1-500, default 50.
+  int32 limit = 2;
+}
+
+message ListProvisioningRunsResponse {
+  repeated ProvRun runs = 1;
+}

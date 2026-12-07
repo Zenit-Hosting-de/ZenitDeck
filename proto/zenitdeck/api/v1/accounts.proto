@@ -1,0 +1,402 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// AccountService manages local Linux users, groups, sudo rights and the
+// ZenitDeck-managed authorized_keys block of users on a managed server
+// (Phase 1 step 8). Every call goes through the server's node agent (module
+// "users", local policy capability "users").
+//
+// The agent only ever touches its own, marked block in authorized_keys;
+// foreign entries are reported (fingerprint, type, comment) but never changed.
+// sudo rights are written to a managed sudoers drop-in by the agent.
+//
+// Authorization (panel/internal/accountsapi):
+//   ListServerUsers, ListServerGroups, ListAuthorizedKeys   readonly
+//   SetAuthorizedKeys                                       operator
+//   CreateServerUser, ModifyServerUser, SetServerSudo       admin + fresh second factor
+//   DeleteServerUser                                        admin + confirm_name + fresh second factor
+// All state-changing calls are written to the audit log with their result.
+service AccountService {
+  rpc ListServerUsers(ListServerUsersRequest) returns (ListServerUsersResponse);
+  rpc ListServerGroups(ListServerGroupsRequest) returns (ListServerGroupsResponse);
+  rpc CreateServerUser(CreateServerUserRequest) returns (CreateServerUserResponse);
+  rpc ModifyServerUser(ModifyServerUserRequest) returns (ModifyServerUserResponse);
+  rpc DeleteServerUser(DeleteServerUserRequest) returns (DeleteServerUserResponse);
+  rpc SetServerSudo(SetServerSudoRequest) returns (SetServerSudoResponse);
+  // ListAuthorizedKeys returns the managed block as observed on the server,
+  // the foreign entries (read-only) and the desired keys from the panel.
+  rpc ListAuthorizedKeys(ListAuthorizedKeysRequest) returns (ListAuthorizedKeysResponse);
+  // SetAuthorizedKeys replaces the server-level keys of a user (library keys
+  // assigned to this server and inline keys stored for this server and user)
+  // and pushes the resulting effective keys (including keys assigned through
+  // logical clusters) to the server.
+  rpc SetAuthorizedKeys(SetAuthorizedKeysRequest) returns (SetAuthorizedKeysResponse);
+}
+
+// SSHKeyLibraryService is the central library of SSH public keys and their
+// assignments to unix users on servers or logical clusters.
+//
+// The effective keys of (server, unix user) are the union of the keys
+// assigned to the server, the keys assigned to every logical cluster the
+// server is a member of and the inline keys stored for the server and user.
+// Expired keys are excluded; a periodic sweep re-syncs affected servers when
+// keys expire.
+//
+// Authorization: ListKeys, ListAssignments readonly; all other calls operator.
+// All writes are audited.
+service SSHKeyLibraryService {
+  rpc ListKeys(ListSSHKeysRequest) returns (ListSSHKeysResponse);
+  rpc CreateKey(CreateSSHKeyRequest) returns (CreateSSHKeyResponse);
+  rpc UpdateKey(UpdateSSHKeyRequest) returns (UpdateSSHKeyResponse);
+  // DeleteKey removes the key and all its assignments and, unless no_sync is
+  // set, starts a sync of every affected target.
+  rpc DeleteKey(DeleteSSHKeyRequest) returns (DeleteSSHKeyResponse);
+  rpc ListAssignments(ListSSHKeyAssignmentsRequest) returns (ListSSHKeyAssignmentsResponse);
+  rpc AssignKey(AssignSSHKeyRequest) returns (AssignSSHKeyResponse);
+  rpc UnassignKey(UnassignSSHKeyRequest) returns (UnassignSSHKeyResponse);
+  // Sync pushes the effective keys to every server of the target (a job of
+  // kind "accounts.ssh_keys.sync"; offline servers are skipped and reported).
+  rpc Sync(SyncSSHKeysRequest) returns (SyncSSHKeysResponse);
+}
+
+// ---------------------------------------------------------------- users
+
+// SudoMode is the managed sudo right of a user (managed sudoers drop-in).
+enum SudoMode {
+  SUDO_MODE_UNSPECIFIED = 0;
+  // No managed sudo rule (rules outside the managed drop-in are untouched).
+  SUDO_MODE_NONE = 1;
+  // ALL=(ALL:ALL) ALL, password required.
+  SUDO_MODE_PASSWORD = 2;
+  // ALL=(ALL:ALL) NOPASSWD: ALL.
+  SUDO_MODE_NOPASSWD = 3;
+}
+
+message ServerUser {
+  string name = 1;
+  uint32 uid = 2;
+  uint32 gid = 3;
+  string primary_group = 4;
+  // Supplementary groups.
+  repeated string groups = 5;
+  string home = 6;
+  string shell = 7;
+  // GECOS / full name.
+  string comment = 8;
+  // Password locked (passwd -l) or account expired.
+  bool locked = 9;
+  // uid below the system's UID_MIN.
+  bool system = 10;
+  // Managed sudo right (from the agent's drop-in).
+  SudoMode sudo = 11;
+  // Number of entries in the managed authorized_keys block.
+  uint32 managed_key_count = 12;
+  // Protected by the panel configuration (accounts.protected_users) or the
+  // agent: cannot be modified or deleted through ZenitDeck.
+  bool protected = 13;
+}
+
+message ServerGroup {
+  string name = 1;
+  uint32 gid = 2;
+  repeated string members = 3;
+  bool system = 4;
+}
+
+message ListServerUsersRequest {
+  string server_id = 1;
+  // Include system accounts (uid below UID_MIN).
+  bool include_system = 2;
+}
+
+message ListServerUsersResponse {
+  repeated ServerUser users = 1;
+}
+
+message ListServerGroupsRequest {
+  string server_id = 1;
+  bool include_system = 2;
+}
+
+message ListServerGroupsResponse {
+  repeated ServerGroup groups = 1;
+}
+
+message CreateServerUserRequest {
+  string server_id = 1;
+  // Linux user name: ^[a-z_][a-z0-9_-]{0,31}$.
+  string name = 2;
+  // Optional fixed uid (1000..60000); unset lets the system choose.
+  optional uint32 uid = 3;
+  // Login shell (absolute path from accounts.allowed_shells); empty = default.
+  string shell = 4;
+  // GECOS comment (printable, no ':' or newline, at most 128 bytes).
+  string comment = 5;
+  // Supplementary groups (must exist on the server).
+  repeated string groups = 6;
+  // Create the home directory (/home/<name>).
+  bool create_home = 7;
+  SudoMode sudo = 8;
+}
+
+message CreateServerUserResponse {
+  ServerUser user = 1;
+}
+
+message ModifyServerUserRequest {
+  string server_id = 1;
+  string name = 2;
+  optional string shell = 3;
+  optional string comment = 4;
+  // Lock (true) or unlock (false) the password / login.
+  optional bool locked = 5;
+  // Group membership changes (applied after each other: add, then remove).
+  repeated string add_groups = 6;
+  repeated string remove_groups = 7;
+}
+
+message ModifyServerUserResponse {
+  ServerUser user = 1;
+}
+
+message DeleteServerUserRequest {
+  string server_id = 1;
+  string name = 2;
+  // Must equal name (SECURITY.md 4.6).
+  string confirm_name = 3;
+  // Also remove the home directory and mail spool.
+  bool remove_home = 4;
+}
+
+message DeleteServerUserResponse {}
+
+message SetServerSudoRequest {
+  string server_id = 1;
+  string name = 2;
+  SudoMode mode = 3;
+}
+
+message SetServerSudoResponse {
+  SudoMode mode = 1;
+}
+
+// ---------------------------------------------------------------- authorized_keys
+
+// Where a desired key comes from.
+enum KeySource {
+  KEY_SOURCE_UNSPECIFIED = 0;
+  // Library key assigned to the server.
+  KEY_SOURCE_SERVER = 1;
+  // Library key assigned to a logical cluster the server is a member of.
+  KEY_SOURCE_CLUSTER = 2;
+  // Inline key stored for this server and user (SetAuthorizedKeys).
+  KEY_SOURCE_INLINE = 3;
+}
+
+// AuthorizedKey is one public key (never private material).
+message AuthorizedKey {
+  // SHA256 fingerprint ("SHA256:...").
+  string fingerprint = 1;
+  // Key type, e.g. "ssh-ed25519".
+  string type = 2;
+  string comment = 3;
+  // Normalized "type base64 comment" line; empty for foreign entries.
+  string public_key = 4;
+  // Library key id and name, if the key is in the library.
+  string key_id = 5;
+  string key_name = 6;
+}
+
+message DesiredKey {
+  AuthorizedKey key = 1;
+  repeated KeySource sources = 2;
+  // Ids of the clusters a KEY_SOURCE_CLUSTER key is assigned through.
+  repeated string cluster_ids = 3;
+}
+
+message ListAuthorizedKeysRequest {
+  string server_id = 1;
+  // Unix user name.
+  string user = 2;
+}
+
+message ListAuthorizedKeysResponse {
+  // Entries of the ZenitDeck-managed block, as observed on the server.
+  repeated AuthorizedKey managed = 1;
+  // Entries outside the managed block (read-only; public_key not returned).
+  repeated AuthorizedKey foreign = 2;
+  // Effective desired keys from the panel (expired keys excluded).
+  repeated DesiredKey desired = 3;
+  // managed equals desired (by fingerprint).
+  bool in_sync = 4;
+  // Last push by the panel for this server and user, if any.
+  google.protobuf.Timestamp last_synced_at = 5;
+}
+
+message SetAuthorizedKeysRequest {
+  string server_id = 1;
+  string user = 2;
+  // Library keys to assign to this server for user (replaces the existing
+  // server-level assignments of user on this server).
+  repeated string key_ids = 3;
+  // Additional authorized_keys lines stored for this server and user only
+  // (replaces the existing inline keys). Options are not allowed.
+  repeated string inline_keys = 4;
+}
+
+message SetAuthorizedKeysResponse {
+  repeated DesiredKey desired = 1;
+  // The keys were pushed to the server. false: stored, but the server was
+  // not reachable or the push failed (error); the next sync applies them.
+  bool applied = 2;
+  string error = 3;
+}
+
+// ---------------------------------------------------------------- library
+
+message SSHKey {
+  string id = 1;
+  string name = 2;
+  // Owning ZenitDeck user (optional).
+  string owner_user_id = 3;
+  string owner_username = 4;
+  string type = 5;
+  // Normalized "type base64" (without comment).
+  string public_key = 6;
+  string fingerprint = 7;
+  string comment = 8;
+  google.protobuf.Timestamp expires_at = 9;
+  bool expired = 10;
+  string created_by = 11;
+  google.protobuf.Timestamp created_at = 12;
+  google.protobuf.Timestamp updated_at = 13;
+  uint32 assignment_count = 14;
+  // Bits of RSA/ECDSA keys (256 for ed25519).
+  uint32 bits = 15;
+}
+
+message ListSSHKeysRequest {
+  // Optional filter by owner.
+  string owner_user_id = 1;
+  // Include expired keys.
+  bool include_expired = 2;
+}
+
+message ListSSHKeysResponse {
+  repeated SSHKey keys = 1;
+}
+
+message CreateSSHKeyRequest {
+  // ^[A-Za-z0-9][A-Za-z0-9._@ -]{0,63}$, unique.
+  string name = 1;
+  string owner_user_id = 2;
+  // One authorized_keys line without options ("type base64 [comment]").
+  string public_key = 3;
+  google.protobuf.Timestamp expires_at = 4;
+  // Overrides the comment of the line (empty: keep the line's comment).
+  string comment = 5;
+}
+
+message CreateSSHKeyResponse {
+  SSHKey key = 1;
+}
+
+message UpdateSSHKeyRequest {
+  string id = 1;
+  optional string name = 2;
+  // Empty string removes the owner.
+  optional string owner_user_id = 3;
+  optional string comment = 4;
+  // Set or change the expiry; clear_expiry removes it.
+  google.protobuf.Timestamp expires_at = 5;
+  bool clear_expiry = 6;
+  // Do not sync affected targets after a change of comment or expiry.
+  bool no_sync = 7;
+}
+
+message UpdateSSHKeyResponse {
+  SSHKey key = 1;
+  // Sync jobs started for affected targets.
+  repeated string job_ids = 2;
+}
+
+message DeleteSSHKeyRequest {
+  string id = 1;
+  bool no_sync = 2;
+}
+
+message DeleteSSHKeyResponse {
+  repeated string job_ids = 1;
+}
+
+// Target of an assignment or sync: exactly one of the ids.
+message SSHKeyTarget {
+  oneof target {
+    string server_id = 1;
+    string logical_cluster_id = 2;
+  }
+}
+
+message SSHKeyAssignment {
+  string key_id = 1;
+  string key_name = 2;
+  string fingerprint = 3;
+  SSHKeyTarget target = 4;
+  // Server or cluster name.
+  string target_name = 5;
+  string unix_user = 6;
+  string created_by = 7;
+  google.protobuf.Timestamp created_at = 8;
+  bool key_expired = 9;
+}
+
+message ListSSHKeyAssignmentsRequest {
+  // Optional filters.
+  string key_id = 1;
+  SSHKeyTarget target = 2;
+  string unix_user = 3;
+}
+
+message ListSSHKeyAssignmentsResponse {
+  repeated SSHKeyAssignment assignments = 1;
+}
+
+message AssignSSHKeyRequest {
+  string key_id = 1;
+  SSHKeyTarget target = 2;
+  string unix_user = 3;
+  // Do not start a sync of the target.
+  bool no_sync = 4;
+}
+
+message AssignSSHKeyResponse {
+  SSHKeyAssignment assignment = 1;
+  // Sync job (empty with no_sync or accounts.auto_sync = false).
+  string job_id = 2;
+}
+
+message UnassignSSHKeyRequest {
+  string key_id = 1;
+  SSHKeyTarget target = 2;
+  string unix_user = 3;
+  bool no_sync = 4;
+}
+
+message UnassignSSHKeyResponse {
+  string job_id = 1;
+}
+
+message SyncSSHKeysRequest {
+  SSHKeyTarget target = 1;
+  // Restrict to these unix users (empty: every user with assignments, inline
+  // keys or a previous push on the target's servers).
+  repeated string unix_users = 2;
+}
+
+message SyncSSHKeysResponse {
+  // Job id (JobService / job events).
+  string job_id = 1;
+}

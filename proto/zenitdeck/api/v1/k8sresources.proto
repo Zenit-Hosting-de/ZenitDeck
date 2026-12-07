@@ -1,0 +1,358 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// Kubernetes resource explorer (Phase 2 step 3, docs/ARCHITECTURE.md 5.2,
+// SECURITY.md 4.5, 4.6, 4.9)
+// ---------------------------------------------------------------------------
+
+// K8sResourceService browses and changes Kubernetes objects of imported
+// clusters through the cluster agent tunnel.
+//
+// Identity: every request that returns objects to a user or changes them runs
+// impersonated as the acting ZenitDeck user ("zenitdeck:user:<name>", groups
+// "zenitdeck:role:<role>"), so Kubernetes RBAC decides. WatchResources serves
+// from a shared per-cluster informer cache (background identity, read only)
+// after a SelfSubjectAccessReview (impersonated) for list and watch on the
+// resource and namespace.
+//
+// Secrets are never cached: List/Get read them on demand (impersonated) and
+// return them with masked values; RevealSecret returns one value in clear
+// text (operator, fresh second factor, audited). WatchResources refuses
+// secrets. Users with the global role readonly cannot read secrets at all.
+//
+// Access (panel/internal/k8sresourcesapi.Policy): reads readonly; Apply,
+// Delete, Scale, RestartWorkload, RevealSecret and CreateExecTicket operator
+// (the exec minimum role is configurable). Deleting a cluster-scoped object
+// needs confirm_name; deleting a namespace also a fresh second factor.
+// Every write is audited with cluster, resource, namespace, name, verb,
+// dry_run and result.
+service K8sResourceService {
+  // ListAPIResources returns the API resources of the cluster (discovery,
+  // CRDs included), cached per cluster.
+  rpc ListAPIResources(ListK8sAPIResourcesRequest) returns (ListK8sAPIResourcesResponse);
+  // ListResources lists objects (one page) with server-side table columns
+  // where the API server supports the Table format.
+  rpc ListResources(ListK8sResourcesRequest) returns (ListK8sResourcesResponse);
+  // GetResource returns one object as JSON and YAML.
+  rpc GetResource(GetK8sResourceRequest) returns (GetK8sResourceResponse);
+  // WatchResources sends the current objects (ADDED ... SYNCED) followed by
+  // ADDED/MODIFIED/DELETED events. Delivery is at least once (an object can
+  // be repeated); clients upsert by uid. The stream ends with
+  // resource_exhausted when the client is too slow; reconnect then.
+  rpc WatchResources(WatchK8sResourcesRequest) returns (stream K8sResourceEvent);
+  // ApplyResource applies one or more YAML documents with server-side apply.
+  rpc ApplyResource(ApplyK8sResourceRequest) returns (ApplyK8sResourceResponse);
+  rpc DeleteResource(DeleteK8sResourceRequest) returns (DeleteK8sResourceResponse);
+  // ScaleResource sets spec.replicas through the scale subresource.
+  rpc ScaleResource(ScaleK8sResourceRequest) returns (ScaleK8sResourceResponse);
+  // RestartWorkload sets the kubectl.kubernetes.io/restartedAt annotation of
+  // the pod template (Deployment, StatefulSet, DaemonSet).
+  rpc RestartWorkload(RestartK8sWorkloadRequest) returns (RestartK8sWorkloadResponse);
+  // GetPodLogs streams the log of a container.
+  rpc GetPodLogs(GetK8sPodLogsRequest) returns (stream K8sPodLogChunk);
+  // RevealSecret returns one value of a Secret in clear text (audited).
+  rpc RevealSecret(RevealK8sSecretRequest) returns (RevealK8sSecretResponse);
+  // ListEvents returns the events of one object.
+  rpc ListEvents(ListK8sEventsRequest) returns (ListK8sEventsResponse);
+  // CreateExecTicket checks the exec permission and issues a one-time ticket
+  // for the WebSocket endpoint websocket_path (same protocol as the web
+  // terminal, see terminal.proto); the session is recorded and audited.
+  rpc CreateExecTicket(CreateK8sExecTicketRequest) returns (CreateK8sExecTicketResponse);
+}
+
+// K8sGroupVersionResource names a resource type; group is empty for the core
+// API ("" / v1 / pods).
+message K8sGroupVersionResource {
+  string group = 1;
+  string version = 2;
+  string resource = 3;
+}
+
+message K8sAPIResource {
+  string group = 1;
+  string version = 2;
+  // resource is the plural name ("deployments").
+  string resource = 3;
+  string kind = 4;
+  bool namespaced = 5;
+  repeated string verbs = 6;
+  repeated string short_names = 7;
+  repeated string categories = 8;
+  // preferred is true for the version the API server prefers for the group.
+  bool preferred = 9;
+  // subresources of the resource ("status", "scale", "log", "exec", ...).
+  repeated string subresources = 10;
+}
+
+message ListK8sAPIResourcesRequest {
+  string cluster_id = 1;
+  // refresh bypasses the discovery cache (rate limited).
+  bool refresh = 2;
+}
+
+message ListK8sAPIResourcesResponse {
+  repeated K8sAPIResource resources = 1;
+  // failed_groups are group versions whose discovery failed (e.g. an
+  // unavailable aggregated API); the other resources are still returned.
+  repeated string failed_groups = 2;
+  google.protobuf.Timestamp fetched_at = 3;
+}
+
+message ListK8sResourcesRequest {
+  string cluster_id = 1;
+  K8sGroupVersionResource gvr = 2;
+  // namespace empty: all namespaces (namespaced resources) or a
+  // cluster-scoped resource.
+  string namespace = 3;
+  string label_selector = 4;
+  string field_selector = 5;
+  // limit 0: server default (configurable); capped at the configured maximum.
+  uint32 limit = 6;
+  string continue_token = 7;
+}
+
+message K8sTableColumn {
+  string name = 1;
+  // type and format as in the Kubernetes Table API ("string", "integer",
+  // "date", "name").
+  string type = 2;
+  string format = 3;
+  string description = 4;
+  // priority 0 columns are shown by default, higher ones on request (-o wide).
+  int32 priority = 5;
+}
+
+message K8sResourceItem {
+  string name = 1;
+  string namespace = 2;
+  string uid = 3;
+  string resource_version = 4;
+  google.protobuf.Timestamp created_at = 5;
+  // object is the object as JSON (Secret values masked, managedFields
+  // removed).
+  string object = 6;
+  // cells are the table cells (aligned with columns), rendered as strings.
+  repeated string cells = 7;
+}
+
+message ListK8sResourcesResponse {
+  repeated K8sTableColumn columns = 1;
+  repeated K8sResourceItem items = 2;
+  string continue_token = 3;
+  string resource_version = 4;
+  // remaining_item_count is an estimate (-1: unknown).
+  int64 remaining_item_count = 5;
+  // masked is true when Secret values were replaced.
+  bool masked = 6;
+}
+
+message GetK8sResourceRequest {
+  string cluster_id = 1;
+  K8sGroupVersionResource gvr = 2;
+  string namespace = 3;
+  string name = 4;
+  // include_managed_fields keeps metadata.managedFields.
+  bool include_managed_fields = 5;
+}
+
+message GetK8sResourceResponse {
+  string json = 1;
+  string yaml = 2;
+  string kind = 3;
+  string resource_version = 4;
+  bool masked = 5;
+  // secret_keys are the keys of a Secret's data (for RevealSecret).
+  repeated string secret_keys = 6;
+}
+
+message WatchK8sResourcesRequest {
+  string cluster_id = 1;
+  K8sGroupVersionResource gvr = 2;
+  // namespace empty: all namespaces (subject to RBAC for the whole cluster).
+  string namespace = 3;
+  string label_selector = 4;
+}
+
+enum K8sWatchEventType {
+  K8S_WATCH_EVENT_TYPE_UNSPECIFIED = 0;
+  K8S_WATCH_EVENT_TYPE_ADDED = 1;
+  K8S_WATCH_EVENT_TYPE_MODIFIED = 2;
+  K8S_WATCH_EVENT_TYPE_DELETED = 3;
+  // SYNCED ends the initial snapshot (no object).
+  K8S_WATCH_EVENT_TYPE_SYNCED = 4;
+}
+
+message K8sResourceEvent {
+  K8sWatchEventType type = 1;
+  string name = 2;
+  string namespace = 3;
+  string uid = 4;
+  string resource_version = 5;
+  // object is the object as JSON (managedFields removed).
+  string object = 6;
+}
+
+message ApplyK8sResourceRequest {
+  string cluster_id = 1;
+  // yaml is one or more YAML (or JSON) documents.
+  string yaml = 2;
+  // namespace is used for namespaced objects without metadata.namespace.
+  string namespace = 3;
+  bool dry_run = 4;
+  // force takes ownership of fields managed by other field managers.
+  bool force = 5;
+}
+
+message K8sApplyResult {
+  string group = 1;
+  string version = 2;
+  string resource = 3;
+  string kind = 4;
+  string namespace = 5;
+  string name = 6;
+  // object is the applied object as JSON (Secret values masked); empty on error.
+  string object = 7;
+  string error = 8;
+}
+
+message ApplyK8sResourceResponse {
+  // results are in document order; processing stops at the first error
+  // (objects applied before stay applied).
+  repeated K8sApplyResult results = 1;
+  bool dry_run = 2;
+}
+
+message DeleteK8sResourceRequest {
+  string cluster_id = 1;
+  K8sGroupVersionResource gvr = 2;
+  string namespace = 3;
+  string name = 4;
+  // confirm_name must equal name for cluster-scoped objects (namespaces,
+  // nodes, CRDs, ...). Deleting a namespace also needs a fresh second factor.
+  string confirm_name = 5;
+  bool dry_run = 6;
+  // grace_period_seconds: -1 default of the object, 0 immediately.
+  int64 grace_period_seconds = 7;
+}
+
+message DeleteK8sResourceResponse {
+  bool dry_run = 1;
+}
+
+message ScaleK8sResourceRequest {
+  string cluster_id = 1;
+  K8sGroupVersionResource gvr = 2;
+  string namespace = 3;
+  string name = 4;
+  int32 replicas = 5;
+  bool dry_run = 6;
+}
+
+message ScaleK8sResourceResponse {
+  int32 replicas = 1;
+  bool dry_run = 2;
+}
+
+message RestartK8sWorkloadRequest {
+  string cluster_id = 1;
+  K8sGroupVersionResource gvr = 2;
+  string namespace = 3;
+  string name = 4;
+  bool dry_run = 5;
+}
+
+message RestartK8sWorkloadResponse {
+  google.protobuf.Timestamp restarted_at = 1;
+  bool dry_run = 2;
+}
+
+message GetK8sPodLogsRequest {
+  string cluster_id = 1;
+  string namespace = 2;
+  string pod = 3;
+  // container may be empty for single-container pods.
+  string container = 4;
+  bool follow = 5;
+  // tail_lines 0: configured default; capped at the configured maximum.
+  uint32 tail_lines = 6;
+  // since_seconds 0: no limit.
+  uint32 since_seconds = 7;
+  bool timestamps = 8;
+  // previous returns the log of the previous container instance.
+  bool previous = 9;
+}
+
+message K8sPodLogChunk {
+  // data is UTF-8 text (whole lines where possible).
+  string data = 1;
+  // truncated is set on the last chunk when the configured byte limit ended
+  // the stream.
+  bool truncated = 2;
+}
+
+message RevealK8sSecretRequest {
+  string cluster_id = 1;
+  string namespace = 2;
+  string name = 3;
+  string key = 4;
+}
+
+message RevealK8sSecretResponse {
+  // value is the decoded value; is_utf8 false means value holds binary data
+  // (base64 in value_base64 only).
+  string value = 1;
+  bool is_utf8 = 2;
+  string value_base64 = 3;
+}
+
+message ListK8sEventsRequest {
+  string cluster_id = 1;
+  // The involved object: namespace (empty for cluster-scoped objects),
+  // kind and name; uid optional (narrows to one incarnation).
+  string namespace = 2;
+  string kind = 3;
+  string name = 4;
+  string uid = 5;
+}
+
+message K8sEvent {
+  string type = 1;
+  string reason = 2;
+  string message = 3;
+  int32 count = 4;
+  google.protobuf.Timestamp first_seen = 5;
+  google.protobuf.Timestamp last_seen = 6;
+  string source = 7;
+  string involved_kind = 8;
+  string involved_name = 9;
+  string involved_namespace = 10;
+}
+
+message ListK8sEventsResponse {
+  // events, newest first.
+  repeated K8sEvent events = 1;
+}
+
+message CreateK8sExecTicketRequest {
+  string cluster_id = 1;
+  string namespace = 2;
+  string pod = 3;
+  // container may be empty for single-container pods.
+  string container = 4;
+  // command is executed without a shell (argument array); empty: the
+  // configured default (["/bin/sh"]).
+  repeated string command = 5;
+  uint32 cols = 6;
+  uint32 rows = 7;
+}
+
+message CreateK8sExecTicketResponse {
+  string ticket = 1;
+  google.protobuf.Timestamp expires_at = 2;
+  // websocket_path is the endpoint to open with ?ticket=<ticket>.
+  string websocket_path = 3;
+}

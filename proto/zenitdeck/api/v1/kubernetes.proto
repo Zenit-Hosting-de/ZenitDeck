@@ -1,0 +1,288 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// Kubernetes clusters (Phase 2 step 1, docs/ARCHITECTURE.md 4.2, 5, 6.2, 6.4)
+// ---------------------------------------------------------------------------
+
+// KubernetesService manages imported Kubernetes clusters, the per user
+// kubeconfig tokens of the kubeconfig proxy (/k8s/clusters/<id>/...) and the
+// mapping of ZenitDeck subjects to Kubernetes ClusterRoles.
+//
+// Access (panel/internal/k8sapi.Policy): reads read-only; CreateKubeconfig,
+// ListKubeconfigTokens and RevokeKubeconfigToken read-only for the caller's
+// own tokens (other users' tokens: admin); ConfirmNodeLink / UnlinkNode
+// operator; CreateImport, DeleteCluster and the role binding changes admin.
+// DeleteCluster also needs confirm_name and a fresh second factor
+// (SECURITY.md 4.6). Every write is audited with its result.
+service KubernetesService {
+  rpc ListClusters(ListK8sClustersRequest) returns (ListK8sClustersResponse);
+  // GetCluster returns the cluster, its node memberships and (when the agent
+  // is connected) the node -> server link suggestions.
+  rpc GetCluster(GetK8sClusterRequest) returns (GetK8sClusterResponse);
+  // CreateImport creates the cluster record and a one-time import token
+  // (TTL 1 h). The import YAML can be fetched (and reviewed) any number of
+  // times; the token is consumed by the registration of the cluster agent.
+  rpc CreateImport(CreateK8sImportRequest) returns (CreateK8sImportResponse);
+  // DeleteCluster removes the cluster from ZenitDeck (memberships, bindings,
+  // tokens) and revokes the cluster agent certificates. Kubernetes objects
+  // stay; the response names the command that removes the agent.
+  rpc DeleteCluster(DeleteK8sClusterRequest) returns (DeleteK8sClusterResponse);
+
+  // CreateKubeconfig issues a kubeconfig token for the caller (shown once).
+  rpc CreateKubeconfig(CreateKubeconfigRequest) returns (CreateKubeconfigResponse);
+  rpc ListKubeconfigTokens(ListKubeconfigTokensRequest) returns (ListKubeconfigTokensResponse);
+  rpc RevokeKubeconfigToken(RevokeKubeconfigTokenRequest) returns (RevokeKubeconfigTokenResponse);
+
+  // ListRoleBindings returns the configured bindings, the effective defaults
+  // (ARCHITECTURE.md 5.4) and, when the agent is connected, the drift of the
+  // managed Kubernetes objects.
+  rpc ListRoleBindings(ListK8sRoleBindingsRequest) returns (ListK8sRoleBindingsResponse);
+  // SetRoleBinding adds a binding and reconciles the managed objects.
+  rpc SetRoleBinding(SetK8sRoleBindingRequest) returns (SetK8sRoleBindingResponse);
+  rpc DeleteRoleBinding(DeleteK8sRoleBindingRequest) returns (DeleteK8sRoleBindingResponse);
+
+  // ConfirmNodeLink links a ZenitDeck server to a Kubernetes node (creates
+  // the k8s_memberships row, ARCHITECTURE.md 6.4).
+  rpc ConfirmNodeLink(ConfirmK8sNodeLinkRequest) returns (ConfirmK8sNodeLinkResponse);
+  rpc UnlinkNode(UnlinkK8sNodeRequest) returns (UnlinkK8sNodeResponse);
+}
+
+enum K8sClusterStatus {
+  K8S_CLUSTER_STATUS_UNSPECIFIED = 0;
+  // Imported, the cluster agent has not registered yet.
+  K8S_CLUSTER_STATUS_PENDING = 1;
+  K8S_CLUSTER_STATUS_ONLINE = 2;
+  // Agent connected, API server not reachable.
+  K8S_CLUSTER_STATUS_DEGRADED = 3;
+  K8S_CLUSTER_STATUS_OFFLINE = 4;
+}
+
+enum K8sAgentMode {
+  K8S_AGENT_MODE_UNSPECIFIED = 0;
+  K8S_AGENT_MODE_FULL = 1;
+  K8S_AGENT_MODE_READONLY = 2;
+}
+
+message K8sCluster {
+  string id = 1;
+  string name = 2;
+  // "imported" or "provisioned".
+  string origin = 3;
+  // k3s, rke2, kubeadm or other.
+  string distribution = 4;
+  string version = 5;
+  K8sAgentMode mode = 6;
+  K8sClusterStatus status = 7;
+  uint32 node_count = 8;
+  uint32 ready_node_count = 9;
+  bool api_server_reachable = 10;
+  // Last health error reported by the agent (untrusted text).
+  string health_error = 11;
+  google.protobuf.Timestamp last_seen_at = 12;
+  google.protobuf.Timestamp created_at = 13;
+  // Whether the cluster agent is connected right now.
+  bool agent_connected = 14;
+  string agent_version = 15;
+}
+
+message K8sMembership {
+  string server_id = 1;
+  string server_name = 2;
+  string node_name = 3;
+  // control-plane, worker or etcd.
+  string role = 4;
+  google.protobuf.Timestamp joined_at = 5;
+}
+
+// K8sNodeLinkSuggestion proposes a server for a Kubernetes node.
+message K8sNodeLinkSuggestion {
+  string node_name = 1;
+  string server_id = 2;
+  string server_name = 3;
+  // "machine_id" or "ip_hostname".
+  string matched_by = 4;
+  // Suggested membership role derived from the node labels.
+  string role = 5;
+}
+
+message ListK8sClustersRequest {}
+
+message ListK8sClustersResponse {
+  repeated K8sCluster clusters = 1;
+}
+
+message GetK8sClusterRequest {
+  string id = 1;
+}
+
+message GetK8sClusterResponse {
+  K8sCluster cluster = 1;
+  repeated K8sMembership memberships = 2;
+  repeated K8sNodeLinkSuggestion suggestions = 3;
+  // Nodes of the cluster without server link (only when connected).
+  repeated string unlinked_nodes = 4;
+  // Set when the suggestions could not be computed (agent offline, error).
+  string suggestions_error = 5;
+}
+
+message CreateK8sImportRequest {
+  // DNS label (lowercase letters, digits, '-'; at most 63 characters).
+  string name = 1;
+  K8sAgentMode mode = 2;
+}
+
+message CreateK8sImportResponse {
+  K8sCluster cluster = 1;
+  // zdi_... (shown once).
+  string token = 2;
+  google.protobuf.Timestamp expires_at = 3;
+  // https://<panel>/import/<token>.yaml
+  string manifest_url = 4;
+  // kubectl apply -f <manifest_url>
+  string kubectl_command = 5;
+}
+
+message DeleteK8sClusterRequest {
+  string id = 1;
+  // Must equal the cluster name.
+  string confirm_name = 2;
+}
+
+message DeleteK8sClusterResponse {
+  // Command that removes the cluster agent from the cluster.
+  string cleanup_command = 1;
+}
+
+message KubeconfigToken {
+  string id = 1;
+  string user_id = 2;
+  string username = 3;
+  string cluster_id = 4;
+  string cluster_name = 5;
+  string name = 6;
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp expires_at = 8;
+  google.protobuf.Timestamp revoked_at = 9;
+  google.protobuf.Timestamp last_used_at = 10;
+}
+
+message CreateKubeconfigRequest {
+  string cluster_id = 1;
+  // 0 = default (kubernetes.kubeconfig_token_ttl); at most
+  // kubernetes.kubeconfig_token_max_ttl.
+  uint32 ttl_seconds = 2;
+  // Optional label shown in the token list (at most 64 characters).
+  string name = 3;
+}
+
+message CreateKubeconfigResponse {
+  // Complete kubeconfig YAML with the token (shown once).
+  string kubeconfig = 1;
+  KubeconfigToken token = 2;
+}
+
+message ListKubeconfigTokensRequest {
+  // Admins only: list the tokens of all users.
+  bool all_users = 1;
+  // Optional filter.
+  string cluster_id = 2;
+  // Also list revoked and expired tokens (not yet cleaned up).
+  bool include_ended = 3;
+}
+
+message ListKubeconfigTokensResponse {
+  repeated KubeconfigToken tokens = 1;
+}
+
+message RevokeKubeconfigTokenRequest {
+  string id = 1;
+}
+
+message RevokeKubeconfigTokenResponse {}
+
+// K8sRoleBinding maps a ZenitDeck subject to a Kubernetes ClusterRole.
+message K8sRoleBinding {
+  string id = 1;
+  string cluster_id = 2;
+  // Empty: cluster wide (ClusterRoleBinding); else a RoleBinding in this namespace.
+  string namespace = 3;
+  // "user" (subject = ZenitDeck username) or "role" (admin, operator, readonly).
+  string subject_kind = 4;
+  string subject = 5;
+  string cluster_role = 6;
+  // Kubernetes subject: "zenitdeck:user:<username>" or "zenitdeck:role:<role>".
+  string kubernetes_subject = 7;
+  // True for the built-in defaults (ARCHITECTURE.md 5.4); they have no id.
+  bool is_default = 8;
+  string created_by = 9;
+  google.protobuf.Timestamp created_at = 10;
+}
+
+message K8sRBACDrift {
+  // "missing", "changed" or "unexpected".
+  string kind = 1;
+  // ClusterRoleBinding, RoleBinding or ClusterRole.
+  string object_kind = 2;
+  string namespace = 3;
+  string name = 4;
+  string detail = 5;
+}
+
+message ListK8sRoleBindingsRequest {
+  string cluster_id = 1;
+}
+
+message ListK8sRoleBindingsResponse {
+  repeated K8sRoleBinding bindings = 1;
+  repeated K8sRBACDrift drift = 2;
+  // Set when the drift could not be determined (agent offline, error).
+  string drift_error = 3;
+  // False for readonly clusters: the panel cannot manage bindings there.
+  bool managed = 4;
+}
+
+message SetK8sRoleBindingRequest {
+  string cluster_id = 1;
+  string namespace = 2;
+  string subject_kind = 3;
+  string subject = 4;
+  string cluster_role = 5;
+}
+
+message SetK8sRoleBindingResponse {
+  K8sRoleBinding binding = 1;
+  // Set when the reconcile in the cluster failed (the binding is stored and
+  // applied by the next reconcile).
+  string reconcile_error = 2;
+}
+
+message DeleteK8sRoleBindingRequest {
+  string id = 1;
+}
+
+message DeleteK8sRoleBindingResponse {
+  string reconcile_error = 1;
+}
+
+message ConfirmK8sNodeLinkRequest {
+  string cluster_id = 1;
+  string server_id = 2;
+  string node_name = 3;
+  // control-plane, worker or etcd.
+  string role = 4;
+}
+
+message ConfirmK8sNodeLinkResponse {
+  K8sMembership membership = 1;
+}
+
+message UnlinkK8sNodeRequest {
+  string cluster_id = 1;
+  string server_id = 2;
+}
+
+message UnlinkK8sNodeResponse {}

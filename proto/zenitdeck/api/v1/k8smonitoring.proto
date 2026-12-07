@@ -1,0 +1,199 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// Kubernetes monitoring (Phase 2 step 4, docs/ARCHITECTURE.md 5.2, 6.3)
+// ---------------------------------------------------------------------------
+
+// K8sMonitoringService exposes the periodic health collection of the panel
+// (panel/internal/k8s/k8smonitor, read-only background identity): API server
+// reachability, node readiness, pod failure states, warning event rate,
+// pending PVCs, certificate expiry (heuristic) and resource usage from
+// metrics.k8s.io (stored in the k8s_metrics hypertable).
+//
+// Access (panel/internal/k8smonitorapi.Policy): all procedures readonly.
+service K8sMonitoringService {
+  rpc GetClusterHealth(GetK8sClusterHealthRequest) returns (GetK8sClusterHealthResponse);
+  // ListProblems returns the problems found by the last collection.
+  rpc ListProblems(ListK8sProblemsRequest) returns (ListK8sProblemsResponse);
+  // QueryClusterMetrics returns usage series of the cluster, its nodes or
+  // pods over a time range.
+  rpc QueryClusterMetrics(QueryK8sClusterMetricsRequest) returns (QueryK8sClusterMetricsResponse);
+  // WatchClusterHealth sends the current health and every new collection.
+  rpc WatchClusterHealth(WatchK8sClusterHealthRequest) returns (stream WatchK8sClusterHealthResponse);
+}
+
+enum K8sHealthState {
+  K8S_HEALTH_STATE_UNSPECIFIED = 0;
+  // Not collected yet (agent never connected, monitoring disabled).
+  K8S_HEALTH_STATE_UNKNOWN = 1;
+  K8S_HEALTH_STATE_HEALTHY = 2;
+  // Problems of severity warning.
+  K8S_HEALTH_STATE_WARNING = 3;
+  // Problems of severity critical (node not ready, ...).
+  K8S_HEALTH_STATE_CRITICAL = 4;
+  // Cluster agent disconnected or API server not reachable.
+  K8S_HEALTH_STATE_UNREACHABLE = 5;
+}
+
+message K8sProblem {
+  // cluster_unreachable, node_not_ready, node_pressure, pod_crashloop,
+  // pod_image_pull, pod_pending, pod_failed, pvc_pending, warning_events,
+  // cert_expiry, metrics_unavailable.
+  string kind = 1;
+  // info, warning or critical.
+  string severity = 2;
+  string namespace = 3;
+  // Object name (node, pod, PVC, certificate source).
+  string name = 4;
+  // Node of a pod problem.
+  string node = 5;
+  string reason = 6;
+  // Untrusted text from the cluster (never rendered as HTML).
+  string message = 7;
+  // Since when the condition holds (as far as known).
+  google.protobuf.Timestamp since = 8;
+  // E.g. container restarts or the number of warning events.
+  double value = 9;
+}
+
+message K8sCertificateExpiry {
+  // Where the certificate was read, e.g.
+  // "configmap kube-system/kube-root-ca.crt ca.crt".
+  string source = 1;
+  string subject = 2;
+  google.protobuf.Timestamp not_after = 3;
+  int32 days_left = 4;
+  bool is_ca = 5;
+}
+
+message K8sProblemCount {
+  string kind = 1;
+  uint32 count = 2;
+}
+
+message K8sClusterHealth {
+  string cluster_id = 1;
+  string cluster_name = 2;
+  K8sHealthState state = 3;
+  google.protobuf.Timestamp checked_at = 4;
+  bool agent_connected = 5;
+  bool api_server_reachable = 6;
+  // Collection error (untrusted text).
+  string error = 7;
+  string kubernetes_version = 8;
+  // kubeadm, k3s, rke2 or unknown (heuristic).
+  string distribution = 9;
+  uint32 nodes_total = 10;
+  uint32 nodes_ready = 11;
+  uint32 nodes_unschedulable = 12;
+  uint32 pods_total = 13;
+  uint32 pods_running = 14;
+  uint32 pods_pending = 15;
+  uint32 pods_failing = 16;
+  uint32 pvcs_pending = 17;
+  double warning_events_per_minute = 18;
+  bool metrics_available = 19;
+  string metrics_error = 20;
+  double cpu_usage_cores = 21;
+  double cpu_allocatable_cores = 22;
+  int64 memory_usage_bytes = 23;
+  int64 memory_allocatable_bytes = 24;
+  repeated K8sCertificateExpiry certificates = 25;
+  // Problems per kind (the problems themselves: ListProblems).
+  repeated K8sProblemCount problem_counts = 26;
+  uint32 problems_total = 27;
+}
+
+message GetK8sClusterHealthRequest {
+  string cluster_id = 1;
+}
+
+message GetK8sClusterHealthResponse {
+  K8sClusterHealth health = 1;
+}
+
+message ListK8sProblemsRequest {
+  string cluster_id = 1;
+  // Only problems of at least this severity (info, warning, critical; empty:
+  // all).
+  string min_severity = 2;
+  // Only these kinds (empty: all).
+  repeated string kinds = 3;
+}
+
+message ListK8sProblemsResponse {
+  repeated K8sProblem problems = 1;
+  google.protobuf.Timestamp checked_at = 2;
+  // More problems existed than k8s_monitoring.max_problems.
+  bool truncated = 3;
+}
+
+enum K8sMetricScope {
+  K8S_METRIC_SCOPE_UNSPECIFIED = 0;
+  // Sums over the cluster (+ node and pod counts).
+  K8S_METRIC_SCOPE_CLUSTER = 1;
+  K8S_METRIC_SCOPE_NODE = 2;
+  K8S_METRIC_SCOPE_POD = 3;
+}
+
+enum K8sMetricField {
+  K8S_METRIC_FIELD_UNSPECIFIED = 0;
+  K8S_METRIC_FIELD_CPU_CORES = 1;
+  K8S_METRIC_FIELD_MEMORY_BYTES = 2;
+  // Node and cluster scope: percent of allocatable.
+  K8S_METRIC_FIELD_CPU_PERCENT = 3;
+  K8S_METRIC_FIELD_MEMORY_PERCENT = 4;
+  // Cluster scope only.
+  K8S_METRIC_FIELD_NODES_READY = 5;
+  K8S_METRIC_FIELD_PODS_RUNNING = 6;
+  K8S_METRIC_FIELD_PODS_FAILING = 7;
+  K8S_METRIC_FIELD_WARNING_EVENTS_PER_MINUTE = 8;
+}
+
+message QueryK8sClusterMetricsRequest {
+  string cluster_id = 1;
+  google.protobuf.Timestamp from = 2;
+  google.protobuf.Timestamp to = 3;
+  // Bucket width in seconds; 0 lets the panel choose.
+  uint32 step_seconds = 4;
+  K8sMetricScope scope = 5;
+  // Node names (scope node) or "<namespace>/<pod>" (scope pod); empty: all
+  // (at most k8s_monitoring.max_series series).
+  repeated string objects = 6;
+  // Empty: cpu_cores and memory_bytes.
+  repeated K8sMetricField fields = 7;
+}
+
+message K8sMetricPoint {
+  google.protobuf.Timestamp time = 1;
+  double value = 2;
+}
+
+message K8sMetricSeries {
+  // Field name, e.g. "cpu_cores".
+  string field = 1;
+  // Object: "" (cluster), node name or "<namespace>/<pod>".
+  string object = 2;
+  // cores, bytes, percent, count, per_minute.
+  string unit = 3;
+  repeated K8sMetricPoint points = 4;
+}
+
+message QueryK8sClusterMetricsResponse {
+  repeated K8sMetricSeries series = 1;
+  uint32 step_seconds = 2;
+  // More objects matched than k8s_monitoring.max_series.
+  bool truncated = 3;
+}
+
+message WatchK8sClusterHealthRequest {
+  string cluster_id = 1;
+}
+
+message WatchK8sClusterHealthResponse {
+  K8sClusterHealth health = 1;
+}

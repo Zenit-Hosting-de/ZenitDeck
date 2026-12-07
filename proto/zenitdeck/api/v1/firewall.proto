@@ -1,0 +1,380 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// FirewallService shows and changes the firewall of a server, abstracted over
+// nftables, ufw and firewalld (the agent maps the ruleset to its backend).
+//
+// Changes are protected against self lockout (SECURITY.md 4.3): the agent
+// applies a ruleset with a rollback deadline; the panel then closes the
+// agent's control stream, waits for the agent to reconnect and confirms the
+// change over the NEW connection. Without confirmation the agent restores the
+// previous ruleset by itself.
+//
+// Rules that would block SSH, the agent->panel connection or (on Kubernetes
+// nodes) Kubernetes ports produce warnings. Applying a ruleset with warnings
+// is a dangerous action (SECURITY.md 4.6): force, confirm_name (= server name)
+// and a fresh second factor are required.
+//
+// Access: get/plan/status/list read-only; apply, rollback and template
+// changes operator.
+service FirewallService {
+  // GetFirewall asks the agent for the current state (backend, managed ruleset,
+  // unmanaged rules) and returns the latest apply of the server.
+  rpc GetFirewall(GetFirewallRequest) returns (GetFirewallResponse);
+  // PlanFirewall validates and normalizes a ruleset (or a template) and returns
+  // the difference to the current ruleset and the lockout warnings. Read-only.
+  rpc PlanFirewall(PlanFirewallRequest) returns (PlanFirewallResponse);
+  // ApplyFirewall starts a "firewall.apply" job. Only one apply per server can
+  // be in progress.
+  rpc ApplyFirewall(ApplyFirewallRequest) returns (ApplyFirewallResponse);
+  // GetApplyStatus returns one apply.
+  rpc GetApplyStatus(GetApplyStatusRequest) returns (GetApplyStatusResponse);
+  // ListApplies returns the applies of a server, newest first.
+  rpc ListApplies(ListFirewallAppliesRequest) returns (ListFirewallAppliesResponse);
+  // RollbackFirewall rolls an apply back: an apply still waiting for its
+  // confirmation is rolled back by the agent immediately; the latest confirmed
+  // apply is reverted by applying its previous ruleset (a new, protected apply).
+  rpc RollbackFirewall(RollbackFirewallRequest) returns (RollbackFirewallResponse);
+
+  // Templates are reusable, named rulesets (e.g. "webserver", "k3s node").
+  rpc ListTemplates(ListFirewallTemplatesRequest) returns (ListFirewallTemplatesResponse);
+  rpc CreateTemplate(CreateFirewallTemplateRequest) returns (CreateFirewallTemplateResponse);
+  rpc UpdateTemplate(UpdateFirewallTemplateRequest) returns (UpdateFirewallTemplateResponse);
+  rpc DeleteTemplate(DeleteFirewallTemplateRequest) returns (DeleteFirewallTemplateResponse);
+}
+
+// ---------------------------------------------------------------------------
+// Ruleset model
+// ---------------------------------------------------------------------------
+
+// FirewallPolicy is a default policy.
+enum FirewallPolicy {
+  // Only valid for forward_policy: leave the backend setting unchanged
+  // (nftables: accept).
+  FIREWALL_POLICY_UNSPECIFIED = 0;
+  FIREWALL_POLICY_ACCEPT = 1;
+  FIREWALL_POLICY_DROP = 2;
+}
+
+enum FirewallVerdict {
+  FIREWALL_VERDICT_UNSPECIFIED = 0;
+  FIREWALL_VERDICT_ACCEPT = 1;
+  FIREWALL_VERDICT_DROP = 2;
+  FIREWALL_VERDICT_REJECT = 3;
+}
+
+enum FirewallDirection {
+  FIREWALL_DIRECTION_UNSPECIFIED = 0;
+  // Incoming traffic to this server.
+  FIREWALL_DIRECTION_IN = 1;
+  // Outgoing traffic from this server (not supported by firewalld).
+  FIREWALL_DIRECTION_OUT = 2;
+}
+
+enum FirewallProtocol {
+  FIREWALL_PROTOCOL_UNSPECIFIED = 0;
+  FIREWALL_PROTOCOL_TCP = 1;
+  FIREWALL_PROTOCOL_UDP = 2;
+  // ICMP and ICMPv6 (not supported by ufw).
+  FIREWALL_PROTOCOL_ICMP = 3;
+  // Any protocol; ports must be empty.
+  FIREWALL_PROTOCOL_ANY = 4;
+}
+
+// FirewallPortRange is an inclusive port range; to = 0 means a single port.
+message FirewallPortRange {
+  uint32 from = 1;
+  uint32 to = 2;
+}
+
+// FirewallRule is one rule. Rules are evaluated in order, the first matching
+// rule decides; unmatched incoming traffic gets input_policy, unmatched
+// outgoing traffic is accepted. Loopback traffic and packets of
+// established/related connections are always accepted (not part of the
+// ruleset).
+message FirewallRule {
+  // Stable id ([a-z0-9][a-z0-9-]{0,31}, unique in the ruleset). Empty: the
+  // panel derives one from the rule content.
+  string id = 1;
+  FirewallDirection direction = 2;
+  FirewallVerdict action = 3;
+  FirewallProtocol protocol = 4;
+  // Destination ports (TCP/UDP only). Empty = all ports.
+  repeated FirewallPortRange ports = 5;
+  // Source addresses (IPv4/IPv6 address or CIDR). Empty = any.
+  repeated string sources = 6;
+  // Destination addresses (address or CIDR). Empty = any.
+  repeated string destinations = 7;
+  // Network interface (in: incoming, out: outgoing); empty = any. Not
+  // supported by firewalld.
+  string interface = 8;
+  // Free text of [A-Za-z0-9 _.,:/()+-] (length limited by the configuration).
+  string comment = 9;
+  // Log matching packets.
+  bool log = 10;
+}
+
+// FirewallRuleset is the complete managed firewall configuration of a server.
+message FirewallRuleset {
+  // Policy for incoming traffic; ACCEPT or DROP.
+  FirewallPolicy input_policy = 1;
+  // Policy for forwarded traffic; UNSPECIFIED leaves it unchanged. Not
+  // supported by firewalld.
+  FirewallPolicy forward_policy = 2;
+  repeated FirewallRule rules = 3;
+}
+
+enum FirewallWarningKind {
+  FIREWALL_WARNING_KIND_UNSPECIFIED = 0;
+  FIREWALL_WARNING_KIND_SSH = 1;
+  // The agent's connection to the panel.
+  FIREWALL_WARNING_KIND_PANEL = 2;
+  FIREWALL_WARNING_KIND_KUBERNETES = 3;
+}
+
+enum FirewallWarningSeverity {
+  FIREWALL_WARNING_SEVERITY_UNSPECIFIED = 0;
+  // Only allowed from/to some addresses or interfaces.
+  FIREWALL_WARNING_SEVERITY_RESTRICTED = 1;
+  // Blocked for every address.
+  FIREWALL_WARNING_SEVERITY_BLOCKED = 2;
+}
+
+// FirewallWarning describes traffic essential for operation that the ruleset
+// blocks or restricts.
+message FirewallWarning {
+  // Stable code, e.g. "ssh_blocked", "panel_restricted", "kubernetes_blocked".
+  string code = 1;
+  FirewallWarningKind kind = 2;
+  FirewallWarningSeverity severity = 3;
+  FirewallDirection direction = 4;
+  FirewallProtocol protocol = 5;
+  uint32 port = 6;
+  // Index of the deciding rule; -1 = the default policy.
+  int32 rule_index = 7;
+  // English description (the UI translates by code).
+  string message = 8;
+}
+
+// FirewallRulesetDiff is the difference between two rulesets. Rules are
+// compared as a whole (including id and comment).
+message FirewallRulesetDiff {
+  repeated FirewallRule added = 1;
+  repeated FirewallRule removed = 2;
+  bool input_policy_changed = 3;
+  bool forward_policy_changed = 4;
+  // The common rules are in a different order.
+  bool reordered = 5;
+  // No difference at all.
+  bool unchanged = 6;
+}
+
+// ---------------------------------------------------------------------------
+// State and applies
+// ---------------------------------------------------------------------------
+
+enum FirewallApplyState {
+  FIREWALL_APPLY_STATE_UNSPECIFIED = 0;
+  // Stored, job queued, not yet sent to the agent.
+  FIREWALL_APPLY_STATE_PLANNED = 1;
+  // Active on the server, waiting for the confirmation over a new connection.
+  FIREWALL_APPLY_STATE_APPLIED = 2;
+  FIREWALL_APPLY_STATE_CONFIRMED = 3;
+  // The agent restored the previous ruleset (no confirmation or requested).
+  FIREWALL_APPLY_STATE_ROLLED_BACK = 4;
+  // The agent rejected the ruleset or the outcome could not be determined.
+  FIREWALL_APPLY_STATE_FAILED = 5;
+}
+
+message FirewallApply {
+  string id = 1;
+  string server_id = 2;
+  FirewallApplyState state = 3;
+  FirewallRuleset ruleset = 4;
+  string ruleset_hash = 5;
+  // Managed ruleset before this apply (unset if unknown or none).
+  FirewallRuleset previous_ruleset = 6;
+  repeated FirewallWarning warnings = 7;
+  // Template the ruleset was taken from (empty = custom).
+  string template_name = 8;
+  uint32 rollback_after_seconds = 9;
+  google.protobuf.Timestamp rollback_deadline = 10;
+  string job_id = 11;
+  string error = 12;
+  string created_by = 13;
+  google.protobuf.Timestamp created_at = 14;
+  google.protobuf.Timestamp updated_at = 15;
+  google.protobuf.Timestamp applied_at = 16;
+  google.protobuf.Timestamp finished_at = 17;
+  // Apply this one reverts (RollbackFirewall of a confirmed apply).
+  string reverts_apply_id = 18;
+}
+
+message GetFirewallRequest {
+  string server_id = 1;
+}
+
+message GetFirewallResponse {
+  string server_id = 1;
+  bool connected = 2;
+  // Backend reported by the agent ("nftables", "ufw", "firewalld"); empty if unknown.
+  string backend = 3;
+  // True if the agent manages a ruleset on this server.
+  bool managed = 4;
+  FirewallRuleset ruleset = 5;
+  string ruleset_hash = 6;
+  // Rules of the backend not managed by ZenitDeck (read-only, native text).
+  repeated string unmanaged_rules = 7;
+  // Warnings for the current managed ruleset.
+  repeated FirewallWarning warnings = 8;
+  google.protobuf.Timestamp observed_at = 9;
+  // Why the current state could not be read (agent offline, capability
+  // disabled by the local policy, ...).
+  string observe_error = 10;
+  // Latest apply of this server (unset if none).
+  FirewallApply latest_apply = 11;
+  // Whether Kubernetes ports were checked for this server.
+  bool kubernetes_node = 12;
+  // Whether the backend enforces rules (ufw enabled, firewalld running).
+  bool active = 13;
+  // Apply the agent is waiting to have confirmed (empty if none).
+  string pending_apply_id = 14;
+  google.protobuf.Timestamp pending_rollback_deadline = 15;
+}
+
+message PlanFirewallRequest {
+  string server_id = 1;
+  // Exactly one of ruleset and template_name.
+  FirewallRuleset ruleset = 2;
+  string template_name = 3;
+}
+
+message PlanFirewallResponse {
+  // Normalized ruleset that would be applied.
+  FirewallRuleset ruleset = 1;
+  string ruleset_hash = 2;
+  // Current managed ruleset (unset if unknown).
+  FirewallRuleset current = 3;
+  // False if the current state could not be read (diff against empty).
+  bool current_known = 4;
+  FirewallRulesetDiff diff = 5;
+  repeated FirewallWarning warnings = 6;
+  // Warnings exist: ApplyFirewall needs force, confirm_name and a fresh 2FA.
+  bool requires_confirmation = 7;
+  string backend = 8;
+  bool kubernetes_node = 9;
+  string observe_error = 10;
+  // Native configuration the agent would load (nft script, ufw/firewall-cmd
+  // commands) and its unified diff against the current one; empty if the
+  // agent is not reachable.
+  string rendered = 11;
+  string native_diff = 12;
+}
+
+message ApplyFirewallRequest {
+  string server_id = 1;
+  // Exactly one of ruleset and template_name.
+  FirewallRuleset ruleset = 2;
+  string template_name = 3;
+  // Seconds after which the agent rolls back without confirmation
+  // (0 = configured default).
+  uint32 rollback_after_seconds = 4;
+  // Required when the plan has warnings.
+  bool force = 5;
+  // Required when the plan has warnings: the server name.
+  string confirm_name = 6;
+  // Optional optimistic concurrency: the ruleset_hash the plan was made
+  // against (GetFirewall / PlanFirewall); rejected if the current differs.
+  string expected_current_hash = 7;
+}
+
+message ApplyFirewallResponse {
+  string apply_id = 1;
+  string job_id = 2;
+  repeated FirewallWarning warnings = 3;
+}
+
+message GetApplyStatusRequest {
+  string apply_id = 1;
+}
+
+message GetApplyStatusResponse {
+  FirewallApply apply = 1;
+}
+
+message ListFirewallAppliesRequest {
+  string server_id = 1;
+  // 0 = 50, at most 200.
+  uint32 limit = 2;
+}
+
+message ListFirewallAppliesResponse {
+  repeated FirewallApply applies = 1;
+}
+
+message RollbackFirewallRequest {
+  string server_id = 1;
+  string apply_id = 2;
+  // Reverting a confirmed apply creates a new apply; when its plan has
+  // warnings, force, confirm_name and a fresh second factor are required.
+  bool force = 3;
+  string confirm_name = 4;
+}
+
+message RollbackFirewallResponse {
+  FirewallApply apply = 1;
+  // Set when a new apply was started to revert a confirmed apply.
+  string revert_apply_id = 2;
+  string job_id = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Templates
+// ---------------------------------------------------------------------------
+
+message FirewallTemplate {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  FirewallRuleset ruleset = 4;
+  string created_by = 5;
+  string updated_by = 6;
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp updated_at = 8;
+}
+
+message ListFirewallTemplatesRequest {}
+
+message ListFirewallTemplatesResponse {
+  repeated FirewallTemplate templates = 1;
+}
+
+message CreateFirewallTemplateRequest {
+  string name = 1;
+  string description = 2;
+  FirewallRuleset ruleset = 3;
+}
+
+message CreateFirewallTemplateResponse {
+  FirewallTemplate template = 1;
+}
+
+message UpdateFirewallTemplateRequest {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  FirewallRuleset ruleset = 4;
+}
+
+message UpdateFirewallTemplateResponse {
+  FirewallTemplate template = 1;
+}
+
+message DeleteFirewallTemplateRequest {
+  string id = 1;
+}
+
+message DeleteFirewallTemplateResponse {}

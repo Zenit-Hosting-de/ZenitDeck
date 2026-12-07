@@ -1,0 +1,441 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// Helm (Phase 2 step 3, docs/ARCHITECTURE.md 5, 6.2; SECURITY.md 4.4, 5.4)
+// ---------------------------------------------------------------------------
+
+// HelmService manages chart repositories (HTTP index or OCI registry), shows
+// charts and Helm releases of the Kubernetes clusters and installs, upgrades,
+// rolls back and uninstalls releases.
+//
+// Every Kubernetes request (also listing releases) runs through the tunnel
+// impersonated as the acting user ("zenitdeck:user:<name>"), so Kubernetes
+// RBAC decides; readonly clusters refuse all writes. Release storage is the
+// Helm default (Secrets in the release namespace): seeing a release requires
+// reading Secrets there.
+//
+// Installs and upgrades are planned first: PlanInstall/PlanUpgrade render the
+// chart with a server side dry run and return the manifest diff and a
+// plan_digest over the inputs (cluster, namespace, release, chart digest,
+// values, current revision). InstallRelease/UpgradeRelease require that
+// digest; the job recomputes it and fails if anything changed since the plan.
+// Install, upgrade, rollback and uninstall run as jobs ("helm.install",
+// "helm.upgrade", "helm.rollback", "helm.uninstall"; progress via
+// UpdateService.WatchJob). Values may contain secrets: they are stored
+// envelope encrypted for the job only, and audit entries hold only their
+// SHA-256, size and key paths (never values).
+//
+// Access (panel/internal/helmapi.Policy): reads read-only; repository changes
+// admin; release writes (and plans) operator; GetRelease with include_values
+// is audited. UninstallRelease needs confirm_name (= release name). Every
+// write is audited with its result.
+service HelmService {
+  rpc ListRepositories(ListHelmRepositoriesRequest) returns (ListHelmRepositoriesResponse);
+  // AddRepository stores a repository and (HTTP repositories) enqueues the
+  // first index refresh. https:// and oci:// only (http:// only when the
+  // panel configuration allows it).
+  rpc AddRepository(AddHelmRepositoryRequest) returns (AddHelmRepositoryResponse);
+  // UpdateRepository changes name, URL or credentials. Changing the URL's
+  // scheme, host or port drops stored credentials unless new ones are given
+  // (they could otherwise be sent to another server).
+  rpc UpdateRepository(UpdateHelmRepositoryRequest) returns (UpdateHelmRepositoryResponse);
+  // DeleteRepository removes the repository and its cached index;
+  // confirm_name must equal the repository name. Releases stay.
+  rpc DeleteRepository(DeleteHelmRepositoryRequest) returns (DeleteHelmRepositoryResponse);
+  // RefreshRepository enqueues a "helm.index_refresh" job (HTTP only).
+  rpc RefreshRepository(RefreshHelmRepositoryRequest) returns (RefreshHelmRepositoryResponse);
+
+  // SearchCharts searches the cached indexes of HTTP repositories (name,
+  // description, keywords). OCI registries cannot be enumerated: use GetChart
+  // with the chart name.
+  rpc SearchCharts(SearchHelmChartsRequest) returns (SearchHelmChartsResponse);
+  // GetChart returns the versions of a chart and, for one version (default:
+  // latest stable), its metadata, default values.yaml and README.
+  rpc GetChart(GetHelmChartRequest) returns (GetHelmChartResponse);
+
+  // ListReleases lists the releases of a cluster (all namespaces when
+  // namespace is empty) that the acting user can see.
+  rpc ListReleases(ListHelmReleasesRequest) returns (ListHelmReleasesResponse);
+  // GetRelease returns one revision (default: latest) with manifest, notes
+  // and history. Secret data in the manifest is redacted. The user supplied
+  // values are only returned with include_values (audited).
+  rpc GetRelease(GetHelmReleaseRequest) returns (GetHelmReleaseResponse);
+
+  // PlanInstall renders a new release (server side dry run) and returns its
+  // manifest and plan_digest. Nothing is changed.
+  rpc PlanInstall(PlanHelmInstallRequest) returns (HelmPlan);
+  // PlanUpgrade renders the upgrade (server side dry run) and returns the
+  // diff against the deployed revision.
+  rpc PlanUpgrade(PlanHelmUpgradeRequest) returns (HelmPlan);
+  rpc InstallRelease(InstallHelmReleaseRequest) returns (HelmJobResponse);
+  rpc UpgradeRelease(UpgradeHelmReleaseRequest) returns (HelmJobResponse);
+  rpc RollbackRelease(RollbackHelmReleaseRequest) returns (HelmJobResponse);
+  rpc UninstallRelease(UninstallHelmReleaseRequest) returns (HelmJobResponse);
+}
+
+// ---------------------------------------------------------------------------
+// Repositories
+// ---------------------------------------------------------------------------
+
+message HelmRepository {
+  string id = 1;
+  // DNS label (lowercase letters, digits, "-", at most 63).
+  string name = 2;
+  // https://... (index.yaml below it) or oci://registry/path.
+  string url = 3;
+  bool oci = 4;
+  // Credentials are write-only; only the user name is shown.
+  bool has_credentials = 5;
+  string username = 6;
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp updated_at = 8;
+  // Cached index (HTTP repositories).
+  uint32 chart_count = 9;
+  uint32 version_count = 10;
+  google.protobuf.Timestamp index_fetched_at = 11;
+  google.protobuf.Timestamp index_last_attempt_at = 12;
+  // Error of the last failed refresh (empty after a successful one).
+  string index_error = 13;
+}
+
+// HelmCredentials are basic auth credentials (HTTP repository or registry).
+message HelmCredentials {
+  string username = 1;
+  string password = 2;
+}
+
+message ListHelmRepositoriesRequest {}
+
+message ListHelmRepositoriesResponse {
+  repeated HelmRepository repositories = 1;
+  // Whether the panel allows OCI registries and plain http:// URLs.
+  bool oci_enabled = 2;
+  bool http_allowed = 3;
+}
+
+message AddHelmRepositoryRequest {
+  string name = 1;
+  string url = 2;
+  bool oci = 3;
+  // Optional.
+  HelmCredentials credentials = 4;
+}
+
+message AddHelmRepositoryResponse {
+  HelmRepository repository = 1;
+  // Initial index refresh (HTTP repositories), empty for OCI.
+  string job_id = 2;
+}
+
+message UpdateHelmRepositoryRequest {
+  string id = 1;
+  string name = 2;
+  string url = 3;
+  // Set: replace the stored credentials.
+  HelmCredentials credentials = 4;
+  // Remove the stored credentials (not together with credentials).
+  bool clear_credentials = 5;
+}
+
+message UpdateHelmRepositoryResponse {
+  HelmRepository repository = 1;
+  // Set when the URL changed and the stored credentials were dropped.
+  bool credentials_dropped = 2;
+  // Index refresh after a URL change (HTTP repositories).
+  string job_id = 3;
+}
+
+message DeleteHelmRepositoryRequest {
+  string id = 1;
+  string confirm_name = 2;
+}
+
+message DeleteHelmRepositoryResponse {}
+
+message RefreshHelmRepositoryRequest {
+  string id = 1;
+}
+
+message RefreshHelmRepositoryResponse {
+  string job_id = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Charts
+// ---------------------------------------------------------------------------
+
+message HelmChartSummary {
+  string repository_id = 1;
+  string repository_name = 2;
+  string name = 3;
+  // Latest stable version (latest pre-release if there is none).
+  string version = 4;
+  string app_version = 5;
+  string description = 6;
+  // Icon URL as given by the chart (untrusted; https only, else empty).
+  string icon_url = 7;
+  bool deprecated = 8;
+  repeated string keywords = 9;
+}
+
+message SearchHelmChartsRequest {
+  // Case-insensitive substring of name, description or keyword; empty
+  // lists all charts.
+  string query = 1;
+  // Only this repository (optional).
+  string repository_id = 2;
+  bool include_deprecated = 3;
+  // 1..500, 0 = default (100).
+  uint32 limit = 4;
+}
+
+message SearchHelmChartsResponse {
+  repeated HelmChartSummary charts = 1;
+  // More matches than limit exist.
+  bool truncated = 2;
+}
+
+message HelmChartVersion {
+  string version = 1;
+  string app_version = 2;
+  google.protobuf.Timestamp created_at = 3;
+  bool deprecated = 4;
+  string kube_version = 5;
+}
+
+message HelmChartMaintainer {
+  string name = 1;
+  string email = 2;
+  string url = 3;
+}
+
+message GetHelmChartRequest {
+  string repository_id = 1;
+  string chart = 2;
+  // Empty: latest stable version.
+  string version = 3;
+}
+
+message GetHelmChartResponse {
+  HelmChartSummary chart = 1;
+  // Newest first (at most helm.max_versions).
+  repeated HelmChartVersion versions = 2;
+  // Details of this version (the downloaded chart).
+  string version = 3;
+  string app_version = 4;
+  string kube_version = 5;
+  string home = 6;
+  repeated string sources = 7;
+  repeated HelmChartMaintainer maintainers = 8;
+  // application or library (library charts cannot be installed).
+  string type = 9;
+  // Default values.yaml and README (UTF-8, size limited).
+  string values_yaml = 10;
+  bool values_truncated = 11;
+  string readme = 12;
+  bool readme_truncated = 13;
+  // sha256 of the chart archive.
+  string digest = 14;
+  // Chart dependencies (name@version).
+  repeated string dependencies = 15;
+}
+
+// ---------------------------------------------------------------------------
+// Releases
+// ---------------------------------------------------------------------------
+
+enum HelmReleaseStatus {
+  HELM_RELEASE_STATUS_UNSPECIFIED = 0;
+  HELM_RELEASE_STATUS_DEPLOYED = 1;
+  HELM_RELEASE_STATUS_FAILED = 2;
+  HELM_RELEASE_STATUS_UNINSTALLED = 3;
+  HELM_RELEASE_STATUS_SUPERSEDED = 4;
+  HELM_RELEASE_STATUS_UNINSTALLING = 5;
+  HELM_RELEASE_STATUS_PENDING_INSTALL = 6;
+  HELM_RELEASE_STATUS_PENDING_UPGRADE = 7;
+  HELM_RELEASE_STATUS_PENDING_ROLLBACK = 8;
+  HELM_RELEASE_STATUS_UNKNOWN = 9;
+}
+
+message HelmRelease {
+  string name = 1;
+  string namespace = 2;
+  uint32 revision = 3;
+  HelmReleaseStatus status = 4;
+  string chart = 5;
+  string chart_version = 6;
+  string app_version = 7;
+  google.protobuf.Timestamp first_deployed_at = 8;
+  google.protobuf.Timestamp last_deployed_at = 9;
+  string description = 10;
+}
+
+message HelmReleaseRevision {
+  uint32 revision = 1;
+  HelmReleaseStatus status = 2;
+  string chart = 3;
+  string chart_version = 4;
+  string app_version = 5;
+  google.protobuf.Timestamp updated_at = 6;
+  string description = 7;
+}
+
+message ListHelmReleasesRequest {
+  string cluster_id = 1;
+  // Empty: all namespaces.
+  string namespace = 2;
+  // Also uninstalled (kept history), failed and superseded revisions are
+  // not listed; set to include releases in every state.
+  bool all_states = 3;
+}
+
+message ListHelmReleasesResponse {
+  repeated HelmRelease releases = 1;
+  // More releases than helm.max_releases exist.
+  bool truncated = 2;
+}
+
+message GetHelmReleaseRequest {
+  string cluster_id = 1;
+  string namespace = 2;
+  string name = 3;
+  // 0: latest revision.
+  uint32 revision = 4;
+  // Return the user supplied values (may contain secrets; audited).
+  bool include_values = 5;
+}
+
+message GetHelmReleaseResponse {
+  HelmRelease release = 1;
+  // Rendered manifest of the revision; Secret data/stringData redacted.
+  string manifest = 2;
+  bool manifest_truncated = 3;
+  string notes = 4;
+  // Newest first (at most helm.max_history).
+  repeated HelmReleaseRevision history = 5;
+  // Key paths of the user supplied values (always), the values YAML only
+  // with include_values.
+  repeated string values_keys = 6;
+  string values_yaml = 7;
+  // Repository the chart came from, when it was installed through ZenitDeck
+  // (release label "zenitdeck.io/helm-repository").
+  string repository_id = 8;
+}
+
+// HelmChartRef selects a chart of a repository.
+message HelmChartRef {
+  string repository_id = 1;
+  string chart = 2;
+  // Exact version; empty: latest stable.
+  string version = 3;
+}
+
+message PlanHelmInstallRequest {
+  string cluster_id = 1;
+  string namespace = 2;
+  // Release name (DNS label, at most 53 characters).
+  string release_name = 3;
+  HelmChartRef chart = 4;
+  // User supplied values (YAML mapping, size limited).
+  string values_yaml = 5;
+  bool create_namespace = 6;
+}
+
+message PlanHelmUpgradeRequest {
+  string cluster_id = 1;
+  string namespace = 2;
+  string release_name = 3;
+  HelmChartRef chart = 4;
+  // Complete user supplied values of the new revision (the previous values
+  // are not merged: start from GetRelease include_values).
+  string values_yaml = 5;
+}
+
+enum HelmChangeAction {
+  HELM_CHANGE_ACTION_UNSPECIFIED = 0;
+  HELM_CHANGE_ACTION_CREATE = 1;
+  HELM_CHANGE_ACTION_UPDATE = 2;
+  HELM_CHANGE_ACTION_DELETE = 3;
+}
+
+// HelmResourceChange is a changed resource of a plan.
+message HelmResourceChange {
+  HelmChangeAction action = 1;
+  string api_version = 2;
+  string kind = 3;
+  string namespace = 4;
+  string name = 5;
+  // Unified diff (old -> new) of the resource; Secret data redacted.
+  string diff = 6;
+  bool diff_truncated = 7;
+}
+
+message HelmPlan {
+  // Pass to InstallRelease/UpgradeRelease.
+  string plan_digest = 1;
+  // Resolved chart version and archive digest.
+  string chart_version = 2;
+  string chart_digest = 3;
+  // Revision the upgrade is based on (0 for installs).
+  uint32 current_revision = 4;
+  repeated HelmResourceChange changes = 5;
+  uint32 unchanged_count = 6;
+  // New manifest (Secret data redacted) and notes.
+  string manifest = 7;
+  bool manifest_truncated = 8;
+  string notes = 9;
+  // e.g. deprecated chart, CRDs (not upgraded by Helm), hooks.
+  repeated string warnings = 10;
+  // SHA-256 of the values (as audited).
+  string values_sha256 = 11;
+}
+
+message HelmApplyOptions {
+  // Wait until resources are ready (helm --wait).
+  bool wait = 1;
+  // Timeout of hooks and wait; 0 = helm.default_timeout, max helm.max_timeout.
+  uint32 timeout_seconds = 2;
+  // Roll back (install: uninstall) on failure (helm --atomic, implies wait).
+  bool atomic = 3;
+}
+
+message InstallHelmReleaseRequest {
+  PlanHelmInstallRequest plan = 1;
+  string plan_digest = 2;
+  HelmApplyOptions options = 3;
+}
+
+message UpgradeHelmReleaseRequest {
+  PlanHelmUpgradeRequest plan = 1;
+  string plan_digest = 2;
+  HelmApplyOptions options = 3;
+}
+
+message RollbackHelmReleaseRequest {
+  string cluster_id = 1;
+  string namespace = 2;
+  string name = 3;
+  // Target revision (>= 1).
+  uint32 revision = 4;
+  HelmApplyOptions options = 5;
+}
+
+message UninstallHelmReleaseRequest {
+  string cluster_id = 1;
+  string namespace = 2;
+  string name = 3;
+  // Must equal name.
+  string confirm_name = 4;
+  // Keep the release history (helm --keep-history).
+  bool keep_history = 5;
+  // Timeout of hooks; 0 = helm.default_timeout.
+  uint32 timeout_seconds = 6;
+}
+
+message HelmJobResponse {
+  string job_id = 1;
+}
