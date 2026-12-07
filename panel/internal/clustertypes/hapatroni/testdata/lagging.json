@@ -1,0 +1,4 @@
+{"patroni_cluster_state":{"scope":"pg-main","leader":"db1","members":[
+ {"name":"db1","role":"leader","state":"running","host":"10.0.1.1","port":5432,"timeline":4},
+ {"name":"db2","role":"replica","state":"streaming","host":"10.0.1.2","port":5432,"timeline":4,"lag_bytes":0},
+ {"name":"db3","role":"replica","state":"streaming","host":"10.0.1.3","port":5432,"timeline":4,"lag_bytes":536870912}]}}

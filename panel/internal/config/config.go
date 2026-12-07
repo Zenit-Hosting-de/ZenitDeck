@@ -14,18 +14,25 @@ import (
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/accounts"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/alerts"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/apitokens"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/backups"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clusterapi"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clustertypes/clustertools"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/containers"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/drift"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/firewall"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gameservers"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/helm"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/informers"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/k8sconfig"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/k8smonitor"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/nodes"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/velero"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8sresourcesapi"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/maintenance"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/metrics"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/playbooks"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/provisioning"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/rollout"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/serviceunits"
@@ -90,6 +97,21 @@ type Config struct {
 	KubernetesNodes nodes.Config `json:"kubernetes_nodes"`
 	// K8sMonitoring configures the Kubernetes health monitoring and metrics.
 	K8sMonitoring k8smonitor.Config `json:"k8s_monitoring"`
+
+	// Containers configures Docker/Podman management and Compose stacks.
+	Containers containers.Config `json:"containers"`
+	// APITokens configures personal API tokens (CLI, automation).
+	APITokens apitokens.Config `json:"api_tokens"`
+	// Playbooks configures playbook definitions, plans and runs.
+	Playbooks playbooks.Config `json:"playbooks"`
+	// Gameservers configures gameserver instances and their console.
+	Gameservers gameservers.Config `json:"gameservers"`
+	// Backups configures backup targets, jobs, schedules and restore tests.
+	Backups backups.Config `json:"backups"`
+	// Velero configures the Velero view of Kubernetes clusters.
+	Velero velero.Config `json:"velero"`
+	// ClusterPlugins configures the Proxmox VE, Ceph and HA cluster types.
+	ClusterPlugins clustertools.Config `json:"cluster_plugins"`
 
 	// ReleasesDir holds mirrored, signed agent releases served to agents and install.sh.
 	ReleasesDir string `json:"releases_dir"`
@@ -382,6 +404,14 @@ func Default() Config {
 		KubernetesNodes:     nodes.DefaultConfig(),
 		K8sMonitoring:       k8smonitor.DefaultConfig(),
 
+		Containers:     containers.DefaultConfig(),
+		APITokens:      apitokens.Defaults(),
+		Playbooks:      playbooks.DefaultConfig(),
+		Gameservers:    gameservers.DefaultConfig(),
+		Backups:        backups.DefaultConfig(),
+		Velero:         velero.DefaultConfig(),
+		ClusterPlugins: clustertools.DefaultConfig(),
+
 		ReleasesDir:  "/var/lib/zenitdeck/releases",
 		AgentVersion: "latest",
 		Log:          LogConfig{Level: "info", Format: "json"},
@@ -582,6 +612,12 @@ func (c *Config) finalize() error {
 		return err
 	}
 	c.Firewall = fw
+	c.Containers.ApplyDefaults()
+	c.APITokens = c.APITokens.WithDefaults()
+	c.Gameservers.ApplyDefaults()
+	c.Backups.ApplyDefaults()
+	c.Velero.ApplyDefaults()
+	c.Alerts.ContainerRestartLoop.ApplyDefaults()
 	// Each section prefixes its errors with its JSON name.
 	return errors.Join(
 		c.Streams.Validate(),
@@ -604,6 +640,13 @@ func (c *Config) finalize() error {
 		c.KubernetesResources.Validate(),
 		c.KubernetesNodes.Validate(),
 		c.K8sMonitoring.Validate(),
+		c.Containers.Validate(),
+		c.APITokens.Validate(),
+		c.Playbooks.Validate(),
+		c.Gameservers.Validate(),
+		c.Backups.Validate(),
+		c.Velero.Validate(),
+		c.ClusterPlugins.Validate(),
 		c.validateCrossLimits(),
 	)
 }

@@ -1,0 +1,7 @@
+{"ceph_osd_tree":{"osds":[
+ {"id":0,"name":"osd.0","host":"ceph1","status":"up","in":true,"reweight":1},
+ {"id":1,"name":"osd.1","host":"ceph1","status":"up","in":true,"reweight":1},
+ {"id":2,"name":"osd.2","host":"ceph2","status":"up","in":true,"reweight":1},
+ {"id":3,"name":"osd.3","host":"ceph2","status":"down","in":false,"reweight":0},
+ {"id":4,"name":"osd.4","host":"ceph3","status":"up","in":true,"reweight":1},
+ {"id":5,"name":"osd.5","host":"ceph3","status":"up","in":false,"reweight":0}]}}

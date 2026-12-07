@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zenitdeck.local/schemas/playbook.json",
+  "title": "ZenitDeck playbook",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "title", "steps"],
+  "properties": {
+    "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"},
+    "title": {"type": "string", "minLength": 1, "maxLength": 200},
+    "description": {"type": "string", "maxLength": 2000},
+    "destructive": {"type": "boolean"},
+    "parameters": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/parameter"}},
+    "steps": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/$defs/step"}}
+  },
+  "$defs": {
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,39}$"},
+        "label": {"type": "string", "maxLength": 100},
+        "description": {"type": "string", "maxLength": 500},
+        "type": {"enum": ["string", "int", "bool", "enum", "list"]},
+        "required": {"type": "boolean"},
+        "default": {},
+        "pattern": {"type": "string", "maxLength": 256},
+        "min_length": {"type": "integer", "minimum": 0},
+        "max_length": {"type": "integer", "minimum": 0, "maximum": 4096},
+        "min": {"type": "integer"},
+        "max": {"type": "integer"},
+        "options": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "string", "minLength": 1}},
+        "min_items": {"type": "integer", "minimum": 0},
+        "max_items": {"type": "integer", "minimum": 0, "maximum": 128}
+      }
+    },
+    "when": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "facts": {
+          "type": "object",
+          "propertyNames": {"enum": ["os_family", "os_id", "os_version", "arch", "virtualization", "package_manager", "firewall_backend"]},
+          "additionalProperties": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 64}}
+        },
+        "param": {"type": "string", "description": "A bool parameter that must be true."}
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "kind", "action"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 200},
+        "kind": {"enum": ["packages", "package_upgrade", "service", "sysctl", "time_sync", "user", "sudo", "ssh_keys", "firewall"]},
+        "when": {"$ref": "#/$defs/when"},
+        "continue_on_error": {"type": "boolean"},
+        "action": {"type": "object", "description": "Typed action of the kind; string values may reference parameters as ${name}."}
+      },
+      "allOf": [
+        {"if": {"properties": {"kind": {"const": "packages"}}}, "then": {"properties": {"action": {"$ref": "#/$defs/packages"}}}},
+        {"if": {"properties": {"kind": {"const": "package_upgrade"}}}, "then": {"properties": {"action": {"$ref": "#/$defs/package_upgrade"}}}},
+        {"if": {"properties": {"kind": {"const": "service"}}}, "then": {"properties": {"action": {"$ref": "#/$defs/service"}}}},
+        {"if": {"properties": {"kind": {"const": "sysctl"}}}, "then": {"properties": {"action": {"$ref": "#/$defs/sysctl"}}}},
+        {"if": {"properties": {"kind": {"const": "time_sync"}}}, "then": {"properties": {"action": {"$ref": "#/$defs/time_sync"}}}},
+        {"if": {"properties": {"kind": {"const": "user"}}}, "then": {"properties": {"action": {"$ref": "#/$defs/user"}}}},
+        {"if": {"properties": {"kind": {"const": "sudo"}}}, "then": {"properties": {"action": {"$ref": "#/$defs/sudo"}}}},
+        {"if": {"properties": {"kind": {"const": "ssh_keys"}}}, "then": {"properties": {"action": {"$ref": "#/$defs/ssh_keys"}}}},
+        {"if": {"properties": {"kind": {"const": "firewall"}}}, "then": {"properties": {"action": {"$ref": "#/$defs/firewall"}}}}
+      ]
+    },
+    "stringList": {"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string", "pattern": "^\\$\\{[a-z][a-z0-9_]*\\}$"}]},
+    "packages": {"type": "object", "additionalProperties": false, "properties": {
+      "install": {"$ref": "#/$defs/stringList"}, "remove": {"$ref": "#/$defs/stringList"},
+      "timeout_seconds": {"type": ["integer", "string"]}}},
+    "package_upgrade": {"type": "object", "additionalProperties": false, "required": ["mode"], "properties": {
+      "mode": {"type": "string", "description": "all | security | names"}, "names": {"$ref": "#/$defs/stringList"},
+      "autoremove": {"type": ["boolean", "string"]}, "timeout_seconds": {"type": ["integer", "string"]}}},
+    "service": {"type": "object", "additionalProperties": false, "required": ["unit", "operation"], "properties": {
+      "unit": {"type": "string"}, "operation": {"type": "string", "description": "start | stop | restart | reload | enable | disable"}}},
+    "sysctl": {"type": "object", "additionalProperties": false, "required": ["values"], "properties": {
+      "values": {"type": "object", "additionalProperties": {"type": "string"}}, "persist": {"type": ["boolean", "string"]}}},
+    "time_sync": {"type": "object", "additionalProperties": false, "required": ["servers"], "properties": {
+      "servers": {"$ref": "#/$defs/stringList"}}},
+    "user": {"type": "object", "additionalProperties": false, "required": ["name"], "properties": {
+      "name": {"type": "string"}, "groups": {"$ref": "#/$defs/stringList"}, "shell": {"type": "string"},
+      "comment": {"type": "string"}, "create_home": {"type": ["boolean", "string"]}}},
+    "sudo": {"type": "object", "additionalProperties": false, "required": ["user", "level"], "properties": {
+      "user": {"type": "string"}, "level": {"type": "string", "description": "none | full | nopasswd"}}},
+    "ssh_keys": {"type": "object", "additionalProperties": false, "required": ["user", "keys"], "properties": {
+      "user": {"type": "string"}, "keys": {"$ref": "#/$defs/stringList"}}},
+    "firewall": {"type": "object", "additionalProperties": false, "required": ["input_policy"], "properties": {
+      "input_policy": {"type": "string", "description": "accept | drop"},
+      "rollback_after_seconds": {"type": ["integer", "string"]},
+      "rules": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["action", "protocol"], "properties": {
+        "direction": {"type": "string"}, "action": {"type": "string"}, "protocol": {"type": "string"},
+        "ports": {"type": "array", "items": {"type": ["integer", "string"]}},
+        "sources": {"$ref": "#/$defs/stringList"}, "destinations": {"$ref": "#/$defs/stringList"},
+        "comment": {"type": "string"}}}}}}
+  }
+}

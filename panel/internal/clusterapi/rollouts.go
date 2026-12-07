@@ -118,6 +118,9 @@ func actionFromProto(a *apiv1.RolloutAction, maxItems int) (rollout.Action, erro
 		return rollout.Action{Type: rollout.ActionReconcile, Reconcile: &rollout.Reconcile{ClusterID: cid, ItemIDs: items}}, nil
 	case *apiv1.RolloutAction_Reboot:
 		return rollout.Action{Type: rollout.ActionReboot, Reboot: &rollout.Reboot{DelaySeconds: v.Reboot.GetDelaySeconds()}}, nil
+	case *apiv1.RolloutAction_Playbook:
+		// Playbook rollouts need a planned run (PlaybookService.StartRun).
+		return rollout.Action{}, invalidf("playbook rollouts are started with PlaybookService.StartRun")
 	}
 	return rollout.Action{}, invalidf("action is required")
 }
@@ -194,6 +197,8 @@ func actionToProto(a rollout.Action) *apiv1.RolloutAction {
 			ClusterId: a.Reconcile.ClusterID.String(), ItemIds: ids}}}
 	case a.Type == rollout.ActionReboot && a.Reboot != nil:
 		return &apiv1.RolloutAction{Action: &apiv1.RolloutAction_Reboot{Reboot: &apiv1.RebootAction{DelaySeconds: a.Reboot.DelaySeconds}}}
+	case a.Type == rollout.ActionPlaybook && a.Playbook != nil:
+		return &apiv1.RolloutAction{Action: &apiv1.RolloutAction_Playbook{Playbook: &apiv1.PlaybookAction{RunId: a.Playbook.RunID.String()}}}
 	}
 	return nil
 }

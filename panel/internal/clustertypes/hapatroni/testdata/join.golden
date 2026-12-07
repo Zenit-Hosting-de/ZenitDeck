@@ -1,0 +1,6 @@
+type: ha-patroni
+operation: join
+destructive: false
+summary: Adopt 1 further member(s) of Patroni cluster pg-main
+00 batch=01 membership_add    server=3 "add membership db3" role=postgres
+01 batch=02 finalize          server= "finalize"

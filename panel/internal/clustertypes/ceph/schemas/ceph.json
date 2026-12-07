@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ceph cluster",
+  "description": "An existing Ceph cluster (deployed with cephadm or pveceph) adopted by ZenitDeck: status, OSD out/in and safe OSD removal. Member roles: mon, mgr, osd, mds, admin (members with mon or admin hold the client.admin keyring and answer cluster queries).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "fsid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "Expected cluster fsid. Set on adoption; members of another cluster are refused."
+    },
+    "host_names": {
+      "type": "object",
+      "maxProperties": 1024,
+      "description": "CRUSH host name per server id (default: the server name).",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
+      }
+    }
+  }
+}

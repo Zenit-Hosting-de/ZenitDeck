@@ -1,0 +1,7 @@
+type: ceph
+operation: join
+destructive: false
+summary: Adopt 1 further member(s) of Ceph cluster 0f2b5f4e-1c7a-4c63-9f3e-2b7d0e1a9c11
+warning: no OSD with CRUSH host "ceph4"; set host_names if the host name differs
+00 batch=01 membership_add    server=4 "add membership ceph4" role=osd
+01 batch=02 finalize          server= "finalize"

@@ -1,0 +1,4 @@
+{"ceph_cluster_status":{"fsid":"0f2b5f4e-1c7a-4c63-9f3e-2b7d0e1a9c11","health":"HEALTH_WARN","checks":[{"code":"OSD_DOWN","severity":"HEALTH_WARN","summary":"1 osds down"},
+ {"code":"POOL_NO_REDUNDANCY","severity":"HEALTH_WARN","summary":"muted","muted":true}],"num_mons":3,"quorum_names":["ceph1","ceph2"],
+ "num_osds":6,"num_up_osds":5,"num_in_osds":6,"num_pgs":129,"pg_states":[{"state":"active+undersized+degraded","count":40},{"state":"active+clean","count":89}],
+ "bytes_used":1000,"bytes_avail":9000,"bytes_total":10000,"mgr_available":true}}

@@ -23,8 +23,10 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clusterapi"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clustertypes"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/config"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/containersapi"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/drift"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/enroll"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gameserversapi"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/importer"
@@ -112,6 +114,9 @@ type App struct {
 
 	// Users and SSH keys, firewall and Kubernetes (features_phase2.go).
 	phase2Features
+	// Containers, API tokens, playbooks, gameservers, backups and cluster
+	// type plugins (features_phase3.go).
+	phase3Features
 
 	handler   http.Handler
 	publicTLS *tls.Config
@@ -355,6 +360,10 @@ func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRoute
 	if err := a.buildKubernetes(clusterTypes); err != nil {
 		return err
 	}
+	// Phase 3 (registers the cluster type plugins in clusterTypes).
+	if err := a.buildPhase3(clusterTypes); err != nil {
+		return err
+	}
 	if a.Clusters, err = clusterapi.New(clusterapi.Deps{
 		Pool: d.Pool, Jobs: a.Jobs, Drift: a.Drift, Types: clusterTypes, Rollouts: a.Rollouts,
 		Maintenance: a.Maintenance, Agents: a.Gateway, Audit: d.Audit, Log: d.Log.With("component", "api"),
@@ -385,7 +394,7 @@ func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRoute
 		}
 	}
 	if a.AlertEvaluator, err = alerts.NewEvaluator(cfg.Alerts, alerts.EvaluatorDeps{
-		Store: d.Q, Maintenance: a.Maintenance, Reboots: plannedReboots, Events: a.AlertEvents, Notify: a.AlertNotifier, Hub: a.AlertHub,
+		Store: d.Q, Maintenance: a.Maintenance, Reboots: plannedReboots, Events: a.alertEventSource(), Notify: a.AlertNotifier, Hub: a.AlertHub,
 		Log: alog, PublicURL: cfg.PublicURL, Metrics: a.Telemetry,
 	}); err != nil {
 		return fmt.Errorf("alerts: %w", err)
@@ -451,13 +460,16 @@ func (a *App) buildHandler() http.Handler {
 		connect.WithInterceptors(
 			rpcMetrics,
 			rpclog.Interceptor(rlog),
-			auth.Interceptor(a.Auth, api.Policy(), auth.WithDeniedHook(a.auditDenied),
+			// Session cookies and API tokens (Authorization: Bearer zdp_...).
+			auth.InterceptorWithAPITokens(a.Auth, a.APITokens, api.Policy(), auth.APITokenOptions{Denied: apiTokenDenied()},
+				auth.WithDeniedHook(a.auditDenied),
 				auth.WithStreamLimits(auth.StreamLimits{
 					RecheckInterval: cfg.Auth.StreamRecheckInterval.Duration,
 					MaxDuration:     cfg.Auth.MaxStreamDuration.Duration,
 					MaxPerUser:      cfg.Auth.MaxStreamsPerUser,
 				})),
 			rpclog.CaptureUser(principalName),
+			rpclog.CaptureAPIToken(apiTokenID),
 			streamShutdown{sig: a.streams},
 		),
 		rpclog.Recover(rlog),
@@ -532,6 +544,29 @@ func (a *App) buildHandler() http.Handler {
 	mux.Handle(path, limit(h))
 	path, h = apiv1connect.NewK8SMonitoringServiceHandler(a.K8sMonitorAPI, interceptors)
 	mux.Handle(path, limit(h))
+	// Phase 3: containers and Compose stacks, API tokens, playbooks,
+	// gameservers, backups and Velero, cluster type plugins.
+	path, h = apiv1connect.NewContainerServiceHandler(a.ContainersAPI, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewComposeServiceHandler(a.ContainersAPI, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewAPITokenServiceHandler(a.APITokensAPI, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewPlaybookServiceHandler(a.PlaybooksAPI, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewGameserverServiceHandler(a.GameserversAPI, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewBackupServiceHandler(a.BackupsAPI, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewVeleroServiceHandler(a.BackupsAPI.Velero(), interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewClusterPluginServiceHandler(a.ClusterPlugins, interceptors)
+	mux.Handle(path, limit(h))
+	// Container logs/exec and the gameserver console: single-use tickets
+	// bound to session and client IP like the terminal; no body limit.
+	mux.Handle("GET "+containersapi.LogsPath, a.ContainersWS)
+	mux.Handle("GET "+containersapi.ExecPath, a.ContainersWS)
+	mux.Handle("GET "+gameserversapi.ConsolePath, a.GameserversWS)
 	// Pod exec: same ticket scheme as the terminal WebSocket, no body limit.
 	mux.Handle("GET "+a.Cfg.KubernetesResources.Exec.WebSocketPath, a.K8sExecWS)
 	// Import YAML of a cluster: authenticated by the single-use token in the
@@ -666,6 +701,7 @@ func (a *App) Serve(ctx context.Context) error {
 	bg.Go(func() { terminal.RunRecordingCleanup(ctx, a.terminalRetention) })
 	bg.Go(func() { a.Maintenance.Run(ctx) })
 	a.runPhase2(ctx, &bg)
+	a.runPhase3(ctx, &bg)
 	// Single panel instance: the evaluator is the only writer of alert state.
 	if a.Cfg.Alerts.Enabled {
 		bg.Go(func() {
@@ -772,6 +808,10 @@ func (a *App) Serve(ctx context.Context) error {
 		a.Log.Warn("http shutdown", "err", err)
 		_ = httpSrv.Close()
 	}
+	// Container and gameserver WebSockets end with their agent streams
+	// (closed with the agent connections above).
+	a.ContainersWS.Wait()
+	a.GameserversWS.Wait()
 	if telemetrySrv != nil {
 		if err := telemetrySrv.Shutdown(sctx); err != nil {
 			a.Log.Warn("telemetry shutdown", "err", err)
@@ -798,6 +838,15 @@ func drainThenClose(log *slog.Logger, done <-chan struct{}, timeout time.Duratio
 func principalName(ctx context.Context) string {
 	if p, ok := auth.PrincipalFrom(ctx); ok {
 		return p.Username
+	}
+	return ""
+}
+
+// apiTokenID returns the token id of an API token request ("" for
+// sessions), for the request log.
+func apiTokenID(ctx context.Context) string {
+	if t, ok := auth.APITokenFrom(ctx); ok {
+		return t.ID.String()
 	}
 	return ""
 }

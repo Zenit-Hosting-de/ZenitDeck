@@ -53,6 +53,38 @@ const (
 	MaxDetailValueLen = 1024 // every string inside details
 )
 
+// DetailViaAPIToken is the details key that names the API token (id) of a
+// token-authenticated request. Write and WriteTx add it to every entry
+// written with a context marked by WithAPIToken (docs/SECURITY.md 4.5).
+const DetailViaAPIToken = "via_api_token"
+
+type apiTokenKey struct{}
+
+// WithAPIToken marks ctx as authenticated with the API token tokenID; every
+// audit entry written with ctx records it (DetailViaAPIToken).
+func WithAPIToken(ctx context.Context, tokenID string) context.Context {
+	return context.WithValue(ctx, apiTokenKey{}, tokenID)
+}
+
+// withAPIToken returns e with DetailViaAPIToken set from ctx. The caller's
+// details map is not modified.
+func withAPIToken(ctx context.Context, e Entry) Entry {
+	id, ok := ctx.Value(apiTokenKey{}).(string)
+	if !ok || id == "" {
+		return e
+	}
+	if _, set := e.Details[DetailViaAPIToken]; set {
+		return e
+	}
+	d := make(map[string]any, len(e.Details)+1)
+	for k, v := range e.Details {
+		d[k] = v
+	}
+	d[DetailViaAPIToken] = id
+	e.Details = d
+	return e
+}
+
 // DetailAuditID is the details key that carries the audit id sent to an agent
 // in ActionEnvelope.audit_id (see NewActionID).
 const DetailAuditID = "audit_id"
@@ -132,7 +164,7 @@ func (l *Logger) append(ctx context.Context, tx pgx.Tx, e Entry) error {
 	if e.Result == "" {
 		e.Result = ResultOK
 	}
-	e = sanitize(e)
+	e = sanitize(withAPIToken(ctx, e))
 	details, err := json.Marshal(nonNil(e.Details))
 	if err != nil {
 		return fmt.Errorf("audit details: %w", err)

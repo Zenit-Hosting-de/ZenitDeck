@@ -1,0 +1,9 @@
+type: proxmox
+operation: remove
+destructive: true
+summary: Remove 1 node(s) from Proxmox VE cluster pve-prod
+warning: 2 nodes cannot lose a node without losing quorum; add a third node or a corosync QDevice
+warning: removed nodes must never join this network again with their old cluster configuration; reinstall them or separate them as described in the Proxmox VE documentation
+00 batch=01 agent             server=1 "pvecm delnode pve3 (on pve1)" role=node action={"pve_del_node":{"node":"pve3","confirm":"pve3"}} timeout=5m0s
+01 batch=02 membership_remove server=3 "remove membership pve3" role=node
+02 batch=03 finalize          server= "finalize"

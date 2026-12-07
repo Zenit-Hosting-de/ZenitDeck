@@ -1,0 +1,11 @@
+type: ha-keepalived
+operation: remove
+destructive: true
+summary: Remove 1 member(s) from the keepalived cluster
+warning: a removed member that holds a virtual IP hands it over to the remaining members (short interruption)
+00 batch=01 agent             server=3 "stop keepalived.service on lb3" role=vrrp action={"control":{"unit":"keepalived.service","op":"UNIT_OPERATION_STOP"}} timeout=15s
+01 batch=01 agent             server=3 "disable keepalived.service on lb3" role=vrrp action={"control":{"unit":"keepalived.service","op":"UNIT_OPERATION_DISABLE"}} timeout=15s
+02 batch=02 agent             server=2 "update unicast peers on lb2" role=vrrp action={"keepalived_render":{"config":{"router_id":"lb2","instances":[{"name":"VI_1","state":"BACKUP","interface":"eth0","virtual_router_id":51,"priority":140,"advert_int":1,"nopreempt":true,"virtual_ipaddresses":["10.0.0.10/24","10.0.0.11"],"unicast_src_ip":"10.0.0.2","unicast_peers":["10.0.0.1"]}]},"reload":true}} timeout=2m0s
+03 batch=03 agent             server=1 "update unicast peers on lb1" role=vrrp action={"keepalived_render":{"config":{"router_id":"lb1","instances":[{"name":"VI_1","state":"BACKUP","interface":"eth0","virtual_router_id":51,"priority":150,"advert_int":1,"nopreempt":true,"virtual_ipaddresses":["10.0.0.10/24","10.0.0.11"],"unicast_src_ip":"10.0.0.1","unicast_peers":["10.0.0.2"]}]},"reload":true}} timeout=2m0s
+04 batch=04 membership_remove server=3 "remove membership lb3" role=vrrp
+05 batch=05 finalize          server= "finalize"

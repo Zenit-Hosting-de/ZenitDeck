@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Patroni cluster",
+  "description": "An existing Patroni (PostgreSQL HA) cluster adopted by ZenitDeck: members, leader and replication lag via the local Patroni REST API of the members; switchover and failover. The REST API credentials stay in the agent configuration.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "scope": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$",
+      "description": "Expected Patroni scope (cluster name). Set on adoption."
+    },
+    "rest_url": {
+      "type": "string",
+      "maxLength": 256,
+      "description": "Base URL of the local Patroni REST API on every member (must be in the agent's clustertools.patroni.allowed_urls). Default: the first allowed URL of the agent."
+    },
+    "member_names": {
+      "type": "object",
+      "maxProperties": 1024,
+      "description": "Patroni member name per server id (default: the server name).",
+      "additionalProperties": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"}
+    }
+  }
+}

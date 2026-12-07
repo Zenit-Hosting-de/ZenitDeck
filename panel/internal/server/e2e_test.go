@@ -208,6 +208,7 @@ func TestEndToEndRealAgent(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	engine := newFakeEngine(t)
 	// No package manager and no firewall (policy), a fake journalctl and the
 	// terminal for the current user only.
 	me, err := user.Current()
@@ -215,8 +216,12 @@ func TestEndToEndRealAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	seed, err := json.Marshal(map[string]any{
-		"metrics":  map[string]any{"interval_seconds": 1, "buffer_max_minutes": 5},
-		"policy":   map[string]any{"terminal": true, "terminal_users": []string{me.Username}, "services": true, "system": true, "firewall": false, "users": false},
+		"metrics": map[string]any{"interval_seconds": 1, "buffer_max_minutes": 5},
+		"policy":  map[string]any{"terminal": true, "terminal_users": []string{me.Username}, "services": true, "system": true, "firewall": false, "users": false, "containers": true},
+		// Containers against a fake engine; gameservers and backups are
+		// missing from the policy and therefore off (fail-closed).
+		"containers": map[string]any{"socket_path": engine.socket, "runtime": "auto", "compose_command": []string{writeFakeCompose(t, dir)},
+			"events": map[string]any{"retry_seconds": 1}},
 		"packages": map[string]any{"manager": "none"},
 		"services": map[string]any{"journal": map[string]any{"journalctl_path": writeFakeJournalctl(t, dir)}},
 		"log":      map[string]any{"level": "debug"},
@@ -265,7 +270,7 @@ func TestEndToEndRealAgent(t *testing.T) {
 		if c := s.GetCapabilities(); !c.GetTerminal() || !c.GetServices() || !c.GetSystem() || c.GetFirewall() || c.GetPackageManager() != "" {
 			return fmt.Errorf("capabilities do not reflect the local policy: %v", s.GetCapabilities())
 		}
-		return nil
+		return phase3Capabilities(s.GetCapabilities())
 	})
 
 	// --- metrics: latest, live stream and history --------------------------------
@@ -357,6 +362,10 @@ func TestEndToEndRealAgent(t *testing.T) {
 	checkAccounts(t, ctx, viewerC.http, adminC.http, base, serverID)
 	checkFirewall(t, ctx, viewerC.http, adminC.http, base, serverID)
 	checkKubernetes(t, ctx, viewerC.http, adminC.http, base, app.CA.Fingerprint())
+	// --- Phase 3 ------------------------------------------------------------------
+	checkContainers(t, ctx, viewerC.http, adminC.http, base, serverID, engine)
+	checkAPITokens(t, ctx, adminC, base, serverID)
+	checkPhase3Services(t, ctx, viewerC.http, adminC.http, base, serverID)
 	ruleID := setupOfflineAlert(t, ctx, adminC.http, base, serverID, tg)
 
 	// --- kill -> OFFLINE (alert fires), restart -> ONLINE (alert resolves) -------
@@ -411,10 +420,20 @@ func TestEndToEndRealAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	counts := map[string]int{}
+	viaToken := 0
 	for _, r := range rows {
 		counts[r.Action+"/"+r.Result]++
+		if strings.Contains(string(r.Details), `"via_api_token"`) {
+			viaToken++
+		}
 	}
-	for _, want := range []string{"enroll_token.create/ok", "agent.register/ok", "server.ping/ok", "server.delete/ok"} {
+	// The authenticated API token requests of checkAPITokens that write an
+	// audit entry (denied write, refused dangerous token) carry the token id.
+	// Ticket procedures are refused before the token is authenticated.
+	if viaToken < 2 {
+		t.Errorf("%d audit entries with via_api_token, want at least 2", viaToken)
+	}
+	for _, want := range []string{"enroll_token.create/ok", "agent.register/ok", "server.ping/ok", "server.delete/ok", "api_token.create/ok", "api_token.revoke/ok"} {
 		if counts[want] == 0 {
 			t.Errorf("no audit entry %s (have %v)", want, counts)
 		}

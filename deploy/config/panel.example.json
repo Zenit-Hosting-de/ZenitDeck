@@ -217,6 +217,14 @@
     "max_page_size": 200
   },
   "alerts": {
+    "container_restart_loop": {
+      "enabled": true,
+      "event_kinds": ["container_restart", "container_die"],
+      "threshold": 5,
+      "window": "10m",
+      "pair_window": "30s",
+      "max_tracked": 10000
+    },
     "enabled": true,
     "evaluation_interval": "30s",
     "metric_lookback": "3m",
@@ -595,6 +603,145 @@
     "retention": "336h",
     "compress_after": "48h",
     "cleanup_interval": "1h"
+  },
+  "containers": {
+    "enabled": true,
+    "action_timeout": "1m",
+    "pull_timeout": "15m",
+    "compose_timeout": "20m",
+    "max_compose_bytes": 262144,
+    "max_env_vars": 200,
+    "max_env_value_bytes": 4096,
+    "max_target_servers": 100,
+    "sensitive_host_paths": ["/", "/etc", "/root", "/home", "/boot", "/proc", "/sys", "/dev", "/var/run/docker.sock", "/run/docker.sock", "/run/podman", "/var/run/podman", "/run/containerd", "/var/lib/docker", "/var/lib/containers", "/etc/zenitdeck", "/var/lib/zenitdeck"],
+    "stop_timeout_max": 600,
+    "image_update_check": {
+      "enabled": true,
+      "max_images_per_server": 100,
+      "timeout": "30m"
+    },
+    "streams": {
+      "ticket_ttl": "30s",
+      "max_tickets": 1000,
+      "max_tickets_per_user": 10,
+      "log_tail_default": 200,
+      "log_tail_max": 5000,
+      "exec_min_role": "admin",
+      "exec_require_fresh_mfa": true,
+      "idle_timeout": "30m",
+      "max_duration": "8h",
+      "max_message_bytes": 65536
+    }
+  },
+  "api_tokens": {
+    "default_ttl": "720h",
+    "max_ttl": "8760h",
+    "dangerous_max_ttl": "24h",
+    "touch_interval": "1m",
+    "rate_limit": {
+      "every": "100ms",
+      "burst": 100,
+      "max_keys": 10000
+    },
+    "failed_auth_rate_limit": {
+      "every": "6s",
+      "burst": 20,
+      "max_keys": 100000
+    },
+    "retention": "720h",
+    "cleanup_interval": "1h"
+  },
+  "playbooks": {
+    "plan_ttl": "30m",
+    "plan_retention": "24h",
+    "maintenance_interval": "1m",
+    "max_playbooks": 200,
+    "max_servers": 500,
+    "action_timeout": "5m",
+    "max_result_bytes": 16384,
+    "max_definition_bytes": 262144,
+    "max_steps": 64,
+    "max_parameters": 32,
+    "firewall_rollback_after": "1m"
+  },
+  "gameservers": {
+    "enabled": true,
+    "template_dir": "",
+    "action_timeout": "1m",
+    "install_timeout": "1h10m",
+    "max_instances_per_server": 32,
+    "refresh_concurrency": 8,
+    "update_check": {
+      "disabled": false,
+      "interval": "6h",
+      "timeout": "1h"
+    },
+    "console": {
+      "min_role": "operator",
+      "max_command_bytes": 512,
+      "ticket_ttl": "30s",
+      "max_tickets": 1000,
+      "max_tickets_per_user": 10,
+      "tail_default": 200,
+      "tail_max": 1000,
+      "idle_timeout": "2h",
+      "max_duration": "12h",
+      "max_message_bytes": 16384
+    }
+  },
+  "backups": {
+    "enabled": true,
+    "action_timeout": "2m",
+    "backup_timeout": "12h",
+    "restore_timeout": "12h",
+    "restore_test_timeout": "6h",
+    "prune_timeout": "1h",
+    "scheduler_interval": "1m",
+    "scheduler_batch": 100,
+    "min_schedule_interval": "15m",
+    "max_sources": 32,
+    "max_patterns": 64,
+    "max_servers_per_job": 100,
+    "allow_http_endpoints": false,
+    "default_timezone": "UTC",
+    "restore_test_databases": true,
+    "snapshot_list_limit": 500,
+    "overdue_factor": 2
+  },
+  "velero": {
+    "namespace": "velero",
+    "max_items": 500,
+    "request_timeout_seconds": 30
+  },
+  "cluster_plugins": {
+    "status_timeout": "15s",
+    "action_timeout": "2m",
+    "concurrency": 8,
+    "max_members": 64,
+    "plan_secret_ttl": "1h",
+    "proxmox": {
+      "create_timeout": "5m",
+      "join_timeout": "10m",
+      "delnode_timeout": "5m",
+      "settle_wait": "30s"
+    },
+    "ceph": {
+      "safe_to_destroy_timeout": "12h",
+      "safe_to_destroy_poll": "30s",
+      "purge_timeout": "5m",
+      "max_osd_id": 9999
+    },
+    "keepalived": {
+      "unit": "keepalived.service",
+      "render_timeout": "2m",
+      "max_instances": 16
+    },
+    "patroni": {
+      "max_lag_bytes": 16777216
+    },
+    "redis": {
+      "min_sentinels": 3
+    }
   },
   "releases_dir": "/var/lib/zenitdeck/releases",
   "agent_version": "latest",

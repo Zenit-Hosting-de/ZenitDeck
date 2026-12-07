@@ -1,0 +1,51 @@
+{
+  "name": "server-haerten",
+  "title": "Server härten",
+  "description": "Grundhärtung eines neuen Servers: automatische Sicherheitsupdates, Kernel-Härtung per sysctl, Zeitsynchronisation und eine Firewall mit Standard-Deny (nur SSH und ICMP erlaubt). Die sshd-Konfiguration wird nicht geändert, da der Agent dafür keine typisierte Aktion anbietet.",
+  "parameters": [
+    {"name": "ssh_port", "label": "SSH-Port", "type": "int", "required": true, "default": 22, "min": 1, "max": 65535},
+    {"name": "ssh_sources", "label": "SSH erlaubt von (CIDR, leer = überall)", "type": "list", "default": [], "max_items": 32,
+     "pattern": "[0-9a-fA-F:.]+(/[0-9]{1,3})?", "max_length": 64},
+    {"name": "ntp_servers", "label": "NTP-Server", "type": "list", "required": true, "min_items": 1, "max_items": 8,
+     "default": ["0.de.pool.ntp.org", "1.de.pool.ntp.org", "2.de.pool.ntp.org"], "pattern": "[A-Za-z0-9.:-]+", "max_length": 253},
+    {"name": "auto_updates", "label": "Automatische Sicherheitsupdates aktivieren", "type": "bool", "default": true},
+    {"name": "enable_firewall", "label": "Firewall mit Standard-Deny aktivieren", "type": "bool", "default": true}
+  ],
+  "steps": [
+    {"id": "unattended-install", "name": "unattended-upgrades installieren", "kind": "packages",
+     "when": {"facts": {"os_family": ["debian"]}, "param": "auto_updates"},
+     "action": {"install": ["unattended-upgrades"]}},
+    {"id": "unattended-enable", "name": "unattended-upgrades aktivieren", "kind": "service",
+     "when": {"facts": {"os_family": ["debian"]}, "param": "auto_updates"},
+     "action": {"unit": "unattended-upgrades.service", "operation": "enable"}},
+    {"id": "dnf-automatic-install", "name": "dnf-automatic installieren", "kind": "packages",
+     "when": {"facts": {"os_family": ["rhel"]}, "param": "auto_updates"},
+     "action": {"install": ["dnf-automatic"]}},
+    {"id": "dnf-automatic-enable", "name": "dnf-automatic-install.timer aktivieren", "kind": "service",
+     "when": {"facts": {"os_family": ["rhel"]}, "param": "auto_updates"},
+     "action": {"unit": "dnf-automatic-install.timer", "operation": "enable"}},
+    {"id": "sysctl", "name": "Kernel-Härtung (sysctl)", "kind": "sysctl",
+     "action": {"values": {
+       "kernel.kptr_restrict": "2",
+       "kernel.dmesg_restrict": "1",
+       "fs.protected_hardlinks": "1",
+       "fs.protected_symlinks": "1",
+       "net.ipv4.tcp_syncookies": "1",
+       "net.ipv4.icmp_echo_ignore_broadcasts": "1",
+       "net.ipv4.conf.all.accept_redirects": "0",
+       "net.ipv4.conf.default.accept_redirects": "0",
+       "net.ipv4.conf.all.send_redirects": "0",
+       "net.ipv4.conf.all.accept_source_route": "0",
+       "net.ipv6.conf.all.accept_redirects": "0",
+       "net.ipv6.conf.default.accept_redirects": "0"
+     }, "persist": true}},
+    {"id": "time-sync", "name": "Zeitsynchronisation konfigurieren", "kind": "time_sync",
+     "action": {"servers": "${ntp_servers}"}},
+    {"id": "firewall", "name": "Firewall: Standard-Deny, SSH erlaubt", "kind": "firewall",
+     "when": {"param": "enable_firewall"},
+     "action": {"input_policy": "drop", "rules": [
+       {"action": "accept", "protocol": "tcp", "ports": ["${ssh_port}"], "sources": "${ssh_sources}", "comment": "SSH"},
+       {"action": "accept", "protocol": "icmp", "comment": "ICMP"}
+     ]}}
+  ]
+}

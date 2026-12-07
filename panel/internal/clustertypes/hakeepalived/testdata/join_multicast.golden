@@ -1,0 +1,10 @@
+type: ha-keepalived
+operation: join
+destructive: false
+summary: Add 1 member(s) to the keepalived cluster
+00 batch=01 agent             server=3 "test keepalived configuration on lb3" role=vrrp action={"keepalived_render":{"config":{"router_id":"lb3","instances":[{"name":"VI_1","state":"BACKUP","interface":"eth0","virtual_router_id":51,"priority":130,"advert_int":1,"virtual_ipaddresses":["10.0.0.10/24"]}]},"dry_run":true}} timeout=2m0s
+01 batch=02 agent             server=3 "write keepalived configuration on lb3 (priority 130)" role=vrrp action={"keepalived_render":{"config":{"router_id":"lb3","instances":[{"name":"VI_1","state":"BACKUP","interface":"eth0","virtual_router_id":51,"priority":130,"advert_int":1,"virtual_ipaddresses":["10.0.0.10/24"]}]}}} timeout=2m0s
+02 batch=03 agent             server=3 "enable keepalived.service on lb3" role=vrrp action={"control":{"unit":"keepalived.service","op":"UNIT_OPERATION_ENABLE"}} timeout=15s
+03 batch=04 agent             server=3 "restart keepalived.service on lb3" role=vrrp action={"control":{"unit":"keepalived.service","op":"UNIT_OPERATION_RESTART"}} timeout=15s
+04 batch=05 membership_add    server=3 "add membership lb3" role=vrrp
+05 batch=06 finalize          server= "finalize"

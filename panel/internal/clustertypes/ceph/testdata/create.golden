@@ -1,0 +1,10 @@
+type: ceph
+operation: create
+destructive: false
+summary: Adopt Ceph cluster 0f2b5f4e-1c7a-4c63-9f3e-2b7d0e1a9c11 with 3 member(s)
+warning: ZenitDeck does not install Ceph; deploy and extend it with cephadm or pveceph
+warning: set fsid 0f2b5f4e-1c7a-4c63-9f3e-2b7d0e1a9c11 in the configuration to pin the cluster
+00 batch=01 membership_add    server=1 "add membership ceph1" role=mon
+01 batch=01 membership_add    server=2 "add membership ceph2" role=mon
+02 batch=01 membership_add    server=3 "add membership ceph3" role=mon
+03 batch=02 finalize          server= "finalize"

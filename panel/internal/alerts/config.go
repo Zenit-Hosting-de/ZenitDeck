@@ -76,6 +76,9 @@ type Config struct {
 	// (evaluated per cluster by K8sEvaluator). Validated by the caller
 	// (K8sRulesConfig.Validate normalizes the rules in place).
 	KubernetesRules K8sRulesConfig `json:"kubernetes_rules"`
+	// ContainerRestartLoop detects container restart loops from the agents'
+	// container events (RestartLoopSource).
+	ContainerRestartLoop RestartLoopConfig `json:"container_restart_loop"`
 }
 
 // SecurityNotificationsConfig configures the admin notification of security
@@ -210,6 +213,8 @@ func DefaultConfig() Config {
 		Telegram:        TelegramConfig{APIBaseURL: "https://api.telegram.org"},
 		Templates:       Templates{},
 		KubernetesRules: DefaultK8sRulesConfig(),
+
+		ContainerRestartLoop: DefaultRestartLoopConfig(),
 	}
 }
 
@@ -315,6 +320,9 @@ func (c Config) Validate() error {
 	}
 	if _, err := c.Templates.compile(); err != nil {
 		errs = append(errs, fmt.Errorf("alerts.templates: %w", err))
+	}
+	if err := c.ContainerRestartLoop.Validate(); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

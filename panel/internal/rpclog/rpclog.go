@@ -21,8 +21,21 @@ type ctxKey struct{}
 
 // callInfo is filled in by inner interceptors and read by the log record.
 type callInfo struct {
-	mu   sync.Mutex
-	user string
+	mu       sync.Mutex
+	user     string
+	apiToken string
+}
+
+func (i *callInfo) setAPIToken(id string) {
+	i.mu.Lock()
+	i.apiToken = id
+	i.mu.Unlock()
+}
+
+func (i *callInfo) getAPIToken() string {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.apiToken
 }
 
 func (i *callInfo) setUser(u string) {
@@ -54,7 +67,8 @@ func Level(code connect.Code, err error) slog.Level {
 }
 
 // Interceptor logs one record per RPC (unary) or stream with procedure, code,
-// duration_ms, user (when authenticated) and client_ip. It must be the
+// duration_ms, user (when authenticated), api_token (the token id of a
+// request authenticated with an API token) and client_ip. It must be the
 // outermost interceptor so that it also sees denials of the auth interceptor;
 // CaptureUser, placed after the auth interceptor, supplies the user.
 func Interceptor(log *slog.Logger) connect.Interceptor {
@@ -81,6 +95,9 @@ func (i *interceptor) record(ctx context.Context, procedure string, info *callIn
 	}
 	if u := info.getUser(); u != "" {
 		attrs = append(attrs, slog.String("user", u))
+	}
+	if t := info.getAPIToken(); t != "" {
+		attrs = append(attrs, slog.String("api_token", t))
 	}
 	if err != nil {
 		// Messages of Connect errors are already sent to the client; they do
@@ -149,6 +166,42 @@ func (f captureUser) WrapStreamingClient(next connect.StreamingClientFunc) conne
 }
 
 func (f captureUser) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
+		f.capture(ctx)
+		return next(ctx, conn)
+	}
+}
+
+// CaptureAPIToken returns an interceptor that stores the API token id
+// returned by tokenOf ("" for session requests) for the record of
+// Interceptor, so token misuse can be traced from the log. Place it after
+// the auth interceptor.
+func CaptureAPIToken(tokenOf func(context.Context) string) connect.Interceptor {
+	return captureAPIToken(tokenOf)
+}
+
+type captureAPIToken func(context.Context) string
+
+func (f captureAPIToken) capture(ctx context.Context) {
+	if info, ok := ctx.Value(ctxKey{}).(*callInfo); ok {
+		if id := f(ctx); id != "" {
+			info.setAPIToken(id)
+		}
+	}
+}
+
+func (f captureAPIToken) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
+	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+		f.capture(ctx)
+		return next(ctx, req)
+	}
+}
+
+func (f captureAPIToken) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
+	return next
+}
+
+func (f captureAPIToken) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
 	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
 		f.capture(ctx)
 		return next(ctx, conn)

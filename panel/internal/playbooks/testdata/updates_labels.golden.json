@@ -1,0 +1,49 @@
+{
+  "params": {
+    "autoremove": false,
+    "mode": "all"
+  },
+  "plan": {
+    "servers": [
+      {
+        "server_id": "00000000-0000-0000-0000-00000000000a",
+        "server_name": "deb-1",
+        "os_family": "debian",
+        "steps": [
+          {
+            "index": 0,
+            "step_id": "upgrade",
+            "name": "Pakete aktualisieren",
+            "kind": "package_upgrade",
+            "action": {
+              "mode": "all",
+              "timeout_seconds": 3600
+            },
+            "summary": "upgrade all packages"
+          }
+        ]
+      },
+      {
+        "server_id": "00000000-0000-0000-0000-00000000000b",
+        "server_name": "rocky-1",
+        "os_family": "rhel",
+        "steps": [
+          {
+            "index": 0,
+            "step_id": "upgrade",
+            "name": "Pakete aktualisieren",
+            "kind": "package_upgrade",
+            "action": {
+              "mode": "all",
+              "timeout_seconds": 3600
+            },
+            "summary": "upgrade all packages"
+          }
+        ],
+        "warnings": [
+          "server is offline: its steps will fail unless it reconnects"
+        ]
+      }
+    ]
+  }
+}

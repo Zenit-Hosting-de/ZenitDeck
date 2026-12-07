@@ -67,7 +67,14 @@ const (
 	ActionRestartUnit    ActionType = "restart_unit"
 	ActionReconcile      ActionType = "reconcile"
 	ActionReboot         ActionType = "reboot"
+	// ActionPlaybook runs the steps of a playbook run (panel/internal/playbooks)
+	// as the child job "playbook.server" per server.
+	ActionPlaybook ActionType = "playbook"
 )
+
+// KindPlaybookServer is the job kind of one server of a playbook run
+// (registered by panel/internal/playbooks; rollout does not import it).
+const KindPlaybookServer = "playbook.server"
 
 // Action is the typed action executed per server (stored as JSON in
 // workflows.action and, with the per server item snapshot for reconcile, in
@@ -78,6 +85,20 @@ type Action struct {
 	RestartUnit    *RestartUnit    `json:"restart_unit,omitempty"`
 	Reconcile      *Reconcile      `json:"reconcile,omitempty"`
 	Reboot         *Reboot         `json:"reboot,omitempty"`
+	Playbook       *PlaybookRef    `json:"playbook,omitempty"`
+}
+
+// PlaybookRef references the playbook run executed by a playbook rollout.
+type PlaybookRef struct {
+	RunID uuid.UUID `json:"run_id"`
+}
+
+// PlaybookServerPayload is the payload of the KindPlaybookServer child job
+// (same JSON as playbooks.ServerPayload).
+type PlaybookServerPayload struct {
+	RunID       uuid.UUID `json:"run_id"`
+	ServerID    uuid.UUID `json:"server_id"`
+	RequestedBy string    `json:"requested_by"`
 }
 
 // InstallUpdates delegates to the updates.install job of panel/internal/updates.
@@ -127,7 +148,7 @@ func (a Action) idempotent() bool {
 // delegated actions run as child jobs of the job engine; the runner waits for
 // them, also after a restart.
 func (a Action) delegated() bool {
-	return a.Type == ActionInstallUpdates || a.Type == ActionReboot
+	return a.Type == ActionInstallUpdates || a.Type == ActionReboot || a.Type == ActionPlaybook
 }
 
 // Same rule as the agent (services.proto).
@@ -145,7 +166,7 @@ func ValidateUnit(u string) error {
 // again.
 func (a Action) Validate(cfg Config) error {
 	set := 0
-	for _, p := range []bool{a.InstallUpdates != nil, a.RestartUnit != nil, a.Reconcile != nil, a.Reboot != nil} {
+	for _, p := range []bool{a.InstallUpdates != nil, a.RestartUnit != nil, a.Reconcile != nil, a.Reboot != nil, a.Playbook != nil} {
 		if p {
 			set++
 		}
@@ -195,6 +216,10 @@ func (a Action) Validate(cfg Config) error {
 		d := time.Duration(a.Reboot.DelaySeconds) * time.Second
 		if a.Reboot.DelaySeconds != 0 && (d < 5*time.Second || d > cfg.MaxRebootDelay.Duration) {
 			return fmt.Errorf("delay_seconds must be 0 or between 5 and %d", int(cfg.MaxRebootDelay.Duration/time.Second))
+		}
+	case ActionPlaybook:
+		if a.Playbook == nil || a.Playbook.RunID == uuid.Nil {
+			return errors.New("playbook requires a run")
 		}
 	default:
 		return errors.New("unknown action type")

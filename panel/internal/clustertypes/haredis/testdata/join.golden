@@ -1,0 +1,6 @@
+type: ha-redis-sentinel
+operation: join
+destructive: false
+summary: Adopt 1 further member(s) of the Redis Sentinel deployment
+00 batch=01 membership_add    server=4 "add membership r4" role=redis
+01 batch=02 finalize          server= "finalize"

@@ -68,7 +68,9 @@ var _ Reconciler = (*drift.Checker)(nil)
 //   - restart_unit: ServiceAction control RESTART through the gateway;
 //   - install_updates / reboot: delegated to the job kinds updates.install /
 //     updates.reboot of panel/internal/updates (child jobs of the runner);
-//   - reconcile: drift.Checker.ReconcileItem per item.
+//   - reconcile: drift.Checker.ReconcileItem per item;
+//   - playbook: delegated to the job kind playbook.server of
+//     panel/internal/playbooks.
 type DefaultExecutor struct {
 	Agents AgentClient
 	Jobs   JobReader
@@ -93,6 +95,13 @@ func (x *DefaultExecutor) Execute(ctx context.Context, r StepRun) (json.RawMessa
 		})
 	case ActionReconcile:
 		return x.reconcile(ctx, r)
+	case ActionPlaybook:
+		if r.Action.Playbook == nil {
+			return nil, errors.New("playbook parameters missing")
+		}
+		return x.delegate(ctx, r, KindPlaybookServer, PlaybookServerPayload{
+			RunID: r.Action.Playbook.RunID, ServerID: r.ServerID, RequestedBy: r.RequestedBy,
+		})
 	}
 	return nil, fmt.Errorf("unsupported action %q", r.Action.Type)
 }

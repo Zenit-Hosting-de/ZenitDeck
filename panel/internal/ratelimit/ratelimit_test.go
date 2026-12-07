@@ -21,6 +21,30 @@ func TestLimiter(t *testing.T) {
 	}
 }
 
+func TestLimiterExhausted(t *testing.T) {
+	l := New(time.Hour, 2)
+	steps := []struct {
+		allow         bool // call Allow before checking
+		wantExhausted bool
+	}{
+		{false, false}, // unknown key: not exhausted, not tracked
+		{true, false},
+		{true, true},
+		{false, true}, // checking does not consume or refill
+	}
+	for i, st := range steps {
+		if st.allow {
+			l.Allow("k")
+		}
+		if got := l.Exhausted("k"); got != st.wantExhausted {
+			t.Fatalf("step %d: exhausted = %v", i, got)
+		}
+		if i == 0 && l.Len() != 0 {
+			t.Fatal("Exhausted started tracking an unknown key")
+		}
+	}
+}
+
 func TestClientKey(t *testing.T) {
 	tests := []struct {
 		ip   string

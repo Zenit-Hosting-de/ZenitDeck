@@ -1,0 +1,14 @@
+type: proxmox
+operation: create
+destructive: false
+summary: Create Proxmox VE cluster pve-prod on pve1 and join 2 further node(s)
+00 batch=01 agent             server=1 "create cluster pve-prod on pve1" role=node action={"pve_create":{"cluster_name":"pve-prod","link0_address":"10.0.0.1"}} timeout=5m0s
+01 batch=02 wait              server= "wait for corosync to settle" timeout=30s
+02 batch=03 agent             server=2 "join pve2 to the cluster via pve1" role=node action={"pve_join":{"peer_address":"pve1","use_ssh":true}} timeout=10m0s
+03 batch=04 wait              server= "wait for corosync to settle" timeout=30s
+04 batch=05 agent             server=3 "join pve3 to the cluster via pve1" role=node action={"pve_join":{"peer_address":"pve1","use_ssh":true}} timeout=10m0s
+05 batch=06 poll              server=1 "wait until the cluster is quorate" action={"pve_status":{}} timeout=10m0s poll=10s until=pve_quorate
+06 batch=07 membership_add    server=1 "add membership pve1" role=node
+07 batch=07 membership_add    server=2 "add membership pve2" role=node
+08 batch=07 membership_add    server=3 "add membership pve3" role=node
+09 batch=08 finalize          server= "finalize"

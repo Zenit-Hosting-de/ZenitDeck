@@ -1,0 +1,9 @@
+type: ha-redis-sentinel
+operation: create
+destructive: false
+summary: Adopt Redis Sentinel deployment with 2 sentinel(s) and 2 member(s)
+warning: ZenitDeck does not install Redis or Sentinel
+warning: 2 sentinel(s): at least 3 are recommended for a reliable quorum
+00 batch=01 membership_add    server=1 "add membership r1" role=sentinel
+01 batch=01 membership_add    server=2 "add membership r2" role=sentinel
+02 batch=02 finalize          server= "finalize"

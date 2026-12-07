@@ -1,0 +1,1 @@
+{"ceph_cluster_status":{"fsid":"aaaaaaaa-1c7a-4c63-9f3e-2b7d0e1a9c11","health":"HEALTH_OK","num_mons":1,"quorum_names":["x"],"mgr_available":true}}

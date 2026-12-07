@@ -8,14 +8,20 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/accountsapi"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/apitokensapi"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/backupsapi"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clusterapi"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clusterpluginsapi"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/containersapi"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/firewallapi"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gameserversapi"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/helmapi"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8sapi"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8smonitorapi"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8snodesapi"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8sresourcesapi"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/playbooksapi"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/provisioningapi"
 
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
@@ -46,6 +52,14 @@ func Services() []protoreflect.ServiceDescriptor {
 		apiv1.File_zenitdeck_api_v1_k8sresources_proto.Services().ByName("K8sResourceService"),
 		apiv1.File_zenitdeck_api_v1_k8snodes_proto.Services().ByName("K8sNodeService"),
 		apiv1.File_zenitdeck_api_v1_k8smonitoring_proto.Services().ByName("K8sMonitoringService"),
+		apiv1.File_zenitdeck_api_v1_containers_proto.Services().ByName("ContainerService"),
+		apiv1.File_zenitdeck_api_v1_containers_proto.Services().ByName("ComposeService"),
+		apiv1.File_zenitdeck_api_v1_tokens_proto.Services().ByName("APITokenService"),
+		apiv1.File_zenitdeck_api_v1_playbooks_proto.Services().ByName("PlaybookService"),
+		apiv1.File_zenitdeck_api_v1_gameservers_proto.Services().ByName("GameserverService"),
+		apiv1.File_zenitdeck_api_v1_backups_proto.Services().ByName("BackupService"),
+		apiv1.File_zenitdeck_api_v1_backups_proto.Services().ByName("VeleroService"),
+		apiv1.File_zenitdeck_api_v1_clusterplugins_proto.Services().ByName("ClusterPluginService"),
 	}
 }
 
@@ -136,5 +150,13 @@ func Policy() map[string]auth.Access {
 	maps.Copy(m, k8sresourcesapi.Policy())
 	maps.Copy(m, k8snodesapi.Policy())
 	maps.Copy(m, k8smonitorapi.Policy())
+	// Phase 3: containers and Compose stacks, API tokens, playbooks,
+	// gameservers, backups and Velero, cluster type plugins.
+	maps.Copy(m, containersapi.Policy())
+	maps.Copy(m, apitokensapi.Policy())
+	maps.Copy(m, playbooksapi.Policy())
+	maps.Copy(m, gameserversapi.Policy())
+	maps.Copy(m, backupsapi.Policy())
+	maps.Copy(m, clusterpluginsapi.Policy())
 	return m
 }

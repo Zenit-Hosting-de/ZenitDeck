@@ -1,0 +1,9 @@
+type: proxmox
+operation: join
+destructive: false
+summary: Join 1 node(s) to Proxmox VE cluster pve-prod
+warning: 4 nodes: an even number of votes does not improve fault tolerance; consider a QDevice
+00 batch=01 agent             server=4 "join pve4 to the cluster via pve1" role=node action={"pve_join":{"peer_address":"pve1","use_ssh":true}} timeout=10m0s
+01 batch=02 poll              server=1 "wait until the cluster is quorate" action={"pve_status":{}} timeout=10m0s poll=10s until=pve_quorate
+02 batch=03 membership_add    server=4 "add membership pve4" role=node
+03 batch=04 finalize          server= "finalize"

@@ -95,6 +95,13 @@ config:
     network_policy:
       enabled: true
       panel_cidrs: []
+  # Phase 3 sections (containers, api_tokens, playbooks, gameservers, backups,
+  # velero, cluster_plugins) have safe defaults in the panel; see
+  # deploy/config/panel.example.json for every key. API tokens are used by the
+  # zenitdeck CLI (Authorization: Bearer); "dangerous" tokens are capped at
+  # api_tokens.dangerous_max_ttl (SECURITY.md 4.5).
+  api_tokens:
+    dangerous_max_ttl: 24h
   releases_dir: /var/lib/zenitdeck/releases
   agent_version: latest
   log:
@@ -170,7 +177,9 @@ agentService:
 
 # Optional Ingress for the HTTP service only (never for the agent port).
 # The web terminal uses a WebSocket on /ws/terminal, pod exec one on
-# /ws/k8s-exec and the kubectl proxy (/k8s/clusters/) upgrades connections for
+# /ws/k8s-exec, container logs/exec /ws/containers/logs and
+# /ws/containers/exec, the gameserver console /ws/gameservers/console and the
+# kubectl proxy (/k8s/clusters/) upgrades connections for
 # exec, attach and port-forward: the controller must allow upgrades and
 # long-lived connections (see config.terminal above) and must not limit the
 # request body below kubernetes.proxy_max_request_bytes (default 16 MiB, e.g.

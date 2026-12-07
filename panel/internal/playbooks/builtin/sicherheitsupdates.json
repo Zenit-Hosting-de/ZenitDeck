@@ -1,0 +1,13 @@
+{
+  "name": "sicherheitsupdates",
+  "title": "Sicherheitsupdates installieren",
+  "description": "Installiert verfügbare Sicherheitsupdates (ohne Neustart). Für Updates mit Neustart-Richtlinie die Update-Verwaltung verwenden.",
+  "parameters": [
+    {"name": "mode", "label": "Umfang", "type": "enum", "options": ["security", "all"], "default": "security"},
+    {"name": "autoremove", "label": "Nicht mehr benötigte Pakete entfernen", "type": "bool", "default": false}
+  ],
+  "steps": [
+    {"id": "upgrade", "name": "Pakete aktualisieren", "kind": "package_upgrade",
+     "action": {"mode": "${mode}", "autoremove": "${autoremove}", "timeout_seconds": 3600}}
+  ]
+}

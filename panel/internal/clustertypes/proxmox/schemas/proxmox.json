@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Proxmox VE cluster",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "cluster_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,14}$",
+      "description": "Name of the Proxmox VE cluster (pvecm create). Required to create a cluster; for an adopted cluster it is compared with the reported name."
+    },
+    "join_mode": {
+      "type": "string",
+      "enum": ["ssh", "password"],
+      "default": "ssh",
+      "description": "ssh: pvecm add --use_ssh (root SSH key trust between the nodes must exist). password: the operator enters the root@pam password of the peer when the plan runs; it is never stored."
+    },
+    "peer_address": {
+      "type": "string",
+      "maxLength": 253,
+      "description": "Address (IP or DNS name) of the existing node that joining nodes contact. Default: the node name of the first member."
+    },
+    "peer_fingerprint": {
+      "type": "string",
+      "pattern": "^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){31}$",
+      "description": "SHA-256 fingerprint of the peer's pve-ssl certificate. Required for join_mode password."
+    },
+    "node_names": {
+      "type": "object",
+      "maxProperties": 1024,
+      "description": "Proxmox node name per server id (default: the server name).",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
+      }
+    },
+    "link0_addresses": {
+      "type": "object",
+      "maxProperties": 1024,
+      "description": "Corosync link 0 address (IP) per server id (default: chosen by pvecm).",
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 45
+      }
+    }
+  }
+}

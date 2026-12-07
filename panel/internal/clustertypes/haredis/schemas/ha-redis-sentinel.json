@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Redis Sentinel cluster",
+  "description": "An existing Redis Sentinel deployment adopted by ZenitDeck. Members with role sentinel run a Sentinel; members with role redis only run Redis. The Sentinel password stays in the agent configuration.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "masters": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "description": "Master names the sentinels must monitor (missing = critical). Empty: all reported masters.",
+      "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"}
+    }
+  }
+}

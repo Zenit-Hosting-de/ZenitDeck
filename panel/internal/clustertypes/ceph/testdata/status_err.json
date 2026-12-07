@@ -1,0 +1,2 @@
+{"ceph_cluster_status":{"fsid":"0f2b5f4e-1c7a-4c63-9f3e-2b7d0e1a9c11","health":"HEALTH_ERR","checks":[{"code":"PG_AVAILABILITY","severity":"HEALTH_ERR","summary":"Reduced data availability: 12 pgs inactive"}],
+ "num_mons":3,"quorum_names":["ceph1","ceph2","ceph3"],"num_osds":6,"num_up_osds":6,"num_in_osds":6,"num_pgs":129,"mgr_available":false}}

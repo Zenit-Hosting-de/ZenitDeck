@@ -1,0 +1,2 @@
+{"status":"RESULT_STATUS_OK","pve_cluster_status":{"clustered":true,"cluster_name":"legacy","quorate":true,"expected_votes":1,"total_votes":1,"quorum":1,
+ "nodes":[{"node_id":1,"name":"pve4","votes":1,"online":true,"local":true}]}}

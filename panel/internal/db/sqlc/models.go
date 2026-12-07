@@ -95,6 +95,22 @@ type AlertSilence struct {
 	CreatedAt       time.Time
 }
 
+type ApiToken struct {
+	ID         uuid.UUID
+	UserID     uuid.UUID
+	Name       string
+	TokenHash  []byte
+	Prefix     string
+	Role       string
+	Dangerous  bool
+	CreatedAt  time.Time
+	ExpiresAt  time.Time
+	RevokedAt  *time.Time
+	RevokedBy  string
+	LastUsedAt *time.Time
+	LastUsedIp string
+}
+
 type AuditLog struct {
 	ID          int64
 	Ts          time.Time
@@ -109,6 +125,84 @@ type AuditLog struct {
 	Error       string
 	PrevHash    []byte
 	Hash        []byte
+}
+
+type BackupJob struct {
+	ID                  uuid.UUID
+	Name                string
+	Description         string
+	Enabled             bool
+	TargetID            uuid.UUID
+	ServerID            uuid.NullUUID
+	ClusterID           uuid.NullUUID
+	ClusterRole         string
+	Sources             []byte
+	DbSecretsEnc        []byte
+	KeyEnc              []byte
+	Engine              string
+	Schedule            string
+	Timezone            string
+	Retention           []byte
+	RestoreTestEnabled  bool
+	RestoreTestSchedule string
+	NextRunAt           *time.Time
+	NextRestoreTestAt   *time.Time
+	Version             int32
+	CreatedBy           string
+	UpdatedBy           string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+}
+
+type BackupRepository struct {
+	JobID          uuid.UUID
+	ServerID       uuid.UUID
+	RepoID         uuid.UUID
+	Engine         string
+	LastSnapshotID string
+	LastSnapshotAt *time.Time
+	UpdatedAt      time.Time
+}
+
+type BackupRun struct {
+	ID          uuid.UUID
+	JobID       uuid.UUID
+	ServerID    uuid.NullUUID
+	ServerName  string
+	Kind        string
+	Trigger     string
+	Status      string
+	SnapshotID  string
+	Engine      string
+	Files       int64
+	Bytes       int64
+	StoredBytes int64
+	Warnings    []byte
+	Checks      []byte
+	Params      []byte
+	Error       string
+	JobQueueID  uuid.NullUUID
+	RequestedBy string
+	CreatedAt   time.Time
+	StartedAt   *time.Time
+	FinishedAt  *time.Time
+}
+
+type BackupTarget struct {
+	ID            uuid.UUID
+	Name          string
+	Endpoint      string
+	Bucket        string
+	Prefix        string
+	Region        string
+	PathStyle     bool
+	AccessKeyHint string
+	CredsEnc      []byte
+	Version       int32
+	CreatedBy     string
+	UpdatedBy     string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 type ClusterAgent struct {
@@ -132,6 +226,37 @@ type ClusterConfigItem struct {
 	UpdatedBy string
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+type ComposeDeployment struct {
+	ID               uuid.UUID
+	StackID          uuid.UUID
+	ServerID         uuid.UUID
+	State            string
+	StackVersion     int32
+	JobID            uuid.NullUUID
+	Error            string
+	LastDeployedAt   *time.Time
+	DeployedBy       string
+	DeployedByUserID uuid.NullUUID
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+type ComposeStack struct {
+	ID              uuid.UUID
+	Name            string
+	Description     string
+	ComposeYaml     string
+	EnvEnc          []byte
+	EnvKeys         []string
+	TargetServerIds []uuid.UUID
+	Privileged      bool
+	Version         int32
+	CreatedBy       string
+	UpdatedBy       string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 type DriftReport struct {
@@ -203,6 +328,33 @@ type FirewallTemplate struct {
 	UpdatedBy   string
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+}
+
+type GameserverInstance struct {
+	ID              uuid.UUID
+	ServerID        uuid.UUID
+	Name            string
+	TemplateID      string
+	GameVersion     string
+	Settings        []byte
+	SecretKeys      []string
+	Ports           []byte
+	State           string
+	Status          string
+	StatusAt        *time.Time
+	PlayersOnline   pgtype.Int4
+	PlayersMax      pgtype.Int4
+	InstalledBuild  string
+	LatestBuild     string
+	UpdateAvailable bool
+	UpdateCheckedAt *time.Time
+	JobID           uuid.NullUUID
+	Error           string
+	Version         int32
+	CreatedBy       string
+	CreatedByUserID uuid.NullUUID
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 type HelmOperationValue struct {
@@ -448,6 +600,59 @@ type PanelSecret struct {
 	Name       string
 	Ciphertext []byte
 	CreatedAt  time.Time
+}
+
+type Playbook struct {
+	ID          uuid.UUID
+	Name        string
+	Title       string
+	Description string
+	Destructive bool
+	Definition  []byte
+	CreatedBy   string
+	UpdatedBy   string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type PlaybookRun struct {
+	ID                 uuid.UUID
+	PlaybookID         uuid.UUID
+	PlaybookName       string
+	Builtin            bool
+	Destructive        bool
+	Definition         []byte
+	Params             []byte
+	Target             []byte
+	IncludeMaintenance bool
+	Plan               []byte
+	Status             string
+	RolloutID          uuid.NullUUID
+	ServerCount        int32
+	Error              string
+	ExpiresAt          time.Time
+	CreatedBy          string
+	CreatedByUserID    uuid.NullUUID
+	CreatedAt          time.Time
+	StartedAt          *time.Time
+	FinishedAt         *time.Time
+}
+
+type PlaybookRunStep struct {
+	RunID           uuid.UUID
+	ServerID        uuid.UUID
+	ServerName      string
+	Idx             int32
+	StepID          string
+	Name            string
+	Kind            string
+	Action          []byte
+	ContinueOnError bool
+	Status          string
+	Error           string
+	Result          []byte
+	StartedAt       *time.Time
+	FinishedAt      *time.Time
 }
 
 type Server struct {

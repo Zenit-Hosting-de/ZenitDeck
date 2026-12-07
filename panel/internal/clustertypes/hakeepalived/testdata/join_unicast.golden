@@ -1,0 +1,13 @@
+type: ha-keepalived
+operation: join
+destructive: false
+summary: Add 1 member(s) to the keepalived cluster
+00 batch=01 agent             server=4 "test keepalived configuration on lb4" role=vrrp action={"keepalived_render":{"config":{"router_id":"lb4","instances":[{"name":"VI_1","state":"BACKUP","interface":"eth0","virtual_router_id":51,"priority":120,"advert_int":1,"nopreempt":true,"virtual_ipaddresses":["10.0.0.10/24","10.0.0.11"],"unicast_src_ip":"10.0.0.4","unicast_peers":["10.0.0.1","10.0.0.2","10.0.0.3"]}]},"dry_run":true}} timeout=2m0s
+01 batch=02 agent             server=4 "write keepalived configuration on lb4 (priority 120)" role=vrrp action={"keepalived_render":{"config":{"router_id":"lb4","instances":[{"name":"VI_1","state":"BACKUP","interface":"eth0","virtual_router_id":51,"priority":120,"advert_int":1,"nopreempt":true,"virtual_ipaddresses":["10.0.0.10/24","10.0.0.11"],"unicast_src_ip":"10.0.0.4","unicast_peers":["10.0.0.1","10.0.0.2","10.0.0.3"]}]}}} timeout=2m0s
+02 batch=03 agent             server=4 "enable keepalived.service on lb4" role=vrrp action={"control":{"unit":"keepalived.service","op":"UNIT_OPERATION_ENABLE"}} timeout=15s
+03 batch=04 agent             server=4 "restart keepalived.service on lb4" role=vrrp action={"control":{"unit":"keepalived.service","op":"UNIT_OPERATION_RESTART"}} timeout=15s
+04 batch=05 agent             server=2 "update unicast peers on lb2" role=vrrp action={"keepalived_render":{"config":{"router_id":"lb2","instances":[{"name":"VI_1","state":"BACKUP","interface":"eth0","virtual_router_id":51,"priority":140,"advert_int":1,"nopreempt":true,"virtual_ipaddresses":["10.0.0.10/24","10.0.0.11"],"unicast_src_ip":"10.0.0.2","unicast_peers":["10.0.0.1","10.0.0.3","10.0.0.4"]}]},"reload":true}} timeout=2m0s
+05 batch=06 agent             server=1 "update unicast peers on lb1" role=vrrp action={"keepalived_render":{"config":{"router_id":"lb1","instances":[{"name":"VI_1","state":"BACKUP","interface":"eth0","virtual_router_id":51,"priority":150,"advert_int":1,"nopreempt":true,"virtual_ipaddresses":["10.0.0.10/24","10.0.0.11"],"unicast_src_ip":"10.0.0.1","unicast_peers":["10.0.0.2","10.0.0.3","10.0.0.4"]}]},"reload":true}} timeout=2m0s
+06 batch=07 agent             server=3 "update unicast peers on lb3" role=vrrp action={"keepalived_render":{"config":{"router_id":"lb3","instances":[{"name":"VI_1","state":"BACKUP","interface":"eth0","virtual_router_id":51,"priority":200,"advert_int":1,"nopreempt":true,"virtual_ipaddresses":["10.0.0.10/24","10.0.0.11"],"unicast_src_ip":"10.0.0.3","unicast_peers":["10.0.0.1","10.0.0.2","10.0.0.4"]}]},"reload":true}} timeout=2m0s
+07 batch=08 membership_add    server=4 "add membership lb4" role=vrrp
+08 batch=09 finalize          server= "finalize"

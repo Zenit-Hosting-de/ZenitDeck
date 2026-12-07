@@ -1,0 +1,4 @@
+{"status":"RESULT_STATUS_OK","pve_cluster_status":{"clustered":true,"cluster_name":"pve-prod","quorate":true,"expected_votes":5,"total_votes":3,"quorum":3,"tolerable_vote_loss":0,
+ "nodes":[{"node_id":1,"name":"pve1","votes":1,"online":true},{"node_id":2,"name":"pve2","votes":1,"online":true},
+          {"node_id":3,"name":"pve3","votes":1,"online":true},{"node_id":4,"name":"pve4","votes":1,"online":false},
+          {"node_id":5,"name":"pve5","votes":1,"online":false}]}}

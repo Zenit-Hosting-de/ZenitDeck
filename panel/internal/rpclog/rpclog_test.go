@@ -73,10 +73,16 @@ func (f *fakeAuth) Login(context.Context, *connect.Request[apiv1.LoginRequest]) 
 
 func newServer(t *testing.T, svc *fakeAuth, user string) (apiv1connect.AuthServiceClient, *recorder) {
 	t.Helper()
+	return newServerWithToken(t, svc, user, "")
+}
+
+func newServerWithToken(t *testing.T, svc *fakeAuth, user, token string) (apiv1connect.AuthServiceClient, *recorder) {
+	t.Helper()
 	rec := &recorder{}
 	log := slog.New(rec)
 	path, h := apiv1connect.NewAuthServiceHandler(svc,
-		connect.WithInterceptors(Interceptor(log), CaptureUser(func(context.Context) string { return user })),
+		connect.WithInterceptors(Interceptor(log), CaptureUser(func(context.Context) string { return user }),
+			CaptureAPIToken(func(context.Context) string { return token })),
 		Recover(log))
 	mux := http.NewServeMux()
 	mux.Handle(path, h)
@@ -90,22 +96,24 @@ func TestInterceptorRecords(t *testing.T) {
 		name      string
 		err       error
 		user      string
+		token     string
 		wantLevel slog.Level
 		wantCode  string
 	}{
-		{"ok", nil, "alice", slog.LevelDebug, "ok"},
-		{"invalid argument", connect.NewError(connect.CodeInvalidArgument, errors.New("bad")), "alice", slog.LevelInfo, "invalid_argument"},
-		{"not found", connect.NewError(connect.CodeNotFound, errors.New("missing")), "alice", slog.LevelInfo, "not_found"},
-		{"permission denied", connect.NewError(connect.CodePermissionDenied, errors.New("no")), "alice", slog.LevelInfo, "permission_denied"},
-		{"unauthenticated without user", connect.NewError(connect.CodeUnauthenticated, errors.New("login")), "", slog.LevelInfo, "unauthenticated"},
-		{"internal", connect.NewError(connect.CodeInternal, errors.New("db down")), "alice", slog.LevelError, "internal"},
-		{"plain error is unknown", errors.New("oops"), "alice", slog.LevelError, "unknown"},
-		{"unavailable", connect.NewError(connect.CodeUnavailable, errors.New("later")), "alice", slog.LevelWarn, "unavailable"},
+		{"api token request", nil, "ci", "0193a5f0-7c1e-7000-8000-000000000001", slog.LevelDebug, "ok"},
+		{"ok", nil, "alice", "", slog.LevelDebug, "ok"},
+		{"invalid argument", connect.NewError(connect.CodeInvalidArgument, errors.New("bad")), "alice", "", slog.LevelInfo, "invalid_argument"},
+		{"not found", connect.NewError(connect.CodeNotFound, errors.New("missing")), "alice", "", slog.LevelInfo, "not_found"},
+		{"permission denied", connect.NewError(connect.CodePermissionDenied, errors.New("no")), "alice", "", slog.LevelInfo, "permission_denied"},
+		{"unauthenticated without user", connect.NewError(connect.CodeUnauthenticated, errors.New("login")), "", "", slog.LevelInfo, "unauthenticated"},
+		{"internal", connect.NewError(connect.CodeInternal, errors.New("db down")), "alice", "", slog.LevelError, "internal"},
+		{"plain error is unknown", errors.New("oops"), "alice", "", slog.LevelError, "unknown"},
+		{"unavailable", connect.NewError(connect.CodeUnavailable, errors.New("later")), "alice", "", slog.LevelWarn, "unavailable"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			svc := &fakeAuth{err: tt.err}
-			client, rec := newServer(t, svc, tt.user)
+			client, rec := newServerWithToken(t, svc, tt.user, tt.token)
 			_, err := client.Me(context.Background(), connect.NewRequest(&apiv1.MeRequest{}))
 			if (err != nil) != (tt.err != nil) {
 				t.Fatalf("Me: %v", err)
@@ -127,6 +135,9 @@ func TestInterceptorRecords(t *testing.T) {
 			}
 			if u, ok := a["user"]; tt.user == "" && ok || tt.user != "" && u != tt.user {
 				t.Errorf("user %v, want %q", u, tt.user)
+			}
+			if tok, ok := a["api_token"]; tt.token == "" && ok || tt.token != "" && tok != tt.token {
+				t.Errorf("api_token %v, want %q", tok, tt.token)
 			}
 		})
 	}

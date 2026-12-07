@@ -1,0 +1,3 @@
+{"keepalived_state":{"installed":true,"active_state":"active","enabled":true,"config_sha256":"cd","managed":true,
+ "instances":[{"name":"VI_1","interface":"eth0","virtual_router_id":51,"priority":140,"configured_state":"BACKUP","observed_state":"BACKUP",
+   "virtual_ipaddresses":["10.0.0.10/24"]}]}}

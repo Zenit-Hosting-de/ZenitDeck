@@ -1,0 +1,15 @@
+type: ha-keepalived
+operation: create
+destructive: false
+summary: Configure keepalived with 1 VRRP instance(s) on 2 member(s)
+00 batch=01 agent             server=1 "test keepalived configuration on lb1" role=vrrp action={"keepalived_render":{"config":{"router_id":"lb1","instances":[{"name":"VI_1","state":"MASTER","interface":"eth0","virtual_router_id":51,"priority":150,"advert_int":1,"virtual_ipaddresses":["10.0.0.10/24"]}]},"dry_run":true}} timeout=2m0s
+01 batch=01 agent             server=2 "test keepalived configuration on lb2" role=vrrp action={"keepalived_render":{"config":{"router_id":"lb2","instances":[{"name":"VI_1","state":"BACKUP","interface":"ens18","virtual_router_id":51,"priority":140,"advert_int":1,"virtual_ipaddresses":["10.0.0.10/24"]}]},"dry_run":true}} timeout=2m0s
+02 batch=02 agent             server=2 "write keepalived configuration on lb2 (priority 140)" role=vrrp action={"keepalived_render":{"config":{"router_id":"lb2","instances":[{"name":"VI_1","state":"BACKUP","interface":"ens18","virtual_router_id":51,"priority":140,"advert_int":1,"virtual_ipaddresses":["10.0.0.10/24"]}]}}} timeout=2m0s
+03 batch=03 agent             server=2 "enable keepalived.service on lb2" role=vrrp action={"control":{"unit":"keepalived.service","op":"UNIT_OPERATION_ENABLE"}} timeout=15s
+04 batch=04 agent             server=2 "restart keepalived.service on lb2" role=vrrp action={"control":{"unit":"keepalived.service","op":"UNIT_OPERATION_RESTART"}} timeout=15s
+05 batch=05 agent             server=1 "write keepalived configuration on lb1 (priority 150)" role=vrrp action={"keepalived_render":{"config":{"router_id":"lb1","instances":[{"name":"VI_1","state":"MASTER","interface":"eth0","virtual_router_id":51,"priority":150,"advert_int":1,"virtual_ipaddresses":["10.0.0.10/24"]}]}}} timeout=2m0s
+06 batch=06 agent             server=1 "enable keepalived.service on lb1" role=vrrp action={"control":{"unit":"keepalived.service","op":"UNIT_OPERATION_ENABLE"}} timeout=15s
+07 batch=07 agent             server=1 "restart keepalived.service on lb1" role=vrrp action={"control":{"unit":"keepalived.service","op":"UNIT_OPERATION_RESTART"}} timeout=15s
+08 batch=08 membership_add    server=1 "add membership lb1" role=vrrp
+09 batch=08 membership_add    server=2 "add membership lb2" role=vrrp
+10 batch=09 finalize          server= "finalize"

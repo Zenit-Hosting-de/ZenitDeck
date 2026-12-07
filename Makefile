@@ -59,6 +59,11 @@ PANEL_PKG := ./cmd/zenitdeck-panel
 PANEL_BIN := $(DIST_DIR)/zenitdeck-panel
 PANEL_PLATFORMS ?= linux/amd64 linux/arm64
 
+# zenitdeck CLI (panel module): API tokens, servers, updates, kubeconfig.
+CLI_PKG       := ./cmd/zenitdeck
+CLI_BIN       := $(DIST_DIR)/zenitdeck
+CLI_PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
+
 AGENT_PKG       := ./cmd/zenitdeck-agent
 AGENT_PLATFORMS ?= linux/amd64 linux/arm64
 # The agent embeds the release public key (PEM, Ed25519) from this file via go:embed
@@ -204,8 +209,8 @@ vuln: ## govulncheck for every module (installs govulncheck on demand).
 
 ## ------------------------------------------------------------------- build
 
-.PHONY: build build-frontend build-panel build-agent build-release-sign
-build: build-panel build-agent ## Build panel (with embedded frontend) and agents.
+.PHONY: build build-frontend build-panel build-agent build-cli build-release-sign
+build: build-panel build-agent build-cli ## Build panel (with embedded frontend), agents and the CLI.
 
 $(FRONTEND_DIR)/node_modules: $(FRONTEND_DIR)/package-lock.json
 	cd $(FRONTEND_DIR) && $(NPM) ci
@@ -249,6 +254,23 @@ build-panel-release: embed-frontend ## Cross-compile the panel for PANEL_PLATFOR
 		echo "==> $$out"; \
 		(cd panel && $(GO_BUILD_ENV) GOOS=$$os GOARCH=$$arch $(GO) build $(GO_BUILD_FLAGS) \
 			-ldflags '$(PANEL_LDFLAGS)' -o $$out $(PANEL_PKG)); \
+	done
+
+build-cli: ## Build the zenitdeck CLI (dist/zenitdeck) for the host platform.
+	@mkdir -p $(DIST_DIR)
+	cd panel && $(GO_BUILD_ENV) $(GO) build $(GO_BUILD_FLAGS) \
+		-ldflags '$(PANEL_LDFLAGS)' -o $(abspath $(CLI_BIN)) $(CLI_PKG)
+
+# build-cli-release produces dist/zenitdeck-cli-<os>-<arch>[.exe] for CLI_PLATFORMS.
+.PHONY: build-cli-release
+build-cli-release: ## Cross-compile the zenitdeck CLI for CLI_PLATFORMS (release artifacts).
+	@mkdir -p $(DIST_DIR)
+	@for p in $(CLI_PLATFORMS); do \
+		os=$${p%/*}; arch=$${p#*/}; ext=; if [ "$$os" = windows ]; then ext=.exe; fi; \
+		out=$(abspath $(DIST_DIR))/zenitdeck-cli-$$os-$$arch$$ext; \
+		echo "==> $$out"; \
+		(cd panel && $(GO_BUILD_ENV) GOOS=$$os GOARCH=$$arch $(GO) build $(GO_BUILD_FLAGS) \
+			-ldflags '$(PANEL_LDFLAGS)' -o $$out $(CLI_PKG)); \
 	done
 
 # build-agent produces dist/zenitdeck-agent-linux-<arch> for every AGENT_PLATFORMS entry.

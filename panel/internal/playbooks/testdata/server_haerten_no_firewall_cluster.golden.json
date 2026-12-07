@@ -1,0 +1,269 @@
+{
+  "params": {
+    "auto_updates": false,
+    "enable_firewall": false,
+    "ntp_servers": [
+      "0.de.pool.ntp.org",
+      "1.de.pool.ntp.org",
+      "2.de.pool.ntp.org"
+    ],
+    "ssh_port": 22,
+    "ssh_sources": []
+  },
+  "plan": {
+    "servers": [
+      {
+        "server_id": "00000000-0000-0000-0000-00000000000a",
+        "server_name": "deb-1",
+        "os_family": "debian",
+        "steps": [
+          {
+            "index": 0,
+            "step_id": "unattended-install",
+            "name": "unattended-upgrades installieren",
+            "kind": "packages",
+            "skipped": true,
+            "skip_reason": "parameter auto_updates is false",
+            "action": {
+              "install": [
+                "unattended-upgrades"
+              ]
+            },
+            "summary": "install unattended-upgrades"
+          },
+          {
+            "index": 1,
+            "step_id": "unattended-enable",
+            "name": "unattended-upgrades aktivieren",
+            "kind": "service",
+            "skipped": true,
+            "skip_reason": "parameter auto_updates is false",
+            "action": {
+              "unit": "unattended-upgrades.service",
+              "operation": "enable"
+            },
+            "summary": "enable unattended-upgrades.service"
+          },
+          {
+            "index": 2,
+            "step_id": "dnf-automatic-install",
+            "name": "dnf-automatic installieren",
+            "kind": "packages",
+            "skipped": true,
+            "skip_reason": "parameter auto_updates is false",
+            "action": {
+              "install": [
+                "dnf-automatic"
+              ]
+            },
+            "summary": "install dnf-automatic"
+          },
+          {
+            "index": 3,
+            "step_id": "dnf-automatic-enable",
+            "name": "dnf-automatic-install.timer aktivieren",
+            "kind": "service",
+            "skipped": true,
+            "skip_reason": "parameter auto_updates is false",
+            "action": {
+              "unit": "dnf-automatic-install.timer",
+              "operation": "enable"
+            },
+            "summary": "enable dnf-automatic-install.timer"
+          },
+          {
+            "index": 4,
+            "step_id": "sysctl",
+            "name": "Kernel-Härtung (sysctl)",
+            "kind": "sysctl",
+            "action": {
+              "values": {
+                "fs.protected_hardlinks": "1",
+                "fs.protected_symlinks": "1",
+                "kernel.dmesg_restrict": "1",
+                "kernel.kptr_restrict": "2",
+                "net.ipv4.conf.all.accept_redirects": "0",
+                "net.ipv4.conf.all.accept_source_route": "0",
+                "net.ipv4.conf.all.send_redirects": "0",
+                "net.ipv4.conf.default.accept_redirects": "0",
+                "net.ipv4.icmp_echo_ignore_broadcasts": "1",
+                "net.ipv4.tcp_syncookies": "1",
+                "net.ipv6.conf.all.accept_redirects": "0",
+                "net.ipv6.conf.default.accept_redirects": "0"
+              },
+              "persist": true
+            },
+            "summary": "sysctl fs.protected_hardlinks=1, fs.protected_symlinks=1, kernel.dmesg_restrict=1, kernel.kptr_restrict=2, net.ipv4.conf.all.accept_redirects=0, net.ipv4.conf.all.accept_source_route=0, net.ipv4.conf.all.send_redirects=0, net.ipv4.conf.default.accept_redirects=0, net.ipv4.icmp_echo_ignore_broadcasts=1, net.ipv4.tcp_syncookies=1, net.ipv6.conf.all.accept_redirects=0, net.ipv6.conf.default.accept_redirects=0"
+          },
+          {
+            "index": 5,
+            "step_id": "time-sync",
+            "name": "Zeitsynchronisation konfigurieren",
+            "kind": "time_sync",
+            "action": {
+              "servers": [
+                "0.de.pool.ntp.org",
+                "1.de.pool.ntp.org",
+                "2.de.pool.ntp.org"
+              ]
+            },
+            "summary": "time sync via 0.de.pool.ntp.org, 1.de.pool.ntp.org, 2.de.pool.ntp.org"
+          },
+          {
+            "index": 6,
+            "step_id": "firewall",
+            "name": "Firewall: Standard-Deny, SSH erlaubt",
+            "kind": "firewall",
+            "skipped": true,
+            "skip_reason": "parameter enable_firewall is false",
+            "action": {
+              "input_policy": "drop",
+              "rules": [
+                {
+                  "action": "accept",
+                  "protocol": "tcp",
+                  "ports": [
+                    22
+                  ],
+                  "comment": "SSH"
+                },
+                {
+                  "action": "accept",
+                  "protocol": "icmp",
+                  "comment": "ICMP"
+                }
+              ]
+            },
+            "summary": "firewall policy drop, allow tcp/22 icmp"
+          }
+        ]
+      },
+      {
+        "server_id": "00000000-0000-0000-0000-00000000000d",
+        "server_name": "maint-1",
+        "os_family": "debian",
+        "steps": [
+          {
+            "index": 0,
+            "step_id": "unattended-install",
+            "name": "unattended-upgrades installieren",
+            "kind": "packages",
+            "skipped": true,
+            "skip_reason": "parameter auto_updates is false",
+            "action": {
+              "install": [
+                "unattended-upgrades"
+              ]
+            },
+            "summary": "install unattended-upgrades"
+          },
+          {
+            "index": 1,
+            "step_id": "unattended-enable",
+            "name": "unattended-upgrades aktivieren",
+            "kind": "service",
+            "skipped": true,
+            "skip_reason": "parameter auto_updates is false",
+            "action": {
+              "unit": "unattended-upgrades.service",
+              "operation": "enable"
+            },
+            "summary": "enable unattended-upgrades.service"
+          },
+          {
+            "index": 2,
+            "step_id": "dnf-automatic-install",
+            "name": "dnf-automatic installieren",
+            "kind": "packages",
+            "skipped": true,
+            "skip_reason": "parameter auto_updates is false",
+            "action": {
+              "install": [
+                "dnf-automatic"
+              ]
+            },
+            "summary": "install dnf-automatic"
+          },
+          {
+            "index": 3,
+            "step_id": "dnf-automatic-enable",
+            "name": "dnf-automatic-install.timer aktivieren",
+            "kind": "service",
+            "skipped": true,
+            "skip_reason": "parameter auto_updates is false",
+            "action": {
+              "unit": "dnf-automatic-install.timer",
+              "operation": "enable"
+            },
+            "summary": "enable dnf-automatic-install.timer"
+          },
+          {
+            "index": 4,
+            "step_id": "sysctl",
+            "name": "Kernel-Härtung (sysctl)",
+            "kind": "sysctl",
+            "action": {
+              "values": {
+                "fs.protected_hardlinks": "1",
+                "fs.protected_symlinks": "1",
+                "kernel.dmesg_restrict": "1",
+                "kernel.kptr_restrict": "2",
+                "net.ipv4.conf.all.accept_redirects": "0",
+                "net.ipv4.conf.all.accept_source_route": "0",
+                "net.ipv4.conf.all.send_redirects": "0",
+                "net.ipv4.conf.default.accept_redirects": "0",
+                "net.ipv4.icmp_echo_ignore_broadcasts": "1",
+                "net.ipv4.tcp_syncookies": "1",
+                "net.ipv6.conf.all.accept_redirects": "0",
+                "net.ipv6.conf.default.accept_redirects": "0"
+              },
+              "persist": true
+            },
+            "summary": "sysctl fs.protected_hardlinks=1, fs.protected_symlinks=1, kernel.dmesg_restrict=1, kernel.kptr_restrict=2, net.ipv4.conf.all.accept_redirects=0, net.ipv4.conf.all.accept_source_route=0, net.ipv4.conf.all.send_redirects=0, net.ipv4.conf.default.accept_redirects=0, net.ipv4.icmp_echo_ignore_broadcasts=1, net.ipv4.tcp_syncookies=1, net.ipv6.conf.all.accept_redirects=0, net.ipv6.conf.default.accept_redirects=0"
+          },
+          {
+            "index": 5,
+            "step_id": "time-sync",
+            "name": "Zeitsynchronisation konfigurieren",
+            "kind": "time_sync",
+            "action": {
+              "servers": [
+                "0.de.pool.ntp.org",
+                "1.de.pool.ntp.org",
+                "2.de.pool.ntp.org"
+              ]
+            },
+            "summary": "time sync via 0.de.pool.ntp.org, 1.de.pool.ntp.org, 2.de.pool.ntp.org"
+          },
+          {
+            "index": 6,
+            "step_id": "firewall",
+            "name": "Firewall: Standard-Deny, SSH erlaubt",
+            "kind": "firewall",
+            "skipped": true,
+            "skip_reason": "parameter enable_firewall is false",
+            "action": {
+              "input_policy": "drop",
+              "rules": [
+                {
+                  "action": "accept",
+                  "protocol": "tcp",
+                  "ports": [
+                    22
+                  ],
+                  "comment": "SSH"
+                },
+                {
+                  "action": "accept",
+                  "protocol": "icmp",
+                  "comment": "ICMP"
+                }
+              ]
+            },
+            "summary": "firewall policy drop, allow tcp/22 icmp"
+          }
+        ]
+      }
+    ]
+  }
+}

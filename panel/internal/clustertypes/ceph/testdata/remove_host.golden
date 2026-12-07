@@ -1,0 +1,13 @@
+type: ceph
+operation: remove
+destructive: true
+summary: Remove 1 host(s) with 2 OSD(s) from the Ceph cluster
+warning: ceph3 runs a mon daemon: remove it with cephadm/pveceph first, ZenitDeck does not change mon daemons
+00 batch=01 agent             server=1 "mark osd.4 out" role=osd action={"ceph_osd_out":{"id":4}} timeout=15s
+01 batch=01 agent             server=1 "mark osd.5 out" role=osd action={"ceph_osd_out":{"id":5}} timeout=15s
+02 batch=02 poll              server=1 "wait until osd.4 is safe to destroy (rebalance)" role=osd action={"ceph_osd_safe_to_destroy":{"id":4}} timeout=12h0m0s poll=30s until=ceph_safe_to_destroy
+03 batch=02 poll              server=1 "wait until osd.5 is safe to destroy (rebalance)" role=osd action={"ceph_osd_safe_to_destroy":{"id":5}} timeout=12h0m0s poll=30s until=ceph_safe_to_destroy
+04 batch=03 agent             server=3 "stop and purge osd.4 on ceph3" role=osd action={"ceph_osd_purge":{"id":4,"confirm":"osd.4","stop_daemon":true}} timeout=5m0s
+05 batch=03 agent             server=3 "stop and purge osd.5 on ceph3" role=osd action={"ceph_osd_purge":{"id":5,"confirm":"osd.5","stop_daemon":true}} timeout=5m0s
+06 batch=04 membership_remove server=3 "remove membership ceph3" role=mon
+07 batch=05 finalize          server= "finalize"

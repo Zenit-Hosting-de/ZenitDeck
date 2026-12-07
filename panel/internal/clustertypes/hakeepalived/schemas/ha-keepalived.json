@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "keepalived (VRRP) cluster",
+  "description": "Virtual IP addresses held by one member at a time. ZenitDeck renders keepalived.conf per member from this configuration (no scripts, no authentication: VRRPv3 has none; use unicast or a dedicated network).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["instances"],
+  "properties": {
+    "instances": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "interface", "virtual_router_id", "virtual_ipaddresses"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,31}$"},
+          "interface": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$", "description": "Default interface (override per member with interfaces)."},
+          "virtual_router_id": {"type": "integer", "minimum": 1, "maximum": 255},
+          "virtual_ipaddresses": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string", "maxLength": 49}},
+          "advert_int": {"type": "integer", "minimum": 1, "maximum": 255, "default": 1},
+          "nopreempt": {"type": "boolean", "default": false, "description": "A recovered higher priority member does not take the VIP back (all members start as BACKUP)."},
+          "track_interfaces": {"type": "array", "maxItems": 8, "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$"}},
+          "unicast": {"type": "boolean", "default": false, "description": "Unicast VRRP between the members (needs unicast_addresses for every member)."}
+        }
+      }
+    },
+    "priorities": {
+      "type": "object",
+      "maxProperties": 1024,
+      "description": "Priority per server id (1-254, highest = preferred master). Default: 150 for the first member, 10 less for each further member (at least 1).",
+      "additionalProperties": {"type": "integer", "minimum": 1, "maximum": 254}
+    },
+    "interfaces": {
+      "type": "object",
+      "maxProperties": 1024,
+      "description": "Interface per server id (overrides the instance interface).",
+      "additionalProperties": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$"}
+    },
+    "unicast_addresses": {
+      "type": "object",
+      "maxProperties": 1024,
+      "description": "Unicast source address (IP) per server id.",
+      "additionalProperties": {"type": "string", "maxLength": 45}
+    }
+  }
+}

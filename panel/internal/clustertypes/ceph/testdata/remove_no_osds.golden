@@ -1,0 +1,7 @@
+type: ceph
+operation: remove
+destructive: true
+summary: Remove 1 host(s) with 0 OSD(s) from the Ceph cluster
+warning: the removed hosts have no OSDs; only the memberships are removed
+00 batch=01 membership_remove server=4 "remove membership ceph4" role=osd
+01 batch=02 finalize          server= "finalize"

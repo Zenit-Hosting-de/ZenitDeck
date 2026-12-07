@@ -1,0 +1,10 @@
+type: proxmox
+operation: remove
+destructive: true
+summary: Remove 2 node(s) from Proxmox VE cluster pve-prod
+warning: removed nodes must never join this network again with their old cluster configuration; reinstall them or separate them as described in the Proxmox VE documentation
+00 batch=01 agent             server=1 "pvecm delnode pve4 (on pve1)" role=node action={"pve_del_node":{"node":"pve4","confirm":"pve4"}} timeout=5m0s
+01 batch=02 agent             server=1 "pvecm delnode pve5 (on pve1)" role=node action={"pve_del_node":{"node":"pve5","confirm":"pve5"}} timeout=5m0s
+02 batch=03 membership_remove server=4 "remove membership pve4" role=node
+03 batch=03 membership_remove server=5 "remove membership pve5" role=node
+04 batch=04 finalize          server= "finalize"

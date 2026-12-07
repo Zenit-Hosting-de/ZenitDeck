@@ -1,0 +1,19 @@
+{
+  "name": "admin-benutzer",
+  "title": "Admin-Benutzer anlegen",
+  "description": "Legt einen Administrations-Benutzer mit SSH-Schlüsseln und sudo-Rechten an. Hinweis: Schlüssel, die über die SSH-Schlüsselbibliothek verwaltet werden, haben Vorrang und können die hier gesetzten Schlüssel beim nächsten Abgleich ersetzen.",
+  "parameters": [
+    {"name": "username", "label": "Benutzername", "type": "string", "required": true, "pattern": "[a-z_][a-z0-9_-]{0,31}"},
+    {"name": "ssh_keys", "label": "SSH-Public-Keys", "type": "list", "required": true, "min_items": 1, "max_items": 16, "max_length": 4096},
+    {"name": "sudo", "label": "sudo-Rechte", "type": "enum", "options": ["full", "nopasswd", "none"], "default": "full"},
+    {"name": "shell", "label": "Login-Shell", "type": "enum", "options": ["/bin/bash", "/bin/sh", "/usr/bin/zsh"], "default": "/bin/bash"}
+  ],
+  "steps": [
+    {"id": "user", "name": "Benutzer anlegen", "kind": "user", "continue_on_error": true,
+     "action": {"name": "${username}", "shell": "${shell}", "comment": "ZenitDeck admin", "create_home": true}},
+    {"id": "keys", "name": "SSH-Schlüssel setzen", "kind": "ssh_keys",
+     "action": {"user": "${username}", "keys": "${ssh_keys}"}},
+    {"id": "sudo", "name": "sudo-Rechte setzen", "kind": "sudo",
+     "action": {"user": "${username}", "level": "${sudo}"}}
+  ]
+}

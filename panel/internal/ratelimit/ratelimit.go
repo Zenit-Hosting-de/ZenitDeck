@@ -75,6 +75,19 @@ func (l *Limiter) Allow(key string) bool {
 	return e.l.AllowN(now, 1)
 }
 
+// Exhausted reports whether key has no event left right now, without
+// consuming one or starting to track an unknown key. Callers that count only
+// failures check Exhausted before the work and call Allow on failure.
+func (l *Limiter) Exhausted(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	el, ok := l.entries[key]
+	if !ok {
+		return false
+	}
+	return el.Value.(*entry).l.TokensAt(l.now()) < 1
+}
+
 // Len returns the number of tracked keys.
 func (l *Limiter) Len() int {
 	l.mu.Lock()
