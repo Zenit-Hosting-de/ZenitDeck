@@ -1,6 +1,61 @@
-# ZenitDeck – Agent-Releases im Panel
+# ZenitDeck – Releases erstellen und verteilen
 
-Das Panel verteilt signierte Agent-Releases an `install.sh` (und später an das Agent-Selbst-Update). Es **signiert nichts selbst**: Der Release-Schlüssel liegt als GitHub-Actions-Secret in der CI (SECURITY.md 4.10), das Panel übernimmt nur fertige, signierte Artefakte mit `zenitdeck-panel releases import` (INSTALL-AGENT.md 3). Installation und Betrieb für Admins: [INSTALL.md](INSTALL.md) (Panel) und [INSTALL-AGENT.md](INSTALL-AGENT.md) (Agents).
+Releases werden mit einem Klick in GitHub Actions gebaut und signiert (Abschnitt *Release erstellen*). Das Panel verteilt signierte Agent-Releases an `install.sh` (und später an das Agent-Selbst-Update). Es **signiert nichts selbst**: Der Release-Schlüssel liegt als GitHub-Actions-Secret in der CI (SECURITY.md 4.10), das Panel übernimmt nur fertige, signierte Artefakte mit `zenitdeck-panel releases import` (INSTALL-AGENT.md 3). Installation und Betrieb für Admins: [INSTALL.md](INSTALL.md) (Panel) und [INSTALL-AGENT.md](INSTALL-AGENT.md) (Agents).
+
+## Release erstellen
+
+Drei Schritte, die ersten beiden nur einmal:
+
+1. **Release-Schlüssel erzeugen** (einmalig, auf einem vertrauenswürdigen Rechner):
+   ```bash
+   make release-key                                   # Standard: ~/zenitdeck-release-key
+   make release-key RELEASE_KEY_DIR=/media/usb/zenitdeck-key   # oder ein anderes Verzeichnis außerhalb des Repositorys
+   ```
+   Das Ziel schreibt `release.key` (geheim, Modus 0600) und `release.pub`, zeigt den **Fingerprint** (`sha256:…`) und den nächsten Schritt an. Ein vorhandener Schlüssel wird nie überschrieben. `release.key` offline sichern (z. B. Passwortmanager oder verschlüsselter Datenträger): Wer ihn hat, kann Agent-Updates für alle Server signieren; geht er verloren, ist eine Schlüsselrotation nötig.
+2. **Secret anlegen** (einmalig): im Repository unter *Settings → Secrets and variables → Actions → New repository secret* den Namen `RELEASE_SIGNING_KEY` und als Wert den Inhalt von `release.key` (eine base64-Zeile) eintragen. Alternativ mit der GitHub-CLI:
+   ```bash
+   gh secret set RELEASE_SIGNING_KEY < ~/zenitdeck-release-key/release.key
+   ```
+   Mehr ist nicht einzurichten: Public-Key und Fingerprint leitet die Pipeline aus dem Secret ab (`zenitdeck-release-sign pubkey`), es gibt keine Variable `RELEASE_PUBLIC_KEY` mehr.
+3. **Release starten**: *Actions → Release → Run workflow*, Branch `main`, Feld `version` z. B. `v1.4.2` (Vorabversionen: `v1.4.2-rc.1`). Alternativ ein Tag pushen: `git tag v1.4.2 && git push origin v1.4.2`.
+
+Was die Pipeline (`.github/workflows/release.yml`) dann tut:
+
+1. **Preflight**: prüft, dass das Secret gesetzt und ein gültiger Schlüssel ist (sonst bricht sie nach wenigen Sekunden mit genau einer Fehlermeldung ab, die sagt, was wo einzutragen ist), dass die Version die Form `vX.Y.Z[-pre]` hat, das Tag noch nicht existiert und der Commit auf dem Default-Branch liegt. Der Fingerprint steht in der Zusammenfassung des Laufs.
+2. **CI als Gate**: der komplette CI-Workflow (`ci.yml`, als wiederverwendbarer Workflow aufgerufen) läuft auf genau diesem Commit. Nur wenn alle Jobs grün sind, wird gebaut. Die CI bekommt das Secret nicht.
+3. **Bauen und signieren**: Agents mit eingebettetem Produktions-Public-Key, Panel, CLI, Releases-Tarball, Deploy-Bundle, SBOMs; Images `ghcr.io/<owner>/zenitdeck-panel` und `…/zenitdeck-cluster-agent` (multi-arch, per Digest referenziert). Ein gemeinsames `SHA256SUMS` über alle Assets wird mit dem Release-Schlüssel signiert und vor der Veröffentlichung mit `verify-release.sh` gegen den Fingerprint geprüft.
+4. **Veröffentlichen**: Bei *Run workflow* legt die Pipeline das Tag erst jetzt an (auf dem geprüften Commit), danach das GitHub-Release. Die Release-Notes enthalten den Fingerprint und den fertigen Installationsbefehl für eine neue Panel-VM (`install-panel.sh --public-url … --key-fingerprint …`, INSTALL.md).
+
+Hinweise:
+
+- **Environment `release`**: Die signierenden Jobs laufen im Environment `release`. GitHub legt es beim ersten Lauf automatisch an, es muss nicht vorbereitet werden. Wer mag, schränkt es später unter *Settings → Environments → release* ein (*Deployment branches and tags*: `main` und Tags `v*`; optional *Required reviewers*, die dann jeden signierenden Job freigeben). Für die strengste Variante das Secret statt als Repository-Secret als Environment-Secret von `release` anlegen, dann können nur Läufe, die diese Regeln erfüllen, den Schlüssel lesen.
+- **Privates Repository**: Downloads von Release-Assets und Images brauchen eine Anmeldung. Assets: `gh release download v1.4.2 --repo <owner>/<repo>` oder ein Token mit Lesezugriff (Fine-grained: *Contents: read*) für `install-panel.sh` (`ZENITDECK_GITHUB_TOKEN`, INSTALL.md). Images: `echo "$TOKEN" | docker login ghcr.io -u <github-user> --password-stdin` mit einem Personal Access Token (classic) mit `read:packages`; alternativ das Package unter *Organisation → Packages → zenitdeck-panel → Package settings → Change visibility* öffentlich machen (die Binaries und das Release bleiben privat). Die Pipeline pusht mit dem `GITHUB_TOKEN` des Laufs (`packages: write`); falls die Organisation das Anlegen von Packages einschränkt, unter *Organisation → Settings → Packages* erlauben.
+- **cosign**: Keyless-Signaturen landen mit Repository- und Workflow-Namen im öffentlichen Sigstore-Transparenzlog. Für private Repositorys überspringt die Pipeline deshalb `cosign sign`/`attest`; die Image-Digests sind trotzdem über das signierte `SHA256SUMS` (`zenitdeck-panel-image.txt`, `zenitdeck-cluster-agent-image.txt`) abgesichert. Öffentliche Repositorys signieren zusätzlich mit cosign.
+- **Fehlgeschlagener Lauf**: Bei *Run workflow* entsteht vor dem letzten Schritt kein Tag; einfach erneut starten. Ein veröffentlichtes Release wird nie neu gebaut: Fehler mit einer neuen Patch-Version beheben.
+- **Schlüsselrotation**: neuen Schlüssel erzeugen (`make release-key RELEASE_KEY_DIR=…` in ein leeres Verzeichnis), Secret ersetzen, Release bauen, auf den Panels `releases import --rotate-key` (INSTALL-AGENT.md 3). Bereits installierte Agents vertrauen weiter dem alten Key, bis sie aktualisiert sind.
+
+### Assets und lokaler Test
+
+Das GitHub-Release enthält die Agent-Binaries, die Panel-Binaries, die CLI `zenitdeck` für Linux, macOS und Windows (`zenitdeck-cli-<os>-<arch>[.exe]`), `install-panel.sh` und `verify-release.sh` (auch einzeln, damit eine neue VM nur eine Datei laden muss), den Releases-Tarball `zenitdeck-agent-releases-<version>.tar.gz`, das Deploy-Bundle `zenitdeck-panel-deploy-<version>.tar.gz` (Units und Skripte für `install-panel.sh` und Docker Compose), SBOMs, die Image-Referenzen (`zenitdeck-panel-image.txt`, `zenitdeck-cluster-agent-image.txt`, per Digest), `release.pub` sowie `SHA256SUMS` und `SHA256SUMS.sig` (`deploy/release/sign-release-assets.sh`). Prüfen mit `verify-release.sh -f sha256:<fingerprint> <datei>…` (INSTALL-AGENT.md 7). Lokal erzeugt `make dist` denselben Satz mit dem Entwicklungsschlüssel aus `.dev/release-key/` (nie veröffentlichen).
+
+Signaturen sind rohe Ed25519-Signaturen über die ganze Datei; manuell nachvollziehbar mit
+
+```bash
+openssl pkey -pubin -in release.pub -outform DER | sha256sum          # Fingerprint
+openssl pkeyutl -verify -pubin -inkey release.pub -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+zenitdeck-release-sign pubkey --key-file release.key --fingerprint   # Fingerprint aus dem privaten Schlüssel
+```
+
+### Bereitstellung auf dem Panel-Host
+
+`install-panel.sh` übernimmt die Agent-Releases bei Installation und Update automatisch. Manuell:
+
+```bash
+zenitdeck-panel releases import --fingerprint sha256:<fingerprint> \
+  https://github.com/zenit-hosting-de/zenitdeck/releases/download/v1.4.2/zenitdeck-agent-releases-v1.4.2.tar.gz
+```
+
+Der Import prüft Fingerprint, Signatur und jede Prüfsumme, übernimmt die Version atomar und setzt `agent/latest` zuletzt (INSTALL-AGENT.md 3). `release.pub` wird nur bei einer Schlüsselrotation geändert (`--rotate-key`). Bei einem privaten Repository die Datei vorher mit `gh release download` laden und den lokalen Pfad angeben.
 
 ## Verzeichnis
 
@@ -68,30 +123,6 @@ Der Einzeiler vertraut dem Panel, das `install.sh` ausliefert. Wer das nicht wil
    ```
 
 Beim Erzeugen eines Tokens liefert das Panel den Fingerprint (`release_key_fingerprint`) und diese Befehle fertig ausgefüllt (`verified_install_command`). Der Fingerprint kommt dann allerdings vom Panel selbst; die Prüfung schützt nur, wenn er mit einer unabhängigen Quelle verglichen wird. Die systemd-Unit, die das Script schreibt, und ihre Härtungsoptionen beschreibt SECURITY.md 4.3.
-
-## Release erstellen (CI)
-
-```bash
-# einmalig (offline/CI-Secret): Schlüsselpaar erzeugen
-openssl genpkey -algorithm ed25519 -out release.key
-openssl pkey -in release.key -pubout -out release.pub
-
-# pro Release
-cd dist/v1.4.2
-sha256sum zenitdeck-agent-linux-amd64 zenitdeck-agent-linux-arm64 > SHA256SUMS
-openssl pkeyutl -sign -inkey release.key -rawin -in SHA256SUMS -out SHA256SUMS.sig
-```
-
-Der Release-Workflow (`.github/workflows/release.yml`) hängt zusätzlich die Panel-Binaries, die CLI `zenitdeck` für Linux, macOS und Windows (`zenitdeck-cli-<os>-<arch>[.exe]`), den Releases-Tarball `zenitdeck-agent-releases-<version>.tar.gz`, das Deploy-Bundle `zenitdeck-panel-deploy-<version>.tar.gz` (Units und Skripte für `install-panel.sh` und Docker Compose), SBOMs sowie die Image-Referenzen (`zenitdeck-panel-image.txt`, `zenitdeck-cluster-agent-image.txt`, per Digest, cosign-signiert) an das GitHub-Release an. Ein gemeinsames `SHA256SUMS` über alle diese Assets ist mit dem Release-Schlüssel signiert (`SHA256SUMS.sig`, `deploy/release/sign-release-assets.sh`); prüfen mit `deploy/install/verify-release.sh -f sha256:<fingerprint> <datei>…` (INSTALL-AGENT.md 7). Lokal erzeugt `make dist` denselben Satz mit dem Entwicklungsschlüssel.
-
-Bereitstellung auf dem Panel-Host:
-
-```bash
-zenitdeck-panel releases import --fingerprint sha256:<fingerprint> \
-  https://github.com/zenit-hosting-de/zenitdeck/releases/download/v1.4.2/zenitdeck-agent-releases-v1.4.2.tar.gz
-```
-
-Der Import prüft Fingerprint, Signatur und jede Prüfsumme, übernimmt die Version atomar und setzt `agent/latest` zuletzt (INSTALL-AGENT.md 3). `release.pub` wird nur bei einer Schlüsselrotation geändert (`--rotate-key`).
 
 ## Upgrade-Hinweise
 

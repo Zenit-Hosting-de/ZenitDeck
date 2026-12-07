@@ -338,7 +338,7 @@ and commit injected via `-ldflags -X` (`AGENT_VERSION_PKG` / `PANEL_VERSION_PKG`
 | `deploy/docker/panel.Dockerfile` | Multi-stage image: Node (frontend) → Go (panel) → `distroless/static:nonroot`; ports 8080 (HTTP) and 8443 (agents). Context filter: `panel.Dockerfile.dockerignore`. |
 | `deploy/systemd/zenitdeck-panel.service` | Hardened unit for a dedicated VM (dedicated user `zenitdeck`, `ProtectSystem=strict`, database URL via `EnvironmentFile=/etc/zenitdeck/panel.env`, master key file `/etc/zenitdeck/master.key`); `serve` applies migrations on start. |
 | `deploy/systemd/zenitdeck-panel-backup.{service,timer}` | Daily backup (database dump + configuration without the master key) via `zenitdeck-panel-backup`. |
-| `deploy/install/` | Operator scripts: `install-panel.sh` (verified install/upgrade on a VM), `uninstall-panel.sh`, `zenitdeck-panelctl` (admin commands as the service user), `zenitdeck-panel-backup`, `zenitdeck-panel-restore`, `verify-release.sh`. |
+| `deploy/install/` | Operator scripts: `install-panel.sh` (verified install/upgrade on a VM, optional local PostgreSQL/TimescaleDB and Caddy; installs itself as `zenitdeck-panel-install` for updates), `uninstall-panel.sh`, `zenitdeck-panelctl` (admin commands as the service user), `zenitdeck-panel-backup`, `zenitdeck-panel-restore`, `verify-release.sh`. |
 | `deploy/compose/` | Docker Compose setup (TimescaleDB + panel, file secrets, read-only container) with `setup.sh`. |
 | `deploy/release/` | `assemble-agent-release.sh`, `sign-release-assets.sh` (one signed `SHA256SUMS` over all assets), `make-panel-deploy-bundle.sh`. |
 | `deploy/test/` | Install test harness (systemd host image, prebuilt panel image, agent install and API smoke tests), see below. |
@@ -364,7 +364,9 @@ builds) produces the signed asset set; `panel-prebuilt.Dockerfile` packs a local
 panel binary into the runtime image (when `make docker` cannot download modules);
 `agent-install-test.sh` installs and enrolls agents in systemd containers
 (`systemd-host.Dockerfile`, needs a cgroup v2 host for Arch) against a running panel;
-`api-smoke.sh` checks login with TOTP and enrollment tokens.
+`api-smoke.sh` checks login with TOTP and enrollment tokens;
+`panel-install-test.sh IMAGE dist/assets` runs `install-panel.sh --with-local-db` in a
+systemd container (first install, update run, wrong fingerprint refused).
 
 The panel unit only owns `/var/lib/zenitdeck/releases`. Do not run a node agent on
 the panel host with the default paths: the agent keeps its private key in
@@ -380,32 +382,35 @@ comment in the unit).
   release asset set (`make dist`) and Dockerfile checks, shellcheck of the deploy
   scripts and the rendered `install.sh`, `systemd-analyze verify` of the units,
   Docker Compose validation, govulncheck.
-- `.github/workflows/release.yml` (tag `v*`):
-  1. builds agents (amd64/arm64) with the production release public key embedded,
-     the release-sign tool and the panel binaries;
-  2. signs every agent binary and `SHA256SUMS` with the `RELEASE_SIGNING_KEY` secret
-     (handed to `zenitdeck-release-sign` as `ZENITDECK_RELEASE_KEY`, never written to
-     disk) and verifies the signatures against the `RELEASE_PUBLIC_KEY` Actions
-     variable;
-  3. builds and pushes the multi-arch panel and cluster agent images to `ghcr.io`,
-     signs them keyless with cosign (GitHub OIDC) and attaches SPDX SBOM attestations;
-  4. writes one `SHA256SUMS` over all assets (panel, CLI, agents, releases tarball,
-     panel deploy bundle, SBOMs, image references) and signs it with the release key
-     (`deploy/release/sign-release-assets.sh`, `SHA256SUMS.sig`);
-  5. creates the GitHub release with these assets, `release.pub` and the release key
-     fingerprint in the release notes.
+- `.github/workflows/release.yml` (tag push `v*` or "Run workflow" with input `version`):
+  1. preflight: checks that the `RELEASE_SIGNING_KEY` secret is set and valid, the
+     version format, that the tag does not exist yet (dispatch) and that the commit is
+     on the default branch; derives `release.pub` and the fingerprint from the secret
+     (`zenitdeck-release-sign pubkey`);
+  2. runs the complete CI (`ci.yml` as reusable workflow) on exactly that commit;
+  3. builds agents (amd64/arm64) with the derived production public key embedded,
+     the release-sign tool and the panel binaries; signs every agent binary and
+     `SHA256SUMS` with the secret (handed to `zenitdeck-release-sign` as
+     `ZENITDECK_RELEASE_KEY`, never written to disk) and verifies the signatures;
+  4. builds and pushes the multi-arch panel and cluster agent images to `ghcr.io`;
+     for public repositories also signs them keyless with cosign and attaches SPDX
+     SBOM attestations (skipped for private repositories, the digests are covered by
+     the signed `SHA256SUMS`);
+  5. writes one `SHA256SUMS` over all assets (panel, CLI, agents, releases tarball,
+     panel deploy bundle, `install-panel.sh`, `verify-release.sh`, SBOMs, image
+     references) and signs it (`deploy/release/sign-release-assets.sh`);
+  6. on dispatch creates the tag, then the GitHub release with the assets,
+     `release.pub`, the fingerprint and the install command in the release notes.
 
-Required repository settings, both in the `release` environment (protect it with
-required reviewers): secret `RELEASE_SIGNING_KEY` (content of `release.key` as written
-by `zenitdeck-release-sign keygen`: base64 Ed25519 seed) and variable
-`RELEASE_PUBLIC_KEY` (content of the matching PEM `release.pub`). The workflow embeds
-`RELEASE_PUBLIC_KEY` into the agents in place of the committed development key
-`agent/internal/release/release.pub`.
-Generate the production key pair offline:
+The only required repository setting is the secret `RELEASE_SIGNING_KEY` (content of
+`release.key`: base64 Ed25519 seed). The signing jobs use the environment `release`,
+which GitHub creates on the first run; protection rules (required reviewers) are
+optional. The workflow embeds the derived public key into the agents in place of the
+committed development key `agent/internal/release/release.pub`.
+Generate the production key pair offline, outside the repository:
 
 ```bash
-make build-release-sign
-dist/zenitdeck-release-sign keygen -private release.key -public release.pub
+make release-key RELEASE_KEY_DIR=~/zenitdeck-release-key
 ```
 
 Store `release.key` only in the GitHub secret and an offline backup; it must never be

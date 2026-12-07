@@ -1,14 +1,31 @@
 name: Release
 
+# Start a release (docs/RELEASES.md "Release erstellen"):
+#   - Actions -> Release -> Run workflow -> version vX.Y.Z (the workflow creates the
+#     tag itself once everything is built and signed), or
+#   - push a tag vX.Y.Z.
+#
+# Exactly one repository secret is required: RELEASE_SIGNING_KEY (content of
+# release.key from "make release-key"). The release public key, its fingerprint and
+# the key embedded into the agents are derived from it here (SECURITY.md 4.10).
+# A release is only built from a commit that is on the default branch and on which
+# the complete CI workflow passes (called below as a reusable workflow).
+
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. v1.2.3 (or v1.2.3-rc.1); the tag is created by the workflow"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.version || github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -16,15 +33,123 @@ env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/zenitdeck-panel
 
 jobs:
+  preflight:
+    name: preflight (signing key, version, commit)
+    runs-on: ubuntu-latest
+    # The "release" environment is optional: GitHub creates it automatically on
+    # first use. Protection rules (deployment branches/tags, reviewers) can be
+    # added later in Settings -> Environments -> release.
+    environment: release
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.version.outputs.sha }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      fingerprint: ${{ steps.key.outputs.fingerprint }}
+    steps:
+      - name: Check RELEASE_SIGNING_KEY secret
+        env:
+          ZENITDECK_RELEASE_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          if [ -n "$ZENITDECK_RELEASE_KEY" ]; then
+            echo "RELEASE_SIGNING_KEY is set"
+            exit 0
+          fi
+          msg="The repository secret RELEASE_SIGNING_KEY is missing. Create the release key once on a trusted machine with 'make release-key' (or 'zenitdeck-release-sign keygen'), then open Settings -> Secrets and variables -> Actions -> New repository secret ($REPO_URL/settings/secrets/actions/new), Name: RELEASE_SIGNING_KEY, Secret: the content of release.key (one base64 line), and run the workflow again. Nothing else needs to be configured (docs/RELEASES.md)."
+          echo "::error title=Release signing key missing::$msg"
+          {
+            echo "## Release signing key missing"
+            echo
+            echo "$msg"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: Determine and validate version and commit
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            version=$INPUT_VERSION
+          else
+            version=$GITHUB_REF_NAME
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'; then
+            echo "::error title=Invalid version::'$version' is not a version like v1.2.3 or v1.2.3-rc.1"
+            exit 1
+          fi
+          sha=$GITHUB_SHA
+          if [ "$EVENT" = workflow_dispatch ]; then
+            if existing=$(gh api "repos/$REPO/git/ref/tags/$version" --jq .object.sha 2>/dev/null); then
+              echo "::error title=Tag exists::Tag $version already exists (-> $existing). Choose a new version; published releases are never rebuilt."
+              exit 1
+            fi
+          fi
+          # Only release commits that are on the default branch (reviewed code).
+          status=$(gh api "repos/$REPO/compare/$DEFAULT_BRANCH...$sha" --jq .status)
+          case "$status" in
+          identical | behind) ;;
+          *)
+            echo "::error title=Commit not on $DEFAULT_BRANCH::$sha is not contained in $DEFAULT_BRANCH (compare: $status). Releases are only built from the default branch."
+            exit 1
+            ;;
+          esac
+          prerelease=false
+          case "$version" in *-*) prerelease=true ;; esac
+          {
+            echo "version=$version"
+            echo "sha=$sha"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release $version from $sha (prerelease: $prerelease)"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.version.outputs.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache: false
+      # Validates the secret (base64 Ed25519 seed) before the long CI run and shows
+      # the fingerprint operators pin (install-panel.sh --key-fingerprint).
+      - name: Derive release key fingerprint
+        id: key
+        working-directory: agent
+        env:
+          ZENITDECK_RELEASE_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          if ! fp=$(go run ./cmd/zenitdeck-release-sign pubkey --fingerprint); then
+            echo "::error title=Invalid RELEASE_SIGNING_KEY::The secret RELEASE_SIGNING_KEY is not a valid release key. Its value must be the content of release.key written by 'make release-key' (one base64 line, 32 byte Ed25519 seed), not release.pub."
+            exit 1
+          fi
+          echo "fingerprint=$fp" >> "$GITHUB_OUTPUT"
+          echo "Release key fingerprint: $fp" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Gate: the complete CI workflow on exactly this commit. No secrets are passed.
+  ci:
+    name: CI
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   binaries:
     name: build + sign binaries
     runs-on: ubuntu-latest
+    needs: [preflight, ci]
     environment: release
-    outputs:
-      version: ${{ steps.version.outputs.version }}
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.preflight.outputs.sha }}
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
@@ -33,44 +158,38 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - id: version
-        run: echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
 
-      # The release public key is not secret; it is stored as the Actions variable
-      # RELEASE_PUBLIC_KEY (PEM, contents of release.pub) and replaces the committed
-      # development key embedded into the agent (agent/internal/release/release.pub),
-      # so install.sh and self-updates are verified against it (SECURITY.md 4.10).
-      - name: Write release public key
+      # The release public key is derived from the signing key and replaces the
+      # committed development key embedded into the agent
+      # (agent/internal/release/release.pub), so install.sh and self-updates are
+      # verified against it (SECURITY.md 4.10). The seed is only read from the
+      # environment, never written to disk.
+      - name: Build release-sign tool, derive release public key
         env:
-          RELEASE_PUBLIC_KEY: ${{ vars.RELEASE_PUBLIC_KEY }}
+          ZENITDECK_RELEASE_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          WANT_FINGERPRINT: ${{ needs.preflight.outputs.fingerprint }}
         run: |
-          test -n "$RELEASE_PUBLIC_KEY" || { echo "::error::Actions variable RELEASE_PUBLIC_KEY is not set"; exit 1; }
-          printf '%s\n' "$RELEASE_PUBLIC_KEY" > "$RUNNER_TEMP/release.pub"
+          make build-release-sign VERSION="$VERSION"
+          dist/zenitdeck-release-sign pubkey --out "$RUNNER_TEMP/release.pub"
+          fp=$(dist/zenitdeck-release-sign pubkey --fingerprint)
+          test "$fp" = "$WANT_FINGERPRINT" || { echo "::error::release key changed during the run ($fp != $WANT_FINGERPRINT)"; exit 1; }
+          cat "$RUNNER_TEMP/release.pub"
 
-      - name: Build agents, release-sign tool and panel binaries
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
+      - name: Build agents and panel binaries
         run: |
-          make build-agent build-release-sign VERSION="$VERSION" \
-            AGENT_RELEASE_PUBKEY_FILE="$RUNNER_TEMP/release.pub"
+          make build-agent VERSION="$VERSION" AGENT_RELEASE_PUBKEY_FILE="$RUNNER_TEMP/release.pub"
           make build-panel-release VERSION="$VERSION"
           make build-cli-release VERSION="$VERSION"
 
       - name: Sign agent release
         env:
-          VERSION: ${{ steps.version.outputs.version }}
-          # The signer reads the base64 key seed from ZENITDECK_RELEASE_KEY; it is
-          # never written to disk.
           ZENITDECK_RELEASE_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
-          test -n "$ZENITDECK_RELEASE_KEY" || { echo "::error::secret RELEASE_SIGNING_KEY is not set"; exit 1; }
           deploy/release/assemble-agent-release.sh -o dist/releases -v "$VERSION" \
             -s dist/zenitdeck-release-sign -p "$RUNNER_TEMP/release.pub" \
             dist/zenitdeck-agent-linux-amd64 dist/zenitdeck-agent-linux-arm64
 
       - name: Collect release assets
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
         run: |
           mkdir -p assets
           # Agent binaries only: the agent's own SHA256SUMS(.sig) stays inside the
@@ -79,6 +198,9 @@ jobs:
           cp dist/releases/release.pub assets/
           cp dist/zenitdeck-panel-linux-amd64 dist/zenitdeck-panel-linux-arm64 assets/
           cp dist/zenitdeck-cli-* assets/
+          # Installer and verifier as standalone assets (also in the deploy bundle),
+          # so a fresh VM needs only one download (docs/INSTALL.md).
+          cp deploy/install/install-panel.sh deploy/install/verify-release.sh assets/
           # Releases directory tarball for "zenitdeck-panel releases import".
           tar --owner=0 --group=0 --numeric-owner -C dist/releases \
             -czf "assets/zenitdeck-agent-releases-$VERSION.tar.gz" .
@@ -91,7 +213,7 @@ jobs:
         with:
           path: .
           format: spdx-json
-          output-file: assets/zenitdeck-${{ steps.version.outputs.version }}.sbom.spdx.json
+          output-file: assets/zenitdeck-${{ needs.preflight.outputs.version }}.sbom.spdx.json
           upload-artifact: false
 
       - uses: actions/upload-artifact@v4
@@ -106,10 +228,15 @@ jobs:
           path: dist/zenitdeck-release-sign
           if-no-files-found: error
 
+  # Images go to ghcr.io with the workflow's GITHUB_TOKEN (packages: write), which
+  # also works for a private repository: the package is created private and linked
+  # to the repository (org.opencontainers.image.source label). Pulling a private
+  # package needs "docker login ghcr.io" with a token with read:packages, or the
+  # package is made public (docs/RELEASES.md).
   image:
     name: panel image
     runs-on: ubuntu-latest
-    needs: binaries
+    needs: [preflight, binaries]
     permissions:
       contents: read
       packages: write
@@ -118,6 +245,8 @@ jobs:
       digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -130,8 +259,8 @@ jobs:
         with:
           images: ${{ env.IMAGE }}
           tags: |
-            type=semver,pattern=v{{version}}
-            type=semver,pattern=v{{major}}.{{minor}}
+            type=semver,pattern=v{{version}},value=${{ needs.preflight.outputs.version }}
+            type=semver,pattern=v{{major}}.{{minor}},value=${{ needs.preflight.outputs.version }}
             type=sha,format=long
       - id: build
         uses: docker/build-push-action@v6
@@ -141,14 +270,20 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           build-args: |
-            VERSION=${{ needs.binaries.outputs.version }}
-            COMMIT=${{ github.sha }}
+            VERSION=${{ needs.preflight.outputs.version }}
+            COMMIT=${{ needs.preflight.outputs.sha }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: mode=max
           sbom: true
+      # Keyless cosign signatures are recorded in the public Sigstore transparency
+      # log together with the repository and workflow name, so they are only made
+      # for public repositories. The image digest is covered by the signed
+      # SHA256SUMS in any case (zenitdeck-panel-image.txt).
       - uses: sigstore/cosign-installer@v3
+        if: ${{ !github.event.repository.private }}
       - name: cosign sign (keyless)
+        if: ${{ !github.event.repository.private }}
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes "${IMAGE}@${DIGEST}"
@@ -160,6 +295,7 @@ jobs:
           output-file: zenitdeck-panel-image.sbom.spdx.json
           upload-artifact: false
       - name: Attest image SBOM (cosign)
+        if: ${{ !github.event.repository.private }}
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign attest --yes --type spdxjson --predicate zenitdeck-panel-image.sbom.spdx.json "${IMAGE}@${DIGEST}"
@@ -171,7 +307,7 @@ jobs:
   cluster-agent-image:
     name: cluster agent image
     runs-on: ubuntu-latest
-    needs: binaries
+    needs: [preflight, binaries]
     permissions:
       contents: read
       packages: write
@@ -182,6 +318,8 @@ jobs:
       digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -194,8 +332,8 @@ jobs:
         with:
           images: ${{ env.CLUSTER_AGENT_IMAGE }}
           tags: |
-            type=semver,pattern=v{{version}}
-            type=semver,pattern=v{{major}}.{{minor}}
+            type=semver,pattern=v{{version}},value=${{ needs.preflight.outputs.version }}
+            type=semver,pattern=v{{major}}.{{minor}},value=${{ needs.preflight.outputs.version }}
             type=sha,format=long
       - id: build
         uses: docker/build-push-action@v6
@@ -205,13 +343,16 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           build-args: |
-            VERSION=${{ needs.binaries.outputs.version }}
+            VERSION=${{ needs.preflight.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: mode=max
           sbom: true
+      # See the panel image: keyless signing only for public repositories.
       - uses: sigstore/cosign-installer@v3
+        if: ${{ !github.event.repository.private }}
       - name: cosign sign (keyless)
+        if: ${{ !github.event.repository.private }}
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes "${CLUSTER_AGENT_IMAGE}@${DIGEST}"
@@ -223,6 +364,7 @@ jobs:
           output-file: zenitdeck-cluster-agent-image.sbom.spdx.json
           upload-artifact: false
       - name: Attest image SBOM (cosign)
+        if: ${{ !github.event.repository.private }}
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign attest --yes --type spdxjson --predicate zenitdeck-cluster-agent-image.sbom.spdx.json "${CLUSTER_AGENT_IMAGE}@${DIGEST}"
@@ -231,17 +373,23 @@ jobs:
           name: cluster-agent-image-sbom
           path: zenitdeck-cluster-agent-image.sbom.spdx.json
 
-  # One SHA256SUMS over every asset (binaries, tarballs, SBOMs, image references),
-  # signed with the release key: install-panel.sh and verify-release.sh check it.
+  # One SHA256SUMS over every asset (binaries, installer, tarballs, SBOMs, image
+  # references), signed with the release key: install-panel.sh and
+  # verify-release.sh check it.
   sign-assets:
     name: sign release assets
     runs-on: ubuntu-latest
-    needs: [binaries, image, cluster-agent-image]
+    needs: [preflight, binaries, image, cluster-agent-image]
     environment: release
     permissions:
       contents: read
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      FINGERPRINT: ${{ needs.preflight.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
       - uses: actions/download-artifact@v4
         with:
           name: release-assets
@@ -265,24 +413,63 @@ jobs:
           echo "ghcr.io/${OWNER}/zenitdeck-cluster-agent@${CLUSTER_AGENT_DIGEST}" > assets/zenitdeck-cluster-agent-image.txt
       - name: Sign SHA256SUMS
         env:
-          RELEASE_PUBLIC_KEY: ${{ vars.RELEASE_PUBLIC_KEY }}
           ZENITDECK_RELEASE_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-          VERSION: ${{ needs.binaries.outputs.version }}
         run: |
-          test -n "$ZENITDECK_RELEASE_KEY" || { echo "::error::secret RELEASE_SIGNING_KEY is not set"; exit 1; }
-          printf '%s\n' "$RELEASE_PUBLIC_KEY" > "$RUNNER_TEMP/release.pub"
+          signer="$RUNNER_TEMP/sign/zenitdeck-release-sign"
+          chmod +x "$signer"
+          "$signer" pubkey --out "$RUNNER_TEMP/release.pub"
+          # The key that signs SHA256SUMS must be the key embedded into the agents.
           cmp "$RUNNER_TEMP/release.pub" assets/release.pub
-          chmod +x "$RUNNER_TEMP/sign/zenitdeck-release-sign"
-          deploy/release/sign-release-assets.sh -d assets \
-            -s "$RUNNER_TEMP/sign/zenitdeck-release-sign" -p "$RUNNER_TEMP/release.pub"
+          deploy/release/sign-release-assets.sh -d assets -s "$signer" -p "$RUNNER_TEMP/release.pub"
           fp="sha256:$(openssl pkey -pubin -in assets/release.pub -outform DER | sha256sum | cut -d' ' -f1)"
-          (cd assets && ../deploy/install/verify-release.sh -f "$fp" $(ls zenitdeck-* | grep -v '\.sig$'))
+          test "$fp" = "$FINGERPRINT"
+          files=()
+          for f in assets/zenitdeck-* assets/install-panel.sh assets/verify-release.sh; do
+            case "$f" in *.sig) continue ;; esac
+            files+=("${f#assets/}")
+          done
+          deploy/install/verify-release.sh -f "$FINGERPRINT" -d assets "${files[@]}"
+
+      - name: Release notes
+        env:
+          REPO: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          base="$SERVER_URL/$REPO/releases/download/$VERSION"
+          if [ "$PRIVATE" = true ]; then
+            download="gh release download $VERSION --repo $REPO --pattern install-panel.sh"
+            token="ZENITDECK_GITHUB_TOKEN=<token> "
+          else
+            download="curl --proto '=https' -fsSLO $base/install-panel.sh"
+            token=""
+          fi
           {
-            echo "Release key fingerprint: \`$fp\`"
+            echo "## Installation"
             echo
-            echo "Verify downloads with \`deploy/install/verify-release.sh -f $fp <file>...\`"
-            echo "(docs/INSTALL.md 2). Panel VM: \`install-panel.sh --version $VERSION --key-fingerprint $fp\`."
+            echo "Release-Schlüssel-Fingerprint: \`$FINGERPRINT\`"
+            echo
+            echo "Neue Panel-VM (Debian 12, Ubuntu 22.04/24.04, RHEL-Familie 9), mit lokaler PostgreSQL/TimescaleDB:"
+            echo
+            echo '```bash'
+            echo "$download"
+            echo "sudo ${token}bash install-panel.sh --public-url https://deck.example.org --with-local-db --version $VERSION --key-fingerprint $FINGERPRINT"
+            echo '```'
+            echo
+            if [ "$PRIVATE" = true ]; then
+              echo "Privates Repository: \`<token>\` ist ein GitHub-Token mit Lesezugriff auf das Repository (Contents: read); Images: \`docker login ghcr.io\` mit einem Token mit \`read:packages\`."
+              echo
+            fi
+            echo "Updates und weitere Betriebsarten (Docker Compose, Helm): docs/INSTALL.md."
+            echo "Einzelne Dateien prüfen: \`verify-release.sh -f $FINGERPRINT <datei>...\`."
+            if [ "$PRIVATE" = true ]; then
+              echo "Agent-Releases ins Panel übernehmen (macht \`install-panel.sh\` automatisch): Datei \`zenitdeck-agent-releases-$VERSION.tar.gz\` herunterladen (\`gh release download $VERSION --repo $REPO --pattern 'zenitdeck-agent-releases-*'\`), dann \`zenitdeck-panel releases import --fingerprint $FINGERPRINT ./zenitdeck-agent-releases-$VERSION.tar.gz\`."
+            else
+              echo "Agent-Releases ins Panel übernehmen (macht \`install-panel.sh\` automatisch): \`zenitdeck-panel releases import --fingerprint $FINGERPRINT $base/zenitdeck-agent-releases-$VERSION.tar.gz\`."
+            fi
           } > release-notes.md
+          cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v4
         with:
           name: signed-assets
@@ -294,18 +481,41 @@ jobs:
   github-release:
     name: GitHub release
     runs-on: ubuntu-latest
-    needs: [sign-assets]
+    needs: [preflight, sign-assets]
     permissions:
-      contents: write
+      contents: write # create the tag (workflow_dispatch) and the release
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      SHA: ${{ needs.preflight.outputs.sha }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: signed-assets
           path: signed
+      # On workflow_dispatch the tag is created only now, after CI passed and
+      # everything is built and signed. A tag created with GITHUB_TOKEN does not
+      # trigger this workflow again.
+      - name: Create tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          if existing=$(gh api "repos/$REPO/git/ref/tags/$VERSION" --jq .object.sha 2>/dev/null); then
+            test "$existing" = "$SHA" || { echo "::error::tag $VERSION already exists and points to $existing, not $SHA"; exit 1; }
+            echo "tag $VERSION already points to $SHA"
+          else
+            gh api "repos/$REPO/git/refs" -f ref="refs/tags/$VERSION" -f sha="$SHA" >/dev/null
+            echo "created tag $VERSION -> $SHA"
+          fi
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.preflight.outputs.version }}
+          target_commitish: ${{ needs.preflight.outputs.sha }}
+          name: ${{ needs.preflight.outputs.version }}
           files: signed/assets/*
           body_path: signed/release-notes.md
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ needs.preflight.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.preflight.outputs.prerelease == 'true' && 'false' || 'true' }}
           fail_on_unmatched_files: true

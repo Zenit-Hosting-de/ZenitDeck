@@ -319,6 +319,39 @@ $(RELEASE_KEY): | build-release-sign $(DEV_DIR)/.gitignore
 	@chmod 700 $(dir $(RELEASE_KEY))
 	$(RELEASE_SIGN_BIN) keygen -private $(RELEASE_KEY) -public $(RELEASE_PUB)
 
+# Production release key: generated once, offline, into RELEASE_KEY_DIR (outside the
+# repository, never committed). The only thing the release workflow needs is the
+# content of release.key as the repository secret RELEASE_SIGNING_KEY; the public key
+# and its fingerprint are derived from it in CI.
+RELEASE_KEY_DIR ?= $(HOME)/zenitdeck-release-key
+REPO_ROOT       := $(abspath .)
+
+.PHONY: release-key
+release-key: build-release-sign ## Generate the production release key in RELEASE_KEY_DIR (default ~/zenitdeck-release-key).
+	@dir=$$(realpath -m -- "$(RELEASE_KEY_DIR)"); \
+	case "$$dir/" in "$(REPO_ROOT)/"*) \
+		echo "release-key: RELEASE_KEY_DIR=$$dir is inside the repository; choose a directory outside it, e.g. make release-key RELEASE_KEY_DIR=$$HOME/zenitdeck-release-key" >&2; exit 1;; \
+	esac; \
+	if [ -e "$$dir/release.key" ]; then \
+		echo "release-key: $$dir/release.key exists, keeping it (delete it first to create a new key; that is a key rotation)." >&2; \
+	else \
+		(umask 077 && mkdir -p -- "$$dir"); \
+		$(RELEASE_SIGN_BIN) keygen -private "$$dir/release.key" -public "$$dir/release.pub" >/dev/null; \
+	fi; \
+	fp=$$($(RELEASE_SIGN_BIN) pubkey -key-file "$$dir/release.key" -fingerprint); \
+	repo=$$(git remote get-url origin 2>/dev/null | sed -E 's#^(https://[^/]+/|git@[^:]+:)##; s#\.git$$##; s#^git/##'); \
+	echo; \
+	echo "Release key:  $$dir/release.key (secret, mode 0600 - keep an offline backup)"; \
+	echo "Public key:   $$dir/release.pub"; \
+	echo "Fingerprint:  $$fp"; \
+	echo; \
+	echo "Next step: store the key as the repository secret RELEASE_SIGNING_KEY"; \
+	echo "  GitHub: Settings -> Secrets and variables -> Actions -> New repository secret"; \
+	echo "          Name: RELEASE_SIGNING_KEY   Secret: the content of $$dir/release.key"; \
+	echo "  or with the GitHub CLI:"; \
+	echo "          gh secret set RELEASE_SIGNING_KEY $${repo:+--repo $$repo }< $$dir/release.key"; \
+	echo "Then: Actions -> Release -> Run workflow -> version vX.Y.Z (docs/RELEASES.md)."
+
 .PHONY: release-dir
 # Assembles a releases directory as the panel serves it (releases_dir in panel.json),
 # layout documented in deploy/release/assemble-agent-release.sh (same script as CI).
@@ -341,7 +374,7 @@ panel-deploy-bundle: ## Pack dist/zenitdeck-panel-deploy-<version>.tar.gz.
 
 .PHONY: dist
 # dist assembles the complete release asset set like .github/workflows/release.yml
-# (panel, CLI, agents, agent releases tarball, deploy bundle, release.pub and one
+# (panel, CLI, agents, installer, agent releases tarball, deploy bundle, release.pub and one
 # signed SHA256SUMS over everything). Signed with the dev key unless RELEASE_KEY and
 # RELEASE_PUB are overridden; never publish dev-key artifacts.
 dist: build-panel-release build-cli-release release-dir ## Complete signed release asset set in dist/assets (dev key).
@@ -350,13 +383,14 @@ dist: build-panel-release build-cli-release release-dir ## Complete signed relea
 	cp $(DIST_DIR)/zenitdeck-panel-linux-* $(DIST_DIR)/zenitdeck-cli-* $(ASSETS_DIR)/
 	cp $(RELEASES_DIR)/agent/$(VERSION)/zenitdeck-agent-linux-* $(ASSETS_DIR)/
 	cp $(RELEASE_PUB) $(ASSETS_DIR)/release.pub
+	cp deploy/install/install-panel.sh deploy/install/verify-release.sh $(ASSETS_DIR)/
 	tar --owner=0 --group=0 --numeric-owner -C $(RELEASES_DIR) \
 		-czf $(ASSETS_DIR)/zenitdeck-agent-releases-$(VERSION).tar.gz .
 	deploy/release/make-panel-deploy-bundle.sh $(ASSETS_DIR)/zenitdeck-panel-deploy-$(VERSION).tar.gz
 	deploy/release/sign-release-assets.sh -d $(ASSETS_DIR) -s $(RELEASE_SIGN_BIN) \
 		-p $(RELEASE_PUB) -k $(RELEASE_KEY)
 	fp="sha256:$$(openssl pkey -pubin -in $(RELEASE_PUB) -outform DER | sha256sum | cut -d' ' -f1)"; \
-	deploy/install/verify-release.sh -f "$$fp" -d $(ASSETS_DIR) $$(cd $(ASSETS_DIR) && ls zenitdeck-* | grep -v '\.sig$$')
+	deploy/install/verify-release.sh -f "$$fp" -d $(ASSETS_DIR) $$(cd $(ASSETS_DIR) && ls zenitdeck-* install-panel.sh verify-release.sh | grep -v '\.sig$$')
 
 ## ------------------------------------------------------------------ docker
 

@@ -5,12 +5,19 @@ on:
     branches: [main, "claude/**"]
   pull_request:
   workflow_dispatch:
+  # release.yml calls this workflow as its gate: a release is only built from a
+  # commit on which every CI job passes (same commit, same run).
+  workflow_call:
 
 permissions:
   contents: read
 
+# When called from release.yml, github.workflow is the caller's name ("Release"),
+# so the group never collides with the release workflow's own group. Outside pull
+# requests the commit is part of the group: runs on different commits (e.g. two
+# dispatched releases from main) neither wait for nor replace each other.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -64,7 +71,7 @@ jobs:
           # which golangci-lint refuses; build it with the workspace toolchain instead.
           install-mode: goinstall
           working-directory: ${{ matrix.module }}
-          args: --config=../.golangci.yml --timeout=5m
+          args: --config=../.golangci.yml --timeout=15m
 
   generated:
     name: generated code up to date
