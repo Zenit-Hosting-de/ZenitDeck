@@ -2,14 +2,17 @@ package alerts
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
 )
@@ -539,5 +542,56 @@ func TestFingerprintStable(t *testing.T) {
 		if (tc.a == tc.b) != tc.same || len(tc.a) != 32 {
 			t.Errorf("case %d: %s vs %s", i, tc.a, tc.b)
 		}
+	}
+}
+
+// TestEvaluatorMetrics checks the evaluation counters, the time of the last
+// successful evaluation and the open alerts gauge.
+func TestEvaluatorMetrics(t *testing.T) {
+	tests := []struct {
+		name      string
+		fail      bool
+		wantOK    float64
+		wantError float64
+		wantLast  bool
+	}{
+		{name: "successful evaluation", wantOK: 1, wantLast: true},
+		{name: "failing evaluation", fail: true, wantError: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnv(t)
+			m := telemetry.New()
+			e.ev.d.Metrics = m
+			if tt.fail {
+				e.f.failRules = errors.New("database unavailable")
+			}
+			err := e.ev.Tick(context.Background())
+			if (err != nil) != tt.fail {
+				t.Fatalf("err = %v", err)
+			}
+			if got := testutil.ToFloat64(m.AlertEvaluations.WithLabelValues(telemetry.EvalOK)); got != tt.wantOK {
+				t.Fatalf("ok = %v", got)
+			}
+			if got := testutil.ToFloat64(m.AlertEvaluations.WithLabelValues(telemetry.EvalError)); got != tt.wantError {
+				t.Fatalf("error = %v", got)
+			}
+			if last := testutil.ToFloat64(m.AlertLastEvalSuccess); (last == float64(e.clock.Now().Unix())) != tt.wantLast {
+				t.Fatalf("last success = %v", last)
+			}
+			if n := testutil.CollectAndCount(m.AlertEvaluationDuration, "zenitdeck_alert_evaluation_duration_seconds"); n != 1 {
+				t.Fatalf("duration series = %d", n)
+			}
+		})
+	}
+	// Open alerts by state.
+	e := newEnv(t)
+	m := telemetry.New()
+	e.ev.d.Metrics = m
+	e.f.addRule(t, metricRule(MetricCPU, OpGT, 50, 60))
+	e.f.setCPU(e.server, e.clock.Now(), 90)
+	e.tick()
+	if got := testutil.ToFloat64(m.AlertsOpen.WithLabelValues(StatePending)); got != 1 {
+		t.Fatalf("pending = %v", got)
 	}
 }

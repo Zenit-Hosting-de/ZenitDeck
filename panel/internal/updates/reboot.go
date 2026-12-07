@@ -40,6 +40,13 @@ func hookName(h RebootHook, i int) string {
 // bootTimeTolerance absorbs the jitter of boot times computed from uptime.
 const bootTimeTolerance = 30 * time.Second
 
+// rebootDownMargin: a disconnect of the agent only counts as the reboot when
+// it happens at or after the scheduled reboot time minus this margin (clock
+// skew between agent and panel, rounding of the delay). Earlier disconnects
+// (network blips, replaced connections, agent restarts while the reboot is
+// still pending) are flaps and are ignored.
+const rebootDownMargin = 2 * time.Second
+
 // rebootSequence runs the pre-reboot hooks, reboots the server, waits for the
 // agent to reconnect and runs the post-reboot hooks.
 func (r *Runner) rebootSequence(ctx context.Context, t *task, serverID uuid.UUID, requestedBy string, delay time.Duration) error {
@@ -115,17 +122,25 @@ func (r *Runner) rollbackHooks(ctx context.Context, t *task, serverID uuid.UUID,
 	}
 }
 
-// waitReconnect waits until the agent is back after the reboot: a disconnect
-// followed by a connect, a connect event after the scheduled reboot time (the
-// gateway may replace a connection without an observable gap), or a newer boot
-// time reported in the agent's Hello inventory.
+// waitReconnect waits until the agent is back after the reboot. It succeeds
+// on a disconnect at or after the scheduled reboot time (minus
+// rebootDownMargin) followed by a connect, or on a boot time newer than boot0
+// (plus bootTimeTolerance) reported in the agent's Hello inventory (the
+// gateway may replace a connection without an observable gap). Disconnects
+// and reconnects before the scheduled time are ignored: the server has not
+// rebooted yet.
 func (r *Runner) waitReconnect(ctx context.Context, serverID uuid.UUID, boot0, scheduled time.Time, events <-chan ConnectionEvent) error {
 	deadline := scheduled.Add(r.cfg.ReconnectTimeout.Duration)
-	timer := time.NewTimer(max(time.Until(deadline), 0))
+	timer := time.NewTimer(max(deadline.Sub(r.now()), 0))
 	defer timer.Stop()
 	poll := time.NewTicker(r.cfg.ReconnectPollInterval.Duration)
 	defer poll.Stop()
+	downFrom := scheduled.Add(-r.downMargin)
 	sawDown := false
+	rebooted := func() bool {
+		bt := r.bootTime(ctx, serverID)
+		return !boot0.IsZero() && bt.After(boot0.Add(bootTimeTolerance))
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -136,20 +151,55 @@ func (r *Runner) waitReconnect(ctx context.Context, serverID uuid.UUID, boot0, s
 			if ev.AgentID != serverID {
 				continue
 			}
-			if !ev.Connected {
-				sawDown = true
-			} else if sawDown || !ev.At.Before(scheduled) {
+			switch {
+			case !ev.Connected:
+				if !ev.At.Before(downFrom) {
+					sawDown = true
+				}
+			case sawDown, rebooted():
 				return nil
 			}
 		case <-poll.C:
 			if !r.Agents.IsConnected(serverID) {
-				sawDown = true
+				if !r.now().Before(downFrom) {
+					sawDown = true
+				}
 				continue
 			}
-			if sawDown {
+			if sawDown || rebooted() {
 				return nil
 			}
-			if bt := r.bootTime(ctx, serverID); !boot0.IsZero() && bt.After(boot0.Add(bootTimeTolerance)) {
+		}
+	}
+}
+
+// waitConnected waits until the agent is connected or deadline passes.
+func (r *Runner) waitConnected(ctx context.Context, serverID uuid.UUID, deadline time.Time) error {
+	var events <-chan ConnectionEvent
+	if r.Conns != nil {
+		ch, unsub := r.Conns.Subscribe()
+		defer unsub()
+		events = ch
+	}
+	if r.Agents.IsConnected(serverID) {
+		return nil
+	}
+	timer := time.NewTimer(max(deadline.Sub(r.now()), 0))
+	defer timer.Stop()
+	poll := time.NewTicker(r.cfg.ReconnectPollInterval.Duration)
+	defer poll.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-timer.C:
+			return fmt.Errorf("did not reconnect within %s", r.cfg.ReconnectTimeout.Duration)
+		case ev := <-events:
+			if ev.AgentID == serverID && ev.Connected {
+				return nil
+			}
+		case <-poll.C:
+			if r.Agents.IsConnected(serverID) {
 				return nil
 			}
 		}

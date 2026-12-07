@@ -35,6 +35,8 @@ func TestConfigValidate(t *testing.T) {
 		{"watch poll", func(c *Config) { c.WatchPollInterval.Duration = 0 }, "watch_poll_interval"},
 		{"grace", func(c *Config) { c.ShutdownGrace.Duration = -1 }, "shutdown_grace"},
 		{"channel injection", func(c *Config) { c.NotifyChannel = `jobs"; DROP TABLE jobs; --` }, "notify_channel"},
+		{"metrics query timeout too short", func(c *Config) { c.MetricsQueryTimeout.Duration = time.Millisecond }, "metrics_query_timeout"},
+		{"metrics query timeout too long", func(c *Config) { c.MetricsQueryTimeout.Duration = time.Hour }, "metrics_query_timeout"},
 		{"channel upper", func(c *Config) { c.NotifyChannel = "Jobs" }, "notify_channel"},
 		{"instance id", func(c *Config) { c.InstanceID = strings.Repeat("x", 200) }, "instance_id"},
 	}

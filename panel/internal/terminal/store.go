@@ -3,6 +3,8 @@ package terminal
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -164,3 +166,12 @@ func fromRow(r sqlc.TerminalSession) Session {
 }
 
 func nullUUID(id uuid.UUID) uuid.NullUUID { return uuid.NullUUID{UUID: id, Valid: id != uuid.Nil} }
+
+// DeleteEndedSessions deletes up to limit sessions that ended before
+// before, together with their recordings (retention).
+func (p *PGStore) DeleteEndedSessions(ctx context.Context, before time.Time, limit int) (int64, error) {
+	if limit <= 0 || limit > math.MaxInt32 {
+		return 0, fmt.Errorf("delete ended sessions: invalid limit %d", limit)
+	}
+	return p.q.DeleteEndedTerminalSessions(ctx, sqlc.DeleteEndedTerminalSessionsParams{EndedBefore: before, MaxRows: int32(limit)})
+}

@@ -30,6 +30,11 @@ type Config struct {
 	MaxSysctlKeys int `json:"max_sysctl_keys"`
 	MaxPackages   int `json:"max_packages"`
 	MaxNTPServers int `json:"max_ntp_servers"`
+	// CheckInterval enqueues a drift.check for every cluster with
+	// configuration items whose newest drift report is older than this;
+	// zero turns the periodic check off (manual checks only). Offline
+	// servers and servers in maintenance are skipped by periodic checks.
+	CheckInterval Duration `json:"check_interval"`
 }
 
 // DefaultConfig returns the defaults.
@@ -44,6 +49,7 @@ func DefaultConfig() Config {
 		MaxSysctlKeys:      200,
 		MaxPackages:        200,
 		MaxNTPServers:      10,
+		CheckInterval:      Duration{Duration: 6 * time.Hour},
 	}
 }
 
@@ -76,6 +82,9 @@ func (c Config) Validate() error {
 	}
 	if c.MaxNTPServers < 1 || c.MaxNTPServers > 10 {
 		errs = append(errs, errors.New("drift.max_ntp_servers must be between 1 and 10"))
+	}
+	if c.CheckInterval.Duration != 0 && (c.CheckInterval.Duration < 5*time.Minute || c.CheckInterval.Duration > 7*24*time.Hour) {
+		errs = append(errs, errors.New("drift.check_interval must be 0 (off) or between 5m and 168h"))
 	}
 	return errors.Join(errs...)
 }

@@ -104,3 +104,17 @@ WHERE workflow_id = $1 AND status = 'failed';
 UPDATE workflow_steps
 SET status = 'aborted', finished_at = now(), message = $2
 WHERE workflow_id = $1 AND status IN ('pending', 'running');
+
+-- name: DeleteFinishedWorkflows :execrows
+-- Retention (rollout.retention): deletes up to max_rows workflows in a final
+-- state (succeeded, failed, aborted) that finished before finished_before;
+-- their steps are deleted by the foreign key cascade. Active workflows
+-- (pending, running, paused, paused_on_failure) are never touched.
+DELETE FROM workflows
+WHERE id IN (
+    SELECT w.id FROM workflows w
+    WHERE w.status IN ('succeeded', 'failed', 'aborted')
+      AND w.finished_at IS NOT NULL AND w.finished_at < sqlc.arg(finished_before)::timestamptz
+    ORDER BY w.finished_at
+    LIMIT sqlc.arg(max_rows)
+);

@@ -40,3 +40,15 @@ LIMIT sqlc.arg(max_rows);
 UPDATE terminal_sessions
 SET ended_at = now(), end_reason = 'panel_restart'
 WHERE ended_at IS NULL AND started_at < sqlc.arg(started_before);
+
+-- name: DeleteEndedTerminalSessions :execrows
+-- Retention (terminal.recording_retention): deletes up to max_rows sessions
+-- that ended before ended_before; their recording chunks are deleted by the
+-- foreign key cascade. Open sessions (ended_at IS NULL) are never touched.
+DELETE FROM terminal_sessions
+WHERE id IN (
+    SELECT s.id FROM terminal_sessions s
+    WHERE s.ended_at IS NOT NULL AND s.ended_at < sqlc.arg(ended_before)::timestamptz
+    ORDER BY s.ended_at
+    LIMIT sqlc.arg(max_rows)
+);

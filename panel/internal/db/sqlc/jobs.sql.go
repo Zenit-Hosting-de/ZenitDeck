@@ -127,6 +127,36 @@ func (q *Queries) CountJobEvents(ctx context.Context, jobID uuid.UUID) (int64, e
 	return count, err
 }
 
+const countQueuedJobsByKind = `-- name: CountQueuedJobsByKind :many
+SELECT kind, count(*)::bigint AS queued FROM jobs WHERE state = 'queued' GROUP BY kind
+`
+
+type CountQueuedJobsByKindRow struct {
+	Kind   string
+	Queued int64
+}
+
+// Queued jobs per kind (metric zenitdeck_jobs_queued).
+func (q *Queries) CountQueuedJobsByKind(ctx context.Context) ([]CountQueuedJobsByKindRow, error) {
+	rows, err := q.db.Query(ctx, countQueuedJobsByKind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountQueuedJobsByKindRow
+	for rows.Next() {
+		var i CountQueuedJobsByKindRow
+		if err := rows.Scan(&i.Kind, &i.Queued); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteFinishedJobs = `-- name: DeleteFinishedJobs :execrows
 DELETE FROM jobs
 WHERE state IN ('succeeded', 'failed', 'canceled') AND finished_at < $1::timestamptz

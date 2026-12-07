@@ -207,3 +207,110 @@ func TestServiceLockout(t *testing.T) {
 		}
 	})
 }
+
+// recordingNotifier collects lockout events.
+type recordingNotifier struct {
+	mu     sync.Mutex
+	events []LockoutEvent
+}
+
+func (r *recordingNotifier) NotifyLockout(ev LockoutEvent) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, ev)
+}
+
+func (r *recordingNotifier) list() []LockoutEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]LockoutEvent(nil), r.events...)
+}
+
+func TestServiceLockoutNotification(t *testing.T) {
+	pool := startDB(t)
+	ctx := context.Background()
+	const maxFailed = 3
+
+	t.Run("concurrent password failures notify exactly once", func(t *testing.T) {
+		svc := newTestService(t, pool, maxFailed)
+		rec := &recordingNotifier{}
+		svc.SetLockoutNotifier(rec)
+		u, err := svc.CreateUser(ctx, "notify-race", "", testPassword, RoleAdmin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		for range 12 {
+			wg.Go(func() { _, _, _ = svc.Login(ctx, "notify-race", "wrong-password-guess", "203.0.113.10", "test") })
+		}
+		wg.Wait()
+		evs := rec.list()
+		if len(evs) != 1 {
+			t.Fatalf("%d lockout notifications, want 1: %+v", len(evs), evs)
+		}
+		ev := evs[0]
+		if ev.UserID != u.User.ID || ev.Username != "notify-race" || ev.IP != "203.0.113.10" || ev.Stage != LockoutStagePassword ||
+			ev.FailedLogins != maxFailed || !ev.LockedUntil.After(time.Now()) {
+			t.Fatalf("event = %+v", ev)
+		}
+	})
+
+	tests := []struct {
+		name      string
+		maxFailed int
+		failures  int
+		want      int
+	}{
+		{name: "below the limit", maxFailed: maxFailed, failures: maxFailed - 1, want: 0},
+		{name: "at the limit", maxFailed: maxFailed, failures: maxFailed, want: 1},
+		{name: "failures while locked do not notify again", maxFailed: maxFailed, failures: maxFailed + 3, want: 1},
+		{name: "lockout disabled", maxFailed: 0, failures: 8, want: 0},
+	}
+	for i, tc := range tests {
+		t.Run("second factor "+tc.name, func(t *testing.T) {
+			svc := newTestService(t, pool, tc.maxFailed)
+			rec := &recordingNotifier{}
+			svc.SetLockoutNotifier(rec)
+			name := "notify-totp" + string(rune('a'+i))
+			u, err := svc.CreateUser(ctx, name, "", testPassword, RoleAdmin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			token, _, err := svc.Login(ctx, name, testPassword, "203.0.113.11", "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bad := wrongCode(t, u.TOTPSecret, time.Now())
+			for range tc.failures {
+				_, _ = svc.VerifyTOTP(ctx, token, bad)
+			}
+			evs := rec.list()
+			if len(evs) != tc.want {
+				t.Fatalf("%d notifications, want %d", len(evs), tc.want)
+			}
+			if tc.want == 1 && (evs[0].Stage != LockoutStageTOTP || evs[0].IP != "203.0.113.11" || evs[0].Username != name) {
+				t.Fatalf("event = %+v", evs[0])
+			}
+		})
+	}
+
+	t.Run("expired lock notifies again on the next lock", func(t *testing.T) {
+		svc := newTestService(t, pool, maxFailed)
+		rec := &recordingNotifier{}
+		svc.SetLockoutNotifier(rec)
+		u, err := svc.CreateUser(ctx, "notify-relock", "", testPassword, RoleAdmin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range maxFailed {
+			_, _, _ = svc.Login(ctx, "notify-relock", "wrong-password-guess", "203.0.113.12", "test")
+		}
+		if _, err := pool.Exec(ctx, `UPDATE users SET locked_until = now() - interval '1 second' WHERE id = $1`, u.User.ID); err != nil {
+			t.Fatal(err)
+		}
+		_, _, _ = svc.Login(ctx, "notify-relock", "wrong-password-guess", "203.0.113.12", "test")
+		if n := len(rec.list()); n != 2 {
+			t.Fatalf("%d notifications, want 2", n)
+		}
+	})
+}

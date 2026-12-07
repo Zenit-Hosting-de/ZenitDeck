@@ -35,6 +35,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/pki"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -86,6 +87,9 @@ type Options struct {
 	// PeerAgentIdentity.
 	Identify IdentifyFunc
 	Log      *slog.Logger
+	// Metrics records zenitdeck_data_stream_open_failures_total (nil: not
+	// exported).
+	Metrics *telemetry.Metrics
 }
 
 // Broker pairs Open calls with the agent's Stream RPCs.
@@ -94,6 +98,7 @@ type Broker struct {
 	send     Sender
 	identify IdentifyFunc
 	log      *slog.Logger
+	metrics  *telemetry.Metrics
 
 	mu       sync.Mutex
 	pending  map[string]*pending // by stream id
@@ -142,7 +147,7 @@ func NewBroker(opts Options) (*Broker, error) {
 		opts.Log = slog.New(slog.DiscardHandler)
 	}
 	return &Broker{
-		cfg: opts.Config, send: opts.Send, identify: opts.Identify, log: opts.Log,
+		cfg: opts.Config, send: opts.Send, identify: opts.Identify, log: opts.Log, metrics: telemetry.Discard(opts.Metrics),
 		pending: map[string]*pending{}, byAction: map[string]string{}, active: map[string]*Stream{},
 		perAgent: map[uuid.UUID]int{}, perUser: map[string]int{},
 	}, nil
@@ -177,6 +182,7 @@ func (b *Broker) Open(ctx context.Context, r OpenRequest) (*Stream, error) {
 	b.mu.Lock()
 	if b.perAgent[r.AgentID] >= b.cfg.MaxPerAgent || b.perUser[r.User] >= b.cfg.MaxPerUser {
 		b.mu.Unlock()
+		b.countOpenFailure(ErrLimit)
 		return nil, ErrLimit
 	}
 	b.perAgent[r.AgentID]++
@@ -208,9 +214,29 @@ func (b *Broker) Open(ctx context.Context, r OpenRequest) (*Stream, error) {
 		b.unregisterLocked(id, p)
 		b.releaseLocked(p.agentID, p.user)
 		b.mu.Unlock()
+		b.countOpenFailure(p.err)
 		return nil, p.err
 	}
 	return p.stream, nil
+}
+
+// countOpenFailure records a failed Open by reason; a caller that gave up
+// (context canceled) is not counted.
+func (b *Broker) countOpenFailure(err error) {
+	var reason string
+	switch {
+	case errors.Is(err, ErrLimit):
+		reason = telemetry.StreamOpenLimit
+	case errors.Is(err, ErrOpenTimeout):
+		reason = telemetry.StreamOpenTimeout
+	case errors.Is(err, ErrNotConnected), errors.Is(err, ErrAgentGone):
+		reason = telemetry.StreamOpenNotConnected
+	case errors.Is(err, ErrRejected), errors.Is(err, ErrIdentityMismatch):
+		reason = telemetry.StreamOpenRejected
+	default:
+		return
+	}
+	b.metrics.StreamOpenFailures.WithLabelValues(reason).Inc()
 }
 
 // unregisterLocked removes a pending stream from the registry if still present.

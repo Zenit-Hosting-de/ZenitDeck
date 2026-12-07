@@ -51,6 +51,7 @@ func newRunnerEnv(t *testing.T, withEvents bool) *runnerEnv {
 	r.cfg.ReconnectTimeout.Duration = 2 * time.Second
 	r.cfg.ReconnectPollInterval.Duration = 10 * time.Millisecond
 	r.cfg.BusyRetryDelay.Duration = 42 * time.Second
+	r.downMargin = 5 * time.Millisecond
 	env.r = r
 	return env
 }
@@ -564,4 +565,205 @@ type candidate struct {
 
 func (c candidate) row() sqlc.ListRefreshCandidatesRow {
 	return sqlc.ListRefreshCandidatesRow{ID: c.id, Name: "s", LastAttemptAt: c.last}
+}
+
+// TestWaitReconnect covers the reboot wait: flaps before the scheduled
+// reboot time are ignored, a disconnect after it followed by a connect or a
+// newer boot time counts as the reboot.
+func TestWaitReconnect(t *testing.T) {
+	type step struct {
+		at   time.Duration // after the start of the wait
+		down bool          // disconnect (else connect)
+		boot bool          // set a new boot time instead of a connection change
+	}
+	tests := []struct {
+		name      string
+		scheduled time.Duration // from the start of the wait
+		timeout   time.Duration // updates.reconnect_timeout
+		steps     []step
+		wantErr   string
+	}{
+		{name: "flap before the scheduled time keeps waiting", scheduled: 400 * time.Millisecond, timeout: 300 * time.Millisecond,
+			steps: []step{{at: 20 * time.Millisecond, down: true}, {at: 60 * time.Millisecond}}, wantErr: "did not come back"},
+		{name: "down after the scheduled time, then up", scheduled: 50 * time.Millisecond, timeout: 2 * time.Second,
+			steps: []step{{at: 100 * time.Millisecond, down: true}, {at: 150 * time.Millisecond}}},
+		{name: "flap before, real reboot after the scheduled time", scheduled: 200 * time.Millisecond, timeout: 2 * time.Second,
+			steps: []step{{at: 10 * time.Millisecond, down: true}, {at: 40 * time.Millisecond}, {at: 250 * time.Millisecond, down: true}, {at: 300 * time.Millisecond}}},
+		{name: "boot time advanced without an observed gap", scheduled: 20 * time.Millisecond, timeout: 2 * time.Second,
+			steps: []step{{at: 80 * time.Millisecond, boot: true}}},
+		{name: "no return before the deadline", scheduled: 20 * time.Millisecond, timeout: 200 * time.Millisecond,
+			steps: []step{{at: 60 * time.Millisecond, down: true}}, wantErr: "did not come back"},
+	}
+	for _, tt := range tests {
+		for _, events := range []bool{false, true} {
+			name := tt.name + " (poll)"
+			if events {
+				name = tt.name + " (events)"
+			}
+			t.Run(name, func(t *testing.T) {
+				env := newRunnerEnv(t, events)
+				env.r.cfg.ReconnectTimeout.Duration = tt.timeout
+				var ch <-chan ConnectionEvent
+				if events {
+					c, unsub := env.conns.Subscribe()
+					defer unsub()
+					ch = c
+				}
+				start := time.Now()
+				scheduled := start.Add(tt.scheduled)
+				go func() {
+					for _, s := range tt.steps {
+						time.Sleep(time.Until(start.Add(s.at)))
+						switch {
+						case s.boot:
+							env.store.setBoot(env.srv, time.Now())
+						case s.down:
+							env.agent.setConnected(env.srv, false)
+							if env.conns != nil {
+								env.conns.AgentDisconnected(env.srv)
+							}
+						default:
+							env.agent.setConnected(env.srv, true)
+							if env.conns != nil {
+								env.conns.AgentConnected(env.srv)
+							}
+						}
+					}
+				}()
+				err := env.r.waitReconnect(context.Background(), env.srv, env.boot, scheduled, ch)
+				if tt.wantErr == "" {
+					if err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				if d := time.Since(start); d < tt.scheduled+tt.timeout {
+					t.Fatalf("returned after %s, before the deadline", d)
+				}
+			})
+		}
+	}
+}
+
+// TestInstallAgentDisconnect covers a disconnect of the agent during an
+// action: during the (non-idempotent) upgrade the job waits for the agent,
+// re-reads the package state and records the outcome as unknown; during a
+// refresh the job is retried.
+func TestInstallAgentDisconnect(t *testing.T) {
+	list := standardResponder(false, nil)
+	tests := []struct {
+		name       string
+		refresh    bool // run updates.refresh instead of updates.install
+		reconnect  bool
+		busyLists  int // "busy" answers of the list action after the reconnect
+		wantErr    string
+		wantRetry  bool
+		wantOps    []string
+		wantStatus string
+		wantStored bool // update state re-read and stored
+	}{
+		{name: "reconnect, busy, then refresh", reconnect: true, busyLists: 2,
+			wantErr: "outcome unknown", wantOps: []string{"upgrade", "list", "list", "list", "reboot_status"},
+			wantStatus: StatusUnknown, wantStored: true},
+		{name: "reconnect, refresh at once", reconnect: true,
+			wantErr: "package state was re-read", wantOps: []string{"upgrade", "list", "reboot_status"},
+			wantStatus: StatusUnknown, wantStored: true},
+		{name: "no reconnect", wantErr: "did not reconnect", wantOps: []string{"upgrade"}, wantStatus: StatusUnknown},
+		{name: "disconnect during a plain refresh is retryable", refresh: true, wantErr: "disconnected", wantRetry: true,
+			wantOps: []string{"refresh"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newRunnerEnv(t, false)
+			env.r.cfg.ReconnectTimeout.Duration = 300 * time.Millisecond
+			env.r.cfg.BusyRetryDelay.Duration = 10 * time.Millisecond
+			var mu sync.Mutex
+			busy := tt.busyLists
+			env.agent.respond = func(id uuid.UUID, pa *agentv1.PackageAction) (*agentv1.ActionResult, error) {
+				switch opName(pa) {
+				case "upgrade", "refresh":
+					env.agent.setConnected(id, false)
+					if tt.reconnect {
+						go func() { time.Sleep(30 * time.Millisecond); env.agent.setConnected(id, true) }()
+					}
+					return nil, gateway.ErrDisconnected
+				case "list":
+					mu.Lock()
+					defer mu.Unlock()
+					if busy > 0 {
+						busy--
+						return failed("package manager busy"), nil
+					}
+				}
+				return list(id, pa)
+			}
+			var (
+				res any
+				err error
+			)
+			if tt.refresh {
+				tk, _ := newTask(t, RefreshPayload{ServerID: env.srv})
+				res, err = env.r.refresh(context.Background(), tk)
+			} else {
+				tk, _ := newTask(t, InstallPayload{ServerID: env.srv, Mode: ModeAll, RebootPolicy: RebootAlways})
+				res, err = env.r.install(context.Background(), tk)
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("err = %v, want %q", err, tt.wantErr)
+			}
+			if _, retry := jobs.IsRetryable(err); retry != tt.wantRetry {
+				t.Fatalf("retryable = %v (err %v)", retry, err)
+			}
+			if !slices.Equal(env.agent.ops(), tt.wantOps) {
+				t.Fatalf("ops = %v, want %v", env.agent.ops(), tt.wantOps)
+			}
+			u := env.store.get(env.srv)
+			if stored := u.RefreshedAt != nil; stored != tt.wantStored {
+				t.Fatalf("update state stored = %v, want %v", stored, tt.wantStored)
+			}
+			if tt.wantStatus == "" {
+				return
+			}
+			var lu lastUpgrade
+			if err := json.Unmarshal(u.LastUpgrade, &lu); err != nil {
+				t.Fatal(err)
+			}
+			if lu.Status != tt.wantStatus || lu.Error == "" || lu.FinishedAt.IsZero() {
+				t.Fatalf("last upgrade = %+v", lu)
+			}
+			if sum, ok := res.(lastUpgrade); !ok || sum.Status != tt.wantStatus {
+				t.Fatalf("result = %#v", res)
+			}
+			if a := env.audit.last(); a.Action != "updates.install.finished" || a.Result != audit.ResultError {
+				t.Fatalf("audit = %+v", a)
+			}
+		})
+	}
+}
+
+func TestStatusOf(t *testing.T) {
+	canceled, c1 := context.WithCancelCause(context.Background())
+	c1(jobs.ErrCanceled)
+	shutdown, c2 := context.WithCancelCause(context.Background())
+	c2(jobs.ErrShutdown)
+	tests := []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want string
+	}{
+		{"failure", context.Background(), errors.New("dpkg"), StatusFailed},
+		{"canceled job", canceled, context.Canceled, StatusCanceled},
+		{"panel shutdown", shutdown, context.Canceled, StatusUnknown},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := statusOf(tt.ctx, tt.err); got != tt.want {
+				t.Fatalf("statusOf = %q, want %q", got, tt.want)
+			}
+		})
+	}
 }

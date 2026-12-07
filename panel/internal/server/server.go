@@ -86,10 +86,11 @@ type App struct {
 
 	// Logical clusters: drift checks, rollouts, maintenance windows and the
 	// LogicalCluster/Rollout/Maintenance services.
-	Drift       *drift.Checker
-	Rollouts    *rollout.Manager
-	Maintenance *maintenance.Service
-	Clusters    *clusterapi.Service
+	Drift          *drift.Checker
+	DriftScheduler *drift.Scheduler
+	Rollouts       *rollout.Manager
+	Maintenance    *maintenance.Service
+	Clusters       *clusterapi.Service
 
 	// Alerting: agent event hub (fed by the gateway), alert state hub
 	// (WatchAlerts), notification sender, evaluator and AlertService.
@@ -102,6 +103,9 @@ type App struct {
 	// Terminal serves TerminalService, TerminalWS the terminal WebSocket.
 	Terminal   *terminal.Service
 	TerminalWS *terminal.WSHandler
+	// terminalRetention deletes expired terminal recordings
+	// (terminal.recording_retention).
+	terminalRetention terminal.RetentionOptions
 
 	handler   http.Handler
 	publicTLS *tls.Config
@@ -253,9 +257,11 @@ func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRoute
 		Send:     a.Gateway.SendToAgent,
 		Identify: a.Gateway.IdentifyStream,
 		Log:      d.Log.With("component", "streams"),
+		Metrics:  a.Telemetry,
 	}); err != nil {
 		return fmt.Errorf("streams: %w", err)
 	}
+	a.Telemetry.RegisterStreams(a.Streams.Counts)
 	a.Gateway.SetStreamHandler(a.Streams)
 	if a.ServiceUnits, err = serviceunits.NewHandler(a.Gateway, serviceunits.BrokerOpener{Broker: a.Streams}, a.Signer,
 		d.Audit, d.Log.With("component", "api"), cfg.ServiceUnits); err != nil {
@@ -263,7 +269,7 @@ func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRoute
 	}
 
 	// Job engine and updates. Every job kind is registered before the engine runs.
-	if a.Jobs, err = jobs.New(d.Pool, cfg.Jobs, d.Log.With("component", "jobs")); err != nil {
+	if a.Jobs, err = jobs.New(d.Pool, cfg.Jobs, d.Log.With("component", "jobs"), jobs.WithMetrics(a.Telemetry)); err != nil {
 		return fmt.Errorf("jobs: %w", err)
 	}
 	runner, err := updates.NewRunner(updates.RunnerDeps{
@@ -287,6 +293,11 @@ func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRoute
 		return fmt.Errorf("drift: %w", err)
 	}
 	if err := a.Drift.Register(a.Jobs); err != nil {
+		return fmt.Errorf("drift: %w", err)
+	}
+	if a.DriftScheduler, err = drift.NewScheduler(a.Drift, drift.SchedulerDeps{
+		Store: d.Q, Jobs: a.Jobs, DB: d.Pool, Log: d.Log.With("component", "drift"),
+	}); err != nil {
 		return fmt.Errorf("drift: %w", err)
 	}
 	if a.Rollouts, err = rollout.New(rollout.Deps{
@@ -322,12 +333,22 @@ func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRoute
 		return err
 	}
 	if a.AlertNotifier, err = alerts.NewNotifier(cfg.Alerts, alerts.NewDBChannels(d.Q, d.Sealer), alog,
-		alerts.NotifierOptions{RootCAs: rootCAs}); err != nil {
+		alerts.NotifierOptions{RootCAs: rootCAs, Metrics: a.Telemetry}); err != nil {
 		return fmt.Errorf("alerts: %w", err)
+	}
+	a.Telemetry.RegisterAlertNotifyQueue(a.AlertNotifier.QueueLength)
+	// Account lockouts are sent to alerts.security_notifications.channels;
+	// delivery needs the running notifier (alerts.enabled).
+	if sn := alerts.NewSecurityNotifier(cfg.Alerts, a.AlertNotifier, cfg.PublicURL, alog); sn != nil {
+		if cfg.Alerts.Enabled {
+			d.Auth.SetLockoutNotifier(sn)
+		} else {
+			alog.Warn("alerts.security_notifications.channels is set but alerts are disabled: lockout notifications are off")
+		}
 	}
 	if a.AlertEvaluator, err = alerts.NewEvaluator(cfg.Alerts, alerts.EvaluatorDeps{
 		Store: d.Q, Maintenance: a.Maintenance, Events: a.AlertEvents, Notify: a.AlertNotifier, Hub: a.AlertHub,
-		Log: alog, PublicURL: cfg.PublicURL,
+		Log: alog, PublicURL: cfg.PublicURL, Metrics: a.Telemetry,
 	}); err != nil {
 		return fmt.Errorf("alerts: %w", err)
 	}
@@ -358,9 +379,15 @@ func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRoute
 		Opener: &terminal.BrokerOpener{Broker: a.Streams, Signer: a.Signer, TTL: cfg.Agent.ActionTTL.Duration},
 		Store:  tstore, Sealer: d.Sealer, Audit: d.Audit, Log: tlog,
 		RecheckInterval: cfg.Auth.StreamRecheckInterval.Duration,
+		Metrics:         a.Telemetry,
 	}); err != nil {
 		return fmt.Errorf("terminal: %w", err)
 	}
+	a.Telemetry.RegisterTerminal(a.TerminalWS.Active, tickets.Len)
+	a.terminalRetention = terminal.RetentionOptions{Config: cfg.Terminal, Store: tstore, Audit: d.Audit, Log: tlog}
+
+	// Every job kind is registered now: export the queue length per kind.
+	a.Telemetry.RegisterJobQueue(a.Jobs.Kinds(), cfg.Jobs.MetricsQueryTimeout.Duration, a.Jobs.QueuedByKind)
 	return nil
 }
 
@@ -552,13 +579,17 @@ func (a *App) Serve(ctx context.Context) error {
 	// releases its running jobs on shutdown; it is awaited before returning
 	// (the database pool is closed afterwards).
 	var bg sync.WaitGroup
+	jobsDone := make(chan struct{})
 	bg.Go(func() {
+		defer close(jobsDone)
 		if err := a.Jobs.Run(ctx); err != nil && ctx.Err() == nil {
 			a.Log.Error("job engine stopped", "err", err)
 		}
 	})
 	bg.Go(func() { a.UpdateScheduler.Run(ctx) })
 	bg.Go(func() { a.Rollouts.Run(ctx) })
+	bg.Go(func() { a.DriftScheduler.Run(ctx) })
+	bg.Go(func() { terminal.RunRecordingCleanup(ctx, a.terminalRetention) })
 	bg.Go(func() { a.Maintenance.Run(ctx) })
 	// Single panel instance: the evaluator is the only writer of alert state.
 	if a.Cfg.Alerts.Enabled {
@@ -645,7 +676,12 @@ func (a *App) Serve(ctx context.Context) error {
 	if err := a.TerminalWS.Shutdown(sctx); err != nil {
 		a.Log.Warn("terminal shutdown", "err", err)
 	}
-	a.Gateway.Shutdown()
+	// Running jobs (updates, reboots, rollouts) get jobs.shutdown_grace to
+	// finish before the engine interrupts them; the agent connections must
+	// outlive that, otherwise their pending actions fail at once with
+	// "agent disconnected" and the jobs record a failure while the agents
+	// keep working.
+	drainThenClose(a.Log, jobsDone, a.Cfg.Jobs.ShutdownGrace.Duration+a.Cfg.HTTP.ShutdownTimeout.Duration, a.Gateway.Shutdown)
 	grpcSrv.Stop()
 	if err := httpSrv.Shutdown(sctx); err != nil {
 		a.Log.Warn("http shutdown", "err", err)
@@ -658,6 +694,19 @@ func (a *App) Serve(ctx context.Context) error {
 		}
 	}
 	return runErr
+}
+
+// drainThenClose waits until done is closed (the job engine's Run returned)
+// or timeout passed, then calls closeFn (the agent gateway shutdown).
+func drainThenClose(log *slog.Logger, done <-chan struct{}, timeout time.Duration, closeFn func()) {
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+		log.Warn("job engine did not stop in time; closing agent connections anyway", "waited", timeout)
+	}
+	closeFn()
 }
 
 // principalName returns the user of an authenticated request for the request log.

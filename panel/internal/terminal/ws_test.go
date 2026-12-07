@@ -14,10 +14,12 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/streams"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -84,6 +86,7 @@ type wsEnv struct {
 	admin   auth.Principal
 	server  uuid.UUID
 	auth    *fakeAuth
+	metrics *telemetry.Metrics
 }
 
 func newWSEnv(t *testing.T, mutate func(*Config)) *wsEnv {
@@ -100,7 +103,7 @@ func newWSEnvRecheck(t *testing.T, mutate func(*Config), recheck time.Duration) 
 	}
 	e := &wsEnv{
 		t: t, tickets: NewTicketStore(cfg.TicketTTL.Duration, 10, 5), store: newMemStore(), audit: &memAudit{},
-		stream: newFakeStream(), server: uuid.New(),
+		stream: newFakeStream(), server: uuid.New(), metrics: telemetry.New(),
 		admin: auth.Principal{UserID: uuid.New(), Username: "alice", Role: auth.RoleAdmin, MFA: true, MFAAt: time.Now()},
 	}
 	e.opener = &fakeOpener{stream: e.stream}
@@ -113,7 +116,7 @@ func newWSEnvRecheck(t *testing.T, mutate func(*Config), recheck time.Duration) 
 	e.h, err = NewWSHandler(WSOptions{
 		Config: cfg, PublicURL: testOrigin, Tickets: e.tickets, Auth: e.auth,
 		Opener: e.opener, Store: e.store, Sealer: testSealer(t), Audit: e.audit,
-		RecheckInterval: recheck,
+		RecheckInterval: recheck, Metrics: e.metrics,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -457,6 +460,41 @@ func TestWSLimitsAndErrors(t *testing.T) {
 			},
 			wantReason: ReasonShutdown, wantCode: CloseShutdown, wantResult: audit.ResultOK,
 		},
+		{
+			name: "recording limit, end_session",
+			cfg: func(c *Config) {
+				c.MaxRecordingBytes = 1 << 20
+				c.OnRecordingLimit = RecordingLimitEndSession
+			},
+			act:        func(e *wsEnv, _ *websocket.Conn) { floodOutput(e, 1<<20) },
+			wantReason: ReasonRecordingLimit, wantCode: CloseRecordingLimit, wantResult: audit.ResultError,
+		},
+		{
+			name: "recording limit, input_only: ends when the input reserve is used up",
+			cfg: func(c *Config) {
+				c.MaxRecordingBytes = 1 << 20
+				c.MaxRecordingInputBytes = 64 << 10
+			},
+			act: func(e *wsEnv, c *websocket.Conn) {
+				go func() { // the agent consumes the forwarded input
+					for range e.stream.toAgent {
+					}
+				}()
+				floodOutput(e, 1<<20)
+				for { // output keeps flowing; wait for the truncation notice
+					typ, b := readMsg(e.t, c)
+					if typ == websocket.MessageText && strings.Contains(string(b), "recording truncated") {
+						break
+					}
+				}
+				for range 8 { // 8 x 16 KiB input > 64 KiB reserve
+					if err := c.Write(context.Background(), websocket.MessageBinary, bytes.Repeat([]byte("a"), 16<<10)); err != nil {
+						return
+					}
+				}
+			},
+			wantReason: ReasonRecordingLimit, wantCode: CloseRecordingLimit, wantResult: audit.ResultError,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -498,7 +536,21 @@ func TestWSLimitsAndErrors(t *testing.T) {
 			if end := waitAudit(t, e.audit, "terminal.session.end"); end.Result != tt.wantResult {
 				t.Fatalf("end audit = %+v", end)
 			}
+			if got := testutil.ToFloat64(e.metrics.TerminalSessions.WithLabelValues(tt.wantReason)); got != 1 {
+				t.Fatalf("terminal_sessions_total{reason=%q} = %v", tt.wantReason, got)
+			}
+			if n := testutil.CollectAndCount(e.metrics.TerminalSessions); n != len(EndReasons) {
+				t.Fatalf("%d reason series, want %d", n, len(EndReasons))
+			}
 		})
+	}
+}
+
+// floodOutput makes the agent send more than n bytes of output.
+func floodOutput(e *wsEnv, n int) {
+	chunk := bytes.Repeat([]byte("o"), 32<<10)
+	for sent := 0; sent <= n; sent += len(chunk) {
+		e.stream.fromAgent <- &agentv1.StreamFrame{Frame: &agentv1.StreamFrame_Data{Data: &agentv1.StreamData{Data: chunk}}}
 	}
 }
 

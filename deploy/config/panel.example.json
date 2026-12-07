@@ -137,7 +137,8 @@
     "watch_poll_interval": "2s",
     "shutdown_grace": "20s",
     "notify_channel": "zenitdeck_jobs",
-    "instance_id": ""
+    "instance_id": "",
+    "metrics_query_timeout": "2s"
   },
   "updates": {
     "periodic_refresh": true,
@@ -182,7 +183,10 @@
     "max_reboot_delay": "1h",
     "max_package_names": 500,
     "max_items": 100,
-    "max_name_length": 100
+    "max_name_length": 100,
+    "retention": "4320h",
+    "cleanup_interval": "1h",
+    "cleanup_batch_size": 100
   },
   "drift": {
     "observe_timeout": "30s",
@@ -193,7 +197,8 @@
     "max_spec_bytes": 65536,
     "max_sysctl_keys": 200,
     "max_packages": 200,
-    "max_ntp_servers": 10
+    "max_ntp_servers": 10,
+    "check_interval": "6h"
   },
   "maintenance": {
     "max_duration": "720h",
@@ -267,7 +272,12 @@
       "resolved_title": "",
       "resolved_body": "",
       "test_title": "",
-      "test_body": ""
+      "test_body": "",
+      "security_title": "",
+      "security_body": ""
+    },
+    "security_notifications": {
+      "channels": []
     }
   },
   "terminal": {
@@ -281,6 +291,11 @@
     "ping_interval": "30s",
     "max_message_bytes": 65536,
     "max_recording_bytes": 67108864,
+    "on_recording_limit": "input_only",
+    "max_recording_input_bytes": 4194304,
+    "recording_retention": "8760h",
+    "cleanup_interval": "1h",
+    "cleanup_batch_size": 100,
     "recording_chunk_bytes": 262144,
     "recording_flush_interval": "10s",
     "recording_fresh_mfa": true,

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,10 +19,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/migrations"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 )
 
 const timescaleImage = "timescale/timescaledb:2.17.2-pg16"
@@ -613,5 +616,319 @@ func TestIntegrationWatchSynthesizesMissingFinalEvent(t *testing.T) {
 	}
 	if err := e.Watch(ctx, uuid.New(), 0, func(Event) error { return nil }); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("watch unknown = %v", err)
+	}
+}
+
+// TestIntegrationHandlerFailures covers recovered panics and the kind
+// timeout; the engine keeps working afterwards.
+func TestIntegrationHandlerFailures(t *testing.T) {
+	pool := testDB(t)
+	ctx := context.Background()
+	tests := []struct {
+		name         string
+		opts         KindOptions
+		handler      func(attempt int) HandlerFunc
+		want         State
+		wantErr      string
+		wantAttempts int32
+	}{
+		{name: "panic fails the job", opts: KindOptions{MaxAttempts: 3},
+			handler: func(int) HandlerFunc {
+				return func(context.Context, *Job) (any, error) { panic("boom") }
+			},
+			want: StateFailed, wantErr: "handler panic: boom", wantAttempts: 1},
+		{name: "timeout fails the job", opts: KindOptions{MaxAttempts: 3, Timeout: 100 * time.Millisecond},
+			handler: func(int) HandlerFunc {
+				return func(ctx context.Context, _ *Job) (any, error) { <-ctx.Done(); return nil, context.Cause(ctx) }
+			},
+			want: StateFailed, wantErr: "job timed out after 100ms", wantAttempts: 1},
+		{name: "retryable timeout is retried", opts: KindOptions{MaxAttempts: 3, Timeout: 100 * time.Millisecond},
+			handler: func(attempt int) HandlerFunc {
+				return func(ctx context.Context, _ *Job) (any, error) {
+					if attempt == 1 {
+						<-ctx.Done()
+						return nil, Retryable(context.Cause(ctx))
+					}
+					return map[string]bool{"ok": true}, nil
+				}
+			},
+			want: StateSucceeded, wantAttempts: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kind, healthy := uniqueKind(t, "fail"), uniqueKind(t, "healthy")
+			e := newEngine(t, pool, "failures", nil)
+			var runs atomic.Int32
+			if err := e.Register(kind, func(ctx context.Context, j *Job) (any, error) {
+				return tt.handler(int(runs.Add(1)))(ctx, j)
+			}, tt.opts); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.Register(healthy, func(context.Context, *Job) (any, error) { return nil, nil }, KindOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			rec, err := e.Enqueue(ctx, pool, kind, nil, EnqueueOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			start(t, e)
+			got := waitState(t, e, rec.ID, tt.want, 10*time.Second)
+			if got.Attempts != tt.wantAttempts || (tt.wantErr != "" && !strings.Contains(got.Error, tt.wantErr)) {
+				t.Fatalf("attempts %d error %q, want %d %q", got.Attempts, got.Error, tt.wantAttempts, tt.wantErr)
+			}
+			// The engine survived the failure.
+			next, err := e.Enqueue(ctx, pool, healthy, nil, EnqueueOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitState(t, e, next.ID, StateSucceeded, 10*time.Second)
+		})
+	}
+}
+
+// TestIntegrationShutdownInterruptsRunningJobs stops the engine while a
+// handler runs past jobs.shutdown_grace: requeue kinds are released to the
+// queue, fail kinds end failed with "outcome unknown".
+func TestIntegrationShutdownInterruptsRunningJobs(t *testing.T) {
+	pool := testDB(t)
+	ctx := context.Background()
+	tests := []struct {
+		name      string
+		policy    LeasePolicy
+		want      State
+		wantErr   string
+		wantEvent string
+		wantCount string
+	}{
+		{"requeue kind is released", LeaseRequeue, StateQueued, "", ShutdownReleased, telemetry.JobReleased},
+		{"fail kind fails as outcome unknown", LeaseFail, StateFailed, ShutdownOutcomeUnknown, ShutdownOutcomeUnknown, telemetry.JobFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kind := uniqueKind(t, "shutdown")
+			m := telemetry.New()
+			c := testConfig()
+			c.InstanceID = "shutdown"
+			e, err := New(pool, c, slog.New(slog.NewTextHandler(io.Discard, nil)), WithMetrics(m))
+			if err != nil {
+				t.Fatal(err)
+			}
+			started := make(chan struct{})
+			if err := e.Register(kind, func(ctx context.Context, _ *Job) (any, error) {
+				close(started)
+				<-ctx.Done() // ignores the shutdown until the grace period ends
+				return nil, context.Cause(ctx)
+			}, KindOptions{OnLeaseExpiry: tt.policy, MaxAttempts: 3}); err != nil {
+				t.Fatal(err)
+			}
+			rec, err := e.Enqueue(ctx, pool, kind, nil, EnqueueOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runCtx, cancel := context.WithCancel(ctx)
+			done := make(chan struct{})
+			go func() { _ = e.Run(runCtx); close(done) }()
+			select {
+			case <-started:
+			case <-time.After(10 * time.Second):
+				t.Fatal("job did not start")
+			}
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("engine did not stop")
+			}
+			got, err := e.Get(ctx, rec.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if State(got.State) != tt.want || got.Error != tt.wantErr {
+				t.Fatalf("state %q error %q, want %q %q", got.State, got.Error, tt.want, tt.wantErr)
+			}
+			evs, err := e.Events(ctx, rec.ID, 0, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if last := evs[len(evs)-1]; last.Message != tt.wantEvent || last.State != tt.want {
+				t.Fatalf("last event %+v, want %q", last, tt.wantEvent)
+			}
+			if v := testutil.ToFloat64(m.JobsFinished.WithLabelValues(kind, tt.wantCount)); v != 1 {
+				t.Fatalf("jobs_finished_total{result=%q} = %v", tt.wantCount, v)
+			}
+		})
+	}
+}
+
+// TestIntegrationRetentionCleanup deletes finished top-level jobs older than
+// jobs.retention with their children and keeps recent or active jobs.
+func TestIntegrationRetentionCleanup(t *testing.T) {
+	pool := testDB(t)
+	ctx := context.Background()
+	kind := uniqueKind(t, "retention")
+	e := newEngine(t, pool, "retention", nil)
+	if err := e.Register(kind, func(context.Context, *Job) (any, error) { return nil, nil }, KindOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(24 * time.Hour) // never claimed during the test
+	enqueue := func(parent uuid.UUID) uuid.UUID {
+		t.Helper()
+		rec, err := e.Enqueue(ctx, pool, kind, nil, EnqueueOptions{RunAt: future, ParentID: parent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec.ID
+	}
+	finish := func(id uuid.UUID, state State, age time.Duration) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE jobs SET state = $2, finished_at = now() - $3 * interval '1 second' WHERE id = $1`,
+			id, string(state), age.Seconds()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	retention := testConfig().Retention.Duration
+	oldParent := enqueue(uuid.Nil)
+	oldChild := enqueue(oldParent)
+	finish(oldParent, StateSucceeded, retention+time.Hour)
+	finish(oldChild, StateFailed, retention+time.Hour)
+	oldCanceled := enqueue(uuid.Nil)
+	finish(oldCanceled, StateCanceled, retention+time.Hour)
+	recent := enqueue(uuid.Nil)
+	finish(recent, StateFailed, time.Hour)
+	active := enqueue(uuid.Nil) // queued: never deleted
+	activeChildOld := enqueue(active)
+	finish(activeChildOld, StateSucceeded, retention+time.Hour) // children go with their parent only
+
+	start(t, e)
+	exists := func(id uuid.UUID) bool {
+		_, err := e.Get(ctx, id)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for exists(oldParent) || exists(oldCanceled) {
+		if time.Now().After(deadline) {
+			t.Fatal("old finished jobs were not deleted")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	tests := []struct {
+		name string
+		id   uuid.UUID
+		want bool
+	}{
+		{"old parent deleted", oldParent, false},
+		{"its child deleted with it", oldChild, false},
+		{"old canceled deleted", oldCanceled, false},
+		{"recent finished kept", recent, true},
+		{"active kept", active, true},
+		{"old child of an active parent kept", activeChildOld, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := exists(tt.id); got != tt.want {
+				t.Fatalf("exists = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	var events int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM job_events WHERE job_id = ANY($1)`,
+		[]uuid.UUID{oldParent, oldChild, oldCanceled}).Scan(&events); err != nil || events != 0 {
+		t.Fatalf("events of deleted jobs: %d (%v)", events, err)
+	}
+}
+
+// TestIntegrationMetrics checks the job metrics after one succeeded, one
+// retried (then succeeded) and one failed job, and a recovered lease.
+func TestIntegrationMetrics(t *testing.T) {
+	pool := testDB(t)
+	ctx := context.Background()
+	kind := uniqueKind(t, "metrics")
+	m := telemetry.New()
+	c := testConfig()
+	c.InstanceID = "metrics"
+	e, err := New(pool, c, slog.New(slog.NewTextHandler(io.Discard, nil)), WithMetrics(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	calls := map[string]int{}
+	if err := e.Register(kind, func(_ context.Context, j *Job) (any, error) {
+		var p struct{ Mode string }
+		if err := j.Decode(&p); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		calls[p.Mode]++
+		n := calls[p.Mode]
+		mu.Unlock()
+		switch {
+		case p.Mode == "fail":
+			return nil, errors.New("permanent")
+		case p.Mode == "retry" && n == 1:
+			return nil, Retryable(errors.New("transient"))
+		}
+		return nil, nil
+	}, KindOptions{MaxAttempts: 3}); err != nil {
+		t.Fatal(err)
+	}
+	// A crashed instance left a running job with an expired lease.
+	lost, err := e.Enqueue(ctx, pool, kind, map[string]string{"mode": "ok"}, EnqueueOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE jobs SET state = 'running', locked_by = 'crashed', attempts = 1,
+		locked_until = now() - interval '1 second', started_at = now() WHERE id = $1`, lost.ID); err != nil {
+		t.Fatal(err)
+	}
+	if req, _, err := e.RecoverExpired(ctx); err != nil || req < 1 {
+		t.Fatalf("recover = %d, %v", req, err)
+	}
+	ids := map[string]uuid.UUID{"lost": lost.ID}
+	for _, mode := range []string{"ok", "retry", "fail"} {
+		rec, err := e.Enqueue(ctx, pool, kind, map[string]string{"mode": mode}, EnqueueOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[mode] = rec.ID
+	}
+	start(t, e)
+	waitState(t, e, ids["ok"], StateSucceeded, 10*time.Second)
+	waitState(t, e, ids["lost"], StateSucceeded, 10*time.Second)
+	waitState(t, e, ids["retry"], StateSucceeded, 10*time.Second)
+	waitState(t, e, ids["fail"], StateFailed, 10*time.Second)
+
+	tests := []struct {
+		result string
+		want   float64
+	}{
+		{telemetry.JobSucceeded, 3}, // ok, recovered, retry (second attempt)
+		{telemetry.JobRetried, 1},
+		{telemetry.JobFailed, 1},
+		{telemetry.JobCanceled, 0},
+		{telemetry.JobLeaseLost, 0},
+		{telemetry.JobReleased, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.result, func(t *testing.T) {
+			if got := testutil.ToFloat64(m.JobsFinished.WithLabelValues(kind, tt.result)); got != tt.want {
+				t.Fatalf("jobs_finished_total{kind,result=%q} = %v, want %v", tt.result, got, tt.want)
+			}
+		})
+	}
+	if got := testutil.ToFloat64(m.JobsLeaseExpired.WithLabelValues(telemetry.LeaseExpiredRequeued)); got < 1 {
+		t.Fatalf("lease expired requeued = %v", got)
+	}
+	if got := testutil.ToFloat64(m.JobsRunning); got != 0 {
+		t.Fatalf("jobs running = %v", got)
+	}
+	if n := testutil.CollectAndCount(m.JobDuration, "zenitdeck_job_duration_seconds"); n < 1 {
+		t.Fatalf("duration series = %d", n)
+	}
+	queued, err := e.QueuedByKind(ctx)
+	if err != nil || queued[kind] != 0 {
+		t.Fatalf("queued = %v, %v", queued, err)
 	}
 }

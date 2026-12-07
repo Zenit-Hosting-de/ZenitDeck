@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 func TestConfigValidate(t *testing.T) {
@@ -37,6 +39,18 @@ func TestConfigValidate(t *testing.T) {
 		{name: "ca file relative", mutate: func(c *Config) { c.Notify.CAFile = "ca.pem" }, wantErr: "ca_file"},
 		{name: "ca file absolute", mutate: func(c *Config) { c.Notify.CAFile = "/etc/zenitdeck/notify-ca.pem" }},
 		{name: "watch buffer", mutate: func(c *Config) { c.WatchBuffer = 0 }, wantErr: "watch_buffer"},
+		{name: "security channels", mutate: func(c *Config) { c.SecurityNotifications.Channels = []uuid.UUID{uuid.New(), uuid.New()} }},
+		{name: "security channel nil", mutate: func(c *Config) { c.SecurityNotifications.Channels = []uuid.UUID{uuid.Nil} }, wantErr: "security_notifications"},
+		{name: "security channel twice", mutate: func(c *Config) {
+			id := uuid.New()
+			c.SecurityNotifications.Channels = []uuid.UUID{id, id}
+		}, wantErr: "twice"},
+		{name: "security channels above limit", mutate: func(c *Config) {
+			c.MaxChannelsPerRule = 1
+			c.SecurityNotifications.Channels = []uuid.UUID{uuid.New(), uuid.New()}
+		}, wantErr: "max_channels_per_rule"},
+		{name: "security template syntax", mutate: func(c *Config) { c.Templates.SecurityBody = "{{.Rule" }, wantErr: "security_body"},
+		{name: "security template ok", mutate: func(c *Config) { c.Templates.SecurityTitle = `Gesperrt: {{index .Details "username"}}` }},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

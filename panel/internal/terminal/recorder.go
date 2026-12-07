@@ -36,7 +36,16 @@ type Chunk struct {
 // TruncatedMarker is the marker event written when the size cap is reached.
 const TruncatedMarker = "recording truncated: size limit reached"
 
-// truncationReserve keeps room for the truncation marker below the cap.
+// InputOnlyMarker is the marker event written when the output size cap is
+// reached and the recording continues with input and resize events only.
+const InputOnlyMarker = "recording truncated: output size limit reached, recording input only"
+
+// ExhaustedMarker is the marker event written when the input reserve is
+// exhausted as well; no further input can be recorded.
+const ExhaustedMarker = "recording limit reached: input reserve exhausted"
+
+// truncationReserve keeps room for the truncation and end markers below
+// each cap.
 const truncationReserve = 256
 
 // chunkAAD binds a sealed chunk to its session and position.
@@ -58,9 +67,17 @@ type RecorderOptions struct {
 	FlushInterval time.Duration
 	// WriteTimeout bounds one chunk insert (default 15s).
 	WriteTimeout time.Duration
+	// InputReserve: once MaxBytes is reached, output is no longer recorded
+	// but input and resize events are, up to InputReserve further bytes
+	// (terminal.max_recording_input_bytes with on_recording_limit
+	// "input_only"). Zero records nothing after MaxBytes.
+	InputReserve int64
 	// OnTruncate is called once when the size cap is reached. It runs while
 	// the recorder is locked and must not call the recorder.
 	OnTruncate func()
+	// OnExhausted is called once when input can no longer be recorded (the
+	// input reserve is used up, or there is none). Same rules as OnTruncate.
+	OnExhausted func()
 	// Start is the session start (time base of the events); default now.
 	Start time.Time
 	Now   func() time.Time
@@ -80,6 +97,8 @@ type Recorder struct {
 	buf       bytes.Buffer
 	total     int64
 	truncated bool
+	exhausted bool
+	inputUsed int64
 	closed    bool
 	seq       int32
 	carry     map[string]*utf8Carry
@@ -143,52 +162,94 @@ func NewRecorder(o RecorderOptions) (*Recorder, error) {
 // Output records terminal output.
 func (r *Recorder) Output(data []byte) { r.stream(EventOutput, data) }
 
-// Input records keyboard input.
-func (r *Recorder) Input(data []byte) { r.stream(EventInput, data) }
+// Input records keyboard input. It reports false when the input could not be
+// recorded (recording limit reached, recorder closed): the caller must not
+// forward it, every input of a session has to be recorded.
+func (r *Recorder) Input(data []byte) bool { return r.stream(EventInput, data) }
 
-// Resize records a window size change.
-func (r *Recorder) Resize(cols, rows uint32) {
-	r.event(EventResize, fmt.Sprintf("%dx%d", cols, rows))
+// Resize records a window size change; false like Input.
+func (r *Recorder) Resize(cols, rows uint32) bool {
+	return r.event(EventResize, fmt.Sprintf("%dx%d", cols, rows))
 }
 
 // Marker records a marker event (e.g. why the session ended).
 func (r *Recorder) Marker(text string) { r.event(EventMarker, text) }
 
-func (r *Recorder) stream(code string, data []byte) {
+func (r *Recorder) stream(code string, data []byte) bool {
 	if len(data) == 0 {
-		return
+		return true
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
-		return
+		return false
 	}
 	s := r.carry[code].next(data)
-	if s != "" {
-		r.appendLocked(code, s)
+	if s == "" {
+		// Held back (incomplete UTF-8 sequence); recorded with the next
+		// write or at Close, unless the limit is reached first.
+		return !r.exhausted
 	}
+	return r.appendLocked(code, s)
 }
 
-func (r *Recorder) event(code, data string) {
+func (r *Recorder) event(code, data string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.closed {
-		r.appendLocked(code, data)
+	if r.closed {
+		return false
 	}
+	return r.appendLocked(code, data)
 }
 
-func (r *Recorder) appendLocked(code, data string) {
-	if r.truncated {
-		return
-	}
+// appendLocked writes one event and reports whether it was recorded. Up to
+// MaxBytes every event is recorded. Beyond it output is dropped (a marker
+// notes the truncation) while input and resize events are recorded until
+// InputReserve is used up; then a second marker is written and nothing but
+// markers is recorded any more. Markers are bounded (the recorder and the
+// session end write a few) and use the space kept by truncationReserve.
+func (r *Recorder) appendLocked(code, data string) bool {
 	line := encodeEvent(r.opts.Now().Sub(r.opts.Start), code, data)
-	if r.total+int64(len(line)) > r.opts.MaxBytes-truncationReserve {
+	size := int64(len(line))
+	switch {
+	case !r.truncated && r.total+size <= r.opts.MaxBytes-truncationReserve:
+		r.writeLocked(line)
+		return true
+	case !r.truncated:
 		r.truncated = true
-		line = encodeEvent(r.opts.Now().Sub(r.opts.Start), EventMarker, TruncatedMarker)
+		marker := TruncatedMarker
+		if r.opts.InputReserve > truncationReserve {
+			marker = InputOnlyMarker
+		}
+		r.writeLocked(encodeEvent(r.opts.Now().Sub(r.opts.Start), EventMarker, marker))
 		if cb := r.opts.OnTruncate; cb != nil {
 			defer cb()
 		}
 	}
+	switch {
+	case code == EventMarker:
+		if r.total+size <= r.opts.MaxBytes+r.opts.InputReserve {
+			r.writeLocked(line)
+		}
+		return true
+	case code == EventOutput:
+		return true // output beyond the cap is not recorded (noted by the marker)
+	case r.exhausted:
+		return false
+	case r.inputUsed+size <= r.opts.InputReserve-truncationReserve:
+		r.inputUsed += size
+		r.writeLocked(line)
+		return true
+	}
+	r.exhausted = true
+	r.writeLocked(encodeEvent(r.opts.Now().Sub(r.opts.Start), EventMarker, ExhaustedMarker))
+	if cb := r.opts.OnExhausted; cb != nil {
+		defer cb()
+	}
+	return false
+}
+
+func (r *Recorder) writeLocked(line []byte) {
 	r.buf.Write(line)
 	r.total += int64(len(line))
 	if r.buf.Len() >= r.opts.ChunkBytes {
@@ -285,6 +346,13 @@ func (r *Recorder) Stats() (bytes int64, truncated bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.total, r.truncated
+}
+
+// Exhausted reports whether input can no longer be recorded.
+func (r *Recorder) Exhausted() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.exhausted
 }
 
 // Close writes held-back bytes, stores the last chunk and waits for the

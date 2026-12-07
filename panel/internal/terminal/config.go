@@ -40,8 +40,25 @@ type Config struct {
 	// browser (input or control).
 	MaxMessageBytes int `json:"max_message_bytes"`
 	// MaxRecordingBytes caps the uncompressed asciicast size per session.
-	// Beyond it, output still flows but the recording notes the truncation.
+	// Beyond it, output still flows but is no longer recorded (the recording
+	// notes the truncation); what happens to input is OnRecordingLimit.
 	MaxRecordingBytes int64 `json:"max_recording_bytes"`
+	// OnRecordingLimit decides what happens once MaxRecordingBytes is
+	// reached: "input_only" (default) keeps recording input and resize
+	// events up to MaxRecordingInputBytes more and ends the session when that
+	// reserve is used up too; "end_session" ends the session at once. Input
+	// is never forwarded to the server without being recorded.
+	OnRecordingLimit string `json:"on_recording_limit"`
+	// MaxRecordingInputBytes is the reserve for input and resize events
+	// after MaxRecordingBytes (on_recording_limit "input_only").
+	MaxRecordingInputBytes int64 `json:"max_recording_input_bytes"`
+	// RecordingRetention is how long ended sessions and their recordings are
+	// kept (SECURITY.md 4.3); zero keeps them forever. CleanupInterval is how
+	// often expired recordings are deleted, CleanupBatchSize bounds the
+	// sessions deleted per statement.
+	RecordingRetention Duration `json:"recording_retention"`
+	CleanupInterval    Duration `json:"cleanup_interval"`
+	CleanupBatchSize   int      `json:"cleanup_batch_size"`
 	// RecordingChunkBytes is the uncompressed size after which a recording
 	// chunk is compressed, encrypted and stored.
 	RecordingChunkBytes int `json:"recording_chunk_bytes"`
@@ -53,6 +70,20 @@ type Config struct {
 	// Term is the TERM value requested from the agent and stored in the
 	// recording header.
 	Term string `json:"term"`
+}
+
+// Values of Config.OnRecordingLimit.
+const (
+	RecordingLimitInputOnly  = "input_only"
+	RecordingLimitEndSession = "end_session"
+)
+
+// recordingInputReserve returns the recorder's InputReserve.
+func (c Config) recordingInputReserve() int64 {
+	if c.OnRecordingLimit == RecordingLimitEndSession {
+		return 0
+	}
+	return c.MaxRecordingInputBytes
 }
 
 // DefaultConfig returns the defaults.
@@ -68,6 +99,11 @@ func DefaultConfig() Config {
 		PingInterval:           Duration{Duration: 30 * time.Second},
 		MaxMessageBytes:        64 << 10,
 		MaxRecordingBytes:      64 << 20,
+		OnRecordingLimit:       RecordingLimitInputOnly,
+		MaxRecordingInputBytes: 4 << 20,
+		RecordingRetention:     Duration{Duration: 365 * 24 * time.Hour},
+		CleanupInterval:        Duration{Duration: time.Hour},
+		CleanupBatchSize:       100,
 		RecordingChunkBytes:    256 << 10,
 		RecordingFlushInterval: Duration{Duration: 10 * time.Second},
 		RecordingFreshMFA:      true,
@@ -104,6 +140,22 @@ func (c Config) Validate() error {
 	}
 	if c.MaxRecordingBytes < 1<<20 || c.MaxRecordingBytes > 4<<30 {
 		errs = append(errs, errors.New("terminal.max_recording_bytes must be between 1 MiB and 4 GiB"))
+	}
+	if c.OnRecordingLimit != RecordingLimitInputOnly && c.OnRecordingLimit != RecordingLimitEndSession {
+		errs = append(errs, fmt.Errorf("terminal.on_recording_limit must be %q or %q, got %q",
+			RecordingLimitInputOnly, RecordingLimitEndSession, c.OnRecordingLimit))
+	}
+	if c.MaxRecordingInputBytes < 64<<10 || c.MaxRecordingInputBytes > 1<<30 {
+		errs = append(errs, errors.New("terminal.max_recording_input_bytes must be between 64 KiB and 1 GiB"))
+	}
+	if c.RecordingRetention.Duration != 0 && c.RecordingRetention.Duration < 24*time.Hour {
+		errs = append(errs, errors.New("terminal.recording_retention must be 0 (keep forever) or at least 24h"))
+	}
+	if c.CleanupInterval.Duration < time.Minute || c.CleanupInterval.Duration > 24*time.Hour {
+		errs = append(errs, errors.New("terminal.cleanup_interval must be between 1m and 24h"))
+	}
+	if c.CleanupBatchSize < 1 || c.CleanupBatchSize > 10000 {
+		errs = append(errs, errors.New("terminal.cleanup_batch_size must be between 1 and 10000"))
 	}
 	if c.RecordingChunkBytes < 4<<10 || c.RecordingChunkBytes > 8<<20 {
 		errs = append(errs, errors.New("terminal.recording_chunk_bytes must be between 4096 and 8388608"))

@@ -28,6 +28,32 @@ func (q *Queries) CloseStaleTerminalSessions(ctx context.Context, startedBefore 
 	return result.RowsAffected(), nil
 }
 
+const deleteEndedTerminalSessions = `-- name: DeleteEndedTerminalSessions :execrows
+DELETE FROM terminal_sessions
+WHERE id IN (
+    SELECT s.id FROM terminal_sessions s
+    WHERE s.ended_at IS NOT NULL AND s.ended_at < $1::timestamptz
+    ORDER BY s.ended_at
+    LIMIT $2
+)
+`
+
+type DeleteEndedTerminalSessionsParams struct {
+	EndedBefore time.Time
+	MaxRows     int32
+}
+
+// Retention (terminal.recording_retention): deletes up to max_rows sessions
+// that ended before ended_before; their recording chunks are deleted by the
+// foreign key cascade. Open sessions (ended_at IS NULL) are never touched.
+func (q *Queries) DeleteEndedTerminalSessions(ctx context.Context, arg DeleteEndedTerminalSessionsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteEndedTerminalSessions, arg.EndedBefore, arg.MaxRows)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const finishTerminalSession = `-- name: FinishTerminalSession :execrows
 UPDATE terminal_sessions
 SET ended_at = $1,

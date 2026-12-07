@@ -538,6 +538,21 @@ func TestPanelIntegration(t *testing.T) {
 		!strings.Contains(body, `zenitdeck_build_info{commit=`) {
 		t.Fatalf("unexpected telemetry:\n%s", body)
 	}
+	// Job engine, alerting, terminal and data stream metrics are wired.
+	body := scrape(t, app)
+	for _, want := range []string{
+		`zenitdeck_jobs_queued{kind="drift.check"} `, `zenitdeck_jobs_running 0`,
+		`zenitdeck_jobs_finished_total{kind="updates.refresh",result="succeeded"} `,
+		`zenitdeck_jobs_lease_expired_total{action="requeued"} `,
+		`zenitdeck_alert_notify_queue_length 0`, `zenitdeck_alert_notifications_total{channel_kind="smtp",result="sent"} 0`,
+		`zenitdeck_terminal_sessions_active 0`, `zenitdeck_terminal_tickets_outstanding 0`,
+		`zenitdeck_terminal_sessions_total{reason="recording_limit"} 0`,
+		`zenitdeck_data_streams{state="active"} `, `zenitdeck_data_stream_open_failures_total{reason="limit"} 0`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("telemetry misses %q", want)
+		}
+	}
 	// /metrics is never served on the public listener.
 	if code, _, _ := get("/metrics"); code == http.StatusOK {
 		if _, body, _ := get("/metrics"); strings.Contains(body, "zenitdeck_agents_connected") {

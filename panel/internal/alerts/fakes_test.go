@@ -50,13 +50,17 @@ type fakeStore struct {
 	silences []sqlc.AlertSilence
 	alerts   map[uuid.UUID]*sqlc.Alert
 	order    []uuid.UUID
+	// failRules makes ListAlertRules fail (evaluation errors).
+	failRules error
 }
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{metrics: map[uuid.UUID]sqlc.AlertLatestMetricsRow{}, alerts: map[uuid.UUID]*sqlc.Alert{}}
 }
 
-func (f *fakeStore) ListAlertRules(context.Context) ([]sqlc.AlertRule, error) { return f.rules, nil }
+func (f *fakeStore) ListAlertRules(context.Context) ([]sqlc.AlertRule, error) {
+	return f.rules, f.failRules
+}
 func (f *fakeStore) ListAlertRuleChannels(context.Context) ([]sqlc.AlertRuleChannel, error) {
 	return f.ruleCh, nil
 }

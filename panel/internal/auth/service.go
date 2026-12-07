@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -56,6 +57,30 @@ type Options struct {
 	Issuer            string // shown in authenticator apps
 }
 
+// Lockout stages: the factor whose failure locked the account.
+const (
+	LockoutStagePassword = "password"
+	LockoutStageTOTP     = "totp"
+)
+
+// LockoutEvent describes an account that has just been locked after too
+// many failed logins (auth.max_failed_logins).
+type LockoutEvent struct {
+	UserID       uuid.UUID
+	Username     string
+	IP           string
+	Stage        string
+	FailedLogins int
+	LockedUntil  time.Time
+}
+
+// LockoutNotifier is told about every account lockout (admin notification,
+// SECURITY.md 4.8). NotifyLockout must not block; it is called once per
+// transition from unlocked to locked, never for failures while locked.
+type LockoutNotifier interface {
+	NotifyLockout(ev LockoutEvent)
+}
+
 // Service implements login, second factor and sessions.
 type Service struct {
 	q      *sqlc.Queries
@@ -63,6 +88,23 @@ type Service struct {
 	opts   Options
 	now    func() time.Time
 	dummy  string
+
+	lockoutMu sync.RWMutex
+	lockout   LockoutNotifier
+}
+
+// SetLockoutNotifier sets the receiver of account lockout events (nil turns
+// the notification off).
+func (s *Service) SetLockoutNotifier(n LockoutNotifier) {
+	s.lockoutMu.Lock()
+	defer s.lockoutMu.Unlock()
+	s.lockout = n
+}
+
+func (s *Service) lockoutNotifier() LockoutNotifier {
+	s.lockoutMu.RLock()
+	defer s.lockoutMu.RUnlock()
+	return s.lockout
 }
 
 // NewService returns a service.
@@ -154,7 +196,7 @@ func (s *Service) Login(ctx context.Context, username, password, ip, userAgent s
 		return "", u, err
 	}
 	if !ok {
-		if err := s.recordFailure(ctx, u.ID); err != nil {
+		if err := s.recordFailure(ctx, u.ID, u.Username, ip, LockoutStagePassword); err != nil {
 			return "", u, err
 		}
 		return "", u, ErrInvalidCredentials
@@ -174,8 +216,11 @@ func (s *Service) Login(ctx context.Context, username, password, ip, userAgent s
 // recordFailure counts a failed password or second factor attempt. The lockout
 // decision is made atomically in the database. Once the account is locked, all
 // sessions still waiting for the second factor are dropped so that pending
-// sessions opened earlier cannot keep guessing codes.
-func (s *Service) recordFailure(ctx context.Context, id uuid.UUID) error {
+// sessions opened earlier cannot keep guessing codes. The failure that locks
+// the account (and only that one) is reported to the LockoutNotifier; ip is
+// the client address of the attempt (for a second factor attempt the address
+// the session was opened from).
+func (s *Service) recordFailure(ctx context.Context, id uuid.UUID, username, ip, stage string) error {
 	now := s.now()
 	row, err := s.q.RecordLoginFailure(ctx, sqlc.RecordLoginFailureParams{
 		ID:                 id,
@@ -187,6 +232,12 @@ func (s *Service) recordFailure(ctx context.Context, id uuid.UUID) error {
 		return fmt.Errorf("record login failure: %w", err)
 	}
 	if row.LockedUntil != nil && row.LockedUntil.After(now) {
+		if !row.WasLocked.Bool {
+			if n := s.lockoutNotifier(); n != nil {
+				n.NotifyLockout(LockoutEvent{UserID: id, Username: username, IP: ip, Stage: stage,
+					FailedLogins: int(row.FailedLogins), LockedUntil: *row.LockedUntil})
+			}
+		}
 		if _, err := s.q.DeletePendingUserSessions(ctx, id); err != nil {
 			return fmt.Errorf("drop pending sessions: %w", err)
 		}
@@ -221,7 +272,7 @@ func (s *Service) VerifyTOTP(ctx context.Context, token, code string) (Principal
 	}
 	step, ok := validateTOTP(string(secret), strings.TrimSpace(code), now)
 	if !ok {
-		if err := s.recordFailure(ctx, sess.UserID); err != nil {
+		if err := s.recordFailure(ctx, sess.UserID, sess.Username, sess.Ip, LockoutStageTOTP); err != nil {
 			return Principal{}, err
 		}
 		return Principal{}, ErrInvalidCredentials

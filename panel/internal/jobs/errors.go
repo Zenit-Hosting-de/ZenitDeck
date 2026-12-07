@@ -26,6 +26,15 @@ var (
 	ErrShutdown = errors.New("job engine shutting down")
 )
 
+// Messages recorded when a shutdown interrupts a running job (after
+// jobs.shutdown_grace): kinds with lease policy "fail" end failed with
+// ShutdownOutcomeUnknown, kinds with "requeue" are released with
+// ShutdownReleased.
+const (
+	ShutdownOutcomeUnknown = "panel shut down while the job was running; outcome unknown"
+	ShutdownReleased       = "released: panel shutting down"
+)
+
 // DuplicateError is returned by Enqueue when a queued or running job with the
 // same dedupe key exists.
 type DuplicateError struct{ ExistingID uuid.UUID }

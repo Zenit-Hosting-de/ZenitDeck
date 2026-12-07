@@ -197,7 +197,7 @@ func (u storedUpdate) proto() *apiv1.PackageUpdate {
 // lastUpgrade is server_updates.last_upgrade and the result of updates.install.
 type lastUpgrade struct {
 	JobID          string    `json:"job_id"`
-	Status         string    `json:"status"` // succeeded | failed | canceled
+	Status         string    `json:"status"` // succeeded | failed | canceled | unknown
 	StartedAt      time.Time `json:"started_at"`
 	FinishedAt     time.Time `json:"finished_at"`
 	Mode           string    `json:"mode"`
@@ -222,6 +222,8 @@ func (l lastUpgrade) proto() *apiv1.UpgradeSummary {
 	case "canceled":
 		st = apiv1.UpgradeStatus_UPGRADE_STATUS_CANCELED
 	}
+	// "unknown" (interrupted upgrade) has no enum value of its own and is
+	// reported as UNSPECIFIED; Error explains it.
 	return &apiv1.UpgradeSummary{
 		JobId: l.JobID, Status: st, StartedAt: ts(l.StartedAt), FinishedAt: ts(l.FinishedAt),
 		UpgradedCount: uint32(l.UpgradedCount),

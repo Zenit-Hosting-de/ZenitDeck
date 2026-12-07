@@ -7,6 +7,7 @@ package sqlc
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -175,6 +176,34 @@ func (q *Queries) CreateWorkflowStep(ctx context.Context, arg CreateWorkflowStep
 		arg.Message,
 	)
 	return err
+}
+
+const deleteFinishedWorkflows = `-- name: DeleteFinishedWorkflows :execrows
+DELETE FROM workflows
+WHERE id IN (
+    SELECT w.id FROM workflows w
+    WHERE w.status IN ('succeeded', 'failed', 'aborted')
+      AND w.finished_at IS NOT NULL AND w.finished_at < $1::timestamptz
+    ORDER BY w.finished_at
+    LIMIT $2
+)
+`
+
+type DeleteFinishedWorkflowsParams struct {
+	FinishedBefore time.Time
+	MaxRows        int32
+}
+
+// Retention (rollout.retention): deletes up to max_rows workflows in a final
+// state (succeeded, failed, aborted) that finished before finished_before;
+// their steps are deleted by the foreign key cascade. Active workflows
+// (pending, running, paused, paused_on_failure) are never touched.
+func (q *Queries) DeleteFinishedWorkflows(ctx context.Context, arg DeleteFinishedWorkflowsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteFinishedWorkflows, arg.FinishedBefore, arg.MaxRows)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const failWorkflowStepHealth = `-- name: FailWorkflowStepHealth :execrows

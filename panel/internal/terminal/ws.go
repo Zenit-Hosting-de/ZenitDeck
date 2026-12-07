@@ -34,6 +34,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/crypto"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/streams"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
@@ -52,6 +53,7 @@ const (
 	CloseAgentError      websocket.StatusCode = 4006
 	CloseProtocolError   websocket.StatusCode = 4007
 	CloseSessionEnded    websocket.StatusCode = 4008
+	CloseRecordingLimit  websocket.StatusCode = 4009
 )
 
 // End reasons stored with the session and in the audit log.
@@ -69,7 +71,17 @@ const (
 	// ReasonSessionEnded: the panel session behind the terminal is no longer
 	// valid (logout, user locked, expired, second factor or role withdrawn).
 	ReasonSessionEnded = "session_ended"
+	// ReasonRecordingLimit: the recording reached its size limit and input
+	// could no longer be recorded (terminal.on_recording_limit).
+	ReasonRecordingLimit = "recording_limit"
 )
+
+// EndReasons lists every end reason (label values of
+// zenitdeck_terminal_sessions_total{reason}).
+var EndReasons = []string{
+	ReasonExit, ReasonClientClosed, ReasonAgentClosed, ReasonAgentError, ReasonIdleTimeout, ReasonMaxDuration,
+	ReasonRecordingFailed, ReasonShutdown, ReasonProtocolError, ReasonOpenFailed, ReasonSessionEnded, ReasonRecordingLimit,
+}
 
 // SessionAuthenticator resolves the session cookie (*auth.Service).
 // Authenticate records activity on the session, Revalidate does not.
@@ -109,6 +121,8 @@ type WSOptions struct {
 	// the user lost the second factor or the required role (SECURITY.md 4.8).
 	RecheckInterval time.Duration
 	Now             func() time.Time
+	// Metrics records zenitdeck_terminal_sessions_total (nil: not exported).
+	Metrics *telemetry.Metrics
 }
 
 // WSHandler serves the terminal WebSocket.
@@ -148,6 +162,10 @@ func NewWSHandler(o WSOptions) (*WSHandler, error) {
 	}
 	if o.RecheckInterval <= 0 {
 		o.RecheckInterval = time.Minute
+	}
+	o.Metrics = telemetry.Discard(o.Metrics)
+	for _, r := range EndReasons {
+		o.Metrics.TerminalSessions.WithLabelValues(r)
 	}
 	role, _ := o.Config.Role()
 	return &WSHandler{
@@ -316,6 +334,7 @@ type session struct {
 	end     endInfo
 
 	truncated chan struct{}
+	exhausted chan struct{}
 }
 
 func (s *session) finish(e endInfo) {
@@ -364,6 +383,7 @@ func (h *WSHandler) run(ctx context.Context, conn *websocket.Conn, p auth.Princi
 	}
 	if err := h.o.Audit.Write(ctx, startEntry); err != nil {
 		log.Error("audit terminal start", "err", err)
+		h.o.Metrics.TerminalSessions.WithLabelValues(ReasonOpenFailed).Inc()
 		h.finishRecord(ctx, log, id, endInfo{reason: ReasonOpenFailed, err: errors.New("audit failed")}, 0, 0, 0, false, start)
 		_ = conn.Close(websocket.StatusInternalError, "internal error")
 		return
@@ -371,7 +391,7 @@ func (h *WSHandler) run(ctx context.Context, conn *websocket.Conn, p auth.Princi
 
 	s := &session{
 		h: h, id: id, conn: conn, log: log, token: token, userID: p.UserID,
-		ended: make(chan struct{}), truncated: make(chan struct{}, 1),
+		ended: make(chan struct{}), truncated: make(chan struct{}, 1), exhausted: make(chan struct{}, 1),
 	}
 	s.touch()
 	s.rec, err = NewRecorder(RecorderOptions{
@@ -381,11 +401,17 @@ func (h *WSHandler) run(ctx context.Context, conn *websocket.Conn, p auth.Princi
 			Title: fmt.Sprintf("%s → %s@%s", p.Username, loginOrDefault(c.LoginUser), c.ServerName),
 			Env:   map[string]string{"TERM": h.o.Config.Term},
 		},
-		MaxBytes: h.o.Config.MaxRecordingBytes, ChunkBytes: h.o.Config.RecordingChunkBytes,
-		FlushInterval: h.o.Config.RecordingFlushInterval.Duration,
+		MaxBytes: h.o.Config.MaxRecordingBytes, InputReserve: h.o.Config.recordingInputReserve(),
+		ChunkBytes: h.o.Config.RecordingChunkBytes, FlushInterval: h.o.Config.RecordingFlushInterval.Duration,
 		OnTruncate: func() {
 			select {
 			case s.truncated <- struct{}{}:
+			default:
+			}
+		},
+		OnExhausted: func() {
+			select {
+			case s.exhausted <- struct{}{}:
 			default:
 			}
 		},
@@ -487,6 +513,8 @@ func closeFor(e endInfo) (websocket.StatusCode, string) {
 		return CloseProtocolError, "protocol error"
 	case ReasonSessionEnded:
 		return CloseSessionEnded, "panel session ended"
+	case ReasonRecordingLimit:
+		return CloseRecordingLimit, "recording size limit reached"
 	}
 	return CloseAgentError, "connection to the server lost"
 }
@@ -577,7 +605,10 @@ func (s *session) clientToAgent(ctx context.Context) {
 					return
 				}
 				s.touch()
-				s.rec.Resize(m.Cols, m.Rows)
+				if !s.rec.Resize(m.Cols, m.Rows) {
+					s.finish(endRecordingLimit)
+					return
+				}
 				if err := s.stream.Send(&agentv1.StreamFrame{Frame: &agentv1.StreamFrame_Resize{Resize: &agentv1.StreamResize{Cols: m.Cols, Rows: m.Rows}}}); err != nil {
 					s.finish(endInfo{reason: ReasonAgentError, err: err})
 					return
@@ -600,7 +631,11 @@ func (s *session) input(data []byte) bool {
 	s.touch()
 	s.typed.Store(true)
 	s.inBytes.Add(int64(len(data)))
-	s.rec.Input(data)
+	if !s.rec.Input(data) {
+		// Not recorded: not forwarded either (SECURITY.md 4.3).
+		s.finish(endRecordingLimit)
+		return false
+	}
 	if err := s.stream.Send(&agentv1.StreamFrame{Frame: &agentv1.StreamFrame_Data{Data: &agentv1.StreamData{Data: data}}}); err != nil {
 		s.finish(endInfo{reason: ReasonAgentError, err: err})
 		return false
@@ -664,10 +699,22 @@ func (s *session) watch(ctx context.Context) {
 			s.log.Error("terminal recording failed, ending session", "err", s.rec.Err())
 			s.finish(endInfo{reason: ReasonRecordingFailed, err: s.rec.Err()})
 		case <-s.truncated:
+			if cfg.OnRecordingLimit == RecordingLimitEndSession {
+				s.log.Warn("terminal recording size limit reached, ending session")
+				s.finish(endRecordingLimit)
+				continue
+			}
+			s.log.Info("terminal recording size limit reached, recording input only")
 			_ = s.writeControl(ctx, controlMessage{Type: "notice", Message: "recording truncated"})
+		case <-s.exhausted:
+			s.log.Warn("terminal recording input reserve exhausted, ending session")
+			s.finish(endRecordingLimit)
 		}
 	}
 }
+
+// endRecordingLimit ends a session whose input can no longer be recorded.
+var endRecordingLimit = endInfo{reason: ReasonRecordingLimit, err: errors.New("recording size limit reached")}
 
 // recheckSession validates the panel session behind the terminal again, like
 // the re-check of long-lived API streams (auth.stream_recheck_interval), and
@@ -713,6 +760,7 @@ func (h *WSHandler) endSession(ctx context.Context, s *session, p auth.Principal
 	}
 	in, out := s.inBytes.Load(), s.outBytes.Load()
 	now := h.finishRecord(ctx, s.log, s.id, e, in, out, recBytes, truncated, start)
+	h.o.Metrics.TerminalSessions.WithLabelValues(e.reason).Inc()
 
 	entry := audit.Entry{
 		Time: now, ActorUserID: uuid.NullUUID{UUID: p.UserID, Valid: true}, Actor: p.Username, IP: ip,

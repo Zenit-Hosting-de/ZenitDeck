@@ -141,9 +141,11 @@ type fakeAgent struct {
 	connected map[uuid.UUID]bool
 	actions   []string
 	respond   func(serverID uuid.UUID, pa *agentv1.PackageAction) (*agentv1.ActionResult, error)
-	router    *ProgressRouter
-	progress  []*agentv1.ActionProgress // sent during Upgrade
-	onReboot  func(serverID uuid.UUID)
+	// respondCtx, when set, replaces respond and sees the action context.
+	respondCtx func(ctx context.Context, serverID uuid.UUID, pa *agentv1.PackageAction) (*agentv1.ActionResult, error)
+	router     *ProgressRouter
+	progress   []*agentv1.ActionProgress // sent during Upgrade
+	onReboot   func(serverID uuid.UUID)
 }
 
 func newFakeAgent() *fakeAgent { return &fakeAgent{connected: map[uuid.UUID]bool{}} }
@@ -204,7 +206,15 @@ func (a *fakeAgent) Execute(ctx context.Context, r gateway.Request) (*agentv1.Ac
 		// A message from another agent for the same action must be ignored.
 		a.router.HandleActionProgress(uuid.New(), &agentv1.ActionProgress{ActionId: env.ActionId, Message: "spoofed"})
 	}
-	res, err := a.respond(r.AgentID, pa)
+	var (
+		res *agentv1.ActionResult
+		err error
+	)
+	if a.respondCtx != nil {
+		res, err = a.respondCtx(ctx, r.AgentID, pa)
+	} else {
+		res, err = a.respond(r.AgentID, pa)
+	}
 	if err == nil && name == "reboot" && res.GetStatus() == agentv1.ResultStatus_RESULT_STATUS_OK && a.onReboot != nil {
 		go a.onReboot(r.AgentID)
 	}

@@ -19,6 +19,11 @@ import (
 // .StatusText, .Rule, .Description, .Severity, .SeverityText, .Server,
 // .ServerID, .Condition, .Metric, .Value, .Threshold, .Mountpoint, .Unit,
 // .Details (map), .StartedAt, .ResolvedAt, .Duration, .Link, .Channel.
+//
+// Security messages (status "security", account lockout) get .Rule
+// ("Kontosperre"), .Severity, .StartedAt (time of the lockout), .Link and
+// .Details with the keys username, ip, stage, failed_logins and
+// locked_until.
 type Templates struct {
 	FiringTitle   string `json:"firing_title,omitempty"`
 	FiringBody    string `json:"firing_body,omitempty"`
@@ -26,6 +31,8 @@ type Templates struct {
 	ResolvedBody  string `json:"resolved_body,omitempty"`
 	TestTitle     string `json:"test_title,omitempty"`
 	TestBody      string `json:"test_body,omitempty"`
+	SecurityTitle string `json:"security_title,omitempty"`
+	SecurityBody  string `json:"security_body,omitempty"`
 }
 
 // German default templates.
@@ -67,6 +74,15 @@ Wenn sie angekommen ist, ist der Kanal richtig eingerichtet.
 {{- if .Link}}
 
 {{.Link}}{{end}}`
+	defaultSecurityTitle = `[Sicherheit] Konto „{{index .Details "username"}}“ gesperrt`
+	defaultSecurityBody  = `Das Konto „{{index .Details "username"}}“ wurde nach {{index .Details "failed_logins"}} fehlgeschlagenen Anmeldeversuchen gesperrt.
+Letzter Versuch: {{.StartedAt}} von {{index .Details "ip"}} ({{index .Details "stage"}})
+Gesperrt bis: {{index .Details "locked_until"}}
+
+Wenn die Versuche nicht vom Kontoinhaber stammen, die Quelle prüfen und das Passwort ändern lassen.
+{{- if .Link}}
+
+{{.Link}}{{end}}`
 )
 
 // Limits of rendered messages (Telegram allows 4096 characters, Discord embed
@@ -82,6 +98,7 @@ const (
 	MsgRepeat   = "repeat"
 	MsgResolved = "resolved"
 	MsgTest     = "test"
+	MsgSecurity = "security"
 )
 
 // TemplateData is the data available to templates. All strings are already
@@ -121,6 +138,7 @@ type Message struct {
 
 type compiledTemplates struct {
 	firingTitle, firingBody, resolvedTitle, resolvedBody, testTitle, testBody *template.Template
+	securityTitle, securityBody                                               *template.Template
 }
 
 func (t Templates) compile() (*compiledTemplates, error) {
@@ -147,6 +165,8 @@ func (t Templates) compile() (*compiledTemplates, error) {
 		{&c.resolvedBody, "resolved_body", t.ResolvedBody, defaultResolvedBody},
 		{&c.testTitle, "test_title", t.TestTitle, defaultTestTitle},
 		{&c.testBody, "test_body", t.TestBody, defaultTestBody},
+		{&c.securityTitle, "security_title", t.SecurityTitle, defaultSecurityTitle},
+		{&c.securityBody, "security_body", t.SecurityBody, defaultSecurityBody},
 	} {
 		if *x.dst, err = parse(x.name, x.src, x.def); err != nil {
 			return nil, err
@@ -154,8 +174,10 @@ func (t Templates) compile() (*compiledTemplates, error) {
 	}
 	// Render once with sample data so that runtime errors (e.g. calling a
 	// missing method) show up at startup.
-	if _, err := c.render(sampleData()); err != nil {
-		return nil, err
+	for _, d := range []TemplateData{sampleData(), sampleSecurityData()} {
+		if _, err := c.render(d); err != nil {
+			return nil, err
+		}
 	}
 	return &c, nil
 }
@@ -167,6 +189,8 @@ func (c *compiledTemplates) render(d TemplateData) (Message, error) {
 		title, body = c.resolvedTitle, c.resolvedBody
 	case MsgTest:
 		title, body = c.testTitle, c.testBody
+	case MsgSecurity:
+		title, body = c.securityTitle, c.securityBody
 	}
 	var tb, bb bytes.Buffer
 	if err := title.Execute(&tb, d); err != nil {
@@ -189,6 +213,13 @@ func sampleData() TemplateData {
 		SeverityText: "Warnung", Server: "server", ServerID: "00000000-0000-0000-0000-000000000000",
 		Condition: "CPU > 90 %", Metric: "CPU", Value: "95 %", Threshold: "90 %", Details: map[string]string{},
 		StartedAt: "01.01.2026 00:00:00 MEZ", Link: "https://example.org", Channel: "Kanal"}
+}
+
+func sampleSecurityData() TemplateData {
+	return TemplateData{Status: MsgSecurity, StatusText: "Sicherheit", Rule: "Kontosperre", Severity: SeverityCritical,
+		SeverityText: "Kritisch", StartedAt: "01.01.2026 00:00:00 MEZ", Link: "https://example.org", Channel: "Kanal",
+		Details: map[string]string{"username": "admin", "ip": "192.0.2.1", "stage": "Passwort", "failed_logins": "5",
+			"locked_until": "01.01.2026 00:01:00 MEZ"}}
 }
 
 // sanitize removes control characters (keeps newlines and tabs if multiline)

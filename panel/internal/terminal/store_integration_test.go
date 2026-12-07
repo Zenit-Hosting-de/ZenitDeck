@@ -160,3 +160,75 @@ func TestPGStore(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestPGStoreDeleteEndedSessions(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	st := NewPGStore(pool)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	retention := 30 * 24 * time.Hour
+
+	type seed struct {
+		name    string
+		started time.Time
+		ended   *time.Time
+		gone    bool
+	}
+	ago := func(d time.Duration) *time.Time { t := now.Add(-d); return &t }
+	seeds := []seed{
+		{name: "old ended 1", started: now.Add(-60 * 24 * time.Hour), ended: ago(59 * 24 * time.Hour), gone: true},
+		{name: "old ended 2", started: now.Add(-50 * 24 * time.Hour), ended: ago(49 * 24 * time.Hour), gone: true},
+		{name: "old ended 3", started: now.Add(-40 * 24 * time.Hour), ended: ago(39 * 24 * time.Hour), gone: true},
+		{name: "recent ended", started: now.Add(-2 * time.Hour), ended: ago(time.Hour)},
+		{name: "old but still open", started: now.Add(-90 * 24 * time.Hour)},
+	}
+	ids := make([]uuid.UUID, len(seeds))
+	for i, s := range seeds {
+		id, _ := uuid.NewV7()
+		ids[i] = id
+		if err := st.CreateSession(ctx, Session{ID: id, Username: "alice", ServerID: uuid.New(), ServerName: "web",
+			LoginUser: "root", ClientIP: "192.0.2.1", Cols: 80, Rows: 24, StartedAt: s.started}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.WriteChunk(ctx, id, 0, []byte("sealed")); err != nil {
+			t.Fatal(err)
+		}
+		if s.ended != nil {
+			if err := st.FinishSession(ctx, SessionEnd{ID: id, EndedAt: *s.ended, EndReason: ReasonExit}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	cfg := DefaultConfig()
+	cfg.RecordingRetention = Duration{Duration: retention}
+	cfg.CleanupBatchSize = 2 // forces two batches for three expired sessions
+	a := &memAudit{}
+	n, err := CleanupRecordings(ctx, RetentionOptions{Config: cfg, Store: st, Audit: a, Now: func() time.Time { return now }})
+	if err != nil || n != 3 {
+		t.Fatalf("cleanup = %d %v", n, err)
+	}
+	for i, s := range seeds {
+		_, err := st.GetSession(ctx, ids[i])
+		if gone := errors.Is(err, ErrSessionNotFound); gone != s.gone {
+			t.Fatalf("%s: gone = %v (err %v)", s.name, gone, err)
+		}
+		chunks, err := st.ReadChunks(ctx, ids[i], -1, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (len(chunks) == 0) != s.gone {
+			t.Fatalf("%s: %d chunks left", s.name, len(chunks))
+		}
+	}
+	if len(a.find("terminal.recordings.cleanup")) != 1 {
+		t.Fatalf("audit = %+v", a.entries)
+	}
+	// A second run finds nothing and writes no audit entry.
+	if n, err := CleanupRecordings(ctx, RetentionOptions{Config: cfg, Store: st, Audit: a, Now: func() time.Time { return now }}); err != nil || n != 0 {
+		t.Fatalf("second cleanup = %d %v", n, err)
+	}
+	if len(a.find("terminal.recordings.cleanup")) != 1 {
+		t.Fatal("idle cleanup wrote an audit entry")
+	}
+}

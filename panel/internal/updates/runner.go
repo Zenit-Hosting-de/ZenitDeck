@@ -72,6 +72,8 @@ type Runner struct {
 	cfg   Config
 	hooks []RebootHook
 	now   func() time.Time
+	// downMargin is rebootDownMargin (shorter in tests).
+	downMargin time.Duration
 }
 
 // NewRunner creates the handlers.
@@ -82,7 +84,7 @@ func NewRunner(d RunnerDeps, cfg Config) (*Runner, error) {
 	if d.Store == nil || d.Agents == nil || d.Jobs == nil || d.Audit == nil || d.Log == nil {
 		return nil, errors.New("updates: missing runner dependency")
 	}
-	return &Runner{RunnerDeps: d, cfg: cfg, now: time.Now}, nil
+	return &Runner{RunnerDeps: d, cfg: cfg, now: time.Now, downMargin: rebootDownMargin}, nil
 }
 
 // AddRebootHook adds a hook run around every reboot (in registration order
@@ -205,6 +207,16 @@ func (r *Runner) rebootStatus(ctx context.Context, serverID uuid.UUID, t *task) 
 // refreshAfterChange re-reads upgrades (without a metadata refresh) and the
 // reboot status after an upgrade or reboot. Failures are logged to the job.
 func (r *Runner) refreshAfterChange(ctx context.Context, serverID uuid.UUID, t *task) *agentv1.RebootInfo {
+	info, err := r.refreshState(ctx, serverID, t)
+	if err != nil {
+		t.out.Log(err.Error())
+		return nil
+	}
+	return info
+}
+
+// refreshState re-reads upgrades and the reboot status and stores them.
+func (r *Runner) refreshState(ctx context.Context, serverID uuid.UUID, t *task) (*agentv1.RebootInfo, error) {
 	res, err := r.pkg(ctx, serverID, t.createdBy, t.auditID(), &agentv1.PackageAction{
 		Op: &agentv1.PackageAction_ListUpgrades_{ListUpgrades: &agentv1.PackageAction_ListUpgrades{}},
 	}, r.cfg.ActionTimeout.Duration, nil)
@@ -212,18 +224,16 @@ func (r *Runner) refreshAfterChange(ctx context.Context, serverID uuid.UUID, t *
 		err = errors.New("agent returned no upgrade list")
 	}
 	if err != nil {
-		t.out.Log("could not refresh the update list: " + err.Error())
-		return nil
+		return nil, fmt.Errorf("could not refresh the update list: %w", err)
 	}
 	info, err := r.rebootStatus(ctx, serverID, t)
 	if err != nil {
-		t.out.Log("could not read the reboot status: " + err.Error())
-		return nil
+		return nil, fmt.Errorf("could not read the reboot status: %w", err)
 	}
 	if _, err := r.storeRefresh(ctx, serverID, res.GetUpgrades(), info); err != nil {
 		r.Log.Error("store update state", "server_id", serverID, "err", err)
 	}
-	return info
+	return info, nil
 }
 
 func (r *Runner) storeRefresh(ctx context.Context, serverID uuid.UUID, list *agentv1.UpgradeList, info *agentv1.RebootInfo) (RefreshResult, error) {
@@ -296,11 +306,20 @@ func (r *Runner) install(ctx context.Context, t *task) (any, error) {
 		t.out.Log("another package operation is running on the server; retrying later")
 		return nil, jobs.RetryAfter(err, r.cfg.BusyRetryDelay.Duration)
 	}
+	if err != nil && errors.Is(err, gateway.ErrDisconnected) && ctx.Err() == nil {
+		// The upgrade is not idempotent and may still be running on the
+		// agent (its late result is discarded by the gateway).
+		return r.upgradeOutcomeUnknown(ctx, t, p.ServerID, sum)
+	}
 	if err == nil && res.GetUpgradeReport() == nil {
 		err = errors.New("agent returned no upgrade report")
 	}
 	if err != nil {
-		sum.Status, sum.Error, sum.FinishedAt = statusOf(ctx, err), clean(err.Error(), 1000), r.now().UTC()
+		sum.Status, sum.FinishedAt = statusOf(ctx, err), r.now().UTC()
+		sum.Error = clean(err.Error(), 1000)
+		if sum.Status == StatusUnknown {
+			sum.Error = jobs.ShutdownOutcomeUnknown
+		}
 		r.storeLastUpgrade(p.ServerID, sum)
 		r.auditJob(ctx, t, "updates.install.finished", p.ServerID, sum.auditDetails(), err)
 		return sum, err
@@ -318,9 +337,9 @@ func (r *Runner) install(ctx context.Context, t *task) (any, error) {
 	var jobErr error
 	if len(sum.Failed) > 0 {
 		jobErr = fmt.Errorf("%d packages failed to upgrade", len(rep.GetFailed()))
-		sum.Status, sum.Error = "failed", jobErr.Error()
+		sum.Status, sum.Error = StatusFailed, jobErr.Error()
 	} else {
-		sum.Status = "succeeded"
+		sum.Status = StatusSucceeded
 	}
 
 	info := r.refreshAfterChange(ctx, p.ServerID, t)
@@ -360,11 +379,83 @@ func (l lastUpgrade) auditDetails() map[string]any {
 		"failed_count": len(l.Failed), "rebooted": l.Rebooted, "requested_by": l.RequestedBy}
 }
 
+// Upgrade summary states (server_updates.last_upgrade.status).
+const (
+	StatusSucceeded = "succeeded"
+	StatusFailed    = "failed"
+	StatusCanceled  = "canceled"
+	// StatusUnknown: the upgrade was interrupted (agent disconnect, panel
+	// shutdown) and its outcome is not known.
+	StatusUnknown = "unknown"
+)
+
 func statusOf(ctx context.Context, err error) string {
-	if errors.Is(context.Cause(ctx), jobs.ErrCanceled) || errors.Is(err, jobs.ErrCanceled) {
-		return "canceled"
+	switch {
+	case errors.Is(context.Cause(ctx), jobs.ErrCanceled) || errors.Is(err, jobs.ErrCanceled):
+		return StatusCanceled
+	case errors.Is(context.Cause(ctx), jobs.ErrShutdown):
+		// Interrupted by the panel shutdown, not failed: the engine records
+		// the job as "outcome unknown" (lease policy fail).
+		return StatusUnknown
 	}
-	return "failed"
+	return StatusFailed
+}
+
+// upgradeOutcomeUnknown handles a disconnect of the agent during the upgrade:
+// it waits for the agent to reconnect (updates.reconnect_timeout), re-reads
+// the package state (retrying busy answers within the busy budget, the
+// upgrade may still be running) and records the upgrade as "unknown" instead
+// of a stale failure. The job fails either way: whether the upgrade
+// completed is not known.
+func (r *Runner) upgradeOutcomeUnknown(ctx context.Context, t *task, serverID uuid.UUID, sum lastUpgrade) (any, error) {
+	t.out.Log("agent disconnected during the upgrade: outcome unknown, waiting for the agent")
+	t.out.Progress("agent disconnected; waiting for it to reconnect", -1)
+	sum.Status = StatusUnknown
+	finish := func(jobErr error) (any, error) {
+		sum.Error, sum.FinishedAt = clean(jobErr.Error(), 1000), r.now().UTC()
+		r.storeLastUpgrade(serverID, sum)
+		r.auditJob(ctx, t, "updates.install.finished", serverID, sum.auditDetails(), jobErr)
+		return sum, jobErr
+	}
+	if err := r.waitConnected(ctx, serverID, r.now().Add(r.cfg.ReconnectTimeout.Duration)); err != nil {
+		return finish(fmt.Errorf("upgrade outcome unknown: the agent disconnected during the upgrade and %w", err))
+	}
+	t.out.Log("agent reconnected; re-reading the package state")
+	info, err := r.refreshWhenIdle(ctx, serverID, t)
+	if err != nil {
+		return finish(fmt.Errorf("upgrade outcome unknown: the agent disconnected during the upgrade; re-reading the package state failed: %w", err))
+	}
+	sum.RebootRequired = info.GetRequired()
+	t.out.Progress("package state re-read after the reconnect", 80)
+	return finish(errors.New("upgrade outcome unknown: the agent disconnected during the upgrade; the package state was re-read after it reconnected"))
+}
+
+// refreshWhenIdle re-reads upgrades and reboot status like refreshAfterChange
+// and retries "busy" answers (another package operation, e.g. the interrupted
+// upgrade, is still running) up to updates.busy_max_attempts times with
+// updates.busy_retry_delay in between.
+func (r *Runner) refreshWhenIdle(ctx context.Context, serverID uuid.UUID, t *task) (*agentv1.RebootInfo, error) {
+	for attempt := 1; ; attempt++ {
+		info, err := r.refreshState(ctx, serverID, t)
+		if err == nil || !isBusy(err) || attempt >= r.cfg.BusyMaxAttempts {
+			return info, err
+		}
+		t.out.Log(fmt.Sprintf("package manager still busy on the server; trying again in %s", r.cfg.BusyRetryDelay.Duration))
+		if err := sleepCtx(ctx, r.cfg.BusyRetryDelay.Duration); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	tm := time.NewTimer(d)
+	defer tm.Stop()
+	select {
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-tm.C:
+		return nil
+	}
 }
 
 func (r *Runner) storeLastUpgrade(serverID uuid.UUID, sum lastUpgrade) {
@@ -534,8 +625,13 @@ func (r *Runner) pkg(ctx context.Context, serverID uuid.UUID, requestedBy, audit
 	close(done)
 	wg.Wait()
 	if err != nil {
-		if errors.Is(err, gateway.ErrNotConnected) {
+		switch {
+		case errors.Is(err, gateway.ErrNotConnected):
 			return nil, errors.New("server is not connected")
+		case errors.Is(err, gateway.ErrDisconnected):
+			// Kept matchable: callers decide (retry an idempotent action,
+			// wait for the agent after a non-idempotent one).
+			return nil, fmt.Errorf("server disconnected before completing the action: %w", err)
 		}
 		return nil, err
 	}

@@ -103,6 +103,17 @@ SELECT * FROM cluster_config_items WHERE id = $1;
 -- name: ListConfigItems :many
 SELECT * FROM cluster_config_items WHERE cluster_id = $1 ORDER BY kind, name;
 
+-- name: ListClustersDueForDriftCheck :many
+-- Periodic drift check (drift.check_interval): clusters with configuration
+-- items whose newest drift report is older than checked_before (or that
+-- have none).
+SELECT i.cluster_id
+FROM cluster_config_items i
+LEFT JOIN drift_reports r ON r.cluster_id = i.cluster_id
+GROUP BY i.cluster_id
+HAVING max(r.checked_at) IS NULL OR max(r.checked_at) < sqlc.arg(checked_before)::timestamptz
+ORDER BY i.cluster_id;
+
 -- name: CountConfigItems :one
 SELECT count(*) FROM cluster_config_items WHERE cluster_id = $1;
 

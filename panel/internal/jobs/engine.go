@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 )
 
 var kindRe = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
@@ -44,6 +45,7 @@ type Engine struct {
 	instance string
 	hub      *hub
 	wake     chan struct{}
+	metrics  *telemetry.Metrics
 
 	mu      sync.Mutex
 	kinds   map[string]kindEntry
@@ -51,8 +53,17 @@ type Engine struct {
 	started bool
 }
 
+// Option configures optional parts of the engine.
+type Option func(*Engine)
+
+// WithMetrics records the job metrics (zenitdeck_jobs_*) in m. Without it the
+// engine records into an unexported set (telemetry.Discard).
+func WithMetrics(m *telemetry.Metrics) Option {
+	return func(e *Engine) { e.metrics = telemetry.Discard(m) }
+}
+
 // New creates an engine.
-func New(pool *pgxpool.Pool, cfg Config, log *slog.Logger) (*Engine, error) {
+func New(pool *pgxpool.Pool, cfg Config, log *slog.Logger, opts ...Option) (*Engine, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -67,11 +78,43 @@ func New(pool *pgxpool.Pool, cfg Config, log *slog.Logger) (*Engine, error) {
 		}
 		cfg.InstanceID = host + "-" + hex.EncodeToString(b)
 	}
-	return &Engine{
+	e := &Engine{
 		pool: pool, q: sqlc.New(pool), cfg: cfg, log: log.With("component", "jobs"), instance: cfg.InstanceID,
 		hub: newHub(), wake: make(chan struct{}, cfg.Concurrency),
 		kinds: map[string]kindEntry{}, running: map[uuid.UUID]context.CancelCauseFunc{},
-	}, nil
+	}
+	for _, o := range opts {
+		o(e)
+	}
+	if e.metrics == nil {
+		e.metrics = telemetry.Discard(nil)
+	}
+	return e, nil
+}
+
+// Kinds returns the registered job kinds, sorted.
+func (e *Engine) Kinds() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	kinds := make([]string, 0, len(e.kinds))
+	for k := range e.kinds {
+		kinds = append(kinds, k)
+	}
+	slices.Sort(kinds)
+	return kinds
+}
+
+// QueuedByKind returns the number of queued jobs per kind (all instances).
+func (e *Engine) QueuedByKind(ctx context.Context) (map[string]int64, error) {
+	rows, err := e.q.CountQueuedJobsByKind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int64, len(rows))
+	for _, r := range rows {
+		out[r.Kind] = r.Queued
+	}
+	return out, nil
 }
 
 // InstanceID returns the lock owner name of this instance.
@@ -335,6 +378,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	}
 	e.mu.Unlock()
 	slices.Sort(kinds)
+	e.metrics.RegisterJobKinds(kinds)
 	e.log.Info("job engine started", "instance", e.instance, "concurrency", e.cfg.Concurrency, "kinds", kinds)
 
 	var wg sync.WaitGroup
@@ -436,7 +480,11 @@ func (e *Engine) execute(engineCtx context.Context, rec Record) {
 		}
 	})
 
+	e.metrics.JobsRunning.Inc()
+	start := time.Now()
 	result, err := safeCall(hctx, k.h, j)
+	e.metrics.JobDuration.WithLabelValues(rec.Kind).Observe(time.Since(start).Seconds())
+	e.metrics.JobsRunning.Dec()
 	close(done)
 	bg.Wait()
 
@@ -489,21 +537,25 @@ func (e *Engine) heartbeat(id uuid.UUID, cancel context.CancelCauseFunc, done <-
 func (e *Engine) finish(log *slog.Logger, rec Record, k kindEntry, result any, herr, cause error) {
 	ctx, c := context.WithTimeout(context.Background(), dbTimeout)
 	defer c()
+	count := func(result string) { e.metrics.JobsFinished.WithLabelValues(rec.Kind, result).Inc() }
 	switch {
 	case errors.Is(cause, ErrCanceled):
+		count(telemetry.JobCanceled)
 		log.Info("job canceled")
 		return
 	case errors.Is(cause, ErrLeaseLost):
+		count(telemetry.JobLeaseLost)
 		log.Warn("job lease lost; outcome discarded", "err", herr)
 		return
 	case errors.Is(cause, ErrShutdown):
 		if k.o.OnLeaseExpiry == LeaseFail {
-			msg := "panel shut down while the job was running; outcome unknown"
-			if n, err := e.q.FailJob(ctx, sqlc.FailJobParams{ID: rec.ID, LockedBy: e.instance, Error: msg, Result: e.marshalResult(log, result)}); err == nil && n == 1 {
-				e.appendEvent(rec.ID, EventState, StateFailed, msg, -1)
+			if n, err := e.q.FailJob(ctx, sqlc.FailJobParams{ID: rec.ID, LockedBy: e.instance, Error: ShutdownOutcomeUnknown, Result: e.marshalResult(log, result)}); err == nil && n == 1 {
+				count(telemetry.JobFailed)
+				e.appendEvent(rec.ID, EventState, StateFailed, ShutdownOutcomeUnknown, -1)
 			}
 		} else if n, err := e.q.ReleaseJob(ctx, sqlc.ReleaseJobParams{ID: rec.ID, LockedBy: e.instance}); err == nil && n == 1 {
-			e.appendEvent(rec.ID, EventState, StateQueued, "released: panel shutting down", -1)
+			count(telemetry.JobReleased)
+			e.appendEvent(rec.ID, EventState, StateQueued, ShutdownReleased, -1)
 		}
 		log.Info("job interrupted by shutdown")
 		return
@@ -515,6 +567,7 @@ func (e *Engine) finish(log *slog.Logger, rec Record, k kindEntry, result any, h
 			return
 		}
 		if n == 1 {
+			count(telemetry.JobSucceeded)
 			e.appendEvent(rec.ID, EventState, StateSucceeded, "succeeded", 100)
 			log.Info("job succeeded")
 		}
@@ -531,6 +584,7 @@ func (e *Engine) finish(log *slog.Logger, rec Record, k kindEntry, result any, h
 			return
 		}
 		if n == 1 {
+			count(telemetry.JobRetried)
 			e.appendEvent(rec.ID, EventState, StateQueued,
 				fmt.Sprintf("attempt %d failed: %s; retrying in %s", rec.Attempts, msg, after.Round(time.Millisecond)), -1)
 			log.Warn("job failed, retrying", "err", herr, "retry_in", after)
@@ -543,6 +597,7 @@ func (e *Engine) finish(log *slog.Logger, rec Record, k kindEntry, result any, h
 		return
 	}
 	if n == 1 {
+		count(telemetry.JobFailed)
 		e.appendEvent(rec.ID, EventState, StateFailed, msg, -1)
 		log.Warn("job failed", "err", herr)
 	}
@@ -677,6 +732,7 @@ func (e *Engine) RecoverExpired(ctx context.Context) (requeued, failed int, err 
 	if err != nil {
 		return 0, 0, err
 	}
+	e.metrics.JobsLeaseExpired.WithLabelValues(telemetry.LeaseExpiredRequeued).Add(float64(len(req)))
 	for _, r := range req {
 		e.log.Warn("job lease expired, requeued", "job_id", r.ID, "kind", r.Kind)
 		e.appendEvent(r.ID, EventState, StateQueued, "lease expired; requeued", -1)
@@ -685,6 +741,7 @@ func (e *Engine) RecoverExpired(ctx context.Context) (requeued, failed int, err 
 	if err != nil {
 		return len(req), 0, err
 	}
+	e.metrics.JobsLeaseExpired.WithLabelValues(telemetry.LeaseExpiredFailed).Add(float64(len(fl)))
 	for _, r := range fl {
 		e.log.Warn("job lease expired, failed", "job_id", r.ID, "kind", r.Kind)
 		e.appendEvent(r.ID, EventState, StateFailed, "lease expired; outcome unknown", -1)

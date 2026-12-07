@@ -49,6 +49,9 @@ type Config struct {
 	// InstanceID identifies this panel instance in jobs.locked_by. Empty picks
 	// "<hostname>-<random>".
 	InstanceID string `json:"instance_id"`
+	// MetricsQueryTimeout bounds the database query behind the
+	// zenitdeck_jobs_queued metric (run once per scrape).
+	MetricsQueryTimeout Duration `json:"metrics_query_timeout"`
 }
 
 // DefaultConfig returns the defaults.
@@ -68,6 +71,8 @@ func DefaultConfig() Config {
 		WatchPollInterval:  Duration{2 * time.Second},
 		ShutdownGrace:      Duration{20 * time.Second},
 		NotifyChannel:      "zenitdeck_jobs",
+
+		MetricsQueryTimeout: Duration{2 * time.Second},
 	}
 }
 
@@ -117,6 +122,9 @@ func (c Config) Validate() error {
 	}
 	if len(c.InstanceID) > 128 {
 		errs = append(errs, errors.New("jobs.instance_id must be at most 128 characters"))
+	}
+	if c.MetricsQueryTimeout.Duration < 100*time.Millisecond || c.MetricsQueryTimeout.Duration > time.Minute {
+		errs = append(errs, errors.New("jobs.metrics_query_timeout must be between 100ms and 1m"))
 	}
 	return errors.Join(errs...)
 }

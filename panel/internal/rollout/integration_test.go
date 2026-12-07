@@ -688,3 +688,96 @@ func mustServer(t *testing.T, q *sqlc.Queries) uuid.UUID {
 	}
 	return s.ID
 }
+
+func TestIntegrationCleanupFinished(t *testing.T) {
+	pool := testDB(t)
+	ctx := context.Background()
+	eng, err := jobs.New(pool, testJobsConfig("cleanup"), discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := testRolloutConfig()
+	cfg.Retention.Duration = 180 * 24 * time.Hour
+	cfg.CleanupBatchSize = 2 // three expired workflows need two batches
+	mgr, err := New(Deps{Pool: pool, Jobs: eng, Executor: newFakeExec(), Health: &fakeProber{}, Audit: audit.New(pool, discard), Log: discard}, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	mgr.now = func() time.Time { return now }
+
+	day := 24 * time.Hour
+	seeds := []struct {
+		name     string
+		status   string
+		finished time.Duration // age; 0 = not finished
+		gone     bool
+	}{
+		{name: "old succeeded", status: "succeeded", finished: 400 * day, gone: true},
+		{name: "old failed", status: "failed", finished: 300 * day, gone: true},
+		{name: "old aborted", status: "aborted", finished: 200 * day, gone: true},
+		{name: "recent succeeded", status: "succeeded", finished: 10 * day},
+		{name: "old paused stays", status: "paused", finished: 0},
+		{name: "old running stays", status: "running", finished: 0},
+	}
+	ids := make([]uuid.UUID, len(seeds))
+	for i, s := range seeds {
+		ids[i] = uuid.New()
+		var finished *time.Time
+		if s.finished > 0 {
+			f := now.Add(-s.finished)
+			finished = &f
+		}
+		created := now.Add(-500 * day)
+		if _, err := pool.Exec(ctx, `INSERT INTO workflows (id, kind, name, status, created_at, finished_at) VALUES ($1, 'rollout', $2, $3, $4, $5)`,
+			ids[i], s.name, s.status, created, finished); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO workflow_steps (id, workflow_id, idx, batch, server_name) VALUES ($1, $2, 0, 0, 'x')`, uuid.New(), ids[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, id := range ids {
+			_, _ = pool.Exec(context.Background(), `DELETE FROM workflows WHERE id = $1`, id)
+		}
+	})
+
+	n, err := mgr.CleanupFinished(ctx)
+	if err != nil || n != 3 {
+		t.Fatalf("cleanup = %d %v", n, err)
+	}
+	for i, s := range seeds {
+		var workflows, steps int
+		if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM workflows WHERE id = $1), (SELECT count(*) FROM workflow_steps WHERE workflow_id = $1)`, ids[i]).Scan(&workflows, &steps); err != nil {
+			t.Fatal(err)
+		}
+		if gone := workflows == 0 && steps == 0; gone != s.gone || (!s.gone && (workflows != 1 || steps != 1)) {
+			t.Fatalf("%s: workflows %d steps %d, want gone=%v", s.name, workflows, steps, s.gone)
+		}
+	}
+	var audits int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action = 'rollout.cleanup' AND (details->>'deleted')::int = 3`).Scan(&audits); err != nil {
+		t.Fatal(err)
+	}
+	if audits != 1 {
+		t.Fatalf("audit entries = %d", audits)
+	}
+	// Nothing left to delete: no further audit entry.
+	if n, err := mgr.CleanupFinished(ctx); err != nil || n != 0 {
+		t.Fatalf("second cleanup = %d %v", n, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action = 'rollout.cleanup'`).Scan(&audits); err != nil {
+		t.Fatal(err)
+	}
+	if audits != 1 {
+		t.Fatalf("idle cleanup wrote an audit entry (%d)", audits)
+	}
+
+	// Retention zero keeps everything.
+	mgr.cfg.Retention.Duration = 0
+	mgr.now = func() time.Time { return now.Add(10000 * day) }
+	if n, err := mgr.CleanupFinished(ctx); err != nil || n != 0 {
+		t.Fatalf("disabled cleanup = %d %v", n, err)
+	}
+}

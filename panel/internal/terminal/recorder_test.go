@@ -224,6 +224,95 @@ func TestRecorderTruncation(t *testing.T) {
 	}
 }
 
+// TestRecorderLimitModes covers terminal.on_recording_limit: with an input
+// reserve ("input_only") input keeps being recorded after the output cap
+// until the reserve is used up; without one ("end_session") no input is
+// recorded after the cap. Input that is not recorded is reported (false).
+func TestRecorderLimitModes(t *testing.T) {
+	tests := []struct {
+		name          string
+		reserve       int64
+		wantMarker    string
+		wantInputKept bool // input right after the cap is recorded
+	}{
+		{name: "input_only", reserve: 4096, wantMarker: InputOnlyMarker, wantInputKept: true},
+		{name: "end_session", reserve: 0, wantMarker: TruncatedMarker},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st := newMemStore()
+			truncated, exhausted := 0, 0
+			opts := RecorderOptions{
+				SessionID: uuid.New(), Sealer: testSealer(t), Store: st, Header: CastHeader{Width: 80, Height: 24},
+				ChunkBytes: 4096, MaxBytes: 8192, InputReserve: tt.reserve, FlushInterval: time.Hour,
+				OnTruncate: func() { truncated++ }, OnExhausted: func() { exhausted++ },
+			}
+			r, err := NewRecorder(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 200 { // flood the output past the cap
+				r.Output([]byte(strings.Repeat("x", 100)))
+			}
+			if truncated != 1 {
+				t.Fatalf("OnTruncate called %d times", truncated)
+			}
+			if got := r.Input([]byte("whoami\r")); got != tt.wantInputKept {
+				t.Fatalf("input after the cap recorded = %v, want %v", got, tt.wantInputKept)
+			}
+			r.Output([]byte("secret output after the cap"))
+			if !r.Resize(100, 30) == tt.wantInputKept {
+				t.Fatal("resize after the cap")
+			}
+			// Use up the reserve.
+			accepted := 0
+			for range 1000 {
+				if !r.Input([]byte("typing")) {
+					break
+				}
+				accepted++
+			}
+			if exhausted != 1 || !r.Exhausted() || r.Input([]byte("more")) {
+				t.Fatalf("exhausted %d (%v), accepted %d", exhausted, r.Exhausted(), accepted)
+			}
+			if tt.wantInputKept != (accepted > 0) {
+				t.Fatalf("accepted %d inputs after the cap", accepted)
+			}
+			r.Marker("session ended: " + ReasonRecordingLimit)
+			if err := r.Close(); err != nil {
+				t.Fatal(err)
+			}
+			size, trunc := r.Stats()
+			if !trunc || size > opts.MaxBytes+opts.InputReserve {
+				t.Fatalf("size %d truncated %v", size, trunc)
+			}
+			_, evs := parseCast(t, readAll(t, st, opts))
+			markers := []string{}
+			capIdx := -1
+			for i, e := range evs {
+				if e.code == EventMarker {
+					markers = append(markers, e.data)
+					if e.data == tt.wantMarker {
+						capIdx = i
+					}
+				}
+			}
+			want := []string{tt.wantMarker, ExhaustedMarker, "session ended: " + ReasonRecordingLimit}
+			if strings.Join(markers, "|") != strings.Join(want, "|") {
+				t.Fatalf("markers = %q, want %q", markers, want)
+			}
+			after := evs[capIdx+1:]
+			if out := joinStream(after, EventOutput); out != "" {
+				t.Fatalf("output recorded after the cap: %q", out)
+			}
+			in := joinStream(after, EventInput)
+			if strings.HasPrefix(in, "whoami\r") != tt.wantInputKept || strings.Count(in, "typing") != accepted {
+				t.Fatalf("input after the cap = %q (accepted %d)", in, accepted)
+			}
+		})
+	}
+}
+
 func TestRecorderTamperDetection(t *testing.T) {
 	st := newMemStore()
 	opts := RecorderOptions{SessionID: uuid.New(), Sealer: testSealer(t), Store: st, Header: CastHeader{Width: 80, Height: 24},

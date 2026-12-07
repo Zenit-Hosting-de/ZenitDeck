@@ -11,6 +11,8 @@ import (
 	"time"
 	_ "time/tzdata" // the panel image (distroless) has no zoneinfo; time_zone must still load
 
+	"github.com/google/uuid"
+
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
 )
 
@@ -67,6 +69,18 @@ type Config struct {
 	Telegram TelegramConfig `json:"telegram"`
 	// Templates override the German default message templates (text/template).
 	Templates Templates `json:"templates"`
+	// SecurityNotifications sends security events (account lockouts) to
+	// alert channels.
+	SecurityNotifications SecurityNotificationsConfig `json:"security_notifications"`
+}
+
+// SecurityNotificationsConfig configures the admin notification of security
+// events (SECURITY.md 4.8). It needs alerts.enabled (the notifier delivers).
+type SecurityNotificationsConfig struct {
+	// Channels are alert channel ids (alert_channels) that receive a message
+	// when an account is locked after too many failed logins; empty turns
+	// the notification off.
+	Channels []uuid.UUID `json:"channels"`
 }
 
 // NotifyConfig configures delivery.
@@ -271,6 +285,19 @@ func (c Config) Validate() error {
 	if u, err := url.Parse(c.Telegram.APIBaseURL); err != nil || u.Scheme != "https" || u.Host == "" ||
 		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		errs = append(errs, fmt.Errorf("alerts.telegram.api_base_url %q must be an absolute https URL", c.Telegram.APIBaseURL))
+	}
+	seen := map[uuid.UUID]bool{}
+	if len(c.SecurityNotifications.Channels) > c.MaxChannelsPerRule {
+		errs = append(errs, fmt.Errorf("alerts.security_notifications.channels must not list more than max_channels_per_rule (%d) channels", c.MaxChannelsPerRule))
+	}
+	for _, id := range c.SecurityNotifications.Channels {
+		switch {
+		case id == uuid.Nil:
+			errs = append(errs, errors.New("alerts.security_notifications.channels must not contain the nil uuid"))
+		case seen[id]:
+			errs = append(errs, fmt.Errorf("alerts.security_notifications.channels lists %s twice", id))
+		}
+		seen[id] = true
 	}
 	if _, err := c.Templates.compile(); err != nil {
 		errs = append(errs, fmt.Errorf("alerts.templates: %w", err))

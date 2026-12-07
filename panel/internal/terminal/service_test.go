@@ -318,6 +318,15 @@ func TestConfigValidate(t *testing.T) {
 		{name: "bad term", mutate: func(c *Config) { c.Term = "xterm 256" }, wantErr: true},
 		{name: "per user above global", mutate: func(c *Config) { c.MaxTicketsPerUser = c.MaxTickets + 1 }, wantErr: true},
 		{name: "ping too short", mutate: func(c *Config) { c.PingInterval = Duration{Duration: time.Millisecond} }, wantErr: true},
+		{name: "end session on limit", mutate: func(c *Config) { c.OnRecordingLimit = RecordingLimitEndSession }},
+		{name: "unknown limit mode", mutate: func(c *Config) { c.OnRecordingLimit = "drop" }, wantErr: true},
+		{name: "input reserve too small", mutate: func(c *Config) { c.MaxRecordingInputBytes = 1024 }, wantErr: true},
+		{name: "input reserve too large", mutate: func(c *Config) { c.MaxRecordingInputBytes = 2 << 30 }, wantErr: true},
+		{name: "retention off", mutate: func(c *Config) { c.RecordingRetention = Duration{} }},
+		{name: "retention too short", mutate: func(c *Config) { c.RecordingRetention = Duration{Duration: time.Hour} }, wantErr: true},
+		{name: "cleanup interval too short", mutate: func(c *Config) { c.CleanupInterval = Duration{Duration: time.Second} }, wantErr: true},
+		{name: "cleanup batch zero", mutate: func(c *Config) { c.CleanupBatchSize = 0 }, wantErr: true},
+		{name: "cleanup batch too large", mutate: func(c *Config) { c.CleanupBatchSize = 10001 }, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

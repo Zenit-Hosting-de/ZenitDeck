@@ -7,6 +7,7 @@
 package telemetry
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -99,6 +100,52 @@ const (
 	CertAgentGateway = "agent_gateway"
 )
 
+// Label values of zenitdeck_jobs_finished_total{result}: the outcome of one
+// attempt of a job handler.
+const (
+	JobSucceeded = "succeeded"
+	JobFailed    = "failed"
+	// JobRetried: the attempt failed with a retryable error and the job was
+	// queued again.
+	JobRetried  = "retried"
+	JobCanceled = "canceled"
+	// JobLeaseLost: the lease could not be renewed; the outcome was discarded.
+	JobLeaseLost = "lease_lost"
+	// JobReleased: interrupted by a panel shutdown and released to the queue
+	// (lease policy requeue); LeaseFail kinds count as failed.
+	JobReleased = "released"
+)
+
+// JobResults are all values of zenitdeck_jobs_finished_total{result}.
+var JobResults = []string{JobSucceeded, JobFailed, JobRetried, JobCanceled, JobLeaseLost, JobReleased}
+
+// Label values of zenitdeck_jobs_lease_expired_total{action}.
+const (
+	LeaseExpiredRequeued = "requeued"
+	LeaseExpiredFailed   = "failed"
+)
+
+// Label values of zenitdeck_alert_notifications_total{result}.
+const (
+	NotifySent    = "sent"
+	NotifyFailed  = "failed"
+	NotifyDropped = "dropped"
+)
+
+// Label values of zenitdeck_alert_evaluations_total{result}.
+const (
+	EvalOK    = "ok"
+	EvalError = "error"
+)
+
+// Label values of zenitdeck_data_stream_open_failures_total{reason}.
+const (
+	StreamOpenLimit        = "limit"
+	StreamOpenTimeout      = "timeout"
+	StreamOpenNotConnected = "not_connected"
+	StreamOpenRejected     = "rejected"
+)
+
 // Metrics are the panel's own metrics.
 type Metrics struct {
 	registry *prometheus.Registry
@@ -128,6 +175,23 @@ type Metrics struct {
 
 	RPCRequests *prometheus.CounterVec   // procedure, code
 	RPCDuration *prometheus.HistogramVec // procedure
+
+	// Job engine (panel/internal/jobs).
+	JobsFinished     *prometheus.CounterVec   // kind, result
+	JobDuration      *prometheus.HistogramVec // kind
+	JobsRunning      prometheus.Gauge
+	JobsLeaseExpired *prometheus.CounterVec // action=requeued|failed
+
+	// Alerting (panel/internal/alerts).
+	AlertNotifications      *prometheus.CounterVec // channel_kind, result
+	AlertEvaluations        *prometheus.CounterVec // result=ok|error
+	AlertEvaluationDuration prometheus.Histogram
+	AlertLastEvalSuccess    prometheus.Gauge
+	AlertsOpen              *prometheus.GaugeVec // state=pending|firing
+
+	// Web terminal and data streams.
+	TerminalSessions   *prometheus.CounterVec // reason
+	StreamOpenFailures *prometheus.CounterVec // reason
 }
 
 // ProcedureOther is the procedure label of requests to unknown procedures
@@ -186,6 +250,30 @@ func New() *Metrics {
 		RPCDuration: f.histogramVec("rpc_duration_seconds",
 			"Duration of Connect API requests (streams: until they end) by procedure.",
 			[]float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60, 300, 3600}, "procedure"),
+		JobsFinished: f.counterVec("jobs_finished_total",
+			"Finished attempts of job handlers by job kind and result.", "kind", "result"),
+		JobDuration: f.histogramVec("job_duration_seconds",
+			"Run time of one attempt of a job handler by job kind.",
+			[]float64{.05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60, 300, 900, 1800, 3600, 7200, 14400}, "kind"),
+		JobsRunning: f.gauge("jobs_running",
+			"Job handlers currently running in this panel instance."),
+		JobsLeaseExpired: f.counterVec("jobs_lease_expired_total",
+			"Running jobs whose lease expired (crashed instance) by recovery action.", "action"),
+		AlertNotifications: f.counterVec("alert_notifications_total",
+			"Alert notifications by channel kind and result.", "channel_kind", "result"),
+		AlertEvaluations: f.counterVec("alert_evaluations_total",
+			"Periodic alert rule evaluations by result.", "result"),
+		AlertEvaluationDuration: f.histogram("alert_evaluation_duration_seconds",
+			"Duration of one periodic alert rule evaluation.",
+			[]float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30}),
+		AlertLastEvalSuccess: f.gauge("alert_last_evaluation_success_timestamp_seconds",
+			"Time (Unix) of the last successful periodic alert evaluation (0 before the first)."),
+		AlertsOpen: f.gaugeVec("alerts_open",
+			"Open alerts by state after the last evaluation.", "state"),
+		TerminalSessions: f.counterVec("terminal_sessions_total",
+			"Ended web terminal sessions by end reason.", "reason"),
+		StreamOpenFailures: f.counterVec("data_stream_open_failures_total",
+			"Data streams (log follow, terminal) that could not be opened by reason.", "reason"),
 	}
 	// Pre-create the documented label values so that they are exported as 0
 	// before the first event (rate() and alerts need the series to exist).
@@ -214,7 +302,101 @@ func New() *Metrics {
 	for _, k := range []string{DropInventory, DropCertificateRequest, DropEvent} {
 		m.AgentMessagesDropped.WithLabelValues(k)
 	}
+	for _, a := range []string{LeaseExpiredRequeued, LeaseExpiredFailed} {
+		m.JobsLeaseExpired.WithLabelValues(a)
+	}
+	for _, r := range []string{EvalOK, EvalError} {
+		m.AlertEvaluations.WithLabelValues(r)
+	}
+	for _, s := range []string{"pending", "firing"} {
+		m.AlertsOpen.WithLabelValues(s)
+	}
+	for _, r := range []string{StreamOpenLimit, StreamOpenTimeout, StreamOpenNotConnected, StreamOpenRejected} {
+		m.StreamOpenFailures.WithLabelValues(r)
+	}
 	return m
+}
+
+// RegisterJobKinds pre-creates the job series of the registered kinds
+// (zenitdeck_jobs_finished_total for every result, the duration histogram).
+func (m *Metrics) RegisterJobKinds(kinds []string) {
+	for _, k := range kinds {
+		for _, r := range JobResults {
+			m.JobsFinished.WithLabelValues(k, r)
+		}
+		m.JobDuration.WithLabelValues(k)
+	}
+}
+
+// QueuedJobsFunc returns the number of queued jobs per kind. It is called
+// once per scrape with a short timeout.
+type QueuedJobsFunc func(ctx context.Context) (map[string]int64, error)
+
+// RegisterJobQueue exports zenitdeck_jobs_queued{kind}, read once per scrape
+// with timeout; kinds lists the label values always exported (0 when none is
+// queued). A failed read exports nothing (and counts no error series).
+func (m *Metrics) RegisterJobQueue(kinds []string, timeout time.Duration, fn QueuedJobsFunc) {
+	m.registry.MustRegister(&queuedCollector{kinds: kinds, timeout: timeout, fn: fn,
+		desc: prometheus.NewDesc(prometheus.BuildFQName(namespace, "", "jobs_queued"),
+			"Queued jobs (all panel instances) by job kind, read once per scrape.", []string{"kind"}, nil)})
+}
+
+type queuedCollector struct {
+	kinds   []string
+	timeout time.Duration
+	fn      QueuedJobsFunc
+	desc    *prometheus.Desc
+}
+
+func (c *queuedCollector) Describe(ch chan<- *prometheus.Desc) { ch <- c.desc }
+
+func (c *queuedCollector) Collect(ch chan<- prometheus.Metric) {
+	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	defer cancel()
+	counts, err := c.fn(ctx)
+	if err != nil {
+		return
+	}
+	for _, k := range c.kinds {
+		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, float64(counts[k]), k)
+	}
+}
+
+// RegisterAlertNotifyQueue exports zenitdeck_alert_notify_queue_length.
+func (m *Metrics) RegisterAlertNotifyQueue(length func() int) {
+	m.registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Namespace: namespace, Name: "alert_notify_queue_length",
+		Help: "Alert notifications waiting in the delivery queue."}, func() float64 { return float64(length()) }))
+}
+
+// RegisterTerminal exports zenitdeck_terminal_sessions_active and
+// zenitdeck_terminal_tickets_outstanding.
+func (m *Metrics) RegisterTerminal(active, tickets func() int) {
+	m.registry.MustRegister(
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Namespace: namespace, Name: "terminal_sessions_active",
+			Help: "Open web terminal sessions."}, func() float64 { return float64(active()) }),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Namespace: namespace, Name: "terminal_tickets_outstanding",
+			Help: "Issued web terminal tickets not yet redeemed or expired."}, func() float64 { return float64(tickets()) }),
+	)
+}
+
+// RegisterStreams exports zenitdeck_data_streams{state=pending|active}.
+func (m *Metrics) RegisterStreams(counts func() (pending, active int)) {
+	m.registry.MustRegister(&streamsCollector{counts: counts,
+		desc: prometheus.NewDesc(prometheus.BuildFQName(namespace, "", "data_streams"),
+			"Agent data streams (log follow, terminal) by state.", []string{"state"}, nil)})
+}
+
+type streamsCollector struct {
+	counts func() (int, int)
+	desc   *prometheus.Desc
+}
+
+func (c *streamsCollector) Describe(ch chan<- *prometheus.Desc) { ch <- c.desc }
+
+func (c *streamsCollector) Collect(ch chan<- prometheus.Metric) {
+	p, a := c.counts()
+	ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, float64(p), "pending")
+	ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, float64(a), "active")
 }
 
 // SetCertificateExpiry exports the expiry of a certificate

@@ -18,6 +18,8 @@ import (
 
 	"github.com/google/uuid"
 	"golang.org/x/time/rate"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 )
 
 // Notification is a message for a set of channels.
@@ -72,7 +74,13 @@ type NotifierOptions struct {
 	HTTPClient *http.Client
 	// Senders replaces the sender per channel kind.
 	Senders map[string]Sender
+	// Metrics records zenitdeck_alert_notifications_total (nil: not exported).
+	Metrics *telemetry.Metrics
 }
+
+// channelKindUnknown is the channel_kind label of notifications whose
+// channel could not be loaded (dropped before delivery, load errors).
+const channelKindUnknown = "unknown"
 
 // Notifier delivers notifications with retry, exponential backoff and a rate
 // limit per channel. Failures are logged (never audited).
@@ -89,6 +97,7 @@ type Notifier struct {
 
 	sleep func(ctx context.Context, d time.Duration) error
 
+	metrics               *telemetry.Metrics
 	sent, failed, dropped atomic.Uint64
 }
 
@@ -119,16 +128,43 @@ func NewNotifier(cfg Config, channels ChannelLoader, log *slog.Logger, opts Noti
 	for k, s := range opts.Senders {
 		senders[k] = s
 	}
+	m := telemetry.Discard(opts.Metrics)
+	for _, k := range []string{ChannelSMTP, ChannelDiscord, ChannelTelegram, channelKindUnknown} {
+		for _, r := range []string{telemetry.NotifySent, telemetry.NotifyFailed, telemetry.NotifyDropped} {
+			m.AlertNotifications.WithLabelValues(k, r)
+		}
+	}
 	return &Notifier{
 		cfg: cfg, tmpl: tmpl, channels: channels, senders: senders, log: log,
 		queue: make(chan delivery, cfg.Notify.QueueSize), limiters: map[uuid.UUID]*rate.Limiter{},
-		sleep: sleepCtx,
+		sleep: sleepCtx, metrics: m,
 	}, nil
 }
 
 // Stats returns delivered, failed and dropped counts since start.
 func (n *Notifier) Stats() (sent, failed, dropped uint64) {
 	return n.sent.Load(), n.failed.Load(), n.dropped.Load()
+}
+
+// QueueLength returns the number of queued deliveries.
+func (n *Notifier) QueueLength() int { return len(n.queue) }
+
+// count records a delivery outcome; kind is bounded to the known kinds.
+func (n *Notifier) count(kind, result string) {
+	switch kind {
+	case ChannelSMTP, ChannelDiscord, ChannelTelegram:
+	default:
+		kind = channelKindUnknown
+	}
+	switch result {
+	case telemetry.NotifySent:
+		n.sent.Add(1)
+	case telemetry.NotifyFailed:
+		n.failed.Add(1)
+	case telemetry.NotifyDropped:
+		n.dropped.Add(1)
+	}
+	n.metrics.AlertNotifications.WithLabelValues(kind, result).Inc()
 }
 
 // Run delivers queued notifications until ctx is canceled.
@@ -157,7 +193,7 @@ func (n *Notifier) Dispatch(nt Notification) {
 		select {
 		case n.queue <- delivery{channelID: id, alertID: nt.AlertID, data: nt.Data}:
 		default:
-			n.dropped.Add(1)
+			n.count(channelKindUnknown, telemetry.NotifyDropped)
 			n.log.Error("alert notification dropped: queue full", "channel_id", id, "alert_id", nt.AlertID)
 		}
 	}
@@ -181,7 +217,7 @@ func (n *Notifier) deliver(ctx context.Context, d delivery) {
 		if errors.Is(err, ErrChannelNotFound) {
 			log.Warn("alert notification skipped: channel deleted")
 		} else {
-			n.failed.Add(1)
+			n.count(channelKindUnknown, telemetry.NotifyFailed)
 			log.Error("alert notification failed: load channel", "err", err)
 		}
 		return
@@ -192,7 +228,7 @@ func (n *Notifier) deliver(ctx context.Context, d delivery) {
 	}
 	sender, ok := n.senders[ch.Kind]
 	if !ok {
-		n.failed.Add(1)
+		n.count(ch.Kind, telemetry.NotifyFailed)
 		log.Error("alert notification failed: unknown channel kind", "channel_kind", ch.Kind)
 		return
 	}
@@ -200,20 +236,20 @@ func (n *Notifier) deliver(ctx context.Context, d delivery) {
 	data.Channel = ch.Name
 	msg, err := n.tmpl.render(data)
 	if err != nil {
-		n.failed.Add(1)
+		n.count(ch.Kind, telemetry.NotifyFailed)
 		log.Error("alert notification failed: render template", "err", err)
 		return
 	}
 	msg.Time = time.Now()
 	attempts, err := n.sendWithRetry(ctx, ch, sender, msg)
 	if err != nil {
-		n.failed.Add(1)
+		n.count(ch.Kind, telemetry.NotifyFailed)
 		if ctx.Err() == nil {
 			log.Error("alert notification failed", "channel", ch.Name, "channel_kind", ch.Kind, "attempts", attempts, "err", err)
 		}
 		return
 	}
-	n.sent.Add(1)
+	n.count(ch.Kind, telemetry.NotifySent)
 	log.Debug("alert notification sent", "channel", ch.Name, "attempts", attempts)
 }
 

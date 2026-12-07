@@ -16,6 +16,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 )
 
 const testToken = "123456:ABCdefGHIjklMNOpqrSTUvwxYZ012345678"
@@ -480,4 +483,71 @@ func mustAddr(t *testing.T, s string) *mail.Address {
 		t.Fatal(err)
 	}
 	return a
+}
+
+// TestNotifierMetrics checks zenitdeck_alert_notifications_total for sent,
+// failed and dropped notifications and the queue length.
+func TestNotifierMetrics(t *testing.T) {
+	permanent := &SendError{Err: errors.New("HTTP 400"), Permanent: true}
+	tests := []struct {
+		name        string
+		kind        string
+		errs        []error
+		queueSize   int
+		dispatch    int // channels of one notification (all the same channel)
+		run         bool
+		wantSent    float64
+		wantFailed  float64
+		wantDropped float64
+		wantQueue   int
+	}{
+		{name: "sent", kind: ChannelDiscord, queueSize: 10, dispatch: 1, run: true, wantSent: 1},
+		{name: "failed", kind: ChannelTelegram, errs: []error{permanent}, queueSize: 10, dispatch: 1, run: true, wantFailed: 1},
+		{name: "dropped when the queue is full", kind: ChannelSMTP, queueSize: 1, dispatch: 3, wantDropped: 2, wantQueue: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Notify.QueueSize = tt.queueSize
+			m := telemetry.New()
+			chID := uuid.New()
+			sender := &scriptedSender{errs: tt.errs}
+			n, err := NewNotifier(cfg, fakeLoader{chID: {ID: chID, Name: "x", Kind: tt.kind, Enabled: true}}, quietLog(),
+				NotifierOptions{Senders: map[string]Sender{tt.kind: sender}, Metrics: m})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := make([]uuid.UUID, tt.dispatch)
+			for i := range ids {
+				ids[i] = chID
+			}
+			n.Dispatch(Notification{AlertID: uuid.New(), ChannelIDs: ids, Data: TemplateData{Status: MsgFiring, Rule: "r"}})
+			if got := n.QueueLength(); got != min(tt.dispatch, tt.queueSize) {
+				t.Fatalf("queue length = %d", got)
+			}
+			if tt.run {
+				d := <-n.queue
+				n.deliver(context.Background(), d)
+			}
+			if got := n.QueueLength(); got != tt.wantQueue {
+				t.Fatalf("queue length = %d, want %d", got, tt.wantQueue)
+			}
+			for _, c := range []struct {
+				kind, result string
+				want         float64
+			}{
+				{tt.kind, telemetry.NotifySent, tt.wantSent},
+				{tt.kind, telemetry.NotifyFailed, tt.wantFailed},
+				{channelKindUnknown, telemetry.NotifyDropped, tt.wantDropped},
+			} {
+				if got := testutil.ToFloat64(m.AlertNotifications.WithLabelValues(c.kind, c.result)); got != c.want {
+					t.Errorf("alert_notifications_total{channel_kind=%q,result=%q} = %v, want %v", c.kind, c.result, got, c.want)
+				}
+			}
+			// Every kind is exported from the start.
+			if n := testutil.CollectAndCount(m.AlertNotifications, "zenitdeck_alert_notifications_total"); n != 12 {
+				t.Fatalf("%d series, want 12", n)
+			}
+		})
+	}
 }

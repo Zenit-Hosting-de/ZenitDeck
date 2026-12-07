@@ -384,6 +384,38 @@ func (q *Queries) ListClusterMembers(ctx context.Context, clusterID uuid.UUID) (
 	return items, nil
 }
 
+const listClustersDueForDriftCheck = `-- name: ListClustersDueForDriftCheck :many
+SELECT i.cluster_id
+FROM cluster_config_items i
+LEFT JOIN drift_reports r ON r.cluster_id = i.cluster_id
+GROUP BY i.cluster_id
+HAVING max(r.checked_at) IS NULL OR max(r.checked_at) < $1::timestamptz
+ORDER BY i.cluster_id
+`
+
+// Periodic drift check (drift.check_interval): clusters with configuration
+// items whose newest drift report is older than checked_before (or that
+// have none).
+func (q *Queries) ListClustersDueForDriftCheck(ctx context.Context, checkedBefore time.Time) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listClustersDueForDriftCheck, checkedBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var cluster_id uuid.UUID
+		if err := rows.Scan(&cluster_id); err != nil {
+			return nil, err
+		}
+		items = append(items, cluster_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listClustersOfServer = `-- name: ListClustersOfServer :many
 SELECT c.id, c.name, m.roles
 FROM logical_cluster_members m

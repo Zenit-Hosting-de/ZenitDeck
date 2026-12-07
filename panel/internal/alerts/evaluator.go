@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
 )
@@ -36,6 +37,9 @@ type EvaluatorDeps struct {
 	PublicURL string
 	// Now is the clock (tests); nil = time.Now.
 	Now func() time.Time
+	// Metrics records the evaluation metrics (zenitdeck_alert_evaluation*,
+	// zenitdeck_alerts_open); nil = not exported.
+	Metrics *telemetry.Metrics
 }
 
 // Evaluator evaluates the rules periodically and on agent events and drives
@@ -70,6 +74,7 @@ func NewEvaluator(cfg Config, d EvaluatorDeps) (*Evaluator, error) {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
+	d.Metrics = telemetry.Discard(d.Metrics)
 	return &Evaluator{d: d, cfg: cfg, loc: cfg.location(), start: d.Now()}, nil
 }
 
@@ -204,8 +209,31 @@ type observation struct {
 	details     map[string]string
 }
 
-// Tick runs one evaluation.
+// Tick runs one evaluation and records its metrics.
 func (e *Evaluator) Tick(ctx context.Context) error {
+	m := e.d.Metrics
+	start := time.Now()
+	err := e.tick(ctx)
+	m.AlertEvaluationDuration.Observe(time.Since(start).Seconds())
+	if err != nil {
+		m.AlertEvaluations.WithLabelValues(telemetry.EvalError).Inc()
+		return err
+	}
+	m.AlertEvaluations.WithLabelValues(telemetry.EvalOK).Inc()
+	m.AlertLastEvalSuccess.Set(float64(e.d.Now().Unix()))
+	open := map[string]int{StatePending: 0, StateFiring: 0}
+	for _, a := range e.snap.open {
+		if _, ok := open[a.State]; ok {
+			open[a.State]++
+		}
+	}
+	for state, n := range open {
+		m.AlertsOpen.WithLabelValues(state).Set(float64(n))
+	}
+	return nil
+}
+
+func (e *Evaluator) tick(ctx context.Context) error {
 	now := e.d.Now()
 	snap, err := e.load(ctx, now)
 	if err != nil {

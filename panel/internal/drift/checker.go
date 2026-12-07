@@ -57,6 +57,9 @@ type CheckPayload struct {
 	ClusterID uuid.UUID   `json:"cluster_id"`
 	ItemIDs   []uuid.UUID `json:"item_ids,omitempty"`
 	ServerIDs []uuid.UUID `json:"server_ids,omitempty"`
+	// SkipUnavailable skips members whose agent is not connected or that
+	// are in maintenance (periodic checks); their reports stay as they are.
+	SkipUnavailable bool `json:"skip_unavailable,omitempty"`
 }
 
 // CheckResult is the result of drift.check.
@@ -65,6 +68,8 @@ type CheckResult struct {
 	InSync    int `json:"in_sync"`
 	OutOfSync int `json:"out_of_sync"`
 	Errors    int `json:"errors"`
+	// Skipped counts the servers left out by SkipUnavailable.
+	Skipped int `json:"skipped,omitempty"`
 }
 
 // Output receives progress lines (*jobs.Job).
@@ -80,6 +85,7 @@ type Checker struct {
 	reg    *Registry
 	cfg    Config
 	log    *slog.Logger
+	now    func() time.Time
 }
 
 // NewChecker creates the checker.
@@ -90,7 +96,7 @@ func NewChecker(store Store, agents Agent, reg *Registry, cfg Config, log *slog.
 	if store == nil || agents == nil || reg == nil || log == nil {
 		return nil, errors.New("drift: missing dependency")
 	}
-	return &Checker{store: store, agents: agents, reg: reg, cfg: cfg, log: log.With("component", "drift")}, nil
+	return &Checker{store: store, agents: agents, reg: reg, cfg: cfg, log: log.With("component", "drift"), now: time.Now}, nil
 }
 
 // Registry returns the kind registry.
@@ -159,8 +165,13 @@ func (c *Checker) Check(ctx context.Context, p CheckPayload, requestedBy, auditI
 	// (the agent serializes package operations anyway).
 	perServer := map[uuid.UUID][]pair{}
 	var order []uuid.UUID
+	now := c.now()
 	for _, m := range members {
 		if len(p.ServerIDs) > 0 && !slices.Contains(p.ServerIDs, m.ServerID) {
+			continue
+		}
+		if p.SkipUnavailable && !c.available(m, now) {
+			res.Skipped++
 			continue
 		}
 		for _, it := range items {
@@ -233,6 +244,15 @@ func (c *Checker) Check(ctx context.Context, p CheckPayload, requestedBy, auditI
 	}
 	out.Progress(fmt.Sprintf("%d in sync, %d drifted, %d errors", res.InSync, res.OutOfSync, res.Errors), 100)
 	return res, nil
+}
+
+// available reports whether a member's agent is connected and the server is
+// not in maintenance.
+func (c *Checker) available(m sqlc.ListClusterMembersRow, now time.Time) bool {
+	if m.MaintenanceUntil != nil && m.MaintenanceUntil.After(now) {
+		return false
+	}
+	return c.agents.IsConnected(m.ServerID)
 }
 
 // Observe reads the state of item on a server and compares it.

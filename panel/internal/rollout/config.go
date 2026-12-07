@@ -56,6 +56,13 @@ type Config struct {
 	MaxItems int `json:"max_items"`
 	// MaxNameLength bounds the display name.
 	MaxNameLength int `json:"max_name_length"`
+	// Retention is how long finished rollouts (succeeded, failed, aborted)
+	// and their steps are kept; zero keeps them forever. Active rollouts are
+	// never deleted. CleanupInterval is how often expired rollouts are
+	// deleted, CleanupBatchSize bounds the rows of one delete statement.
+	Retention        Duration `json:"retention"`
+	CleanupInterval  Duration `json:"cleanup_interval"`
+	CleanupBatchSize int      `json:"cleanup_batch_size"`
 }
 
 // DefaultConfig returns the defaults.
@@ -80,6 +87,9 @@ func DefaultConfig() Config {
 		MaxPackageNames:     500,
 		MaxItems:            100,
 		MaxNameLength:       100,
+		Retention:           Duration{Duration: 180 * 24 * time.Hour},
+		CleanupInterval:     Duration{Duration: time.Hour},
+		CleanupBatchSize:    100,
 	}
 }
 
@@ -109,5 +119,8 @@ func (c Config) Validate() error {
 	check(c.MaxPackageNames >= 1 && c.MaxPackageNames <= 500, "rollout.max_package_names must be between 1 and 500")
 	check(c.MaxItems >= 1 && c.MaxItems <= 1000, "rollout.max_items must be between 1 and 1000")
 	check(c.MaxNameLength >= 10 && c.MaxNameLength <= 500, "rollout.max_name_length must be between 10 and 500")
+	check(c.Retention.Duration == 0 || c.Retention.Duration >= 24*time.Hour, "rollout.retention must be 0 (keep forever) or at least 24h")
+	check(c.CleanupInterval.Duration >= time.Minute && c.CleanupInterval.Duration <= 24*time.Hour, "rollout.cleanup_interval must be between 1m and 24h")
+	check(c.CleanupBatchSize >= 1 && c.CleanupBatchSize <= 10000, "rollout.cleanup_batch_size must be between 1 and 10000")
 	return errors.Join(errs...)
 }

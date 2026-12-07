@@ -625,10 +625,18 @@ func (m *Manager) Watch(ctx context.Context, id uuid.UUID, send func(Rollout) er
 }
 
 // Run re-enqueues runners of active workflows that have none (every
-// RecoveryInterval) until ctx ends.
+// RecoveryInterval) and deletes expired finished workflows (every
+// CleanupInterval, when Retention is set) until ctx ends.
 func (m *Manager) Run(ctx context.Context) {
 	t := time.NewTicker(m.cfg.RecoveryInterval.Duration)
 	defer t.Stop()
+	var cleanup <-chan time.Time
+	if m.cfg.Retention.Duration > 0 {
+		ct := time.NewTicker(m.cfg.CleanupInterval.Duration)
+		defer ct.Stop()
+		cleanup = ct.C
+		m.runCleanup(ctx)
+	}
 	for {
 		if _, err := m.RecoverOrphans(ctx); err != nil && ctx.Err() == nil {
 			m.Log.Warn("recover rollouts", "err", err)
@@ -637,8 +645,56 @@ func (m *Manager) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-cleanup:
+			m.runCleanup(ctx)
 		}
 	}
+}
+
+func (m *Manager) runCleanup(ctx context.Context) {
+	if _, err := m.CleanupFinished(ctx); err != nil && ctx.Err() == nil {
+		m.Log.Error("rollout cleanup failed", "err", err)
+	}
+}
+
+// CleanupFinished deletes finished workflows (and their steps) that ended
+// more than rollout.retention ago, in batches of cleanup_batch_size. It
+// writes one audit entry when something was deleted, so an idle cleanup
+// does not flood the audit log. Retention zero keeps everything.
+func (m *Manager) CleanupFinished(ctx context.Context) (int64, error) {
+	retention := m.cfg.Retention.Duration
+	if retention <= 0 {
+		return 0, nil
+	}
+	cutoff := m.now().Add(-retention)
+	batch := m.cfg.CleanupBatchSize
+	var total int64
+	var err error
+	for ctx.Err() == nil {
+		var n int64
+		n, err = m.q.DeleteFinishedWorkflows(ctx, sqlc.DeleteFinishedWorkflowsParams{FinishedBefore: cutoff, MaxRows: int32(batch)})
+		total += n
+		if err != nil || n < int64(batch) {
+			break
+		}
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if total > 0 {
+		m.Log.Info("finished rollouts deleted (retention)", "count", total, "finished_before", cutoff)
+		e := audit.Entry{
+			Time: m.now(), Actor: "system", Action: "rollout.cleanup", TargetKind: "workflow",
+			Details: map[string]any{"deleted": total, "finished_before": cutoff.UTC().Format(time.RFC3339), "retention": retention.String()},
+			Result:  audit.ResultOK,
+		}
+		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		if aerr := m.Audit.Write(actx, e); aerr != nil {
+			m.Log.Error("audit write failed", "action", e.Action, "err", aerr)
+		}
+		cancel()
+	}
+	return total, err
 }
 
 // RecoverOrphans enqueues a runner for every pending/running workflow whose

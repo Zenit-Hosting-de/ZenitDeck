@@ -2,6 +2,8 @@ package updates
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/migrations"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
@@ -209,6 +212,121 @@ func TestIntegrationInstallEndToEnd(t *testing.T) {
 	}
 	if broken, err := al.Verify(ctx); err != nil || broken != 0 {
 		t.Fatalf("audit chain broken at %d: %v", broken, err)
+	}
+}
+
+// TestIntegrationShutdownDuringJob shuts the job engine down while an
+// install (lease policy fail) or refresh (lease policy requeue) job waits for
+// its agent action. As in App.Serve, the agent connections are closed only
+// after the engine stopped: the jobs end as "outcome unknown" or are released
+// to the queue, never with "agent disconnected".
+func TestIntegrationShutdownDuringJob(t *testing.T) {
+	pool := startDB(t)
+	log := quietLog()
+	q := sqlc.New(pool)
+	tests := []struct {
+		name      string
+		kind      string
+		payload   func(uuid.UUID) any
+		wantState jobs.State
+		wantError string
+		wantEvent string
+	}{
+		{name: "install fails as outcome unknown", kind: KindInstall,
+			payload: func(id uuid.UUID) any {
+				return InstallPayload{ServerID: id, Mode: ModeAll, RebootPolicy: RebootNever, RequestedBy: "alice"}
+			},
+			wantState: jobs.StateFailed, wantError: jobs.ShutdownOutcomeUnknown, wantEvent: jobs.ShutdownOutcomeUnknown},
+		{name: "refresh is released", kind: KindRefresh,
+			payload:   func(id uuid.UUID) any { return RefreshPayload{ServerID: id} },
+			wantState: jobs.StateQueued, wantEvent: jobs.ShutdownReleased},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			srv := uuid.New()
+			if _, err := pool.Exec(ctx, `INSERT INTO servers (id, name, status, inventory) VALUES ($1, $2, 'online', $3)`,
+				srv, "srv-"+srv.String()[:8], inventoryJSON(time.Now().Add(-time.Hour))); err != nil {
+				t.Fatal(err)
+			}
+			jcfg := jobs.DefaultConfig()
+			jcfg.PollInterval.Duration = 100 * time.Millisecond
+			jcfg.ShutdownGrace.Duration = 300 * time.Millisecond
+			jcfg.NotifyChannel = "jobs_" + strings.ReplaceAll(srv.String()[:8], "-", "")
+			engine, err := jobs.New(pool, jcfg, log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			agent := newFakeAgent()
+			agent.setConnected(srv, true)
+			started := make(chan struct{}, 1)
+			gatewayClosed := make(chan struct{})
+			agent.respondCtx = func(ctx context.Context, _ uuid.UUID, _ *agentv1.PackageAction) (*agentv1.ActionResult, error) {
+				started <- struct{}{}
+				select { // the agent keeps working; the panel stops waiting
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-gatewayClosed:
+					return nil, gateway.ErrDisconnected
+				}
+			}
+			runner, err := NewRunner(RunnerDeps{Store: q, Agents: agent, Jobs: engine, Audit: audit.New(pool, log), Log: log}, DefaultConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := runner.Register(engine); err != nil {
+				t.Fatal(err)
+			}
+			rec, err := engine.Enqueue(ctx, pool, tt.kind, tt.payload(srv), jobs.EnqueueOptions{TargetKind: "server", TargetID: srv.String()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runCtx, stop := context.WithCancel(ctx)
+			done := make(chan struct{})
+			go func() { _ = engine.Run(runCtx); close(done) }()
+			select {
+			case <-started:
+			case <-time.After(20 * time.Second):
+				t.Fatal("job did not start")
+			}
+			stop()
+			select { // App.Serve: drain the engine, then close the agent connections
+			case <-done:
+			case <-time.After(20 * time.Second):
+				t.Fatal("engine did not stop")
+			}
+			close(gatewayClosed)
+
+			got, err := engine.Get(ctx, rec.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if jobs.State(got.State) != tt.wantState || got.Error != tt.wantError {
+				t.Fatalf("job state %q error %q, want %q %q", got.State, got.Error, tt.wantState, tt.wantError)
+			}
+			evs, err := engine.Events(ctx, rec.ID, 0, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if last := evs[len(evs)-1]; last.Message != tt.wantEvent {
+				t.Fatalf("last event %q, want %q", last.Message, tt.wantEvent)
+			}
+			for _, ev := range evs {
+				if strings.Contains(ev.Message, "disconnected") {
+					t.Fatalf("event %q", ev.Message)
+				}
+			}
+			if tt.kind == KindInstall {
+				row, err := q.GetServerUpdates(ctx, srv)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var lu lastUpgrade
+				if err := json.Unmarshal(row.LastUpgrade, &lu); err != nil || lu.Status != StatusUnknown || lu.Error != jobs.ShutdownOutcomeUnknown {
+					t.Fatalf("last upgrade %s (%v)", row.LastUpgrade, err)
+				}
+			}
+		})
 	}
 }
 

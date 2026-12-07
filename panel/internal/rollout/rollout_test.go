@@ -546,12 +546,27 @@ func TestExecutorReconcile(t *testing.T) {
 }
 
 func TestConfigValidate(t *testing.T) {
-	if err := DefaultConfig().Validate(); err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name    string
+		mutate  func(c *Config)
+		wantErr bool
+	}{
+		{name: "defaults", mutate: func(*Config) {}},
+		{name: "batch size zero", mutate: func(c *Config) { c.DefaultBatchSize = 0 }, wantErr: true},
+		{name: "retention off", mutate: func(c *Config) { c.Retention.Duration = 0 }},
+		{name: "retention too short", mutate: func(c *Config) { c.Retention.Duration = time.Hour }, wantErr: true},
+		{name: "cleanup interval too short", mutate: func(c *Config) { c.CleanupInterval.Duration = time.Second }, wantErr: true},
+		{name: "cleanup interval too long", mutate: func(c *Config) { c.CleanupInterval.Duration = 48 * time.Hour }, wantErr: true},
+		{name: "cleanup batch zero", mutate: func(c *Config) { c.CleanupBatchSize = 0 }, wantErr: true},
+		{name: "cleanup batch too large", mutate: func(c *Config) { c.CleanupBatchSize = 10001 }, wantErr: true},
 	}
-	c := DefaultConfig()
-	c.DefaultBatchSize = 0
-	if err := c.Validate(); err == nil {
-		t.Fatal("invalid config accepted")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := DefaultConfig()
+			tt.mutate(&c)
+			if err := c.Validate(); (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v", err)
+			}
+		})
 	}
 }

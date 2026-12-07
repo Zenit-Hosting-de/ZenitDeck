@@ -11,12 +11,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -49,6 +52,8 @@ type harness struct {
 	mu     sync.Mutex
 	onOpen func(agentID uuid.UUID, o *agentv1.OpenStream)
 	online map[uuid.UUID]bool
+
+	metrics *telemetry.Metrics
 }
 
 func testConfig() Config {
@@ -62,8 +67,8 @@ func testConfig() Config {
 
 func newHarness(t *testing.T, cfg Config) *harness {
 	t.Helper()
-	h := &harness{t: t, online: map[uuid.UUID]bool{}}
-	b, err := NewBroker(Options{Config: cfg, Identify: fakeIdentify, Send: func(agentID uuid.UUID, m *agentv1.PanelMessage) bool {
+	h := &harness{t: t, online: map[uuid.UUID]bool{}, metrics: telemetry.New()}
+	b, err := NewBroker(Options{Config: cfg, Identify: fakeIdentify, Metrics: h.metrics, Send: func(agentID uuid.UUID, m *agentv1.PanelMessage) bool {
 		h.mu.Lock()
 		ok, fn := h.online[agentID], h.onOpen
 		h.mu.Unlock()
@@ -408,6 +413,9 @@ func TestLimits(t *testing.T) {
 				if s != nil {
 					open = append(open, s)
 				}
+			}
+			if got := testutil.ToFloat64(h.metrics.StreamOpenFailures.WithLabelValues(telemetry.StreamOpenLimit)); got != 1 {
+				t.Fatalf("data_stream_open_failures_total{reason=\"limit\"} = %v", got)
 			}
 			for _, s := range open {
 				s.Close()

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const countUsers = `-- name: CountUsers :one
@@ -139,18 +140,23 @@ func (q *Queries) MarkTOTPStepUsed(ctx context.Context, arg MarkTOTPStepUsedPara
 }
 
 const recordLoginFailure = `-- name: RecordLoginFailure :one
+WITH prev AS (
+    SELECT u.id, (u.locked_until IS NOT NULL AND u.locked_until > $2::timestamptz) AS was_locked
+    FROM users u WHERE u.id = $4 FOR UPDATE
+)
 UPDATE users
-SET failed_logins = failed_logins + 1,
+SET failed_logins = users.failed_logins + 1,
     locked_until = CASE
-        WHEN $1::integer > 0 AND failed_logins + 1 >= $1::integer
+        WHEN $1::integer > 0 AND users.failed_logins + 1 >= $1::integer
         THEN GREATEST(
-            COALESCE(locked_until, $2::timestamptz),
+            COALESCE(users.locked_until, $2::timestamptz),
             $2::timestamptz + make_interval(secs => $3::float8
-                * power(2, LEAST(failed_logins + 1 - $1::integer, 10))))
-        ELSE locked_until
+                * power(2, LEAST(users.failed_logins + 1 - $1::integer, 10))))
+        ELSE users.locked_until
     END
-WHERE id = $4
-RETURNING failed_logins, locked_until
+FROM prev
+WHERE users.id = prev.id
+RETURNING users.failed_logins, users.locked_until, prev.was_locked
 `
 
 type RecordLoginFailureParams struct {
@@ -163,11 +169,15 @@ type RecordLoginFailureParams struct {
 type RecordLoginFailureRow struct {
 	FailedLogins int32
 	LockedUntil  *time.Time
+	WasLocked    pgtype.Bool
 }
 
 // Counts a failed attempt and decides the lockout atomically from the current
 // row, so concurrent failures can never clear a lock another request has set.
 // The lock doubles with every failure past max_failed (capped at 2^10).
+// was_locked reports whether the account was already locked before this
+// failure (the row is locked first, so the transition unlocked -> locked is
+// seen by exactly one request; used for the admin notification).
 func (q *Queries) RecordLoginFailure(ctx context.Context, arg RecordLoginFailureParams) (RecordLoginFailureRow, error) {
 	row := q.db.QueryRow(ctx, recordLoginFailure,
 		arg.MaxFailed,
@@ -176,7 +186,7 @@ func (q *Queries) RecordLoginFailure(ctx context.Context, arg RecordLoginFailure
 		arg.ID,
 	)
 	var i RecordLoginFailureRow
-	err := row.Scan(&i.FailedLogins, &i.LockedUntil)
+	err := row.Scan(&i.FailedLogins, &i.LockedUntil, &i.WasLocked)
 	return i, err
 }
 

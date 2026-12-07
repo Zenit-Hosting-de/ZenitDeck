@@ -13,18 +13,26 @@ SELECT * FROM users WHERE id = $1;
 -- Counts a failed attempt and decides the lockout atomically from the current
 -- row, so concurrent failures can never clear a lock another request has set.
 -- The lock doubles with every failure past max_failed (capped at 2^10).
+-- was_locked reports whether the account was already locked before this
+-- failure (the row is locked first, so the transition unlocked -> locked is
+-- seen by exactly one request; used for the admin notification).
+WITH prev AS (
+    SELECT u.id, (u.locked_until IS NOT NULL AND u.locked_until > sqlc.arg(now)::timestamptz) AS was_locked
+    FROM users u WHERE u.id = sqlc.arg(id) FOR UPDATE
+)
 UPDATE users
-SET failed_logins = failed_logins + 1,
+SET failed_logins = users.failed_logins + 1,
     locked_until = CASE
-        WHEN sqlc.arg(max_failed)::integer > 0 AND failed_logins + 1 >= sqlc.arg(max_failed)::integer
+        WHEN sqlc.arg(max_failed)::integer > 0 AND users.failed_logins + 1 >= sqlc.arg(max_failed)::integer
         THEN GREATEST(
-            COALESCE(locked_until, sqlc.arg(now)::timestamptz),
+            COALESCE(users.locked_until, sqlc.arg(now)::timestamptz),
             sqlc.arg(now)::timestamptz + make_interval(secs => sqlc.arg(lockout_base_seconds)::float8
-                * power(2, LEAST(failed_logins + 1 - sqlc.arg(max_failed)::integer, 10))))
-        ELSE locked_until
+                * power(2, LEAST(users.failed_logins + 1 - sqlc.arg(max_failed)::integer, 10))))
+        ELSE users.locked_until
     END
-WHERE id = sqlc.arg(id)
-RETURNING failed_logins, locked_until;
+FROM prev
+WHERE users.id = prev.id
+RETURNING users.failed_logins, users.locked_until, prev.was_locked;
 
 -- name: RecordLoginSuccess :exec
 UPDATE users SET failed_logins = 0, locked_until = NULL, last_login_at = now() WHERE id = $1;

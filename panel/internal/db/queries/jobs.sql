@@ -124,3 +124,7 @@ SELECT count(*) FROM job_events WHERE job_id = $1;
 DELETE FROM jobs
 WHERE state IN ('succeeded', 'failed', 'canceled') AND finished_at < sqlc.arg(before)::timestamptz
   AND parent_id IS NULL;
+
+-- name: CountQueuedJobsByKind :many
+-- Queued jobs per kind (metric zenitdeck_jobs_queued).
+SELECT kind, count(*)::bigint AS queued FROM jobs WHERE state = 'queued' GROUP BY kind;
