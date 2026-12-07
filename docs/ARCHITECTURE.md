@@ -88,6 +88,9 @@ Beispiel `agent.json`:
   "metrics": { "interval_seconds": 10, "buffer_max_minutes": 60 },
   "policy": {
     "terminal": true,
+    "terminal_users": ["root"],
+    "services": true,
+    "system": true,
     "files": { "enabled": true, "allowed_roots": ["/etc", "/srv", "/var/log", "/home"] },
     "firewall": true,
     "packages": true,
@@ -260,20 +263,24 @@ message ActionEnvelope {
   bytes  nonce          = 5;  // 16 Byte Zufall
   string requested_by   = 6;  // ZenitDeck-Benutzer (nur informativ, für lokales Log)
   string audit_id       = 7;
+  // Feldnummern wie in proto/zenitdeck/agent/v1/agent.proto (Blöcke je Feature).
   oneof action {
-    ServiceAction    service   = 10;  // start, stop, restart, enable, disable, status
-    JournalQuery     journal   = 11;
-    PackageAction    packages  = 12;  // refresh, list_upgrades, upgrade(set|all|security), reboot
-    UserAction       users     = 13;
-    SSHKeyAction     ssh_keys  = 14;
-    FirewallAction   firewall  = 15;  // apply(ruleset, rollback_after) / confirm / rollback
-    FileAction       files     = 16;
-    TerminalOpen     terminal  = 17;
-    SysctlAction     sysctl    = 18;
-    KubernetesAction k8s       = 19;  // install, join, remove, upgrade, snapshot, restore, drain-hilfen
-    AgentUpdate      update    = 20;
-    InventoryRequest inventory = 21;
-    // Phase 3: Container, Gameserver, Proxmox, Ceph, Backup … jeweils eigene Messages
+    PingAction         ping                = 10;
+    InventoryAction    inventory           = 11;
+    ServiceAction      service             = 12;  // list, get, start, stop, restart, reload, enable, disable
+    JournalQuery       journal             = 13;
+    JournalFollow      journal_follow      = 14;  // nur als OpenStream.authorization (LOG_FOLLOW)
+    PackageAction      packages            = 20;  // refresh, list_upgrades, upgrade(names|all|security), reboot_status, reboot
+    TerminalOpen       terminal_open       = 30;  // nur als OpenStream.authorization (TERMINAL)
+    SysctlAction       sysctl              = 40;  // Konfigurationszustand 40-49
+    TimeSyncAction     time_sync           = 41;
+    PackageStateAction package_state       = 42;
+    TimeSyncConfigure  time_sync_configure = 43;
+    UserAction         users               = 50;  // Benutzer und SSH-Schlüssel 50-59
+    SSHKeyAction       ssh_keys            = 51;
+    FirewallAction     firewall            = 60;  // 60-69
+    KubernetesAction   kubernetes          = 70;  // 70-79
+    // Später: Dateien, Agent-Update, Phase 3 (Container, Gameserver, Proxmox, Ceph, Backup …)
   }
 }
 ```
@@ -284,7 +291,7 @@ Prüfung im Agent (in dieser Reihenfolge, Ablehnung → `ActionAck{rejected, rea
 2. `agent_id` = eigene ID.
 3. `issued_at - skew ≤ now ≤ expires_at + skew` (Skew 30 s; der Agent korrigiert seine Zeitbasis um den aus `Welcome` bekannten Offset und meldet große Abweichungen als Event `clock_skew`). `Welcome.panel_time` ist nicht signiert; für diese Prüfung wird der Offset daher nur bis `clock.max_correction_seconds` (agent.json, Standard 600, 0 = nie) angewendet. Bei größerer Abweichung prüft der Agent gegen seine lokale Uhr, Aktionen scheitern also, bis die Uhr korrigiert ist (fail closed). Zeitstempel von Metriken und Events nutzen immer die korrigierte Zeit.
 4. `nonce` noch nicht gesehen (Nonce-Cache bis `expires_at + skew`, persistent über Neustarts). Abgelaufene Einträge werden erst beim nächsten Eintrag mit derselben (korrigierten) Zeitbasis entfernt, nie beim Start mit der lokalen Uhr. Die späteste Ablaufzeit eines entfernten Eintrags bleibt als Untergrenze gespeichert (`pruned_until`); eine Nonce, deren Ablauf nicht danach liegt, wird als mögliches Replay abgelehnt, auch wenn die Zeitbasis zurückspringt.
-5. Aktion durch lokale Policy erlaubt.
+5. Aktion durch lokale Policy erlaubt (`policy.services`, `packages`, `system`, `terminal` + `terminal_users`, … in agent.json; die Capabilities in `Hello` spiegeln sie).
 6. Parameter validiert (z. B. Pfad innerhalb `allowed_roots`, Unit-Name syntaktisch gültig).
 
 ### 3.5 Daten-Streams
@@ -297,6 +304,8 @@ Ablauf (Beispiel Terminal):
 4. Panel zeichnet Ein-/Ausgabe als asciicast v2 auf (komprimiert, verschlüsselt gespeichert).
 
 Dasselbe Muster gilt für `LOG_FOLLOW`, `FILE_DOWNLOAD`, `FILE_UPLOAD` und `K8S_TUNNEL`.
+
+Umsetzung (Phase 1): Der Panel-Broker (`panel/internal/streams`) vergibt `stream_id`, sendet `OpenStream` über den Steuer-Stream und ordnet den eingehenden `Stream()`-Aufruf anhand von Zertifikat (Agent-ID) und `StreamHello.stream_id` zu; ein `ActionAck` REJECTED beendet das Warten sofort. Der Browser verbindet sich für das Terminal per WebSocket mit `GET /ws/terminal?ticket=…` (Ticket aus `TerminalService.CreateTerminalTicket`, einmalig, kurzlebig, an Benutzer, Sitzung, Server und Login-Benutzer gebunden; `Origin` muss `public_url` sein). Log-Follow läuft als Connect-Server-Stream (`ServiceUnitService.FollowJournal`).
 
 ### 3.6 Offline-Verhalten
 
@@ -469,6 +478,8 @@ etcd_snapshots(id, k8s_cluster_id, name, location, size, created_at, kind[manual
 
 ### 6.3 Betrieb
 
+Skizze; das verbindliche Schema steht in `panel/internal/db/migrations` (Phase 1: `00005_updates_jobs`, `00006_clusters`, `00007_rollouts`, `00008_alerts`, `00009_terminal`). Migrationsnummern dürfen Lücken haben, aber nie doppelt vorkommen.
+
 ```
 jobs(id, kind, payload jsonb, status, run_at, attempts, locked_by, locked_until,
      created_by, audit_id)                     -- Queue mit FOR UPDATE SKIP LOCKED
@@ -577,7 +588,8 @@ type Step struct {
 
 - **Connect-RPC** (empfohlen): dieselbe Proto-Toolchain wie die Agents, generierte TypeScript-Clients, Unary + Server-Streaming über HTTP/1.1 und HTTP/2, im Browser per `fetch`.
 - WebSocket nur für bidirektionale Streams: Terminal, Container-Exec. Authentifizierung per Session-Cookie + kurzlebigem, einmaligem Ticket aus einem Connect-Call.
-- Dienste (Auszug): `AuthService`, `ServerService`, `MetricsService`, `ServiceUnitService`, `PackageService`, `FirewallService`, `UserMgmtService`, `FileService`, `LogicalClusterService`, `WorkflowService`, `AlertService`, `AuditService`, `K8sClusterService`, `K8sResourceService`, `HelmService`, `KubeAccessService`.
+- Dienste (umgesetzt, Phase 1): `AuthService`, `ServerService`, `MetricsService`, `ServiceUnitService` (Units, Journal, Log-Follow), `UpdateService` (Updates, Neustart, Jobs), `LogicalClusterService` (Cluster, Mitglieder, Konfigurations-Items, Drift), `RolloutService`, `MaintenanceService`, `AlertService`, `TerminalService`. Die Zugriffsregeln stehen in `panel/internal/api/policy.go` (Standard: verweigern; ein Test prüft, dass jede Prozedur der eingebundenen Dienste einen Eintrag hat).
+- Dienste (geplant, Auszug): `PackageService`, `FirewallService`, `UserMgmtService`, `FileService`, `LogicalClusterService`, `WorkflowService`, `AlertService`, `AuditService`, `K8sClusterService`, `K8sResourceService`, `HelmService`, `KubeAccessService`.
 - Jede schreibende RPC: Rollenprüfung → Audit-Eintrag (`pending`) → Ausführung → Audit-Ergebnis.
 
 ---

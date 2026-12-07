@@ -130,8 +130,9 @@ npm run gen      # regenerate Connect clients from /proto into src/gen (needs bu
 npm start        # ng serve on http://localhost:4200
 ```
 
-`proxy.conf.json` forwards API calls (`/zenitdeck.*`), `/install.sh` and `/releases`
-to the panel on `http://localhost:8080`. The panel checks the `Origin` of
+`proxy.conf.json` forwards API calls (`/zenitdeck.*`), `/install.sh`, `/releases` and
+the web terminal WebSocket (`/ws`, with `ws: true`) to the panel on
+`http://localhost:8080`. The panel checks the `Origin` of
 state-changing requests against `public_url`, so while working through the dev server
 start the panel with `ZENITDECK_PUBLIC_URL=http://localhost:4200`.
 
@@ -248,7 +249,15 @@ make vuln         # govulncheck for all modules
   temporary `--config`/`--state-dir`. It checks enrollment with CA pinning, ONLINE
   with inventory, metrics (`GetLatest`, `WatchLatest`, `QueryRange`), `PingServer`,
   OFFLINE after killing the agent, ONLINE after a restart, rejection after
-  `DeleteServer` and the audit chain. Run it alone with
+  `DeleteServer` and the audit chain. It also covers the Phase 1 features without
+  root, systemd or a package manager (`e2e_features_test.go`): unit listing maps the
+  missing D-Bus to `FailedPrecondition`, journal query and live follow read a fake
+  `journalctl` (`services.journal.journalctl_path`), a refresh job ends failed on an
+  agent with `packages.manager: "none"`, a logical cluster with a read-only sysctl
+  drift check and maintenance windows, a web terminal (ticket, `/ws/terminal`
+  WebSocket via `github.com/coder/websocket`, login shell of the current user in a
+  PTY, recording) and a `server_offline` alert sent to a fake Telegram Bot API
+  (`alerts.telegram.api_base_url` plus `alerts.notify.ca_file`). Run it alone with
   `cd panel && go test -run TestEndToEndRealAgent ./internal/server/`.
 - `deploy/config/panel.example.json` is the complete field reference:
   `TestExampleIsComplete` in `panel/internal/config` walks the `json` tags of the

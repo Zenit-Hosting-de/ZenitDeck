@@ -83,3 +83,7 @@ openssl pkeyutl -sign -inkey release.key -rawin -in SHA256SUMS -out SHA256SUMS.s
 ```
 
 Bereitstellung auf dem Panel-Host: Versionsverzeichnis nach `<releases_dir>/agent/<version>/` kopieren, dann `agent/latest` atomar ersetzen (`printf '1.4.2\n' > latest.tmp && mv latest.tmp latest`). `release.pub` wird nur bei einer Schlüsselrotation geändert.
+
+## Upgrade-Hinweise
+
+- **Lokale Policy (`agent.json`)**: Die Fähigkeiten `policy.services` (Units und Journal) und `policy.system` (Sysctl, Zeitsynchronisation) kamen nach der ersten Version hinzu. Ein Agent, dessen `agent.json` bereits einen `policy`-Abschnitt ohne diese Schlüssel hat (z. B. von `enroll` geschrieben oder vorab restriktiv angelegt), lässt sie nach dem Update **aus** und meldet beim Start `capability disabled … key=policy.services`. Zum Freischalten die Schlüssel ausdrücklich auf `true` setzen und den Agent neu starten (SECURITY.md 4.3).

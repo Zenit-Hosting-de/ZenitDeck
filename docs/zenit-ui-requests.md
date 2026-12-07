@@ -64,6 +64,78 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
 - **Verwendet in:** Serverübersicht (Spalten CPU, RAM, Disk), Server-Detail (Tabelle
   „Dateisysteme“).
 
+### Log-Viewer
+
+- **Zweck:** Lange Protokolle lesen und live folgen: journald-Einträge eines Servers oder einer
+  Unit (Zeit, Priorität, Quelle, Meldung) und die Fortschritts-, Log- und Statuszeilen eines
+  Auftrags der Job-Engine. Tausende Zeilen, Zeilenbegrenzung, Pausieren durch Hochscrollen.
+  `z-console` passt nicht: es rendert immer eine Befehlszeile und kennt weder Prioritätsspalte
+  noch Quelle.
+- **Platzhalter:** `app-ph-log-viewer` (`placeholders/log-viewer/log-viewer.ts`): `role="log"`
+  mit `aria-live="off"` und eigenem Tabstopp, eine Zeile pro Eintrag, Priorität als `z-badge`
+  (0–3 `danger`, 4 `warning`, 5 `info`, 6–7 `neutral`, immer mit ausgeschriebenem Schlüsselwort),
+  Meldung umbricht, nie seitliches Scrollen, Knopf „Zum Ende“ solange nicht gefolgt wird.
+  Nur Tokens.
+- **Vorgeschlagene API (`z-log-viewer`):**
+  - Inputs: `entries: { id?: string; time: Date | undefined; priority: number; unit: string;
+    message: string }[]` (Pflicht, älteste zuerst; der Aufrufer besitzt und begrenzt die Liste),
+    `label: string` (Pflicht, Accessible Name), `endLabel: string` (Pflicht), `emptyText: string`,
+    `maxLines: number` (2000, nur die neuesten werden gerendert), `locale: string` (Zeitspalte),
+    `priorityNames: string[]` (Standard: syslog-Schlüsselwörter), `showUnit: boolean` (`true`).
+  - Two-way `follow: boolean`: klebt am Ende; Hochscrollen setzt `false`, Zurückscrollen ans Ende
+    oder „Zum Ende“ setzt `true` (der Aufrufer pausiert/setzt damit einen Live-Stream fort).
+  - Wünsche über den Platzhalter hinaus: Farbzuordnung pro Stufe konfigurierbar (heute fest, so
+    dass Auftragsverläufe Pseudo-Prioritäten brauchen), Virtualisierung (CDK virtual scroll) für
+    mehr als 10 000 Zeilen, Treffer-Hervorhebung für einen Suchtext, Zeile kopieren, Zeitstempel
+    relativ/absolut umschaltbar.
+- **Verwendet in:**
+  - `features/server-services/journal-view.html`: Unit-Details und Systemprotokoll auf der
+    Seite „Dienste“ eines Servers (syslog-Prioritäten).
+  - `features/updates/job-progress.ts`: Auftragsverlauf (Updates aktualisieren/installieren,
+    Neustart, Drift-Prüfung) mit eigenen Stufennamen statt syslog-Prioritäten
+    (`priorityNames`: 3 „fehler“, 4 „abbruch“, 5 „status“, 6 „schritt“, 7 „log“) und
+    `showUnit=false`.
+
+### Terminal
+
+- **Zweck:** Interaktive Shell eines Servers über WebSocket (PTY-Bytes in beiden Richtungen,
+  Größenänderung), außerdem die Wiedergabe aufgezeichneter Sitzungen (asciicast v2) ohne
+  Eingabe. `z-console` passt nicht: es ist zeilenorientiert mit Zeitstempeln, sendet nur ganze
+  Befehle und kennt weder Rohtasten (Strg+C, Pfeile, Tab) noch Terminalgröße oder
+  Escape-Sequenzen.
+- **Platzhalter:** `app-ph-terminal` (`placeholders/terminal/terminal.ts`, Puffer und
+  Tastenzuordnung in `terminal-screen.ts`). Die zenit-ui-Regeln erlauben im Platzhalter kein
+  fremdes Rendering (xterm.js), deshalb nur zenit-ui-Bausteine und Tokens: ein fokussierbarer
+  Bildschirm (`role="log"`, `aria-live="off"`, Mono-Schrift in `<pre>`) und darunter eine
+  Befehlszeile (`input[zInput] mono` plus `button[zBtn]`) für Screenreader und zeilenweise
+  Eingabe. Mit Fokus im Bildschirm gehen alle Tasten als Terminal-Bytes an die Shell
+  (xterm-Konventionen), Einfügen sendet den Text; Strg+Umschalt- und Meta-Kombinationen bleiben
+  beim Browser (Kopieren), Umschalt+Tab verlässt das Terminal (keine Tastaturfalle). Die Ausgabe
+  ist ein Zeilenpuffer: `\r`, `\b`, `\t`, Löschen in der Zeile, Cursor links/rechts und
+  Bildschirm löschen werden verstanden, Farben und Cursor-Adressierung verworfen.
+  Vollbildprogramme (vim, top) werden daher nicht richtig dargestellt. Die Größe in Zeichen
+  wird per `ResizeObserver` aus der Fläche und einer Messprobe der Schrift berechnet und
+  entprellt gemeldet.
+- **Vorgeschlagene API (`z-terminal`):**
+  - Inputs: `label: string` (Pflicht, Accessible Name), `inputLabel: string`,
+    `sendLabel: string`, `keyboardHint: string` (Hinweis, per `aria-describedby` verknüpft),
+    `readonly: boolean` (Wiedergabe: keine Eingabe, kein Cursor), `disabled: boolean`,
+    `scrollback: number` (5000 Zeilen), `resizeDebounceMs: number` (150), `maxSize: number`
+    (1000 Spalten/Zeilen).
+  - Methoden: `write(data: string | Uint8Array)` (UTF-8 auch über Grenzen von Blöcken hinweg),
+    `clear()`, `focus()`, `measure(): { cols: number; rows: number } | undefined`, `dispose()`.
+  - Outputs: `typed: string` (Eingabe als Terminal-Bytes, entspricht xterms `onData`),
+    `resized: { cols: number; rows: number }` (entprellt, entspricht `onResize`). Im Platzhalter
+    heißen sie so, weil die Lint-Regeln Outputs mit `on`-Präfix und native Ereignisnamen
+    (`resize`) verbieten.
+  - Wünsche über den Platzhalter hinaus: echte Emulation (Bildschirmpuffer mit
+    Cursor-Adressierung, alternativer Bildschirm, 256 Farben über `--chart-*`/Status-Tokens oder
+    eigene Terminal-Tokens), Auswahl und Kopieren per Maus, Suche im Verlauf, Schriftgröße
+    einstellbar, Fokusring und Cursor nach Tokens, sichtbarer Hinweis „Tastatur wird erfasst“.
+- **Verwendet in:** `features/terminal/terminal-panel.html` (Seite `servers/:id/terminal`) und
+  `features/terminal/replay-page.ts` (Wiedergabe unter `audit/terminal-sessions/:sessionId`,
+  `readonly`).
+
 ## Vorschläge ohne Platzhalter
 
 ### Schlüssel-Wert-Editor (Labels)
@@ -78,6 +150,119 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
   Validierung bleibt im Schema des Aufrufers.
 - **Verwendet in:** Server-Detail (Labels), Dialog „Server hinzufügen“.
 
+### Datum-und-Uhrzeit-Feld
+
+- **Zweck:** Einen Zeitpunkt wählen: Start einer geplanten Update-Installation, „Stumm bis“ einer
+  Alarm-Stummschaltung, Ende eines Wartungsfensters.
+- **Heute:** natives `<input zInput type="datetime-local">` in `z-field`; Darstellung und
+  Bedienung hängen vom Browser ab, die Zeitzone steht nur im Hinweistext.
+- **Vorgeschlagene API (`z-datetime`):** Signal-Forms-fähig (`FormValueControl<Date | null>`),
+  `min`/`max: Date`, Minutenschritt, Anzeige im deutschen Format „18.09.2026, 15:55“,
+  sichtbare Zeitzone.
+- **Verwendet in:** `features/updates/install-dialog.ts`, `features/alerts/silence-dialog.ts`
+  (neben Dauern per `z-select`), `features/clusters/maintenance-dialog.ts`.
+
+### Mehrfachauswahl mit Suche
+
+- **Zweck:** Mehrere Einträge aus einer langen Liste wählen: Kanäle und Server einer Alarmregel
+  (Bereich „Bestimmte Server“), Server beim Hinzufügen zu einem Cluster (mit Label-Filter und
+  „Alle auswählen“).
+- **Heute:** ein `fieldset` mit je einem `z-checkbox` pro Eintrag
+  (`features/alerts/rule-dialog.html`), beim Server-Picker zusätzlich `z-input-group` als
+  Filter und ein indeterminate „Alle auswählen“ (`features/clusters/add-members-dialog.ts`).
+  Bei vielen Servern wird der Dialog lang.
+- **Vorgeschlagene API (`z-multi-select`):** Signal-Forms-fähig (`FormValueControl<string[]>`),
+  `options: ZOption[]`, Suche ab n Einträgen, gewählte Einträge als entfernbare Tags,
+  „Alle (gefilterten) auswählen“, `placeholder`, `emptyText`, Tastaturbedienung wie
+  `z-combobox`.
+
+### Tag-Eingabe für Rollen
+
+- **Zweck:** Rollen von Mitgliedern und Konfigurationselementen („web“, „db-primary“).
+  Heute: kommagetrennter Text in `input[zInput]`, Darstellung als `z-badge`-Liste
+  (`features/clusters/roles-dialog.ts`, `features/clusters/config-item-dialog.html`).
+- **Vorgeschlagene API (`z-tag-input`):** `FormValueControl<string[]>`, `pattern`,
+  `maxTags`, Fehlermeldung je Tag, Entfernen per Knopf mit Accessible Name.
+
+### Feld für Geheimnisse
+
+- **Zweck:** Write-only-Werte (SMTP-Passwort, Discord-Webhook-URL, Telegram-Bot-Token): das
+  Panel liefert nur „gesetzt ja/nein“. Heute: `z-badge` „Gesetzt“ plus Knopf „Ersetzen“, danach
+  ein `input[zInput][type=password]` mit Knopf „Beibehalten“
+  (`features/alerts/channel-dialog.html`).
+- **Vorgeschlagene API (`z-secret-field`):** Inputs `label`, `isSet: boolean`, `setLabel`
+  („Gesetzt“), `replaceLabel`, `keepLabel`, `hint`, `error`; Two-way `replacing: boolean`;
+  `FormValueControl<string>` für den neuen Wert; optional Sichtbar-Umschalter.
+
+### Dauer-Eingabe
+
+- **Zweck:** „für“-Dauer, Auto-Behebung und Erinnerungsintervall von Regeln. Heute: Sekunden
+  in einem `input[zInput]`, die lesbare Dauer („entspricht 5 min“) steht im Hinweis.
+- **Vorgeschlagene API (`z-duration`):** `FormValueControl<number>` in Sekunden, Eingabe als
+  Zahl plus Einheit (s/min/h/d), `min`/`max`.
+
+### Seitenleiste/Drawer für Details
+
+- **Zweck:** Details eines Tabelleneintrags (hier: Status und Protokoll einer systemd-Unit)
+  neben der Tabelle öffnen, ohne die Seite zu verlassen. `z-dialog` ist auf 480 px begrenzt und
+  modal, daher zu schmal für ein Protokoll.
+- **Heute:** zwei `z-panel` unter der Tabelle (`features/server-services/unit-detail.ts`) mit
+  Schließen-Knopf im Panel-Kopf.
+- **Vorgeschlagene API (`z-drawer`):** nicht modal, rechts, Breite per Token, `title: string`,
+  Two-way `open: boolean`, Escape schließt, Fokus kehrt zum Auslöser zurück.
+
+### Fortschrittsbalken
+
+- **Zweck:** Fortschritt eines laufenden Auftrags in Prozent (0–100 oder unbestimmt).
+  `z-metric` mit `percent` passt nicht: der Balken wird ab 80 % gelb und ab 95 % rot, ein fast
+  fertiger Auftrag sähe wie eine Warnung aus.
+- **Heute:** Prozentwert als Text („Fortschritt: 40 %“) neben dem Status-Badge.
+- **Vorgeschlagene API (`z-progress`):** `value: number | null` (null = unbestimmt),
+  `label: string` (Pflicht, Accessible Name), `role="progressbar"` mit `aria-valuenow`,
+  neutrale Farbe, keine Animation außer unter `prefers-reduced-motion: no-preference`.
+
+### Schritt-/Batch-Fortschritt
+
+- **Zweck:** Rollout-Detail (`features/rollouts/rollout-detail.html`): Batches mit ihren
+  Schritten und Status, aktueller Batch hervorgehoben. Heute: ein `z-panel` je Batch mit
+  `z-table`, Status als `z-badge`, Gesamtfortschritt als `z-metric` („3 von 8 Schritten“).
+- **Wunsch:** `z-timeline` (oder eine Variante von `z-stepper`, der heute nur „erledigt/aktuell“
+  kennt und für zwei bis vier Bestellschritte gedacht ist) mit Status je Stufe
+  (wartet/läuft/ok/Fehler/übersprungen) und `aria-current="step"`; zusammen mit dem
+  Fortschrittsbalken.
+
+### Diff-Ansicht Soll/Ist
+
+- **Zweck:** Drift-Bericht (`features/clusters/drift-panel.html`): je Server und Element die
+  Unterschiede als Pfad, Soll- und Ist-Wert. Heute: `ul`-Liste in einer `z-table`-Zelle,
+  „Soll“/„Ist“ als `z-muted`; Screenreader bekommen ein ausgeschriebenes Label
+  („Pfad: Soll 10, Ist 60“).
+- **Vorgeschlagene API (`z-diff-list`):** Input `items: { path, expected, actual }[]`,
+  `expectedLabel`/`actualLabel`, `emptyLabel` für leere Werte, optional einklappbar ab N
+  Einträgen.
+
+### Wiedergabe-Steuerung
+
+- **Zweck:** Aufgezeichnete Sitzung abspielen: Abspielen/Pausieren, von vorn, Geschwindigkeit,
+  Position „0:12 von 3:45“.
+- **Heute:** `button[zBtn]` plus `z-segment` (1×, 2×, 4×, 8×) und eine Textzeile mit
+  `role="status"` (`features/terminal/replay-page.ts`). Eine Zeitleiste zum Springen fehlt.
+- **Vorgeschlagene API (`z-player-controls`):** `playing: boolean` (two-way),
+  `position`/`duration: number` (Sekunden), `speeds: number[]`, `speed` (two-way),
+  Output `seek: number`; Zeitleiste als `input type="range"` mit `aria-valuetext`.
+
+### Zähler im Header
+
+- **Zweck:** Zahl der aktiven kritischen Alarme im App-Header, als Link nach `/alerts`.
+  Heute: `app-alert-badge` (`features/alerts/alert-badge.ts`) = `a[routerLink]` mit
+  `z-badge status="danger" dot`, in der Shell als `zHeaderEnd` vor dem Benutzernamen
+  (`shell/shell.html`); ohne aktive kritische Alarme rendert er nichts.
+- **Wunsch:** offizielles Muster für einen Zähler/Indikator im `z-app-header` (z. B.
+  `a[zHeaderIndicator]` mit Icon, Zahl und Accessible Name), damit Fokus-Ring und Abstände
+  zu den anderen Header-Elementen passen.
+
+## Hinweise zu Verhalten und Setup der Bibliothek
+
 ### `z-app-header` ohne Links
 
 - Unter 900 px rendert der Header immer den Menüknopf, auch wenn keine `zHeaderLink`s projiziert
@@ -91,16 +276,47 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
   abzulegen und per `<script src>` einzubinden. ZenitDeck erzeugt die Datei derzeit mit
   `panel-frontend/scripts/theme-init.mjs` aus `zenitThemeInitScript()`.
 
+### `ZDialog` und „Stoppen“
+
+- Die Bibliothek rät, „Stoppen“ und „Neustart“ nicht zu bestätigen. Für systemd-Units fordert
+  ZenitDeck die Bestätigung bewusst für **Stoppen** und **Autostart deaktivieren** (ein
+  gestoppter `sshd` oder Datenbankdienst ist nicht per Klick rückgängig zu machen);
+  Neustart/Neu laden/Starten bleiben ohne Dialog. Ebenso bestätigt werden das Pausieren und
+  Abbrechen eines Rollouts und das vorzeitige Beenden einer Wartung, weil sie mehrere Server
+  betreffen. Wunsch: diese Ausnahme für Infrastruktur-Panels in die Do-not-Liste aufnehmen.
+
 ## Für spätere Phasen erwartet
 
 Noch nicht gebaut, hier vorgemerkt, damit die Platzhalter mit derselben Konvention entstehen:
 
 | Komponente | Zweck | Phase |
 | --- | --- | --- |
-| Terminal | interaktive Shell (xterm-ähnlich) über WebSocket mit Ticket | Terminal-Feature |
 | YAML-/Code-Editor mit Diff | Kubernetes-Ressourcen, Konfigurationsdateien, Plan-Vorschau | Kubernetes, Dateien |
-| Log-Viewer | lange, gefilterte Logs (journald, Pods) mit Folgen und Suche | Logs |
-| Topologie | Cluster, Knoten und Beziehungen als Diagramm | Cluster |
+| Topologie | Cluster, Knoten und Beziehungen als Diagramm | Kubernetes |
 
-`z-console` deckt einfache Live-Logs mit Befehlszeile ab; ob es für Log-Viewer oder Terminal
-reicht, wird in der jeweiligen Phase geprüft.
+## Kubernetes (Phase 2, Schritt 1)
+
+Für Cluster-Liste, Import-Assistent, Cluster-Detail, kubeconfig-Dialog und RBAC-Tab
+(`panel-frontend/src/app/features/kubernetes/`) reichen die vorhandenen Bausteine; es gibt
+**keinen neuen Platzhalter**. Der Import-Assistent nutzt `z-stepper` und `z-option-group`
+(Modus `full`/`readonly`) im Dialog, statt `z-wizard`, weil die Schritte nacheinander und nicht
+untereinander erscheinen.
+
+### Code-Block: weitere Verwendungen und Wünsche
+
+- **Verwendet zusätzlich in:** Import-Assistent (`kubectl apply`-Befehl und Manifest-Adresse),
+  kubeconfig-Dialog (Token einzeilig, kubeconfig-YAML zehnzeilig) und Dialog
+  „Cluster-Agent im Cluster entfernen“ (Aufräum-Befehl).
+- **Wunsch Download-Aktion:** optionaler Input `downloadName: string` (plus `downloadType`),
+  der neben „Kopieren“ einen Knopf „Herunterladen“ zeigt und den Inhalt als Datei anbietet. Heute
+  baut der kubeconfig-Dialog dafür einen eigenen Knopf (`features/kubernetes/download.ts`).
+- **Wunsch Geheimnis-Variante:** Kennzeichnung „nur jetzt sichtbar“ (z. B. `secret`), die den
+  Wert maskiert anzeigt, bis er aufgedeckt oder kopiert wird. Das kubeconfig-Token und das
+  Import-Token stehen heute im Klartext im Block, begleitet von einer Warnung.
+
+### Tabellen-Gruppen mit Überschrift
+
+- **Zweck:** Die RBAC-Bindungen erscheinen je Geltungsbereich (clusterweit, je Namespace) als
+  eigene Tabelle mit Überschrift. Heute trägt jede Tabelle eine `<caption>` mit Token-Abständen
+  im Inline-Stil; gewünscht ist eine Gruppenzeile oder ein `caption`-Input an `table[zTable]`
+  bzw. `z-table-container` mit festgelegtem Stil.
