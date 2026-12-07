@@ -12,7 +12,244 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file zenitdeck/api/v1/clusterplugins.proto.
  */
 export const file_zenitdeck_api_v1_clusterplugins: GenFile = /*@__PURE__*/
-  fileDesc("CiV6ZW5pdGRlY2svYXBpL3YxL2NsdXN0ZXJwbHVnaW5zLnByb3RvEhB6ZW5pdGRlY2suYXBpLnYxIl4KElBsdWdpbk1lbWJlclN0YXR1cxIRCglzZXJ2ZXJfaWQYASABKAkSEwoLc2VydmVyX25hbWUYAiABKAkSDwoHaGVhbHRoeRgDIAEoCBIPCgdyZWFzb25zGAQgAygJIiwKFkdldFBsdWdpblN0YXR1c1JlcXVlc3QSEgoKY2x1c3Rlcl9pZBgBIAEoCSJJChdHZXRQbHVnaW5TdGF0dXNSZXNwb25zZRIuCgZzdGF0dXMYASABKAsyHi56ZW5pdGRlY2suYXBpLnYxLlBsdWdpblN0YXR1cyKFBAoMUGx1Z2luU3RhdHVzEhIKCmNsdXN0ZXJfaWQYASABKAkSFAoMY2x1c3Rlcl9uYW1lGAIgASgJEhQKDGNsdXN0ZXJfdHlwZRgDIAEoCRIyCgVzdGF0ZRgEIAEoDjIjLnplbml0ZGVjay5hcGkudjEuUGx1Z2luSGVhbHRoU3RhdGUSDwoHcmVhc29ucxgFIAMoCRI1CgdtZW1iZXJzGAYgAygLMiQuemVuaXRkZWNrLmFwaS52MS5QbHVnaW5NZW1iZXJTdGF0dXMSLwoLb2JzZXJ2ZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEioKA3B2ZRgKIAEoCzIbLnplbml0ZGVjay5hcGkudjEuUHZlU3RhdHVzSAASLAoEY2VwaBgLIAEoCzIcLnplbml0ZGVjay5hcGkudjEuQ2VwaFN0YXR1c0gAEjgKCmtlZXBhbGl2ZWQYDCABKAsyIi56ZW5pdGRlY2suYXBpLnYxLktlZXBhbGl2ZWRTdGF0dXNIABIyCgdwYXRyb25pGA0gASgLMh8uemVuaXRkZWNrLmFwaS52MS5QYXRyb25pU3RhdHVzSAASNgoFcmVkaXMYDiABKAsyJS56ZW5pdGRlY2suYXBpLnYxLlJlZGlzU2VudGluZWxTdGF0dXNIAEIICgZkZXRhaWwizwEKCVB2ZVN0YXR1cxIUCgxjbHVzdGVyX25hbWUYASABKAkSDwoHcXVvcmF0ZRgCIAEoCBIWCg5leHBlY3RlZF92b3RlcxgDIAEoDRITCgt0b3RhbF92b3RlcxgEIAEoDRIOCgZxdW9ydW0YBSABKA0SKAoFbm9kZXMYBiADKAsyGS56ZW5pdGRlY2suYXBpLnYxLlB2ZU5vZGUSGAoQc291cmNlX3NlcnZlcl9pZBgHIAEoCRIaChJ0b2xlcmF0ZWRfZmFpbHVyZXMYCCABKA0iZgoHUHZlTm9kZRIMCgRuYW1lGAEgASgJEg8KB25vZGVfaWQYAiABKA0SDgoGb25saW5lGAMgASgIEgoKAmlwGAQgASgJEg0KBXZvdGVzGAUgASgNEhEKCXNlcnZlcl9pZBgGIAEoCSJCCg9DZXBoSGVhbHRoQ2hlY2sSDAoEY29kZRgBIAEoCRIQCghzZXZlcml0eRgCIAEoCRIPCgdzdW1tYXJ5GAMgASgJIisKC0NlcGhQZ1N0YXRlEg0KBXN0YXRlGAEgASgJEg0KBWNvdW50GAIgASgEIpoBCgdDZXBoT3NkEgoKAmlkGAEgASgNEgwKBG5hbWUYAiABKAkSDAoEaG9zdBgDIAEoCRIKCgJ1cBgEIAEoCBIKCgJpbhgFIAEoCBIQCghyZXdlaWdodBgGIAEoARIUCgxjcnVzaF93ZWlnaHQYByABKAESFAoMZGV2aWNlX2NsYXNzGAggASgJEhEKCXNlcnZlcl9pZBgJIAEoCSL9AgoKQ2VwaFN0YXR1cxIMCgRmc2lkGAEgASgJEg4KBmhlYWx0aBgCIAEoCRIxCgZjaGVja3MYAyADKAsyIS56ZW5pdGRlY2suYXBpLnYxLkNlcGhIZWFsdGhDaGVjaxIMCgRtb25zGAQgASgNEhQKDHF1b3J1bV9uYW1lcxgFIAMoCRISCgpvc2RzX3RvdGFsGAYgASgNEg8KB29zZHNfdXAYByABKA0SDwoHb3Nkc19pbhgIIAEoDRIRCglwZ3NfdG90YWwYCSABKAQSMAoJcGdfc3RhdGVzGAogAygLMh0uemVuaXRkZWNrLmFwaS52MS5DZXBoUGdTdGF0ZRISCgpieXRlc191c2VkGAsgASgEEhMKC2J5dGVzX2F2YWlsGAwgASgEEhMKC2J5dGVzX3RvdGFsGA0gASgEEicKBG9zZHMYDiADKAsyGS56ZW5pdGRlY2suYXBpLnYxLkNlcGhPc2QSGAoQc291cmNlX3NlcnZlcl9pZBgPIAEoCSJ7Cg1LZWVwYWxpdmVkVmlwEhAKCGluc3RhbmNlGAEgASgJEhkKEXZpcnR1YWxfcm91dGVyX2lkGAIgASgNEhEKCWludGVyZmFjZRgDIAEoCRIPCgdhZGRyZXNzGAQgASgJEhkKEWhvbGRlcl9zZXJ2ZXJfaWRzGAUgAygJIpkBChBLZWVwYWxpdmVkTWVtYmVyEhEKCXNlcnZlcl9pZBgBIAEoCRITCgtzZXJ2ZXJfbmFtZRgCIAEoCRIRCglyZWFjaGFibGUYAyABKAgSFgoOc2VydmljZV9hY3RpdmUYBCABKAgSEAoIcHJpb3JpdHkYBSABKA0SEQoJaGVsZF92aXBzGAYgAygJEg0KBWVycm9yGAcgASgJInYKEEtlZXBhbGl2ZWRTdGF0dXMSLQoEdmlwcxgBIAMoCzIfLnplbml0ZGVjay5hcGkudjEuS2VlcGFsaXZlZFZpcBIzCgdtZW1iZXJzGAIgAygLMiIuemVuaXRkZWNrLmFwaS52MS5LZWVwYWxpdmVkTWVtYmVyIo4BCg1QYXRyb25pTWVtYmVyEgwKBG5hbWUYASABKAkSDAoEcm9sZRgCIAEoCRINCgVzdGF0ZRgDIAEoCRIMCgRob3N0GAQgASgJEgwKBHBvcnQYBSABKA0SEAoIdGltZWxpbmUYBiABKAQSEQoJbGFnX2J5dGVzGAcgASgDEhEKCXNlcnZlcl9pZBgIIAEoCSKKAQoNUGF0cm9uaVN0YXR1cxINCgVzY29wZRgBIAEoCRIOCgZsZWFkZXIYAiABKAkSDgoGcGF1c2VkGAMgASgIEjAKB21lbWJlcnMYBCADKAsyHy56ZW5pdGRlY2suYXBpLnYxLlBhdHJvbmlNZW1iZXISGAoQc291cmNlX3NlcnZlcl9pZBgFIAEoCSLZAQoLUmVkaXNNYXN0ZXISDAoEbmFtZRgBIAEoCRIKCgJpcBgCIAEoCRIMCgRwb3J0GAMgASgNEg0KBWZsYWdzGAQgAygJEhQKDG51bV9yZXBsaWNhcxgFIAEoDRIbChNudW1fb3RoZXJfc2VudGluZWxzGAYgASgNEg4KBnF1b3J1bRgHIAEoDRIRCglxdW9ydW1fb2sYCCABKAgSFgoOcXVvcnVtX21lc3NhZ2UYCSABKAkSCgoCb2sYCiABKAgSGQoRc2Vlbl9ieV9zZW50aW5lbHMYCyABKA0icAoTUmVkaXNTZW50aW5lbE1lbWJlchIRCglzZXJ2ZXJfaWQYASABKAkSEwoLc2VydmVyX25hbWUYAiABKAkSEQoJcmVhY2hhYmxlGAMgASgIEg0KBWVycm9yGAQgASgJEg8KB21hc3RlcnMYBSABKA0imQEKE1JlZGlzU2VudGluZWxTdGF0dXMSLgoHbWFzdGVycxgBIAMoCzIdLnplbml0ZGVjay5hcGkudjEuUmVkaXNNYXN0ZXISOAoJc2VudGluZWxzGAIgAygLMiUuemVuaXRkZWNrLmFwaS52MS5SZWRpc1NlbnRpbmVsTWVtYmVyEhgKEHNvdXJjZV9zZXJ2ZXJfaWQYAyABKAkieQoUQ2VwaE9zZEFjdGlvblJlcXVlc3QSEgoKY2x1c3Rlcl9pZBgBIAEoCRIOCgZvc2RfaWQYAiABKA0SJwoCb3AYAyABKA4yGy56ZW5pdGRlY2suYXBpLnYxLkNlcGhPc2RPcBIUCgxjb25maXJtX25hbWUYBCABKAkiOgoVQ2VwaE9zZEFjdGlvblJlc3BvbnNlEg8KB21lc3NhZ2UYASABKAkSEAoIYXVkaXRfaWQYAiABKAkiaQoYUGF0cm9uaVN3aXRjaG92ZXJSZXF1ZXN0EhIKCmNsdXN0ZXJfaWQYASABKAkSEQoJY2FuZGlkYXRlGAIgASgJEhQKDGNvbmZpcm1fbmFtZRgDIAEoCRIQCghmYWlsb3ZlchgEIAEoCCI+ChlQYXRyb25pU3dpdGNob3ZlclJlc3BvbnNlEg8KB21lc3NhZ2UYASABKAkSEAoIYXVkaXRfaWQYAiABKAkiVQoUUmVkaXNGYWlsb3ZlclJlcXVlc3QSEgoKY2x1c3Rlcl9pZBgBIAEoCRITCgttYXN0ZXJfbmFtZRgCIAEoCRIUCgxjb25maXJtX25hbWUYAyABKAkiOgoVUmVkaXNGYWlsb3ZlclJlc3BvbnNlEg8KB21lc3NhZ2UYASABKAkSEAoIYXVkaXRfaWQYAiABKAkq3QEKEVBsdWdpbkhlYWx0aFN0YXRlEiMKH1BMVUdJTl9IRUFMVEhfU1RBVEVfVU5TUEVDSUZJRUQQABIfChtQTFVHSU5fSEVBTFRIX1NUQVRFX0hFQUxUSFkQARIgChxQTFVHSU5fSEVBTFRIX1NUQVRFX0RFR1JBREVEEAISIAocUExVR0lOX0hFQUxUSF9TVEFURV9DUklUSUNBTBADEh0KGVBMVUdJTl9IRUFMVEhfU1RBVEVfRU1QVFkQBBIfChtQTFVHSU5fSEVBTFRIX1NUQVRFX1VOS05PV04QBSpoCglDZXBoT3NkT3ASGwoXQ0VQSF9PU0RfT1BfVU5TUEVDSUZJRUQQABITCg9DRVBIX09TRF9PUF9PVVQQARISCg5DRVBIX09TRF9PUF9JThACEhUKEUNFUEhfT1NEX09QX1BVUkdFEAMysAMKFENsdXN0ZXJQbHVnaW5TZXJ2aWNlEmYKD0dldFBsdWdpblN0YXR1cxIoLnplbml0ZGVjay5hcGkudjEuR2V0UGx1Z2luU3RhdHVzUmVxdWVzdBopLnplbml0ZGVjay5hcGkudjEuR2V0UGx1Z2luU3RhdHVzUmVzcG9uc2USYAoNQ2VwaE9zZEFjdGlvbhImLnplbml0ZGVjay5hcGkudjEuQ2VwaE9zZEFjdGlvblJlcXVlc3QaJy56ZW5pdGRlY2suYXBpLnYxLkNlcGhPc2RBY3Rpb25SZXNwb25zZRJsChFQYXRyb25pU3dpdGNob3ZlchIqLnplbml0ZGVjay5hcGkudjEuUGF0cm9uaVN3aXRjaG92ZXJSZXF1ZXN0GisuemVuaXRkZWNrLmFwaS52MS5QYXRyb25pU3dpdGNob3ZlclJlc3BvbnNlEmAKDVJlZGlzRmFpbG92ZXISJi56ZW5pdGRlY2suYXBpLnYxLlJlZGlzRmFpbG92ZXJSZXF1ZXN0GicuemVuaXRkZWNrLmFwaS52MS5SZWRpc0ZhaWxvdmVyUmVzcG9uc2ViBnByb3RvMw", [file_google_protobuf_timestamp]);
+  fileDesc("CiV6ZW5pdGRlY2svYXBpL3YxL2NsdXN0ZXJwbHVnaW5zLnByb3RvEhB6ZW5pdGRlY2suYXBpLnYxIjQKEFBsdWdpblBsYW5NZW1iZXISEQoJc2VydmVyX2lkGAEgASgJEg0KBXJvbGVzGAIgAygJIocBCg5QbHVnaW5QbGFuU3RlcBIMCgRuYW1lGAEgASgJEg0KBWJhdGNoGAIgASgNEgwKBGtpbmQYAyABKAkSEQoJc2VydmVyX2lkGAQgASgJEgwKBHJvbGUYBSABKAkSEwoLYWN0aW9uX2pzb24YBiABKAkSFAoMbmVlZHNfc2VjcmV0GAcgASgIIp4BCgpQbHVnaW5QbGFuEhQKDGNsdXN0ZXJfdHlwZRgBIAEoCRIRCglvcGVyYXRpb24YAiABKAkSDwoHc3VtbWFyeRgDIAEoCRIvCgVzdGVwcxgEIAMoCzIgLnplbml0ZGVjay5hcGkudjEuUGx1Z2luUGxhblN0ZXASEAoId2FybmluZ3MYBSADKAkSEwoLZGVzdHJ1Y3RpdmUYBiABKAginwEKGFBsYW5QbHVnaW5NZW1iZXJzUmVxdWVzdBISCgpjbHVzdGVyX2lkGAEgASgJEjoKCW9wZXJhdGlvbhgCIAEoDjInLnplbml0ZGVjay5hcGkudjEuUGx1Z2luTWVtYmVyT3BlcmF0aW9uEjMKB21lbWJlcnMYAyADKAsyIi56ZW5pdGRlY2suYXBpLnYxLlBsdWdpblBsYW5NZW1iZXIiRwoZUGxhblBsdWdpbk1lbWJlcnNSZXNwb25zZRIqCgRwbGFuGAEgASgLMhwuemVuaXRkZWNrLmFwaS52MS5QbHVnaW5QbGFuItABChhFeGVjdXRlUGx1Z2luUGxhblJlcXVlc3QSEgoKY2x1c3Rlcl9pZBgBIAEoCRI6CglvcGVyYXRpb24YAiABKA4yJy56ZW5pdGRlY2suYXBpLnYxLlBsdWdpbk1lbWJlck9wZXJhdGlvbhIzCgdtZW1iZXJzGAMgAygLMiIuemVuaXRkZWNrLmFwaS52MS5QbHVnaW5QbGFuTWVtYmVyEhQKDGNvbmZpcm1fbmFtZRgEIAEoCRIZChFwdmVfcm9vdF9wYXNzd29yZBgFIAEoCSJpChlFeGVjdXRlUGx1Z2luUGxhblJlc3BvbnNlEg4KBmpvYl9pZBgBIAEoCRIqCgRwbGFuGAIgASgLMhwuemVuaXRkZWNrLmFwaS52MS5QbHVnaW5QbGFuEhAKCGF1ZGl0X2lkGAMgASgJIl4KElBsdWdpbk1lbWJlclN0YXR1cxIRCglzZXJ2ZXJfaWQYASABKAkSEwoLc2VydmVyX25hbWUYAiABKAkSDwoHaGVhbHRoeRgDIAEoCBIPCgdyZWFzb25zGAQgAygJIiwKFkdldFBsdWdpblN0YXR1c1JlcXVlc3QSEgoKY2x1c3Rlcl9pZBgBIAEoCSJJChdHZXRQbHVnaW5TdGF0dXNSZXNwb25zZRIuCgZzdGF0dXMYASABKAsyHi56ZW5pdGRlY2suYXBpLnYxLlBsdWdpblN0YXR1cyKFBAoMUGx1Z2luU3RhdHVzEhIKCmNsdXN0ZXJfaWQYASABKAkSFAoMY2x1c3Rlcl9uYW1lGAIgASgJEhQKDGNsdXN0ZXJfdHlwZRgDIAEoCRIyCgVzdGF0ZRgEIAEoDjIjLnplbml0ZGVjay5hcGkudjEuUGx1Z2luSGVhbHRoU3RhdGUSDwoHcmVhc29ucxgFIAMoCRI1CgdtZW1iZXJzGAYgAygLMiQuemVuaXRkZWNrLmFwaS52MS5QbHVnaW5NZW1iZXJTdGF0dXMSLwoLb2JzZXJ2ZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEioKA3B2ZRgKIAEoCzIbLnplbml0ZGVjay5hcGkudjEuUHZlU3RhdHVzSAASLAoEY2VwaBgLIAEoCzIcLnplbml0ZGVjay5hcGkudjEuQ2VwaFN0YXR1c0gAEjgKCmtlZXBhbGl2ZWQYDCABKAsyIi56ZW5pdGRlY2suYXBpLnYxLktlZXBhbGl2ZWRTdGF0dXNIABIyCgdwYXRyb25pGA0gASgLMh8uemVuaXRkZWNrLmFwaS52MS5QYXRyb25pU3RhdHVzSAASNgoFcmVkaXMYDiABKAsyJS56ZW5pdGRlY2suYXBpLnYxLlJlZGlzU2VudGluZWxTdGF0dXNIAEIICgZkZXRhaWwizwEKCVB2ZVN0YXR1cxIUCgxjbHVzdGVyX25hbWUYASABKAkSDwoHcXVvcmF0ZRgCIAEoCBIWCg5leHBlY3RlZF92b3RlcxgDIAEoDRITCgt0b3RhbF92b3RlcxgEIAEoDRIOCgZxdW9ydW0YBSABKA0SKAoFbm9kZXMYBiADKAsyGS56ZW5pdGRlY2suYXBpLnYxLlB2ZU5vZGUSGAoQc291cmNlX3NlcnZlcl9pZBgHIAEoCRIaChJ0b2xlcmF0ZWRfZmFpbHVyZXMYCCABKA0iZgoHUHZlTm9kZRIMCgRuYW1lGAEgASgJEg8KB25vZGVfaWQYAiABKA0SDgoGb25saW5lGAMgASgIEgoKAmlwGAQgASgJEg0KBXZvdGVzGAUgASgNEhEKCXNlcnZlcl9pZBgGIAEoCSJCCg9DZXBoSGVhbHRoQ2hlY2sSDAoEY29kZRgBIAEoCRIQCghzZXZlcml0eRgCIAEoCRIPCgdzdW1tYXJ5GAMgASgJIisKC0NlcGhQZ1N0YXRlEg0KBXN0YXRlGAEgASgJEg0KBWNvdW50GAIgASgEIpoBCgdDZXBoT3NkEgoKAmlkGAEgASgNEgwKBG5hbWUYAiABKAkSDAoEaG9zdBgDIAEoCRIKCgJ1cBgEIAEoCBIKCgJpbhgFIAEoCBIQCghyZXdlaWdodBgGIAEoARIUCgxjcnVzaF93ZWlnaHQYByABKAESFAoMZGV2aWNlX2NsYXNzGAggASgJEhEKCXNlcnZlcl9pZBgJIAEoCSL9AgoKQ2VwaFN0YXR1cxIMCgRmc2lkGAEgASgJEg4KBmhlYWx0aBgCIAEoCRIxCgZjaGVja3MYAyADKAsyIS56ZW5pdGRlY2suYXBpLnYxLkNlcGhIZWFsdGhDaGVjaxIMCgRtb25zGAQgASgNEhQKDHF1b3J1bV9uYW1lcxgFIAMoCRISCgpvc2RzX3RvdGFsGAYgASgNEg8KB29zZHNfdXAYByABKA0SDwoHb3Nkc19pbhgIIAEoDRIRCglwZ3NfdG90YWwYCSABKAQSMAoJcGdfc3RhdGVzGAogAygLMh0uemVuaXRkZWNrLmFwaS52MS5DZXBoUGdTdGF0ZRISCgpieXRlc191c2VkGAsgASgEEhMKC2J5dGVzX2F2YWlsGAwgASgEEhMKC2J5dGVzX3RvdGFsGA0gASgEEicKBG9zZHMYDiADKAsyGS56ZW5pdGRlY2suYXBpLnYxLkNlcGhPc2QSGAoQc291cmNlX3NlcnZlcl9pZBgPIAEoCSJ7Cg1LZWVwYWxpdmVkVmlwEhAKCGluc3RhbmNlGAEgASgJEhkKEXZpcnR1YWxfcm91dGVyX2lkGAIgASgNEhEKCWludGVyZmFjZRgDIAEoCRIPCgdhZGRyZXNzGAQgASgJEhkKEWhvbGRlcl9zZXJ2ZXJfaWRzGAUgAygJIpkBChBLZWVwYWxpdmVkTWVtYmVyEhEKCXNlcnZlcl9pZBgBIAEoCRITCgtzZXJ2ZXJfbmFtZRgCIAEoCRIRCglyZWFjaGFibGUYAyABKAgSFgoOc2VydmljZV9hY3RpdmUYBCABKAgSEAoIcHJpb3JpdHkYBSABKA0SEQoJaGVsZF92aXBzGAYgAygJEg0KBWVycm9yGAcgASgJInYKEEtlZXBhbGl2ZWRTdGF0dXMSLQoEdmlwcxgBIAMoCzIfLnplbml0ZGVjay5hcGkudjEuS2VlcGFsaXZlZFZpcBIzCgdtZW1iZXJzGAIgAygLMiIuemVuaXRkZWNrLmFwaS52MS5LZWVwYWxpdmVkTWVtYmVyIo4BCg1QYXRyb25pTWVtYmVyEgwKBG5hbWUYASABKAkSDAoEcm9sZRgCIAEoCRINCgVzdGF0ZRgDIAEoCRIMCgRob3N0GAQgASgJEgwKBHBvcnQYBSABKA0SEAoIdGltZWxpbmUYBiABKAQSEQoJbGFnX2J5dGVzGAcgASgDEhEKCXNlcnZlcl9pZBgIIAEoCSKKAQoNUGF0cm9uaVN0YXR1cxINCgVzY29wZRgBIAEoCRIOCgZsZWFkZXIYAiABKAkSDgoGcGF1c2VkGAMgASgIEjAKB21lbWJlcnMYBCADKAsyHy56ZW5pdGRlY2suYXBpLnYxLlBhdHJvbmlNZW1iZXISGAoQc291cmNlX3NlcnZlcl9pZBgFIAEoCSLZAQoLUmVkaXNNYXN0ZXISDAoEbmFtZRgBIAEoCRIKCgJpcBgCIAEoCRIMCgRwb3J0GAMgASgNEg0KBWZsYWdzGAQgAygJEhQKDG51bV9yZXBsaWNhcxgFIAEoDRIbChNudW1fb3RoZXJfc2VudGluZWxzGAYgASgNEg4KBnF1b3J1bRgHIAEoDRIRCglxdW9ydW1fb2sYCCABKAgSFgoOcXVvcnVtX21lc3NhZ2UYCSABKAkSCgoCb2sYCiABKAgSGQoRc2Vlbl9ieV9zZW50aW5lbHMYCyABKA0icAoTUmVkaXNTZW50aW5lbE1lbWJlchIRCglzZXJ2ZXJfaWQYASABKAkSEwoLc2VydmVyX25hbWUYAiABKAkSEQoJcmVhY2hhYmxlGAMgASgIEg0KBWVycm9yGAQgASgJEg8KB21hc3RlcnMYBSABKA0imQEKE1JlZGlzU2VudGluZWxTdGF0dXMSLgoHbWFzdGVycxgBIAMoCzIdLnplbml0ZGVjay5hcGkudjEuUmVkaXNNYXN0ZXISOAoJc2VudGluZWxzGAIgAygLMiUuemVuaXRkZWNrLmFwaS52MS5SZWRpc1NlbnRpbmVsTWVtYmVyEhgKEHNvdXJjZV9zZXJ2ZXJfaWQYAyABKAkieQoUQ2VwaE9zZEFjdGlvblJlcXVlc3QSEgoKY2x1c3Rlcl9pZBgBIAEoCRIOCgZvc2RfaWQYAiABKA0SJwoCb3AYAyABKA4yGy56ZW5pdGRlY2suYXBpLnYxLkNlcGhPc2RPcBIUCgxjb25maXJtX25hbWUYBCABKAkiOgoVQ2VwaE9zZEFjdGlvblJlc3BvbnNlEg8KB21lc3NhZ2UYASABKAkSEAoIYXVkaXRfaWQYAiABKAkiaQoYUGF0cm9uaVN3aXRjaG92ZXJSZXF1ZXN0EhIKCmNsdXN0ZXJfaWQYASABKAkSEQoJY2FuZGlkYXRlGAIgASgJEhQKDGNvbmZpcm1fbmFtZRgDIAEoCRIQCghmYWlsb3ZlchgEIAEoCCI+ChlQYXRyb25pU3dpdGNob3ZlclJlc3BvbnNlEg8KB21lc3NhZ2UYASABKAkSEAoIYXVkaXRfaWQYAiABKAkiVQoUUmVkaXNGYWlsb3ZlclJlcXVlc3QSEgoKY2x1c3Rlcl9pZBgBIAEoCRITCgttYXN0ZXJfbmFtZRgCIAEoCRIUCgxjb25maXJtX25hbWUYAyABKAkiOgoVUmVkaXNGYWlsb3ZlclJlc3BvbnNlEg8KB21lc3NhZ2UYASABKAkSEAoIYXVkaXRfaWQYAiABKAkqhgEKFVBsdWdpbk1lbWJlck9wZXJhdGlvbhInCiNQTFVHSU5fTUVNQkVSX09QRVJBVElPTl9VTlNQRUNJRklFRBAAEiAKHFBMVUdJTl9NRU1CRVJfT1BFUkFUSU9OX0pPSU4QARIiCh5QTFVHSU5fTUVNQkVSX09QRVJBVElPTl9SRU1PVkUQAirdAQoRUGx1Z2luSGVhbHRoU3RhdGUSIwofUExVR0lOX0hFQUxUSF9TVEFURV9VTlNQRUNJRklFRBAAEh8KG1BMVUdJTl9IRUFMVEhfU1RBVEVfSEVBTFRIWRABEiAKHFBMVUdJTl9IRUFMVEhfU1RBVEVfREVHUkFERUQQAhIgChxQTFVHSU5fSEVBTFRIX1NUQVRFX0NSSVRJQ0FMEAMSHQoZUExVR0lOX0hFQUxUSF9TVEFURV9FTVBUWRAEEh8KG1BMVUdJTl9IRUFMVEhfU1RBVEVfVU5LTk9XThAFKmgKCUNlcGhPc2RPcBIbChdDRVBIX09TRF9PUF9VTlNQRUNJRklFRBAAEhMKD0NFUEhfT1NEX09QX09VVBABEhIKDkNFUEhfT1NEX09QX0lOEAISFQoRQ0VQSF9PU0RfT1BfUFVSR0UQAzKABQoUQ2x1c3RlclBsdWdpblNlcnZpY2USZgoPR2V0UGx1Z2luU3RhdHVzEiguemVuaXRkZWNrLmFwaS52MS5HZXRQbHVnaW5TdGF0dXNSZXF1ZXN0GikuemVuaXRkZWNrLmFwaS52MS5HZXRQbHVnaW5TdGF0dXNSZXNwb25zZRJgCg1DZXBoT3NkQWN0aW9uEiYuemVuaXRkZWNrLmFwaS52MS5DZXBoT3NkQWN0aW9uUmVxdWVzdBonLnplbml0ZGVjay5hcGkudjEuQ2VwaE9zZEFjdGlvblJlc3BvbnNlEmwKEVBhdHJvbmlTd2l0Y2hvdmVyEiouemVuaXRkZWNrLmFwaS52MS5QYXRyb25pU3dpdGNob3ZlclJlcXVlc3QaKy56ZW5pdGRlY2suYXBpLnYxLlBhdHJvbmlTd2l0Y2hvdmVyUmVzcG9uc2USYAoNUmVkaXNGYWlsb3ZlchImLnplbml0ZGVjay5hcGkudjEuUmVkaXNGYWlsb3ZlclJlcXVlc3QaJy56ZW5pdGRlY2suYXBpLnYxLlJlZGlzRmFpbG92ZXJSZXNwb25zZRJmCgtQbGFuTWVtYmVycxIqLnplbml0ZGVjay5hcGkudjEuUGxhblBsdWdpbk1lbWJlcnNSZXF1ZXN0GisuemVuaXRkZWNrLmFwaS52MS5QbGFuUGx1Z2luTWVtYmVyc1Jlc3BvbnNlEmYKC0V4ZWN1dGVQbGFuEiouemVuaXRkZWNrLmFwaS52MS5FeGVjdXRlUGx1Z2luUGxhblJlcXVlc3QaKy56ZW5pdGRlY2suYXBpLnYxLkV4ZWN1dGVQbHVnaW5QbGFuUmVzcG9uc2ViBnByb3RvMw", [file_google_protobuf_timestamp]);
+
+/**
+ * @generated from message zenitdeck.api.v1.PluginPlanMember
+ */
+export type PluginPlanMember = Message<"zenitdeck.api.v1.PluginPlanMember"> & {
+  /**
+   * @generated from field: string server_id = 1;
+   */
+  serverId: string;
+
+  /**
+   * Cluster roles of a joining server (type specific, may be empty).
+   *
+   * @generated from field: repeated string roles = 2;
+   */
+  roles: string[];
+};
+
+/**
+ * Describes the message zenitdeck.api.v1.PluginPlanMember.
+ * Use `create(PluginPlanMemberSchema)` to create a new message.
+ */
+export const PluginPlanMemberSchema: GenMessage<PluginPlanMember> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 0);
+
+/**
+ * @generated from message zenitdeck.api.v1.PluginPlanStep
+ */
+export type PluginPlanStep = Message<"zenitdeck.api.v1.PluginPlanStep"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * Steps of one batch run in parallel, batches in order.
+   *
+   * @generated from field: uint32 batch = 2;
+   */
+  batch: number;
+
+  /**
+   * agent, poll, wait, membership_add, membership_remove, finalize.
+   *
+   * @generated from field: string kind = 3;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: string server_id = 4;
+   */
+  serverId: string;
+
+  /**
+   * @generated from field: string role = 5;
+   */
+  role: string;
+
+  /**
+   * The agent action as JSON (never contains secrets).
+   *
+   * @generated from field: string action_json = 6;
+   */
+  actionJson: string;
+
+  /**
+   * The step needs a secret supplied with ExecutePlan (pve_root_password).
+   *
+   * @generated from field: bool needs_secret = 7;
+   */
+  needsSecret: boolean;
+};
+
+/**
+ * Describes the message zenitdeck.api.v1.PluginPlanStep.
+ * Use `create(PluginPlanStepSchema)` to create a new message.
+ */
+export const PluginPlanStepSchema: GenMessage<PluginPlanStep> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 1);
+
+/**
+ * @generated from message zenitdeck.api.v1.PluginPlan
+ */
+export type PluginPlan = Message<"zenitdeck.api.v1.PluginPlan"> & {
+  /**
+   * @generated from field: string cluster_type = 1;
+   */
+  clusterType: string;
+
+  /**
+   * join or remove.
+   *
+   * @generated from field: string operation = 2;
+   */
+  operation: string;
+
+  /**
+   * @generated from field: string summary = 3;
+   */
+  summary: string;
+
+  /**
+   * @generated from field: repeated zenitdeck.api.v1.PluginPlanStep steps = 4;
+   */
+  steps: PluginPlanStep[];
+
+  /**
+   * @generated from field: repeated string warnings = 5;
+   */
+  warnings: string[];
+
+  /**
+   * @generated from field: bool destructive = 6;
+   */
+  destructive: boolean;
+};
+
+/**
+ * Describes the message zenitdeck.api.v1.PluginPlan.
+ * Use `create(PluginPlanSchema)` to create a new message.
+ */
+export const PluginPlanSchema: GenMessage<PluginPlan> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 2);
+
+/**
+ * @generated from message zenitdeck.api.v1.PlanPluginMembersRequest
+ */
+export type PlanPluginMembersRequest = Message<"zenitdeck.api.v1.PlanPluginMembersRequest"> & {
+  /**
+   * @generated from field: string cluster_id = 1;
+   */
+  clusterId: string;
+
+  /**
+   * @generated from field: zenitdeck.api.v1.PluginMemberOperation operation = 2;
+   */
+  operation: PluginMemberOperation;
+
+  /**
+   * @generated from field: repeated zenitdeck.api.v1.PluginPlanMember members = 3;
+   */
+  members: PluginPlanMember[];
+};
+
+/**
+ * Describes the message zenitdeck.api.v1.PlanPluginMembersRequest.
+ * Use `create(PlanPluginMembersRequestSchema)` to create a new message.
+ */
+export const PlanPluginMembersRequestSchema: GenMessage<PlanPluginMembersRequest> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 3);
+
+/**
+ * @generated from message zenitdeck.api.v1.PlanPluginMembersResponse
+ */
+export type PlanPluginMembersResponse = Message<"zenitdeck.api.v1.PlanPluginMembersResponse"> & {
+  /**
+   * @generated from field: zenitdeck.api.v1.PluginPlan plan = 1;
+   */
+  plan?: PluginPlan | undefined;
+};
+
+/**
+ * Describes the message zenitdeck.api.v1.PlanPluginMembersResponse.
+ * Use `create(PlanPluginMembersResponseSchema)` to create a new message.
+ */
+export const PlanPluginMembersResponseSchema: GenMessage<PlanPluginMembersResponse> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 4);
+
+/**
+ * @generated from message zenitdeck.api.v1.ExecutePluginPlanRequest
+ */
+export type ExecutePluginPlanRequest = Message<"zenitdeck.api.v1.ExecutePluginPlanRequest"> & {
+  /**
+   * @generated from field: string cluster_id = 1;
+   */
+  clusterId: string;
+
+  /**
+   * @generated from field: zenitdeck.api.v1.PluginMemberOperation operation = 2;
+   */
+  operation: PluginMemberOperation;
+
+  /**
+   * @generated from field: repeated zenitdeck.api.v1.PluginPlanMember members = 3;
+   */
+  members: PluginPlanMember[];
+
+  /**
+   * Required for destructive plans: the cluster name.
+   *
+   * @generated from field: string confirm_name = 4;
+   */
+  confirmName: string;
+
+  /**
+   * Proxmox VE join in password mode: the root password of the peer node. It
+   * is only kept in panel memory until the job used it; it is never stored,
+   * logged or audited.
+   *
+   * @generated from field: string pve_root_password = 5;
+   */
+  pveRootPassword: string;
+};
+
+/**
+ * Describes the message zenitdeck.api.v1.ExecutePluginPlanRequest.
+ * Use `create(ExecutePluginPlanRequestSchema)` to create a new message.
+ */
+export const ExecutePluginPlanRequestSchema: GenMessage<ExecutePluginPlanRequest> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 5);
+
+/**
+ * @generated from message zenitdeck.api.v1.ExecutePluginPlanResponse
+ */
+export type ExecutePluginPlanResponse = Message<"zenitdeck.api.v1.ExecutePluginPlanResponse"> & {
+  /**
+   * @generated from field: string job_id = 1;
+   */
+  jobId: string;
+
+  /**
+   * @generated from field: zenitdeck.api.v1.PluginPlan plan = 2;
+   */
+  plan?: PluginPlan | undefined;
+
+  /**
+   * @generated from field: string audit_id = 3;
+   */
+  auditId: string;
+};
+
+/**
+ * Describes the message zenitdeck.api.v1.ExecutePluginPlanResponse.
+ * Use `create(ExecutePluginPlanResponseSchema)` to create a new message.
+ */
+export const ExecutePluginPlanResponseSchema: GenMessage<ExecutePluginPlanResponse> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 6);
 
 /**
  * @generated from message zenitdeck.api.v1.PluginMemberStatus
@@ -44,7 +281,7 @@ export type PluginMemberStatus = Message<"zenitdeck.api.v1.PluginMemberStatus"> 
  * Use `create(PluginMemberStatusSchema)` to create a new message.
  */
 export const PluginMemberStatusSchema: GenMessage<PluginMemberStatus> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 0);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 7);
 
 /**
  * @generated from message zenitdeck.api.v1.GetPluginStatusRequest
@@ -61,7 +298,7 @@ export type GetPluginStatusRequest = Message<"zenitdeck.api.v1.GetPluginStatusRe
  * Use `create(GetPluginStatusRequestSchema)` to create a new message.
  */
 export const GetPluginStatusRequestSchema: GenMessage<GetPluginStatusRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 1);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 8);
 
 /**
  * @generated from message zenitdeck.api.v1.GetPluginStatusResponse
@@ -78,7 +315,7 @@ export type GetPluginStatusResponse = Message<"zenitdeck.api.v1.GetPluginStatusR
  * Use `create(GetPluginStatusResponseSchema)` to create a new message.
  */
 export const GetPluginStatusResponseSchema: GenMessage<GetPluginStatusResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 2);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 9);
 
 /**
  * @generated from message zenitdeck.api.v1.PluginStatus
@@ -162,7 +399,7 @@ export type PluginStatus = Message<"zenitdeck.api.v1.PluginStatus"> & {
  * Use `create(PluginStatusSchema)` to create a new message.
  */
 export const PluginStatusSchema: GenMessage<PluginStatus> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 3);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 10);
 
 /**
  * @generated from message zenitdeck.api.v1.PveStatus
@@ -224,7 +461,7 @@ export type PveStatus = Message<"zenitdeck.api.v1.PveStatus"> & {
  * Use `create(PveStatusSchema)` to create a new message.
  */
 export const PveStatusSchema: GenMessage<PveStatus> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 4);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 11);
 
 /**
  * @generated from message zenitdeck.api.v1.PveNode
@@ -268,7 +505,7 @@ export type PveNode = Message<"zenitdeck.api.v1.PveNode"> & {
  * Use `create(PveNodeSchema)` to create a new message.
  */
 export const PveNodeSchema: GenMessage<PveNode> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 5);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 12);
 
 /**
  * @generated from message zenitdeck.api.v1.CephHealthCheck
@@ -297,7 +534,7 @@ export type CephHealthCheck = Message<"zenitdeck.api.v1.CephHealthCheck"> & {
  * Use `create(CephHealthCheckSchema)` to create a new message.
  */
 export const CephHealthCheckSchema: GenMessage<CephHealthCheck> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 6);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 13);
 
 /**
  * @generated from message zenitdeck.api.v1.CephPgState
@@ -319,7 +556,7 @@ export type CephPgState = Message<"zenitdeck.api.v1.CephPgState"> & {
  * Use `create(CephPgStateSchema)` to create a new message.
  */
 export const CephPgStateSchema: GenMessage<CephPgState> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 7);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 14);
 
 /**
  * @generated from message zenitdeck.api.v1.CephOsd
@@ -380,7 +617,7 @@ export type CephOsd = Message<"zenitdeck.api.v1.CephOsd"> & {
  * Use `create(CephOsdSchema)` to create a new message.
  */
 export const CephOsdSchema: GenMessage<CephOsd> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 8);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 15);
 
 /**
  * @generated from message zenitdeck.api.v1.CephStatus
@@ -469,7 +706,7 @@ export type CephStatus = Message<"zenitdeck.api.v1.CephStatus"> & {
  * Use `create(CephStatusSchema)` to create a new message.
  */
 export const CephStatusSchema: GenMessage<CephStatus> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 9);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 16);
 
 /**
  * @generated from message zenitdeck.api.v1.KeepalivedVip
@@ -510,7 +747,7 @@ export type KeepalivedVip = Message<"zenitdeck.api.v1.KeepalivedVip"> & {
  * Use `create(KeepalivedVipSchema)` to create a new message.
  */
 export const KeepalivedVipSchema: GenMessage<KeepalivedVip> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 10);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 17);
 
 /**
  * @generated from message zenitdeck.api.v1.KeepalivedMember
@@ -561,7 +798,7 @@ export type KeepalivedMember = Message<"zenitdeck.api.v1.KeepalivedMember"> & {
  * Use `create(KeepalivedMemberSchema)` to create a new message.
  */
 export const KeepalivedMemberSchema: GenMessage<KeepalivedMember> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 11);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 18);
 
 /**
  * @generated from message zenitdeck.api.v1.KeepalivedStatus
@@ -583,7 +820,7 @@ export type KeepalivedStatus = Message<"zenitdeck.api.v1.KeepalivedStatus"> & {
  * Use `create(KeepalivedStatusSchema)` to create a new message.
  */
 export const KeepalivedStatusSchema: GenMessage<KeepalivedStatus> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 12);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 19);
 
 /**
  * @generated from message zenitdeck.api.v1.PatroniMember
@@ -643,7 +880,7 @@ export type PatroniMember = Message<"zenitdeck.api.v1.PatroniMember"> & {
  * Use `create(PatroniMemberSchema)` to create a new message.
  */
 export const PatroniMemberSchema: GenMessage<PatroniMember> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 13);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 20);
 
 /**
  * @generated from message zenitdeck.api.v1.PatroniStatus
@@ -680,7 +917,7 @@ export type PatroniStatus = Message<"zenitdeck.api.v1.PatroniStatus"> & {
  * Use `create(PatroniStatusSchema)` to create a new message.
  */
 export const PatroniStatusSchema: GenMessage<PatroniStatus> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 14);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 21);
 
 /**
  * @generated from message zenitdeck.api.v1.RedisMaster
@@ -755,7 +992,7 @@ export type RedisMaster = Message<"zenitdeck.api.v1.RedisMaster"> & {
  * Use `create(RedisMasterSchema)` to create a new message.
  */
 export const RedisMasterSchema: GenMessage<RedisMaster> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 15);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 22);
 
 /**
  * @generated from message zenitdeck.api.v1.RedisSentinelMember
@@ -794,7 +1031,7 @@ export type RedisSentinelMember = Message<"zenitdeck.api.v1.RedisSentinelMember"
  * Use `create(RedisSentinelMemberSchema)` to create a new message.
  */
 export const RedisSentinelMemberSchema: GenMessage<RedisSentinelMember> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 16);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 23);
 
 /**
  * @generated from message zenitdeck.api.v1.RedisSentinelStatus
@@ -821,7 +1058,7 @@ export type RedisSentinelStatus = Message<"zenitdeck.api.v1.RedisSentinelStatus"
  * Use `create(RedisSentinelStatusSchema)` to create a new message.
  */
 export const RedisSentinelStatusSchema: GenMessage<RedisSentinelStatus> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 17);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 24);
 
 /**
  * @generated from message zenitdeck.api.v1.CephOsdActionRequest
@@ -855,7 +1092,7 @@ export type CephOsdActionRequest = Message<"zenitdeck.api.v1.CephOsdActionReques
  * Use `create(CephOsdActionRequestSchema)` to create a new message.
  */
 export const CephOsdActionRequestSchema: GenMessage<CephOsdActionRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 18);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 25);
 
 /**
  * @generated from message zenitdeck.api.v1.CephOsdActionResponse
@@ -877,7 +1114,7 @@ export type CephOsdActionResponse = Message<"zenitdeck.api.v1.CephOsdActionRespo
  * Use `create(CephOsdActionResponseSchema)` to create a new message.
  */
 export const CephOsdActionResponseSchema: GenMessage<CephOsdActionResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 19);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 26);
 
 /**
  * @generated from message zenitdeck.api.v1.PatroniSwitchoverRequest
@@ -916,7 +1153,7 @@ export type PatroniSwitchoverRequest = Message<"zenitdeck.api.v1.PatroniSwitchov
  * Use `create(PatroniSwitchoverRequestSchema)` to create a new message.
  */
 export const PatroniSwitchoverRequestSchema: GenMessage<PatroniSwitchoverRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 20);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 27);
 
 /**
  * @generated from message zenitdeck.api.v1.PatroniSwitchoverResponse
@@ -938,7 +1175,7 @@ export type PatroniSwitchoverResponse = Message<"zenitdeck.api.v1.PatroniSwitcho
  * Use `create(PatroniSwitchoverResponseSchema)` to create a new message.
  */
 export const PatroniSwitchoverResponseSchema: GenMessage<PatroniSwitchoverResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 21);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 28);
 
 /**
  * @generated from message zenitdeck.api.v1.RedisFailoverRequest
@@ -969,7 +1206,7 @@ export type RedisFailoverRequest = Message<"zenitdeck.api.v1.RedisFailoverReques
  * Use `create(RedisFailoverRequestSchema)` to create a new message.
  */
 export const RedisFailoverRequestSchema: GenMessage<RedisFailoverRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 22);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 29);
 
 /**
  * @generated from message zenitdeck.api.v1.RedisFailoverResponse
@@ -991,7 +1228,37 @@ export type RedisFailoverResponse = Message<"zenitdeck.api.v1.RedisFailoverRespo
  * Use `create(RedisFailoverResponseSchema)` to create a new message.
  */
 export const RedisFailoverResponseSchema: GenMessage<RedisFailoverResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_clusterplugins, 23);
+  messageDesc(file_zenitdeck_api_v1_clusterplugins, 30);
+
+/**
+ * @generated from enum zenitdeck.api.v1.PluginMemberOperation
+ */
+export enum PluginMemberOperation {
+  /**
+   * @generated from enum value: PLUGIN_MEMBER_OPERATION_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * Add servers to the cluster (e.g. pvecm add, Ceph host, keepalived peer).
+   *
+   * @generated from enum value: PLUGIN_MEMBER_OPERATION_JOIN = 1;
+   */
+  JOIN = 1,
+
+  /**
+   * Remove members (e.g. pvecm delnode on a remaining node).
+   *
+   * @generated from enum value: PLUGIN_MEMBER_OPERATION_REMOVE = 2;
+   */
+  REMOVE = 2,
+}
+
+/**
+ * Describes the enum zenitdeck.api.v1.PluginMemberOperation.
+ */
+export const PluginMemberOperationSchema: GenEnum<PluginMemberOperation> = /*@__PURE__*/
+  enumDesc(file_zenitdeck_api_v1_clusterplugins, 0);
 
 /**
  * @generated from enum zenitdeck.api.v1.PluginHealthState
@@ -1034,7 +1301,7 @@ export enum PluginHealthState {
  * Describes the enum zenitdeck.api.v1.PluginHealthState.
  */
 export const PluginHealthStateSchema: GenEnum<PluginHealthState> = /*@__PURE__*/
-  enumDesc(file_zenitdeck_api_v1_clusterplugins, 0);
+  enumDesc(file_zenitdeck_api_v1_clusterplugins, 1);
 
 /**
  * @generated from enum zenitdeck.api.v1.CephOsdOp
@@ -1067,7 +1334,7 @@ export enum CephOsdOp {
  * Describes the enum zenitdeck.api.v1.CephOsdOp.
  */
 export const CephOsdOpSchema: GenEnum<CephOsdOp> = /*@__PURE__*/
-  enumDesc(file_zenitdeck_api_v1_clusterplugins, 1);
+  enumDesc(file_zenitdeck_api_v1_clusterplugins, 2);
 
 /**
  * ClusterPluginService exposes the type specific status and the operations
@@ -1138,6 +1405,33 @@ export const ClusterPluginService: GenService<{
     methodKind: "unary";
     input: typeof RedisFailoverRequestSchema;
     output: typeof RedisFailoverResponseSchema;
+  },
+  /**
+   * PlanMembers renders the plugin's plan to join servers to the cluster or
+   * to remove members from it (preflight and live state included). Nothing
+   * is executed.
+   *
+   * @generated from rpc zenitdeck.api.v1.ClusterPluginService.PlanMembers
+   */
+  planMembers: {
+    methodKind: "unary";
+    input: typeof PlanPluginMembersRequestSchema;
+    output: typeof PlanPluginMembersResponseSchema;
+  },
+  /**
+   * ExecutePlan plans the same change again on the panel and runs it as a
+   * panel job (UpdateService.GetJob/WatchJob): the steps run in their
+   * batches on the agents, then the panel adds or removes the membership
+   * rows. Destructive plans (e.g. Proxmox VE node removal with pvecm
+   * delnode) need the role admin, confirm_name = cluster name and a fresh
+   * second factor.
+   *
+   * @generated from rpc zenitdeck.api.v1.ClusterPluginService.ExecutePlan
+   */
+  executePlan: {
+    methodKind: "unary";
+    input: typeof ExecutePluginPlanRequestSchema;
+    output: typeof ExecutePluginPlanResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_zenitdeck_api_v1_clusterplugins, 0);

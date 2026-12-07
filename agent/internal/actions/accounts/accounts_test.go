@@ -3,6 +3,7 @@ package accounts
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -23,9 +24,16 @@ func (nopRunner) Run(context.Context, accounts.Command) (accounts.Result, error)
 func newManager(t *testing.T) *accounts.Manager {
 	t.Helper()
 	root := t.TempDir()
+	// The home directory below is owned by the user running the test; the
+	// manager accepts it when it belongs to alice or to root, so alice gets the
+	// current uid when that is a regular user (CI runs as uid 1001).
+	uid := os.Getuid()
+	if uid < 1000 {
+		uid = 1000
+	}
 	files := map[string]string{
-		"etc/passwd": "root:x:0:0:root:/root:/bin/bash\nalice:x:1000:1000::/home/alice:/bin/bash\n",
-		"etc/group":  "root:x:0:\nalice:x:1000:\nops:x:2000:\n",
+		"etc/passwd": fmt.Sprintf("root:x:0:0:root:/root:/bin/bash\nalice:x:%d:%d::/home/alice:/bin/bash\n", uid, uid),
+		"etc/group":  fmt.Sprintf("root:x:0:\nalice:x:%d:\nops:x:2000:\n", uid),
 		"etc/shells": "/bin/bash\n",
 	}
 	for p, c := range files {

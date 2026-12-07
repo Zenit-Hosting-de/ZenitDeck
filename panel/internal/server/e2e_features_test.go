@@ -67,7 +67,14 @@ func checkServicesAndLogs(t *testing.T, ctx context.Context, viewer, admin *http
 	t.Helper()
 	units := apiv1connect.NewServiceUnitServiceClient(viewer, base)
 	_, err := units.ListUnits(ctx, connect.NewRequest(&apiv1.ListUnitsRequest{ServerId: serverID}))
-	wantCode(t, "list units without systemd", err, connect.CodeFailedPrecondition)
+	if _, statErr := os.Stat("/run/systemd/system"); statErr == nil {
+		// The host runs systemd (CI runners do), so the agent may list real units.
+		if err != nil && connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("list units on a systemd host: %v", err)
+		}
+	} else {
+		wantCode(t, "list units without systemd", err, connect.CodeFailedPrecondition)
+	}
 	_, err = units.ControlUnit(ctx, connect.NewRequest(&apiv1.ControlUnitRequest{
 		ServerId: serverID, Unit: "nginx.service", Op: agentv1.UnitOperation_UNIT_OPERATION_RESTART,
 	}))
