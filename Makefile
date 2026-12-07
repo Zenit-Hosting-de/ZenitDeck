@@ -216,8 +216,9 @@ endif
 
 .PHONY: vuln
 vuln: ## govulncheck for every module (installs govulncheck on demand).
-	@command -v govulncheck >/dev/null || $(GO) install golang.org/x/vuln/cmd/govulncheck@latest
-	@for m in $(MODULES); do (cd $$m && govulncheck ./...); done
+	@# Built with the workspace toolchain: a govulncheck built with an older Go cannot
+	@# load packages (and the standard library) that need the newer language version.
+	@for m in $(MODULES); do (cd $$m && GOTOOLCHAIN=$(TOOLCHAIN) $(GO) run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...) || exit 1; done
 
 ## ------------------------------------------------------------------- build
 

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "claude/**"]
   pull_request:
   workflow_dispatch:
 
@@ -103,6 +103,8 @@ jobs:
           breaking: ${{ github.event_name == 'pull_request' }}
           breaking_against: ${{ github.event.repository.clone_url }}#branch=${{ github.base_ref }}
           push: false
+          # The default GITHUB_TOKEN may not comment on pull requests.
+          pr_comment: false
 
   frontend:
     name: frontend lint / test / build
