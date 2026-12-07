@@ -1,5 +1,10 @@
 /bin/
 /dist/
+# Binaries of a plain `go build` in a module directory.
+/panel/zenitdeck-panel
+/agent/zenitdeck-agent
+/agent/cmd/zenitdeck-agent/zenitdeck-agent
+/panel/cmd/zenitdeck-panel/zenitdeck-panel
 *.test
 *.out
 coverage.*
