@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -141,7 +142,7 @@ func (s *Service) Login(ctx context.Context, username, password, ip, userAgent s
 		return "", u, err
 	}
 	if !ok {
-		if err := s.recordFailure(ctx, u); err != nil {
+		if err := s.recordFailure(ctx, u.ID); err != nil {
 			return "", u, err
 		}
 		return "", u, ErrInvalidCredentials
@@ -158,19 +159,27 @@ func (s *Service) Login(ctx context.Context, username, password, ip, userAgent s
 	return token, u, nil
 }
 
-func (s *Service) recordFailure(ctx context.Context, u sqlc.User) error {
-	var lockedUntil *time.Time
-	next := int(u.FailedLogins) + 1
-	if s.opts.MaxFailedLogins > 0 && next >= s.opts.MaxFailedLogins {
-		exp := next - s.opts.MaxFailedLogins
-		if exp > 10 {
-			exp = 10
-		}
-		t := s.now().Add(s.opts.LockoutBase * time.Duration(1<<exp))
-		lockedUntil = &t
+// recordFailure counts a failed password or second factor attempt. The lockout
+// decision is made atomically in the database. Once the account is locked, all
+// sessions still waiting for the second factor are dropped so that pending
+// sessions opened earlier cannot keep guessing codes.
+func (s *Service) recordFailure(ctx context.Context, id uuid.UUID) error {
+	now := s.now()
+	row, err := s.q.RecordLoginFailure(ctx, sqlc.RecordLoginFailureParams{
+		ID:                 id,
+		MaxFailed:          int32(min(max(s.opts.MaxFailedLogins, 0), math.MaxInt32)), // #nosec G115 -- clamped
+		Now:                now,
+		LockoutBaseSeconds: s.opts.LockoutBase.Seconds(),
+	})
+	if err != nil {
+		return fmt.Errorf("record login failure: %w", err)
 	}
-	_, err := s.q.RecordLoginFailure(ctx, sqlc.RecordLoginFailureParams{ID: u.ID, LockedUntil: lockedUntil})
-	return err
+	if row.LockedUntil != nil && row.LockedUntil.After(now) {
+		if _, err := s.q.DeletePendingUserSessions(ctx, id); err != nil {
+			return fmt.Errorf("drop pending sessions: %w", err)
+		}
+	}
+	return nil
 }
 
 // VerifyTOTP completes the login of a pending session. On an already verified
@@ -185,6 +194,11 @@ func (s *Service) VerifyTOTP(ctx context.Context, token, code string) (Principal
 	if sess.ExpiresAt.Before(now) || sess.Disabled {
 		return Principal{}, ErrUnauthenticated
 	}
+	// A locked account accepts no second factor, also not from pending
+	// sessions that were opened before the lock.
+	if sess.LockedUntil != nil && sess.LockedUntil.After(now) {
+		return Principal{}, ErrInvalidCredentials
+	}
 	rec, err := s.q.GetUserTOTP(ctx, sess.UserID)
 	if err != nil {
 		return Principal{}, ErrInvalidCredentials
@@ -195,9 +209,8 @@ func (s *Service) VerifyTOTP(ctx context.Context, token, code string) (Principal
 	}
 	step, ok := validateTOTP(string(secret), strings.TrimSpace(code), now)
 	if !ok {
-		u, err := s.q.GetUser(ctx, sess.UserID)
-		if err == nil {
-			_ = s.recordFailure(ctx, u)
+		if err := s.recordFailure(ctx, sess.UserID); err != nil {
+			return Principal{}, err
 		}
 		return Principal{}, ErrInvalidCredentials
 	}
@@ -237,7 +250,19 @@ func validateTOTP(secret, code string, now time.Time) (int64, bool) {
 }
 
 // Authenticate resolves a session token. Pending sessions return a principal with MFA=false.
+// It records the activity of the session (idle timeout).
 func (s *Service) Authenticate(ctx context.Context, token string) (Principal, error) {
+	return s.authenticate(ctx, token, true)
+}
+
+// Revalidate checks that a session is still valid (not logged out, user not
+// disabled, not expired or idle) without recording activity. It is used for
+// long-lived streams, which must not keep an idle session alive.
+func (s *Service) Revalidate(ctx context.Context, token string) (Principal, error) {
+	return s.authenticate(ctx, token, false)
+}
+
+func (s *Service) authenticate(ctx context.Context, token string, touch bool) (Principal, error) {
 	if token == "" {
 		return Principal{}, ErrUnauthenticated
 	}
@@ -263,7 +288,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Principal, er
 	if sess.MfaAt != nil {
 		p.MFA = true
 		p.MFAAt = *sess.MfaAt
-		if sess.LastSeenAt.Add(time.Minute).Before(now) {
+		if touch && sess.LastSeenAt.Add(time.Minute).Before(now) {
 			_ = s.q.TouchSession(ctx, hash)
 		}
 	}

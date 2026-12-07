@@ -47,6 +47,9 @@ type AuthHandler struct {
 
 	loginLimiter *ratelimit.Limiter
 	totpLimiter  *ratelimit.Limiter
+	// totpUserLimiter limits second factor attempts per user across all
+	// client IPs and sessions (SECURITY.md 4.8: per IP and per user).
+	totpUserLimiter *ratelimit.Limiter
 }
 
 var _ apiv1connect.AuthServiceHandler = (*AuthHandler)(nil)
@@ -57,6 +60,8 @@ func NewAuthHandler(svc *auth.Service, q *sqlc.Queries, al *audit.Logger, log *s
 		svc: svc, q: q, audit: al, log: log, opts: opts,
 		loginLimiter: ratelimit.New(opts.RateEvery, opts.RateBurst),
 		totpLimiter:  ratelimit.New(opts.RateEvery, opts.RateBurst),
+
+		totpUserLimiter: ratelimit.New(opts.RateEvery, opts.RateBurst),
 	}
 }
 
@@ -121,6 +126,10 @@ func (h *AuthHandler) VerifyTotp(ctx context.Context, req *connect.Request[apiv1
 	pending, ok := auth.PrincipalFrom(ctx)
 	if !ok {
 		return nil, connect.NewError(connect.CodeUnauthenticated, auth.ErrUnauthenticated)
+	}
+	if !h.totpUserLimiter.Allow(pending.UserID.String()) {
+		h.log.Warn("second factor rate limited", "user", pending.Username)
+		return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("too many attempts, try again later"))
 	}
 	entry := audit.Entry{
 		ActorUserID: uuid.NullUUID{UUID: pending.UserID, Valid: true}, Actor: pending.Username, IP: ip,

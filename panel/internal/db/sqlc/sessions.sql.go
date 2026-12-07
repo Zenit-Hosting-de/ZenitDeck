@@ -48,6 +48,18 @@ func (q *Queries) DeleteExpiredSessions(ctx context.Context) (int64, error) {
 	return result.RowsAffected(), nil
 }
 
+const deletePendingUserSessions = `-- name: DeletePendingUserSessions :execrows
+DELETE FROM sessions WHERE user_id = $1 AND mfa_at IS NULL
+`
+
+func (q *Queries) DeletePendingUserSessions(ctx context.Context, userID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deletePendingUserSessions, userID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteSession = `-- name: DeleteSession :exec
 DELETE FROM sessions WHERE id_hash = $1
 `
@@ -58,7 +70,7 @@ func (q *Queries) DeleteSession(ctx context.Context, idHash []byte) error {
 }
 
 const getSession = `-- name: GetSession :one
-SELECT s.id_hash, s.user_id, s.created_at, s.last_seen_at, s.expires_at, s.mfa_at, s.ip, s.user_agent, u.username, u.role, u.disabled, u.display_name
+SELECT s.id_hash, s.user_id, s.created_at, s.last_seen_at, s.expires_at, s.mfa_at, s.ip, s.user_agent, u.username, u.role, u.disabled, u.display_name, u.locked_until
 FROM sessions s JOIN users u ON u.id = s.user_id
 WHERE s.id_hash = $1
 `
@@ -76,6 +88,7 @@ type GetSessionRow struct {
 	Role        string
 	Disabled    bool
 	DisplayName string
+	LockedUntil *time.Time
 }
 
 func (q *Queries) GetSession(ctx context.Context, idHash []byte) (GetSessionRow, error) {
@@ -94,6 +107,7 @@ func (q *Queries) GetSession(ctx context.Context, idHash []byte) (GetSessionRow,
 		&i.Role,
 		&i.Disabled,
 		&i.DisplayName,
+		&i.LockedUntil,
 	)
 	return i, err
 }

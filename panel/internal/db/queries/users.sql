@@ -10,11 +10,21 @@ SELECT * FROM users WHERE username = $1;
 SELECT * FROM users WHERE id = $1;
 
 -- name: RecordLoginFailure :one
+-- Counts a failed attempt and decides the lockout atomically from the current
+-- row, so concurrent failures can never clear a lock another request has set.
+-- The lock doubles with every failure past max_failed (capped at 2^10).
 UPDATE users
 SET failed_logins = failed_logins + 1,
-    locked_until = sqlc.narg(locked_until)
-WHERE id = $1
-RETURNING failed_logins;
+    locked_until = CASE
+        WHEN sqlc.arg(max_failed)::integer > 0 AND failed_logins + 1 >= sqlc.arg(max_failed)::integer
+        THEN GREATEST(
+            COALESCE(locked_until, sqlc.arg(now)::timestamptz),
+            sqlc.arg(now)::timestamptz + make_interval(secs => sqlc.arg(lockout_base_seconds)::float8
+                * power(2, LEAST(failed_logins + 1 - sqlc.arg(max_failed)::integer, 10))))
+        ELSE locked_until
+    END
+WHERE id = sqlc.arg(id)
+RETURNING failed_logins, locked_until;
 
 -- name: RecordLoginSuccess :exec
 UPDATE users SET failed_logins = 0, locked_until = NULL, last_login_at = now() WHERE id = $1;
