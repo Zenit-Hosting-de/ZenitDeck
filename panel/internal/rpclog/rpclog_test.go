@@ -1,0 +1,161 @@
+package rpclog
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+
+	"connectrpc.com/connect"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
+
+	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
+	"github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1/apiv1connect"
+)
+
+type recorder struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (r *recorder) Enabled(context.Context, slog.Level) bool { return true }
+func (r *recorder) Handle(_ context.Context, rec slog.Record) error {
+	r.mu.Lock()
+	r.records = append(r.records, rec)
+	r.mu.Unlock()
+	return nil
+}
+func (r *recorder) WithAttrs([]slog.Attr) slog.Handler { return r }
+func (r *recorder) WithGroup(string) slog.Handler      { return r }
+
+func (r *recorder) take(msg string) []slog.Record {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []slog.Record
+	for _, rec := range r.records {
+		if rec.Message == msg {
+			out = append(out, rec)
+		}
+	}
+	r.records = nil
+	return out
+}
+
+func attrs(rec slog.Record) map[string]any {
+	m := map[string]any{}
+	rec.Attrs(func(a slog.Attr) bool { m[a.Key] = a.Value.Any(); return true })
+	return m
+}
+
+// fakeAuth returns the configured error from Me and panics in Login.
+type fakeAuth struct {
+	apiv1connect.UnimplementedAuthServiceHandler
+	mu  sync.Mutex
+	err error
+}
+
+func (f *fakeAuth) Me(context.Context, *connect.Request[apiv1.MeRequest]) (*connect.Response[apiv1.MeResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	return connect.NewResponse(&apiv1.MeResponse{}), nil
+}
+
+func (f *fakeAuth) Login(context.Context, *connect.Request[apiv1.LoginRequest]) (*connect.Response[apiv1.LoginResponse], error) {
+	panic("handler panic (test)")
+}
+
+func newServer(t *testing.T, svc *fakeAuth, user string) (apiv1connect.AuthServiceClient, *recorder) {
+	t.Helper()
+	rec := &recorder{}
+	log := slog.New(rec)
+	path, h := apiv1connect.NewAuthServiceHandler(svc,
+		connect.WithInterceptors(Interceptor(log), CaptureUser(func(context.Context) string { return user })),
+		Recover(log))
+	mux := http.NewServeMux()
+	mux.Handle(path, h)
+	srv := httptest.NewServer(web.ClientIPMiddleware(nil, mux))
+	t.Cleanup(srv.Close)
+	return apiv1connect.NewAuthServiceClient(srv.Client(), srv.URL), rec
+}
+
+func TestInterceptorRecords(t *testing.T) {
+	tests := []struct {
+		name      string
+		err       error
+		user      string
+		wantLevel slog.Level
+		wantCode  string
+	}{
+		{"ok", nil, "alice", slog.LevelDebug, "ok"},
+		{"invalid argument", connect.NewError(connect.CodeInvalidArgument, errors.New("bad")), "alice", slog.LevelInfo, "invalid_argument"},
+		{"not found", connect.NewError(connect.CodeNotFound, errors.New("missing")), "alice", slog.LevelInfo, "not_found"},
+		{"permission denied", connect.NewError(connect.CodePermissionDenied, errors.New("no")), "alice", slog.LevelInfo, "permission_denied"},
+		{"unauthenticated without user", connect.NewError(connect.CodeUnauthenticated, errors.New("login")), "", slog.LevelInfo, "unauthenticated"},
+		{"internal", connect.NewError(connect.CodeInternal, errors.New("db down")), "alice", slog.LevelError, "internal"},
+		{"plain error is unknown", errors.New("oops"), "alice", slog.LevelError, "unknown"},
+		{"unavailable", connect.NewError(connect.CodeUnavailable, errors.New("later")), "alice", slog.LevelWarn, "unavailable"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := &fakeAuth{err: tt.err}
+			client, rec := newServer(t, svc, tt.user)
+			_, err := client.Me(context.Background(), connect.NewRequest(&apiv1.MeRequest{}))
+			if (err != nil) != (tt.err != nil) {
+				t.Fatalf("Me: %v", err)
+			}
+			recs := rec.take("rpc")
+			if len(recs) != 1 {
+				t.Fatalf("%d records, want 1", len(recs))
+			}
+			r := recs[0]
+			a := attrs(r)
+			if r.Level != tt.wantLevel {
+				t.Errorf("level %v, want %v", r.Level, tt.wantLevel)
+			}
+			if a["procedure"] != apiv1connect.AuthServiceMeProcedure || a["code"] != tt.wantCode || a["client_ip"] != "127.0.0.1" {
+				t.Errorf("attributes %v", a)
+			}
+			if _, ok := a["duration_ms"].(int64); !ok {
+				t.Errorf("duration_ms missing: %v", a)
+			}
+			if u, ok := a["user"]; tt.user == "" && ok || tt.user != "" && u != tt.user {
+				t.Errorf("user %v, want %q", u, tt.user)
+			}
+		})
+	}
+}
+
+func TestRecoverKeepsServing(t *testing.T) {
+	client, rec := newServer(t, &fakeAuth{}, "")
+	_, err := client.Login(context.Background(), connect.NewRequest(&apiv1.LoginRequest{}))
+	if connect.CodeOf(err) != connect.CodeInternal {
+		t.Fatalf("panicking handler: %v, want internal", err)
+	}
+	rec.mu.Lock()
+	var panicRec, rpcRec *slog.Record
+	for i := range rec.records {
+		switch rec.records[i].Message {
+		case "panic in RPC handler":
+			panicRec = &rec.records[i]
+		case "rpc":
+			rpcRec = &rec.records[i]
+		}
+	}
+	rec.mu.Unlock()
+	if panicRec == nil || panicRec.Level != slog.LevelError || attrs(*panicRec)["stack"] == "" {
+		t.Fatalf("panic not logged with stack: %v", panicRec)
+	}
+	if rpcRec == nil || rpcRec.Level != slog.LevelError || attrs(*rpcRec)["code"] != "internal" {
+		t.Fatalf("rpc record of the panic: %v", rpcRec)
+	}
+	if _, err := client.Me(context.Background(), connect.NewRequest(&apiv1.MeRequest{})); err != nil {
+		t.Fatalf("server stopped serving after a panic: %v", err)
+	}
+}

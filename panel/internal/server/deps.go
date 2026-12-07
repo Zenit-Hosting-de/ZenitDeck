@@ -8,7 +8,9 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -19,6 +21,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/crypto"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/migrations"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/keystore"
 )
 
 // NewLogger creates the process logger from the log configuration.
@@ -84,6 +87,16 @@ type Deps struct {
 	Sealer *crypto.Sealer
 	Audit  *audit.Logger
 	Auth   *auth.Service
+	// Now returns the current time for key rotation steps; nil uses
+	// time.Now (tests move it forward).
+	Now func() time.Time
+}
+
+func (d *Deps) now() time.Time {
+	if d.Now != nil {
+		return d.Now()
+	}
+	return time.Now()
 }
 
 // OpenDeps connects to the database and loads the master key. It fails closed:
@@ -138,4 +151,55 @@ func (d *Deps) CreateUser(ctx context.Context, username, displayName, password s
 // entry (0 when intact).
 func (d *Deps) VerifyAudit(ctx context.Context) (int64, error) {
 	return d.Audit.Verify(ctx)
+}
+
+// StageSigningKey creates the next action signing key ("keys rotate
+// --stage"). The running panel distributes it to connected agents within
+// agent.signing_keys_reload_interval (or at once on SIGHUP). The step and its
+// audit entry commit together.
+func (d *Deps) StageSigningKey(ctx context.Context) (keystore.Rotation, error) {
+	var rot keystore.Rotation
+	ks := keystore.New(d.Q, d.Sealer)
+	err := pgx.BeginFunc(ctx, d.Pool, func(tx pgx.Tx) error {
+		var err error
+		if rot, err = ks.StageSigningKey(ctx, tx, d.now()); err != nil {
+			return err
+		}
+		return d.Audit.WriteTx(ctx, tx, audit.Entry{Actor: "cli", Action: "signing_key.stage", TargetKind: "signing_key", TargetID: rot.NextKeyID,
+			Details: map[string]any{"active_key_id": rot.ActiveKeyID, "next_key_id": rot.NextKeyID}})
+	})
+	if err != nil {
+		_ = d.Audit.Write(ctx, audit.Entry{Actor: "cli", Action: "signing_key.stage", TargetKind: "signing_key", Result: audit.ResultError, Error: err.Error()})
+	}
+	return rot, err
+}
+
+// ActivateSigningKey makes the staged key active ("keys rotate --activate").
+// confirm must be the staged key id; the key must have been staged at least
+// minAge ago so that the panel had time to distribute it.
+func (d *Deps) ActivateSigningKey(ctx context.Context, confirm string, minAge time.Duration) (keystore.Rotation, error) {
+	var rot keystore.Rotation
+	ks := keystore.New(d.Q, d.Sealer)
+	err := pgx.BeginFunc(ctx, d.Pool, func(tx pgx.Tx) error {
+		var err error
+		if rot, err = ks.ActivateSigningKey(ctx, tx, confirm, d.now(), minAge); err != nil {
+			return err
+		}
+		return d.Audit.WriteTx(ctx, tx, audit.Entry{Actor: "cli", Action: "signing_key.activate", TargetKind: "signing_key", TargetID: rot.ActiveKeyID,
+			Details: map[string]any{"active_key_id": rot.ActiveKeyID, "previous_key_id": rot.PreviousKeyID, "staged_at": rot.StagedAt.Format(time.RFC3339)}})
+	})
+	if err != nil {
+		_ = d.Audit.Write(ctx, audit.Entry{Actor: "cli", Action: "signing_key.activate", TargetKind: "signing_key", TargetID: confirm, Result: audit.ResultError, Error: err.Error()})
+	}
+	return rot, err
+}
+
+// SigningKeyIDs returns the ids of the active and the staged signing key.
+func (d *Deps) SigningKeyIDs(ctx context.Context) (active, next string, err error) {
+	sg, err := keystore.LoadSigner(ctx, keystore.New(d.Q, d.Sealer))
+	if err != nil {
+		return "", "", err
+	}
+	active, next = sg.KeyIDs()
+	return active, next, nil
 }

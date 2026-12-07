@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -84,15 +85,17 @@ func testConfig(t *testing.T, dsn, releases string) config.Config {
 		t.Fatal(err)
 	}
 	env := map[string]string{
-		"ZENITDECK_DATABASE_URL":  dsn,
-		"ZENITDECK_MASTER_KEY":    key,
-		"ZENITDECK_PUBLIC_URL":    "https://127.0.0.1",
-		"ZENITDECK_HTTP_LISTEN":   "127.0.0.1:0",
-		"ZENITDECK_AGENT_LISTEN":  "127.0.0.1:0",
-		"ZENITDECK_RELEASES_DIR":  releases,
-		"ZENITDECK_AGENT_VERSION": "latest",
-		"ZENITDECK_LOG_FORMAT":    "text",
-		"ZENITDECK_LOG_LEVEL":     "debug",
+		"ZENITDECK_DATABASE_URL": dsn,
+		"ZENITDECK_MASTER_KEY":   key,
+		"ZENITDECK_PUBLIC_URL":   "https://127.0.0.1",
+		"ZENITDECK_HTTP_LISTEN":  "127.0.0.1:0",
+		"ZENITDECK_AGENT_LISTEN": "127.0.0.1:0",
+		// Never the default 127.0.0.1:9100: tests run in parallel packages.
+		"ZENITDECK_TELEMETRY_LISTEN": "127.0.0.1:0",
+		"ZENITDECK_RELEASES_DIR":     releases,
+		"ZENITDECK_AGENT_VERSION":    "latest",
+		"ZENITDECK_LOG_FORMAT":       "text",
+		"ZENITDECK_LOG_LEVEL":        "debug",
 	}
 	cfg, err := config.Load("", func(k string) string { return env[k] })
 	if err != nil {
@@ -161,7 +164,21 @@ type fakeAgent struct {
 	addr    string
 	tlsConf *tls.Config
 	keys    []*agentv1.SigningKey
+	key     ed25519.PrivateKey
 	pings   atomic.Int32
+	// renewals counts CertificateRenewal messages received.
+	renewals atomic.Int32
+	// keyUpdates holds the key ids of every accepted SigningKeysUpdate;
+	// rejectedKeyUpdates counts updates that failed verification.
+	keyMu              sync.Mutex
+	keyUpdates         [][]string
+	rejectedKeyUpdates atomic.Int32
+}
+
+func (f *fakeAgent) acceptedKeyUpdates() [][]string {
+	f.keyMu.Lock()
+	defer f.keyMu.Unlock()
+	return append([][]string(nil), f.keyUpdates...)
 }
 
 // enrollFakeAgent registers with the panel using a one-time token.
@@ -220,6 +237,7 @@ func enrollFakeAgent(t *testing.T, ctx context.Context, base string, roots *x509
 		id:   m.GetAgentId(),
 		addr: agentAddr,
 		keys: keySet.GetKeys(),
+		key:  priv,
 		tlsConf: &tls.Config{
 			Certificates: []tls.Certificate{cert}, RootCAs: pool, ServerName: "127.0.0.1",
 			MinVersion: tls.VersionTLS13,
@@ -281,6 +299,29 @@ func (f *fakeAgent) serve(t *testing.T, stream agentv1.AgentGatewayService_Contr
 		if err != nil {
 			return err
 		}
+		if msg.GetCertificateRenewal() != nil {
+			f.renewals.Add(1)
+		}
+		// Key rotation like the real agent: accept a set only when it is
+		// signed with a key that is already trusted.
+		if u := msg.GetSigningKeysUpdate(); u != nil {
+			set, err := verifier.VerifyKeySet(u.GetSignedSigningKeys(), f.id)
+			if err != nil {
+				t.Logf("fake agent rejects key set: %v", err)
+				f.rejectedKeyUpdates.Add(1)
+				continue
+			}
+			if err := verifier.SetKeys(set.GetKeys()); err != nil {
+				return err
+			}
+			ids := []string{}
+			for _, k := range set.GetKeys() {
+				ids = append(ids, k.GetKeyId())
+			}
+			f.keyMu.Lock()
+			f.keyUpdates = append(f.keyUpdates, ids)
+			f.keyMu.Unlock()
+		}
 		sa := msg.GetAction()
 		if sa == nil {
 			continue
@@ -333,7 +374,8 @@ func TestPanelIntegration(t *testing.T) {
 
 	releases := t.TempDir()
 	cfg := testConfig(t, dsn, releases)
-	log := slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug}))
+	logs := &capturingHandler{Handler: slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug})}
+	log := slog.New(logs)
 
 	// --- migrations (applied by New, a second run must be a no-op) -------------
 	app, err := server.New(ctx, cfg, log)
@@ -368,7 +410,11 @@ func TestPanelIntegration(t *testing.T) {
 	serveCtx, stopServe := context.WithCancel(ctx)
 	served := make(chan error, 1)
 	go func() { served <- app.Serve(serveCtx) }()
+	stopped := false
 	defer func() {
+		if stopped {
+			return
+		}
 		stopServe()
 		if err := <-served; err != nil {
 			t.Errorf("serve: %v", err)
@@ -473,6 +519,38 @@ func TestPanelIntegration(t *testing.T) {
 		t.Fatal("no welcome")
 	}
 
+	// --- telemetry listener ------------------------------------------------------
+	if body := scrape(t, app); !strings.Contains(body, "\nzenitdeck_agents_connected 1\n") ||
+		!strings.Contains(body, `zenitdeck_agent_connections_total{result="accepted"} 1`) ||
+		!strings.Contains(body, `zenitdeck_enroll_registrations_total{result="ok"} 1`) ||
+		!strings.Contains(body, `zenitdeck_enroll_registrations_total{result="invalid_token"} 1`) ||
+		!strings.Contains(body, "go_goroutines") || !strings.Contains(body, "zenitdeck_metrics_watch_subscribers 0") {
+		t.Fatalf("unexpected telemetry:\n%s", body)
+	}
+	// /metrics is never served on the public listener.
+	if code, _, _ := get("/metrics"); code == http.StatusOK {
+		if _, body, _ := get("/metrics"); strings.Contains(body, "zenitdeck_agents_connected") {
+			t.Fatal("panel metrics exposed on the public listener")
+		}
+	}
+
+	// --- certificate renewal: a fresh certificate is not renewed --------------
+	certsBefore := countAgentCerts(t, ctx, app, agent.id)
+	if err := stream.Send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_CertificateRequest{CertificateRequest: &agentv1.CertificateRequest{
+		CsrPem: agent.csr(t),
+	}}}); err != nil {
+		t.Fatalf("send certificate request: %v", err)
+	}
+	waitFor(t, "renewal rejected as not due", func() bool {
+		return strings.Contains(scrape(t, app), `zenitdeck_agent_cert_renewals_total{result="not_due"} 1`)
+	})
+	if n := countAgentCerts(t, ctx, app, agent.id); n != certsBefore {
+		t.Fatalf("agent_certs grew from %d to %d after a premature renewal request", certsBefore, n)
+	}
+	if n := agent.renewals.Load(); n != 0 {
+		t.Fatalf("fake agent received %d renewals for a fresh certificate", n)
+	}
+
 	got, err := adminC.server.GetServer(ctx, connect.NewRequest(&apiv1.GetServerRequest{Id: agent.id}))
 	if err != nil {
 		t.Fatalf("get server: %v", err)
@@ -511,6 +589,53 @@ func TestPanelIntegration(t *testing.T) {
 	}
 	if n := agent.pings.Load(); n != 2 {
 		t.Fatalf("agent answered %d pings, want 2", n)
+	}
+
+	// --- action signing key rotation (keys rotate --stage / --activate) ------
+	oldKey, _ := app.Signer.KeyIDs()
+	if _, err := app.ActivateSigningKey(ctx, oldKey, 0); err == nil {
+		t.Fatal("activate without a staged key succeeded")
+	}
+	staged, err := app.StageSigningKey(ctx)
+	if err != nil {
+		t.Fatalf("stage: %v", err)
+	}
+	if _, err := app.StageSigningKey(ctx); err == nil {
+		t.Fatal("second stage succeeded")
+	}
+	if err := app.ReloadSigningKeys(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "staged key set", func() bool { return len(agent.acceptedKeyUpdates()) == 1 })
+	if ids := agent.acceptedKeyUpdates()[0]; len(ids) != 2 || ids[0] != oldKey || ids[1] != staged.NextKeyID {
+		t.Fatalf("staged key set %v, want [%s %s]", ids, oldKey, staged.NextKeyID)
+	}
+	// Actions are still signed with the old key.
+	if _, err := adminC.server.PingServer(ctx, connect.NewRequest(&apiv1.PingServerRequest{Id: agent.id})); err != nil {
+		t.Fatalf("ping while staged: %v", err)
+	}
+	if _, err := app.ActivateSigningKey(ctx, "wrong", 0); err == nil {
+		t.Fatal("activate with a wrong confirmation succeeded")
+	}
+	if _, err := app.ActivateSigningKey(ctx, staged.NextKeyID, 0); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if err := app.ReloadSigningKeys(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "activated key set", func() bool { return len(agent.acceptedKeyUpdates()) == 2 })
+	if ids := agent.acceptedKeyUpdates()[1]; len(ids) != 1 || ids[0] != staged.NextKeyID {
+		t.Fatalf("activated key set %v, want [%s]", ids, staged.NextKeyID)
+	}
+	if n := agent.rejectedKeyUpdates.Load(); n != 0 {
+		t.Fatalf("agent rejected %d key sets", n)
+	}
+	// Actions are now signed with the new key, which the agent accepts.
+	if _, err := adminC.server.PingServer(ctx, connect.NewRequest(&apiv1.PingServerRequest{Id: agent.id})); err != nil {
+		t.Fatalf("ping after rotation: %v", err)
+	}
+	if n := agent.pings.Load(); n != 4 {
+		t.Fatalf("agent answered %d pings, want 4", n)
 	}
 
 	// --- delete ---------------------------------------------------------------
@@ -552,6 +677,47 @@ func TestPanelIntegration(t *testing.T) {
 	_, err = viewerC.auth.Me(ctx, connect.NewRequest(&apiv1.MeRequest{}))
 	wantCode(t, "me after logout", err, connect.CodeUnauthenticated)
 
+	// --- shutdown with an open WatchLatest stream ------------------------------
+	metricsC := apiv1connect.NewMetricsServiceClient(adminC.http, base)
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	watch, err := metricsC.WatchLatest(watchCtx, connect.NewRequest(&apiv1.WatchLatestRequest{}))
+	if err != nil {
+		t.Fatalf("watch latest: %v", err)
+	}
+	watchDone := make(chan error, 1)
+	go func() {
+		for watch.Receive() {
+		}
+		watchDone <- watch.Err()
+	}()
+	waitFor(t, "watch subscription", func() bool { return app.MetricsHub.Subscribers() == 1 })
+	start := time.Now()
+	stopServe()
+	stopped = true
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Fatalf("serve: %v", err)
+		}
+	case <-time.After(cfg.HTTP.ShutdownTimeout.Duration + 5*time.Second):
+		t.Fatal("serve did not return")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("shutdown with an open stream took %s (shutdown_timeout %s)", d, cfg.HTTP.ShutdownTimeout.Duration)
+	}
+	if logs.count("http shutdown") != 0 {
+		t.Fatal("http shutdown warning logged: the stream held the shutdown")
+	}
+	select {
+	case err := <-watchDone:
+		if err != nil && connect.CodeOf(err) != connect.CodeUnavailable {
+			t.Fatalf("watch stream ended with %v, want a clean end or unavailable", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("watch stream did not end")
+	}
+
 	// --- audit ----------------------------------------------------------------
 	broken, err := app.VerifyAudit(ctx)
 	if err != nil || broken != 0 {
@@ -568,6 +734,7 @@ func TestPanelIntegration(t *testing.T) {
 	for _, want := range []string{
 		"user.create/ok", "auth.login/ok", "auth.login/denied", "auth.totp/ok", "enroll_token.create/ok",
 		"agent.register/ok", "agent.register/denied", "server.update_labels/ok", "server.ping/ok",
+		"signing_key.stage/ok", "signing_key.activate/ok", "signing_key.activate/error",
 		"server.delete/denied", "server.delete/ok", "authz.denied/denied", "auth.logout/ok",
 	} {
 		if counts[want] == 0 {
@@ -602,4 +769,108 @@ func writeReleaseFiles(t *testing.T, dir string) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// capturingHandler forwards records and counts them by message.
+type capturingHandler struct {
+	slog.Handler
+	mu   sync.Mutex
+	msgs map[string]int
+}
+
+func (h *capturingHandler) Handle(ctx context.Context, r slog.Record) error {
+	h.mu.Lock()
+	if h.msgs == nil {
+		h.msgs = map[string]int{}
+	}
+	h.msgs[r.Message]++
+	h.mu.Unlock()
+	return h.Handler.Handle(ctx, r)
+}
+
+func (h *capturingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &capturingWrapper{Handler: h.Handler.WithAttrs(attrs), root: h}
+}
+
+func (h *capturingHandler) WithGroup(name string) slog.Handler {
+	return &capturingWrapper{Handler: h.Handler.WithGroup(name), root: h}
+}
+
+func (h *capturingHandler) count(msg string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.msgs[msg]
+}
+
+// capturingWrapper is a derived handler that counts into its root.
+type capturingWrapper struct {
+	slog.Handler
+	root *capturingHandler
+}
+
+func (w *capturingWrapper) Handle(ctx context.Context, r slog.Record) error {
+	w.root.mu.Lock()
+	if w.root.msgs == nil {
+		w.root.msgs = map[string]int{}
+	}
+	w.root.msgs[r.Message]++
+	w.root.mu.Unlock()
+	return w.Handler.Handle(ctx, r)
+}
+
+func (w *capturingWrapper) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &capturingWrapper{Handler: w.Handler.WithAttrs(attrs), root: w.root}
+}
+
+func (w *capturingWrapper) WithGroup(name string) slog.Handler {
+	return &capturingWrapper{Handler: w.Handler.WithGroup(name), root: w.root}
+}
+
+// scrape fetches the telemetry listener.
+func scrape(t *testing.T, app *server.App) string {
+	t.Helper()
+	addr := app.TelemetryAddr()
+	if addr == nil {
+		t.Fatal("telemetry listener disabled")
+	}
+	resp, err := http.Get("http://" + addr.String() + "/metrics")
+	if err != nil {
+		t.Fatalf("scrape: %v", err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("scrape: %d %v", resp.StatusCode, err)
+	}
+	return string(b)
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timeout waiting for %s", what)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func countAgentCerts(t *testing.T, ctx context.Context, app *server.App, agentID string) int {
+	t.Helper()
+	var n int
+	if err := app.Pool.QueryRow(ctx, "SELECT count(*) FROM agent_certs WHERE agent_id = $1", agentID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// csr creates a renewal CSR with the agent key.
+func (f *fakeAgent) csr(t *testing.T) []byte {
+	t.Helper()
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
 }

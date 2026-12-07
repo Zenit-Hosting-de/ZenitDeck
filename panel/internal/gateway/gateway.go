@@ -6,13 +6,17 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -24,10 +28,13 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/keystore"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/logthrottle"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/metrics"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/pki"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -37,6 +44,24 @@ var (
 	ErrNotConnected = errors.New("agent not connected")
 	ErrRejected     = errors.New("action rejected by agent")
 	ErrDisconnected = errors.New("agent disconnected before completing the action")
+)
+
+// Causes of closed control streams; they map to the reason label of
+// zenitdeck_agent_disconnects_total.
+var (
+	errHeartbeatTimeout = errors.New("heartbeat timeout")
+	errReplaced         = errors.New("replaced by new connection")
+	errShutdown         = errors.New("panel shutting down")
+	errRevoked          = errors.New("disconnected by the panel")
+	errPanic            = errors.New("internal error while handling an agent message")
+)
+
+// Default renewal policy (config agent.renewal_*).
+const (
+	DefaultRenewalFraction    = 2.0 / 3.0
+	DefaultRenewalSlack       = time.Hour
+	DefaultRenewalMinInterval = time.Hour
+	DefaultEventLogPerMinute  = 30
 )
 
 // Options configures the gateway.
@@ -52,6 +77,21 @@ type Options struct {
 	Metrics MetricsIngester
 	// MetricsIngestTimeout bounds the storage of one MetricsBatch.
 	MetricsIngestTimeout time.Duration
+
+	// RenewalFraction of the lifetime of the connected certificate must have
+	// passed (minus RenewalSlack) before a renewal is issued.
+	RenewalFraction float64
+	RenewalSlack    time.Duration
+	// RenewalMinInterval is the minimum time between two certificates of one agent.
+	RenewalMinInterval time.Duration
+	// EventLogPerMinute bounds the logged agent events per connection.
+	EventLogPerMinute int
+
+	// Audit records agent-originated changes (certificate renewals); nil
+	// disables auditing (tests only).
+	Audit *audit.Logger
+	// Telemetry records the gateway metrics; nil discards them.
+	Telemetry *telemetry.Metrics
 }
 
 // MetricsIngester stores agent metrics (implemented by *metrics.Ingester).
@@ -70,8 +110,12 @@ type Gateway struct {
 	log    *slog.Logger
 	opts   Options
 
-	mu    sync.RWMutex
-	conns map[uuid.UUID]*conn
+	tm  *telemetry.Metrics
+	now func() time.Time
+
+	mu      sync.RWMutex
+	conns   map[uuid.UUID]*conn
+	closing bool // set by Shutdown; new streams are refused
 
 	certMu     sync.Mutex
 	serverCert *tls.Certificate
@@ -88,7 +132,17 @@ func New(pool *pgxpool.Pool, ca *pki.CA, signer *keystore.Signer, log *slog.Logg
 	if opts.MetricsIngestTimeout == 0 {
 		opts.MetricsIngestTimeout = 10 * time.Second
 	}
-	return &Gateway{pool: pool, q: sqlc.New(pool), ca: ca, signer: signer, log: log, opts: opts, conns: map[uuid.UUID]*conn{}}
+	if opts.RenewalFraction == 0 {
+		opts.RenewalFraction = DefaultRenewalFraction
+	}
+	if opts.RenewalMinInterval == 0 {
+		opts.RenewalMinInterval = DefaultRenewalMinInterval
+	}
+	if opts.EventLogPerMinute == 0 {
+		opts.EventLogPerMinute = DefaultEventLogPerMinute
+	}
+	return &Gateway{pool: pool, q: sqlc.New(pool), ca: ca, signer: signer, log: log, opts: opts,
+		tm: telemetry.Discard(opts.Telemetry), now: time.Now, conns: map[uuid.UUID]*conn{}}
 }
 
 // TLSConfig returns the server TLS configuration: TLS 1.3 only, client certificate
@@ -156,7 +210,8 @@ func (g *Gateway) livenessLoop(ctx context.Context) {
 			g.mu.RUnlock()
 			for _, c := range stale {
 				g.log.Warn("agent missed heartbeats, closing connection", "agent_id", c.agentID)
-				c.close(errors.New("heartbeat timeout"))
+				g.tm.AgentHeartbeatTimeouts.Inc()
+				c.close(errHeartbeatTimeout)
 			}
 		}
 	}
@@ -187,39 +242,113 @@ func (g *Gateway) Disconnect(agentID uuid.UUID, reason string) {
 	c := g.conns[agentID]
 	g.mu.RUnlock()
 	if c != nil {
-		c.close(errors.New(reason))
+		c.close(fmt.Errorf("%w: %s", errRevoked, reason))
 	}
+}
+
+// Shutdown closes all control streams (agents reconnect to the next panel
+// instance on their own) and refuses new ones. Call it before stopping the
+// gRPC server so that every stream ends with a defined cause.
+func (g *Gateway) Shutdown() {
+	g.mu.Lock()
+	g.closing = true
+	conns := make([]*conn, 0, len(g.conns))
+	for _, c := range g.conns {
+		conns = append(conns, c)
+	}
+	g.mu.Unlock()
+	for _, c := range conns {
+		c.close(errShutdown)
+	}
+}
+
+// ConnectedAgents returns the number of open control streams.
+func (g *Gateway) ConnectedAgents() int {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return len(g.conns)
+}
+
+// PushSigningKeys sends the current action signing keys (signed with the
+// active key) to every connected agent, e.g. after a key rotation step.
+func (g *Gateway) PushSigningKeys() int {
+	g.mu.RLock()
+	conns := make([]*conn, 0, len(g.conns))
+	for _, c := range g.conns {
+		conns = append(conns, c)
+	}
+	g.mu.RUnlock()
+	sent := 0
+	now := g.now()
+	for _, c := range conns {
+		set, err := g.signer.SignKeySet(c.agentID.String(), now)
+		if err != nil {
+			g.log.Error("sign key set", "agent_id", c.agentID, "err", err)
+			continue
+		}
+		if c.enqueue(&agentv1.PanelMessage{Msg: &agentv1.PanelMessage_SigningKeysUpdate{SigningKeysUpdate: &agentv1.SigningKeysUpdate{
+			SignedSigningKeys: set,
+		}}}) {
+			sent++
+		}
+	}
+	return sent
+}
+
+// disconnectReason maps the cause of a closed stream to a metric label.
+func disconnectReason(cause error) string {
+	switch {
+	case errors.Is(cause, errHeartbeatTimeout):
+		return telemetry.DisconnectHeartbeatTimeout
+	case errors.Is(cause, errReplaced):
+		return telemetry.DisconnectReplaced
+	case errors.Is(cause, errShutdown):
+		return telemetry.DisconnectShutdown
+	case errors.Is(cause, errRevoked):
+		return telemetry.DisconnectRevoked
+	case errors.Is(cause, errPanic):
+		return telemetry.DisconnectPanic
+	}
+	return telemetry.DisconnectStreamClosed
+}
+
+// rejectConn counts a refused control stream.
+func (g *Gateway) rejectConn(reason string) {
+	g.tm.AgentConnections.WithLabelValues("rejected").Inc()
+	g.tm.AgentConnectionsRejected.WithLabelValues(reason).Inc()
 }
 
 // Control implements the agent control stream.
 func (g *Gateway) Control(stream agentv1.AgentGatewayService_ControlServer) error {
 	ctx := stream.Context()
-	agentID, kind, serial, err := g.identify(ctx)
+	id, err := g.identify(ctx)
 	if err != nil {
+		g.rejectConn(telemetry.RejectCertificate)
 		g.log.Warn("agent connection rejected", "err", err)
 		return status.Error(codes.PermissionDenied, "certificate not accepted")
 	}
-	if kind != pki.KindNode {
+	agentID, serial := id.agentID, id.serial
+	if id.kind != pki.KindNode {
+		g.rejectConn(telemetry.RejectUnsupportedKind)
 		return status.Error(codes.Unimplemented, "cluster agents are not supported yet")
 	}
 	log := g.log.With("agent_id", agentID, "cert_serial", serial)
 
 	hello, err := recvHello(stream, g.opts.HelloTimeout)
 	if err != nil {
+		g.rejectConn(telemetry.RejectNoHello)
 		log.Warn("agent did not send hello", "err", err)
 		return status.Error(codes.InvalidArgument, "expected hello")
 	}
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	c := &conn{
-		agentID: agentID, serial: serial, caps: hello.GetCapabilities(), version: hello.GetAgentVersion(),
-		send: make(chan *agentv1.PanelMessage, 64), pending: map[string]chan outcome{}, cancel: cancel, done: ctx.Done(),
-	}
+	c := g.newConn(agentID, serial, id.cert, hello, cancel, ctx.Done())
 	c.touch()
 
 	invJSON, capsJSON, err := helloJSON(hello)
 	if err != nil {
+		g.rejectConn(telemetry.RejectInvalidHello)
 		log.Warn("agent hello rejected", "err", err)
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -228,11 +357,17 @@ func (g *Gateway) Control(stream agentv1.AgentGatewayService_ControlServer) erro
 	// (the cleanup of a replaced connection writes "offline" under the same
 	// lock), so the database status always matches the registered conn.
 	g.mu.Lock()
+	if g.closing {
+		g.mu.Unlock()
+		g.rejectConn(telemetry.RejectShutdown)
+		return status.Error(codes.Unavailable, "panel shutting down")
+	}
 	n, err := g.q.SetServerOnline(ctx, sqlc.SetServerOnlineParams{
 		ID: agentID, AgentVersion: truncate(hello.GetAgentVersion(), 64), Inventory: invJSON, Capabilities: capsJSON,
 	})
 	if err != nil {
 		g.mu.Unlock()
+		g.rejectConn(telemetry.RejectInternal)
 		log.Error("mark server online", "err", err)
 		return status.Error(codes.Internal, "internal error")
 	}
@@ -241,20 +376,24 @@ func (g *Gateway) Control(stream agentv1.AgentGatewayService_ControlServer) erro
 		// certificates and deletes the row in one transaction, then calls
 		// Disconnect, which may have run before this registration).
 		g.mu.Unlock()
+		g.rejectConn(telemetry.RejectServerDeleted)
 		log.Warn("agent connection rejected: server deleted")
 		return status.Error(codes.PermissionDenied, "certificate not accepted")
 	}
 	if old := g.conns[agentID]; old != nil {
-		old.close(errors.New("replaced by new connection"))
+		old.close(errReplaced)
 	}
 	g.conns[agentID] = c
+	g.tm.AgentsConnected.Set(float64(len(g.conns)))
 	g.mu.Unlock()
+	g.tm.AgentConnections.WithLabelValues("accepted").Inc()
 	log.Info("agent connected", "version", hello.GetAgentVersion())
 
 	defer func() {
 		g.mu.Lock()
 		if g.conns[agentID] == c {
 			delete(g.conns, agentID)
+			g.tm.AgentsConnected.Set(float64(len(g.conns)))
 			// Use a fresh context: the stream context is already canceled.
 			dbctx, dbcancel := context.WithTimeout(context.Background(), 5*time.Second)
 			if err := g.q.SetServerOffline(dbctx, agentID); err != nil {
@@ -264,10 +403,13 @@ func (g *Gateway) Control(stream agentv1.AgentGatewayService_ControlServer) erro
 		}
 		g.mu.Unlock()
 		c.failPending(ErrDisconnected)
-		log.Info("agent disconnected", "reason", context.Cause(ctx))
+		g.flushEventSummary(log, c, true)
+		cause := context.Cause(ctx)
+		g.tm.AgentDisconnects.WithLabelValues(disconnectReason(cause)).Inc()
+		log.Info("agent disconnected", "reason", cause)
 	}()
 
-	now := time.Now()
+	now := g.now()
 	keySet, err := g.signer.SignKeySet(agentID.String(), now)
 	if err != nil {
 		log.Error("sign key set", "err", err)
@@ -307,7 +449,11 @@ func (g *Gateway) Control(stream agentv1.AgentGatewayService_ControlServer) erro
 				return
 			}
 			c.touch()
-			g.handle(ctx, log, c, msg)
+			if !g.safeHandle(ctx, log, c, msg) {
+				// The connection was closed with errPanic; Control returns
+				// through ctx.Done.
+				return
+			}
 		}
 	}()
 
@@ -320,6 +466,34 @@ func (g *Gateway) Control(stream agentv1.AgentGatewayService_ControlServer) erro
 	case err := <-sendErr:
 		return err
 	}
+}
+
+// newConn creates the registry entry of an identified agent.
+func (g *Gateway) newConn(agentID uuid.UUID, serial string, cert *x509.Certificate, hello *agentv1.Hello, cancel context.CancelCauseFunc, done <-chan struct{}) *conn {
+	return &conn{
+		agentID: agentID, serial: serial, cert: cert, caps: hello.GetCapabilities(), version: hello.GetAgentVersion(),
+		send: make(chan *agentv1.PanelMessage, 64), pending: map[string]chan outcome{}, cancel: cancel, done: done,
+		events:     logthrottle.New(time.Minute, g.opts.EventLogPerMinute),
+		renewWarns: logthrottle.New(time.Minute, 1),
+		warns:      logthrottle.New(time.Minute, 1),
+	}
+}
+
+// safeHandle handles one agent message. A panic (e.g. on an unexpected
+// message shape) must not take down the panel and every other agent with it:
+// it is logged with its stack and only this agent's stream is closed. It
+// reports false in that case.
+func (g *Gateway) safeHandle(ctx context.Context, log *slog.Logger, c *conn, msg *agentv1.AgentMessage) (ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Error("panic while handling agent message, closing the stream",
+				"message", fmt.Sprintf("%T", msg.GetMsg()), "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			c.close(errPanic)
+			ok = false
+		}
+	}()
+	g.handle(ctx, log, c, msg)
+	return true
 }
 
 func (g *Gateway) handle(ctx context.Context, log *slog.Logger, c *conn, msg *agentv1.AgentMessage) {
@@ -340,17 +514,27 @@ func (g *Gateway) handle(ctx context.Context, log *slog.Logger, c *conn, msg *ag
 			log.Warn("store inventory", "err", err)
 		}
 	case *agentv1.AgentMessage_ActionAck:
-		if m.ActionAck.GetStatus() == agentv1.AckStatus_ACK_STATUS_REJECTED {
-			c.resolve(m.ActionAck.GetActionId(), outcome{err: fmt.Errorf("%w: %s", ErrRejected, m.ActionAck.GetReason())})
+		id := m.ActionAck.GetActionId()
+		known := c.isPending(id)
+		if known && m.ActionAck.GetStatus() == agentv1.AckStatus_ACK_STATUS_REJECTED {
+			known = c.resolve(id, outcome{err: fmt.Errorf("%w: %s", ErrRejected, m.ActionAck.GetReason())})
+		}
+		if !known {
+			g.logUnknownAction(log, c, "action ack for unknown action", id, "status", m.ActionAck.GetStatus().String())
 		}
 	case *agentv1.AgentMessage_ActionResult:
-		c.resolve(m.ActionResult.GetActionId(), outcome{result: m.ActionResult})
+		id := m.ActionResult.GetActionId()
+		if !c.resolve(id, outcome{result: m.ActionResult}) {
+			// E.g. a result delivered from the agent's outbox after a
+			// reconnect, or after the request timed out in the panel.
+			g.logUnknownAction(log, c, "action result for unknown action", id, "status", m.ActionResult.GetStatus().String())
+		}
 	case *agentv1.AgentMessage_ActionProgress:
 		// Progress is surfaced to workflows in later milestones.
 	case *agentv1.AgentMessage_Metrics:
 		g.ingestMetrics(ctx, log, c, m.Metrics)
 	case *agentv1.AgentMessage_Event:
-		logEvent(log, m.Event)
+		g.logAgentEvent(log, c, m.Event)
 	case *agentv1.AgentMessage_CertificateRequest:
 		g.renewCertificate(ctx, log, c, m.CertificateRequest.GetCsrPem())
 	case *agentv1.AgentMessage_Hello:
@@ -366,71 +550,201 @@ func (g *Gateway) ingestMetrics(ctx context.Context, log *slog.Logger, c *conn, 
 	}
 	ictx, cancel := context.WithTimeout(ctx, g.opts.MetricsIngestTimeout)
 	defer cancel()
+	start := time.Now()
 	res, err := g.opts.Metrics.Ingest(ictx, c.agentID, batch)
+	telemetry.ObserveDuration(g.tm.IngestDuration, start)
+	n := len(batch.GetSamples())
+	rejectBatch := func(reason, result string) {
+		g.tm.MetricsBatchesRejected.WithLabelValues(reason).Inc()
+		g.tm.MetricsBatches.WithLabelValues(result).Inc()
+		g.tm.MetricsSamples.WithLabelValues("rejected").Add(float64(n))
+		g.tm.MetricSamplesRejected.Add(float64(n))
+	}
+	// Rejected samples inside an accepted batch are logged (throttled) by
+	// the ingester; whole batches are logged here, at most once per minute.
 	switch {
 	case errors.Is(err, metrics.ErrRateLimited):
-		if c.allowWarn() {
-			log.Warn("metrics batch rejected", "err", err, "samples", len(batch.GetSamples()))
-		}
+		rejectBatch(telemetry.BatchRateLimited, telemetry.BatchRateLimited)
+		g.warnThrottled(log, c, "metrics batch rejected", "err", err, "samples", n)
 	case errors.Is(err, metrics.ErrBatchTooLarge):
-		log.Warn("metrics batch rejected", "err", err, "samples", len(batch.GetSamples()))
+		rejectBatch(telemetry.BatchTooLarge, telemetry.BatchTooLarge)
+		g.warnThrottled(log, c, "metrics batch rejected", "err", err, "samples", n)
 	case err != nil:
+		rejectBatch(telemetry.BatchDBError, telemetry.BatchError)
 		if ctx.Err() == nil {
 			log.Warn("store metrics", "err", err)
 		}
-	case res.Rejected > 0:
-		log.Debug("metric samples rejected", "rejected", res.Rejected, "accepted", res.Accepted, "first_error", res.FirstError)
+	default:
+		g.tm.MetricsBatches.WithLabelValues(telemetry.BatchAccepted).Inc()
+		g.tm.MetricsSamples.WithLabelValues("accepted").Add(float64(res.Accepted))
+		g.tm.MetricsSamples.WithLabelValues("rejected").Add(float64(res.Rejected))
+		g.tm.MetricSamplesRejected.Add(float64(res.Rejected))
 	}
 }
 
-func (g *Gateway) renewCertificate(ctx context.Context, log *slog.Logger, c *conn, csr []byte) {
-	issued, err := g.ca.SignAgentCSR(csr, c.agentID, pki.KindNode, g.opts.CertValidity)
+// warnThrottled logs a warning caused by agent input at most once per minute
+// and connection, with the number of suppressed warnings.
+func (g *Gateway) warnThrottled(log *slog.Logger, c *conn, msg string, args ...any) {
+	if ok, suppressed, _ := c.warns.Allow(g.now(), 0); ok {
+		log.Warn(msg, append(args, "suppressed", suppressed)...)
+	}
+}
+
+// logUnknownAction records an ack or result whose action is not pending
+// (anymore), at most once per minute and connection.
+func (g *Gateway) logUnknownAction(log *slog.Logger, c *conn, msg, actionID string, args ...any) {
+	if ok, suppressed, _ := c.unknown().Allow(g.now(), 0); ok {
+		log.Info(msg, append([]any{"action_id", truncate(actionID, 64), "suppressed", suppressed}, args...)...)
+	}
+}
+
+// logAgentEvent logs an agent Event within the per-connection budget
+// (agent.event_log_per_minute). Excess events are counted and summarized in
+// one "agent events suppressed" record once the minute is over (or when the
+// agent disconnects).
+func (g *Gateway) logAgentEvent(log *slog.Logger, c *conn, ev *agentv1.Event) {
+	now := g.now()
+	g.flushEventSummary(log, c, false)
+	if ok, _, _ := c.events.Allow(now, 0); ok {
+		logEvent(log, ev)
+	}
+}
+
+func (g *Gateway) flushEventSummary(log *slog.Logger, c *conn, force bool) {
+	if ok, n, _ := c.events.Due(g.now(), force); ok {
+		log.Warn("agent events suppressed", "count", n, "budget_per_minute", g.opts.EventLogPerMinute)
+	}
+}
+
+// renewalDecision checks a renewal request of the connected agent against
+// the renewal policy (SECURITY.md 4.1): the key stays on the device, so the
+// CSR must use the key of the authenticated certificate; the certificate must
+// have reached the renewal point (RenewalFraction of its lifetime, minus
+// RenewalSlack); and the previous certificate of the agent must be older than
+// RenewalMinInterval. It returns the telemetry result and, when rejected, the
+// reason.
+func (g *Gateway) renewalDecision(now time.Time, cert *x509.Certificate, csr *x509.CertificateRequest, lastIssued time.Time) (string, error) {
+	if cert == nil {
+		return telemetry.RenewalError, errors.New("no authenticated certificate on the connection")
+	}
+	if !pki.SamePublicKey(cert.PublicKey, csr.PublicKey) {
+		return telemetry.RenewalKeyMismatch, errors.New("CSR key differs from the key of the authenticated certificate")
+	}
+	lifetime := cert.NotAfter.Sub(cert.NotBefore)
+	due := cert.NotBefore.Add(time.Duration(float64(lifetime) * g.opts.RenewalFraction)).Add(-g.opts.RenewalSlack)
+	if now.Before(due) {
+		return telemetry.RenewalNotDue, fmt.Errorf("certificate not due for renewal before %s", due.UTC().Format(time.RFC3339))
+	}
+	if !lastIssued.IsZero() && now.Sub(lastIssued) < g.opts.RenewalMinInterval {
+		return telemetry.RenewalTooFrequent, fmt.Errorf("a certificate was issued to this agent at %s (minimum interval %s)",
+			lastIssued.UTC().Format(time.RFC3339), g.opts.RenewalMinInterval)
+	}
+	return telemetry.RenewalIssued, nil
+}
+
+// renewCertificate answers a CertificateRequest of the connected agent. Only
+// requests that pass renewalDecision are signed; the new certificate and its
+// audit entry are stored in one transaction before it is sent.
+func (g *Gateway) renewCertificate(ctx context.Context, log *slog.Logger, c *conn, csrPEM []byte) {
+	reject := func(result string, err error) {
+		g.tm.AgentCertRenewals.WithLabelValues(result).Inc()
+		if ok, suppressed, _ := c.renewWarns.Allow(g.now(), 0); ok {
+			log.Warn("certificate renewal rejected", "result", result, "err", err, "suppressed", suppressed)
+		}
+	}
+	csr, err := pki.ParseCSR(csrPEM)
 	if err != nil {
-		log.Warn("certificate renewal rejected", "err", err)
+		reject(telemetry.RenewalInvalidCSR, err)
 		return
 	}
-	if err := g.q.InsertAgentCert(ctx, sqlc.InsertAgentCertParams{Serial: issued.Serial, AgentID: c.agentID, AgentKind: pki.KindNode, NotAfter: issued.NotAfter}); err != nil {
+	now := g.now()
+	last := c.lastRenewal()
+	if dbLast, err := g.q.LatestAgentCertIssuedAt(ctx, c.agentID); err == nil && dbLast.After(last) {
+		last = dbLast
+	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		reject(telemetry.RenewalError, fmt.Errorf("load certificate history: %w", err))
+		return
+	}
+	if result, err := g.renewalDecision(now, c.cert, csr, last); err != nil {
+		reject(result, err)
+		return
+	}
+	issued, err := g.ca.SignAgentCSR(csrPEM, c.agentID, pki.KindNode, g.opts.CertValidity)
+	if err != nil {
+		reject(telemetry.RenewalInvalidCSR, err)
+		return
+	}
+	err = pgx.BeginFunc(ctx, g.pool, func(tx pgx.Tx) error {
+		if err := sqlc.New(tx).InsertAgentCert(ctx, sqlc.InsertAgentCertParams{
+			Serial: issued.Serial, AgentID: c.agentID, AgentKind: pki.KindNode, NotAfter: issued.NotAfter,
+		}); err != nil {
+			return err
+		}
+		if g.opts.Audit == nil {
+			return nil
+		}
+		return g.opts.Audit.WriteTx(ctx, tx, audit.Entry{
+			Actor: "agent:" + c.agentID.String(), Action: "agent.cert_renew", TargetKind: "server", TargetID: c.agentID.String(),
+			Details: map[string]any{
+				"old_serial": c.serial, "old_not_after": c.cert.NotAfter.UTC().Format(time.RFC3339),
+				"new_serial": issued.Serial, "new_not_after": issued.NotAfter.UTC().Format(time.RFC3339),
+			},
+		})
+	})
+	if err != nil {
+		g.tm.AgentCertRenewals.WithLabelValues(telemetry.RenewalError).Inc()
 		log.Error("store renewed certificate", "err", err)
 		return
 	}
+	c.setLastRenewal(now)
+	g.tm.AgentCertRenewals.WithLabelValues(telemetry.RenewalIssued).Inc()
 	c.enqueue(&agentv1.PanelMessage{Msg: &agentv1.PanelMessage_CertificateRenewal{CertificateRenewal: &agentv1.CertificateRenewal{
 		CertificatePem: issued.PEM, CaBundlePem: g.ca.CertPEM(),
 	}}})
 	log.Info("agent certificate renewed", "new_serial", issued.Serial, "not_after", issued.NotAfter)
 }
 
+// identity is the verified identity of a connecting agent.
+type identity struct {
+	agentID uuid.UUID
+	kind    string
+	serial  string
+	// cert is the authenticated leaf certificate (renewal checks).
+	cert *x509.Certificate
+}
+
 // identify validates the verified client certificate against the database.
-func (g *Gateway) identify(ctx context.Context) (uuid.UUID, string, string, error) {
+func (g *Gateway) identify(ctx context.Context) (identity, error) {
 	p, ok := peer.FromContext(ctx)
 	if !ok {
-		return uuid.Nil, "", "", errors.New("no peer")
+		return identity{}, errors.New("no peer")
 	}
 	info, ok := p.AuthInfo.(credentials.TLSInfo)
 	if !ok || len(info.State.VerifiedChains) == 0 || len(info.State.VerifiedChains[0]) == 0 {
-		return uuid.Nil, "", "", errors.New("no verified client certificate")
+		return identity{}, errors.New("no verified client certificate")
 	}
 	cert := info.State.VerifiedChains[0][0]
 	id, kind, err := pki.AgentIdentity(cert)
 	if err != nil {
-		return uuid.Nil, "", "", err
+		return identity{}, err
 	}
 	serial := pki.SerialString(cert.SerialNumber)
 	rec, err := g.q.GetAgentCert(ctx, serial)
 	if err != nil {
-		return uuid.Nil, "", "", fmt.Errorf("unknown certificate %s: %w", serial, err)
+		return identity{}, fmt.Errorf("unknown certificate %s: %w", serial, err)
 	}
 	if rec.RevokedAt != nil {
-		return uuid.Nil, "", "", fmt.Errorf("certificate %s revoked", serial)
+		return identity{}, fmt.Errorf("certificate %s revoked", serial)
 	}
 	if rec.AgentID != id || rec.AgentKind != kind {
-		return uuid.Nil, "", "", errors.New("certificate does not match record")
+		return identity{}, errors.New("certificate does not match record")
 	}
 	if kind == pki.KindNode {
 		if _, err := g.q.GetServer(ctx, id); err != nil {
-			return uuid.Nil, "", "", fmt.Errorf("server %s not found: %w", id, err)
+			return identity{}, fmt.Errorf("server %s not found: %w", id, err)
 		}
 	}
-	return id, kind, serial, nil
+	return identity{agentID: id, kind: kind, serial: serial, cert: cert}, nil
 }
 
 func recvHello(stream agentv1.AgentGatewayService_ControlServer, timeout time.Duration) (*agentv1.Hello, error) {
@@ -473,6 +787,40 @@ func (g *Gateway) Execute(ctx context.Context, r Request) (*agentv1.ActionResult
 	g.mu.RLock()
 	c := g.conns[r.AgentID]
 	g.mu.RUnlock()
+	kind := "unknown"
+	res, err := g.execute(ctx, c, r, &kind)
+	g.tm.Actions.WithLabelValues(kind, actionResult(res, err)).Inc()
+	return res, err
+}
+
+// actionResult maps the outcome of Execute to the result label of
+// zenitdeck_actions_total.
+func actionResult(res *agentv1.ActionResult, err error) string {
+	switch {
+	case err == nil:
+		return strings.ToLower(strings.TrimPrefix(res.GetStatus().String(), "RESULT_STATUS_"))
+	case errors.Is(err, ErrNotConnected):
+		return "not_connected"
+	case errors.Is(err, ErrRejected):
+		return "rejected"
+	case errors.Is(err, ErrDisconnected):
+		return "disconnected"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "canceled"
+	}
+	return "error"
+}
+
+// actionKind returns the name of the action oneof field set in env.
+func actionKind(env *agentv1.ActionEnvelope) string {
+	m := env.ProtoReflect()
+	if fd := m.WhichOneof(m.Descriptor().Oneofs().ByName("action")); fd != nil {
+		return string(fd.Name())
+	}
+	return "unknown"
+}
+
+func (g *Gateway) execute(ctx context.Context, c *conn, r Request, kind *string) (*agentv1.ActionResult, error) {
 	if c == nil {
 		return nil, ErrNotConnected
 	}
@@ -498,6 +846,7 @@ func (g *Gateway) Execute(ctx context.Context, r Request) (*agentv1.ActionResult
 	if env.Action == nil {
 		return nil, errors.New("no action set")
 	}
+	*kind = actionKind(env)
 	signed, err := g.signer.Sign(env)
 	if err != nil {
 		return nil, err
@@ -533,6 +882,7 @@ type outcome struct {
 type conn struct {
 	agentID uuid.UUID
 	serial  string
+	cert    *x509.Certificate
 	caps    *agentv1.Capabilities
 	version string
 	send    chan *agentv1.PanelMessage
@@ -544,7 +894,34 @@ type conn struct {
 	closed        bool // set by failPending; no new actions are registered
 	seen          time.Time
 	lastPersisted time.Time
-	lastWarn      time.Time
+	renewedAt     time.Time
+
+	// Log throttles for agent-triggered records.
+	events         *logthrottle.Window
+	renewWarns     *logthrottle.Window
+	warns          *logthrottle.Window
+	unknownActions *logthrottle.Window
+}
+
+func (c *conn) unknown() *logthrottle.Window {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.unknownActions == nil {
+		c.unknownActions = logthrottle.New(time.Minute, 10)
+	}
+	return c.unknownActions
+}
+
+func (c *conn) lastRenewal() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.renewedAt
+}
+
+func (c *conn) setLastRenewal(t time.Time) {
+	c.mu.Lock()
+	c.renewedAt = t
+	c.mu.Unlock()
 }
 
 func (c *conn) touch() {
@@ -571,17 +948,6 @@ func (c *conn) shouldPersistHeartbeat() bool {
 }
 
 func (c *conn) close(cause error) { c.cancel(cause) }
-
-// allowWarn throttles warnings caused by the agent to one per minute.
-func (c *conn) allowWarn() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if time.Since(c.lastWarn) < time.Minute {
-		return false
-	}
-	c.lastWarn = time.Now()
-	return true
-}
 
 // enqueue queues a message for the agent. It never accepts a message once the
 // connection is closed: a select with both cases ready picks one at random,
@@ -619,14 +985,26 @@ func (c *conn) unregister(id string) {
 	c.mu.Unlock()
 }
 
-func (c *conn) resolve(id string, o outcome) {
+// isPending reports whether an action with this id waits for its result.
+func (c *conn) isPending(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.pending[id]
+	return ok
+}
+
+// resolve delivers the outcome of a pending action and reports whether the
+// action was pending.
+func (c *conn) resolve(id string, o outcome) bool {
 	c.mu.Lock()
 	ch := c.pending[id]
 	delete(c.pending, id)
 	c.mu.Unlock()
 	if ch != nil {
 		ch <- o
+		return true
 	}
+	return false
 }
 
 func (c *conn) failPending(err error) {

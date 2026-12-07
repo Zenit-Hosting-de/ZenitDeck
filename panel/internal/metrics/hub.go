@@ -22,6 +22,8 @@ type Update struct {
 // counted (Subscription.Dropped).
 type Hub struct {
 	buffer int
+	// dropped counts updates dropped for any subscriber since startup.
+	dropped atomic.Uint64
 
 	mu     sync.RWMutex
 	latest map[uuid.UUID]*agentv1.MetricSample
@@ -61,6 +63,7 @@ func (h *Hub) Publish(serverID uuid.UUID, s *agentv1.MetricSample) bool {
 		case sub.ch <- u:
 		default:
 			sub.dropped.Add(1)
+			h.dropped.Add(1)
 		}
 	}
 	h.mu.Unlock()
@@ -104,6 +107,10 @@ func (h *Hub) Subscribers() int {
 	defer h.mu.RUnlock()
 	return len(h.subs)
 }
+
+// DroppedTotal returns how many updates were dropped for slow subscribers
+// since the hub was created.
+func (h *Hub) DroppedTotal() uint64 { return h.dropped.Load() }
 
 // Subscription receives updates for a set of servers.
 type Subscription struct {

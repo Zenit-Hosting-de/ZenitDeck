@@ -1,5 +1,6 @@
 {{- $httpPort := include "zenitdeck.listenPort" (.Values.config.http.listen | default ":8080") -}}
 {{- $agentPort := include "zenitdeck.listenPort" (.Values.config.agent.listen | default ":8443") -}}
+{{- $telemetryListen := (.Values.config.telemetry | default dict).listen | default "" -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -72,6 +73,11 @@ spec:
             - name: agent
               containerPort: {{ $agentPort }}
               protocol: TCP
+            {{- if and $telemetryListen (not (hasPrefix "127." $telemetryListen)) (not (hasPrefix "localhost:" $telemetryListen)) }}
+            - name: metrics
+              containerPort: {{ include "zenitdeck.listenPort" $telemetryListen }}
+              protocol: TCP
+            {{- end }}
           {{- with .Values.livenessProbe }}
           livenessProbe:
             {{- toYaml . | nindent 12 }}

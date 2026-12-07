@@ -147,6 +147,9 @@ func TestHubSlowSubscriberDoesNotBlock(t *testing.T) {
 	if uint64(received)+fast.Dropped() != n {
 		t.Errorf("fast subscriber: received %d + dropped %d != %d", received, fast.Dropped(), n)
 	}
+	if got, want := h.DroppedTotal(), slow.Dropped()+fast.Dropped(); got != want {
+		t.Errorf("hub dropped total %d, want %d", got, want)
+	}
 }
 
 func TestHubClose(t *testing.T) {

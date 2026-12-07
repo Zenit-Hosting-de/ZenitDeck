@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -25,6 +26,8 @@ type Config struct {
 	Secrets SecretsConfig `json:"secrets"`
 	Auth    AuthConfig    `json:"auth"`
 	Enroll  EnrollConfig  `json:"enroll"`
+	// Telemetry configures the listener for the panel's own Prometheus metrics.
+	Telemetry TelemetryConfig `json:"telemetry"`
 	// Metrics configures metric ingestion, retention and queries.
 	Metrics metrics.Config `json:"metrics"`
 
@@ -70,6 +73,30 @@ type AgentConfig struct {
 	ActionTTL                    Duration `json:"action_ttl"`
 	// HelloTimeout is how long a new connection may take to send its Hello message.
 	HelloTimeout Duration `json:"hello_timeout"`
+	// RenewalFraction is the share of the lifetime of the connected client
+	// certificate that must have passed before the gateway issues a renewal
+	// (agents ask at 2/3, identity.RenewalDue).
+	RenewalFraction float64 `json:"renewal_fraction"`
+	// RenewalSlack lets a renewal request arrive this much earlier than
+	// RenewalFraction (clock differences between agent and panel).
+	RenewalSlack Duration `json:"renewal_slack"`
+	// RenewalMinInterval is the minimum time between two certificates issued
+	// to the same agent (registration or renewal).
+	RenewalMinInterval Duration `json:"renewal_min_interval"`
+	// EventLogPerMinute bounds the agent Event records logged per connection
+	// and minute; excess events are counted and summarized in one record.
+	EventLogPerMinute int `json:"event_log_per_minute"`
+	// SigningKeysReloadInterval is how often the panel checks the database for
+	// rotated action signing keys ("zenitdeck-panel keys rotate") and pushes a
+	// new key set to connected agents. SIGHUP reloads at once.
+	SigningKeysReloadInterval Duration `json:"signing_keys_reload_interval"`
+}
+
+// TelemetryConfig configures the Prometheus listener of the panel.
+type TelemetryConfig struct {
+	// Listen is the address of the plain HTTP listener serving GET /metrics.
+	// Empty disables it. Keep it on loopback or a private network.
+	Listen string `json:"listen"`
 }
 
 // DBConfig configures PostgreSQL.
@@ -135,6 +162,9 @@ type EnrollConfig struct {
 	MaxTokenTTL Duration `json:"max_token_ttl"`
 	// RateLimit limits registration attempts per client IP.
 	RateLimit RateLimit `json:"rate_limit"`
+	// RateLimitAuditInterval bounds the audit entries for rate limited
+	// registration attempts to one per client IP and interval.
+	RateLimitAuditInterval Duration `json:"rate_limit_audit_interval"`
 }
 
 // LogConfig configures logging.
@@ -176,6 +206,11 @@ func Default() Config {
 			CertValidity:                 Duration{90 * 24 * time.Hour},
 			ActionTTL:                    Duration{60 * time.Second},
 			HelloTimeout:                 Duration{30 * time.Second},
+			RenewalFraction:              2.0 / 3.0,
+			RenewalSlack:                 Duration{time.Hour},
+			RenewalMinInterval:           Duration{time.Hour},
+			EventLogPerMinute:            30,
+			SigningKeysReloadInterval:    Duration{time.Minute},
 		},
 		DB: DBConfig{MaxConns: 20},
 		Auth: AuthConfig{
@@ -197,7 +232,10 @@ func Default() Config {
 			TokenTTL:    Duration{time.Hour},
 			MaxTokenTTL: Duration{24 * time.Hour},
 			RateLimit:   RateLimit{Every: Duration{6 * time.Second}, Burst: 10},
+			// One minute: the default rate limit refills in 6 s per attempt.
+			RateLimitAuditInterval: Duration{time.Minute},
 		},
+		Telemetry:    TelemetryConfig{Listen: "127.0.0.1:9100"},
 		Metrics:      metrics.DefaultConfig(),
 		ReleasesDir:  "/var/lib/zenitdeck/releases",
 		AgentVersion: "latest",
@@ -238,6 +276,12 @@ func applyEnv(cfg *Config, getenv func(string) string) {
 	set(&cfg.HTTP.TLSKeyFile, "ZENITDECK_TLS_KEY_FILE")
 	set(&cfg.Agent.Listen, "ZENITDECK_AGENT_LISTEN")
 	set(&cfg.Agent.Endpoint, "ZENITDECK_AGENT_ENDPOINT")
+	// "off" disables the telemetry listener (an empty variable means "not set").
+	if v := getenv("ZENITDECK_TELEMETRY_LISTEN"); v == "off" {
+		cfg.Telemetry.Listen = ""
+	} else {
+		set(&cfg.Telemetry.Listen, "ZENITDECK_TELEMETRY_LISTEN")
+	}
 	set(&cfg.DB.URL, "ZENITDECK_DATABASE_URL")
 	set(&cfg.Secrets.MasterKeyFile, "ZENITDECK_MASTER_KEY_FILE")
 	set(&cfg.Secrets.MasterKey, "ZENITDECK_MASTER_KEY")
@@ -343,8 +387,44 @@ func (c *Config) finalize() error {
 	if c.Agent.MetricsIntervalSeconds < 1 || c.Agent.MetricsIntervalSeconds > 3600 {
 		return errors.New("agent.metrics_interval_seconds must be between 1 and 3600")
 	}
+	if err := c.validateRenewal(); err != nil {
+		return err
+	}
+	if c.Agent.EventLogPerMinute < 1 || c.Agent.EventLogPerMinute > 10000 {
+		return errors.New("agent.event_log_per_minute must be between 1 and 10000")
+	}
+	if d := c.Agent.SigningKeysReloadInterval.Duration; d < time.Second || d > time.Hour {
+		return errors.New("agent.signing_keys_reload_interval must be between 1s and 1h")
+	}
+	if d := c.Enroll.RateLimitAuditInterval.Duration; d < time.Second || d > 24*time.Hour {
+		return errors.New("enroll.rate_limit_audit_interval must be between 1s and 24h")
+	}
+	if c.Telemetry.Listen != "" {
+		if _, port, err := net.SplitHostPort(c.Telemetry.Listen); err != nil || port == "" {
+			return fmt.Errorf("telemetry.listen %q must be host:port or empty", c.Telemetry.Listen)
+		}
+	}
 	if err := c.Metrics.Validate(); err != nil {
 		return err
+	}
+	return nil
+}
+
+// validateRenewal checks the certificate renewal settings against the
+// certificate lifetime: the renewal window must leave room for at least one
+// renewal attempt per renewal_min_interval before the certificate expires.
+func (c *Config) validateRenewal() error {
+	a := c.Agent
+	if a.RenewalFraction < 0.5 || a.RenewalFraction > 0.95 {
+		return errors.New("agent.renewal_fraction must be between 0.5 and 0.95")
+	}
+	validity := a.CertValidity.Duration
+	if a.RenewalSlack.Duration < 0 || a.RenewalSlack.Duration > validity/4 {
+		return errors.New("agent.renewal_slack must be between 0 and a quarter of agent.cert_validity")
+	}
+	window := time.Duration(float64(validity) * (1 - a.RenewalFraction))
+	if a.RenewalMinInterval.Duration < time.Minute || a.RenewalMinInterval.Duration > window/2 {
+		return fmt.Errorf("agent.renewal_min_interval must be between 1m and half of the renewal window (%s)", window/2)
 	}
 	return nil
 }

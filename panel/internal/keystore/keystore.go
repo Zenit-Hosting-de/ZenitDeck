@@ -23,6 +23,11 @@ func New(q *sqlc.Queries, sealer *crypto.Sealer) *Store {
 	return &Store{q: q, sealer: sealer}
 }
 
+// WithTx returns a store whose queries run in tx.
+func (s *Store) WithTx(tx pgx.Tx) *Store {
+	return &Store{q: s.q.WithTx(tx), sealer: s.sealer}
+}
+
 func aad(name string) []byte { return []byte("panel_secrets:" + name) }
 
 // GetOrCreate returns the secret called name, creating it with generate when missing.

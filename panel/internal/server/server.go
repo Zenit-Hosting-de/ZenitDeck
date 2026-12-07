@@ -26,6 +26,8 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/keystore"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/metrics"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/pki"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/rpclog"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/version"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
@@ -55,11 +57,22 @@ type App struct {
 	MetricsStore    *metrics.Store
 	MetricsMode     metrics.Mode
 
+	// Telemetry holds the panel's own Prometheus metrics (telemetry.listen).
+	Telemetry *telemetry.Metrics
+
 	handler   http.Handler
 	publicTLS *tls.Config
 
-	httpLn  net.Listener
-	agentLn net.Listener
+	// streams is triggered when the public listener shuts down; it ends
+	// long-lived API streams (they would otherwise hold the shutdown for the
+	// whole http.shutdown_timeout).
+	streams *shutdownSignal
+
+	keys *keystore.Store
+
+	httpLn      net.Listener
+	agentLn     net.Listener
+	telemetryLn net.Listener
 }
 
 // New opens the database, applies migrations, loads key material and builds all
@@ -95,13 +108,15 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("action signing key: %w", err)
 	}
-	a := &App{Deps: d, CA: ca, Signer: signer}
+	a := &App{Deps: d, CA: ca, Signer: signer, keys: ks, Telemetry: telemetry.New()}
+	a.streams = newShutdownSignal()
 	mlog := d.Log.With("component", "metrics")
 	if a.MetricsMode, err = metrics.ApplyRetention(ctx, d.Pool, cfg.Metrics, mlog); err != nil {
 		return nil, fmt.Errorf("metrics retention: %w", err)
 	}
 	mlog.Info("metrics storage", "mode", a.MetricsMode.String(), "retention_raw", cfg.Metrics.RetentionRaw.String())
 	a.MetricsHub = metrics.NewHub(cfg.Metrics.SubscriberBuffer)
+	a.Telemetry.RegisterWatch(a.MetricsHub)
 	a.MetricsIngester = metrics.NewIngester(d.Pool, a.MetricsHub, cfg.Metrics, mlog)
 	a.MetricsStore = metrics.NewStore(d.Pool, cfg.Metrics)
 	a.Enroll = enroll.NewService(d.Pool, ca, signer, d.Audit, d.Log.With("component", "enroll"), enroll.Options{
@@ -112,6 +127,9 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 		MaxTTL:          cfg.Enroll.MaxTokenTTL.Duration,
 		RateEvery:       cfg.Enroll.RateLimit.Every.Duration,
 		RateBurst:       cfg.Enroll.RateLimit.Burst,
+
+		RateLimitAuditEvery: cfg.Enroll.RateLimitAuditInterval.Duration,
+		Telemetry:           a.Telemetry,
 	})
 	a.Gateway = gateway.New(d.Pool, ca, signer, d.Log.With("component", "gateway"), gateway.Options{
 		Hostnames:         cfg.Agent.Hostnames,
@@ -124,6 +142,14 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 
 		Metrics:              a.MetricsIngester,
 		MetricsIngestTimeout: cfg.Metrics.IngestTimeout.Duration,
+
+		RenewalFraction:    cfg.Agent.RenewalFraction,
+		RenewalSlack:       cfg.Agent.RenewalSlack.Duration,
+		RenewalMinInterval: cfg.Agent.RenewalMinInterval.Duration,
+		EventLogPerMinute:  cfg.Agent.EventLogPerMinute,
+
+		Audit:     d.Audit,
+		Telemetry: a.Telemetry,
 	})
 	if !cfg.HTTP.Insecure {
 		if a.publicTLS, err = publicTLSConfig(cfg, ca); err != nil {
@@ -143,12 +169,24 @@ func (a *App) PublicTLSConfig() *tls.Config { return a.publicTLS }
 
 func (a *App) buildHandler() http.Handler {
 	cfg := a.Cfg
-	interceptors := connect.WithInterceptors(auth.Interceptor(a.Auth, api.Policy(), auth.WithDeniedHook(a.auditDenied),
-		auth.WithStreamLimits(auth.StreamLimits{
-			RecheckInterval: cfg.Auth.StreamRecheckInterval.Duration,
-			MaxDuration:     cfg.Auth.MaxStreamDuration.Duration,
-			MaxPerUser:      cfg.Auth.MaxStreamsPerUser,
-		})))
+	rlog := a.Log.With("component", "rpc")
+	// Order (outermost first): request log, authentication and authorization,
+	// user capture for the request log, end of streams on shutdown, and the
+	// panic recovery right around the handler.
+	interceptors := connect.WithHandlerOptions(
+		connect.WithInterceptors(
+			rpclog.Interceptor(rlog),
+			auth.Interceptor(a.Auth, api.Policy(), auth.WithDeniedHook(a.auditDenied),
+				auth.WithStreamLimits(auth.StreamLimits{
+					RecheckInterval: cfg.Auth.StreamRecheckInterval.Duration,
+					MaxDuration:     cfg.Auth.MaxStreamDuration.Duration,
+					MaxPerUser:      cfg.Auth.MaxStreamsPerUser,
+				})),
+			rpclog.CaptureUser(principalName),
+			streamShutdown{sig: a.streams},
+		),
+		rpclog.Recover(rlog),
+	)
 	authHandler := api.NewAuthHandler(a.Auth, a.Q, a.Audit, a.Log.With("component", "api"), api.AuthOptions{
 		SessionMaxAge:     cfg.Auth.SessionMaxAge.Duration,
 		PendingMFATimeout: cfg.Auth.PendingMFATimeout.Duration,
@@ -175,7 +213,8 @@ func (a *App) buildHandler() http.Handler {
 	path, h = apiv1connect.NewMetricsServiceHandler(metricsHandler, interceptors)
 	mux.Handle(path, limit(h))
 	// Enrollment authenticates with the one-time token itself, not with a session.
-	path, h = agentv1connect.NewEnrollmentServiceHandler(a.Enroll)
+	path, h = agentv1connect.NewEnrollmentServiceHandler(a.Enroll,
+		connect.WithInterceptors(rpclog.Interceptor(rlog)), rpclog.Recover(rlog))
 	mux.Handle(path, limit(h))
 
 	mux.Handle("GET /install.sh", web.InstallScriptHandler(web.InstallScriptOptions{
@@ -254,7 +293,7 @@ func publicTLSConfig(cfg config.Config, ca *pki.CA) (*tls.Config, error) {
 	return tc, nil
 }
 
-// Listen binds the public and the agent listener.
+// Listen binds the public, the agent and (unless disabled) the telemetry listener.
 func (a *App) Listen() error {
 	var err error
 	if a.httpLn, err = net.Listen("tcp", a.Cfg.HTTP.Listen); err != nil {
@@ -264,7 +303,23 @@ func (a *App) Listen() error {
 		_ = a.httpLn.Close()
 		return fmt.Errorf("listen %s: %w", a.Cfg.Agent.Listen, err)
 	}
+	if a.Cfg.Telemetry.Listen != "" {
+		if a.telemetryLn, err = net.Listen("tcp", a.Cfg.Telemetry.Listen); err != nil {
+			_ = a.httpLn.Close()
+			_ = a.agentLn.Close()
+			return fmt.Errorf("listen %s: %w", a.Cfg.Telemetry.Listen, err)
+		}
+	}
 	return nil
+}
+
+// TelemetryAddr returns the bound address of the telemetry listener (after
+// Listen), or nil when it is disabled.
+func (a *App) TelemetryAddr() net.Addr {
+	if a.telemetryLn == nil {
+		return nil
+	}
+	return a.telemetryLn.Addr()
 }
 
 // HTTPAddr returns the bound address of the public listener (after Listen).
@@ -294,6 +349,7 @@ func (a *App) Serve(ctx context.Context) error {
 		return fmt.Errorf("start gateway: %w", err)
 	}
 	go a.sessionCleanupLoop(ctx)
+	go a.signingKeysLoop(ctx)
 	if a.MetricsMode == metrics.ModePlain {
 		go metrics.RunCleanup(ctx, a.Pool, a.Cfg.Metrics, a.Log.With("component", "metrics"))
 	}
@@ -306,9 +362,29 @@ func (a *App) Serve(ctx context.Context) error {
 		ErrorLog:          slog.NewLogLogger(a.Log.Handler(), slog.LevelWarn),
 		BaseContext:       func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
 	}
+	// Shutdown does not cancel running handlers: unary requests get the full
+	// shutdown_timeout, long-lived streams are ended at once (they end with
+	// Unavailable, clients reconnect).
+	httpSrv.RegisterOnShutdown(a.streams.trigger)
 	grpcSrv := a.Gateway.GRPCServer()
 
-	errCh := make(chan error, 2)
+	var telemetrySrv *http.Server
+	errCh := make(chan error, 3)
+	if a.telemetryLn != nil {
+		telemetrySrv = &http.Server{
+			Handler:           a.Telemetry.Handler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      30 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			ErrorLog:          slog.NewLogLogger(a.Log.Handler(), slog.LevelWarn),
+		}
+		go func() {
+			if err := telemetrySrv.Serve(a.telemetryLn); !errors.Is(err, http.ErrServerClosed) {
+				errCh <- fmt.Errorf("telemetry listener: %w", err)
+			}
+		}()
+	}
 	go func() {
 		var err error
 		if a.publicTLS != nil {
@@ -325,8 +401,12 @@ func (a *App) Serve(ctx context.Context) error {
 			errCh <- fmt.Errorf("agent listener: %w", err)
 		}
 	}()
+	telemetryAddr := ""
+	if a.telemetryLn != nil {
+		telemetryAddr = a.telemetryLn.Addr().String()
+	}
 	a.Log.Info("panel started", "version", version.Version, "commit", version.Commit, "public_url", a.Cfg.PublicURL, "http", a.httpLn.Addr().String(),
-		"agent", a.agentLn.Addr().String(), "tls", a.publicTLS != nil, "ca_fingerprint", a.CA.Fingerprint())
+		"agent", a.agentLn.Addr().String(), "telemetry", telemetryAddr, "tls", a.publicTLS != nil, "ca_fingerprint", a.CA.Fingerprint())
 
 	var runErr error
 	select {
@@ -337,12 +417,116 @@ func (a *App) Serve(ctx context.Context) error {
 	cancel()
 	sctx, scancel := context.WithTimeout(context.Background(), a.Cfg.HTTP.ShutdownTimeout.Duration)
 	defer scancel()
+	a.Gateway.Shutdown()
 	grpcSrv.Stop()
 	if err := httpSrv.Shutdown(sctx); err != nil {
 		a.Log.Warn("http shutdown", "err", err)
 		_ = httpSrv.Close()
 	}
+	if telemetrySrv != nil {
+		if err := telemetrySrv.Shutdown(sctx); err != nil {
+			a.Log.Warn("telemetry shutdown", "err", err)
+			_ = telemetrySrv.Close()
+		}
+	}
 	return runErr
+}
+
+// principalName returns the user of an authenticated request for the request log.
+func principalName(ctx context.Context) string {
+	if p, ok := auth.PrincipalFrom(ctx); ok {
+		return p.Username
+	}
+	return ""
+}
+
+// streamShutdown ends streaming handlers when done is canceled (shutdown of
+// the public listener). The stream ends with Unavailable so that clients
+// reconnect; unary calls are not affected.
+// shutdownSignal is closed once when the public listener shuts down.
+type shutdownSignal struct {
+	ch   chan struct{}
+	once sync.Once
+}
+
+func newShutdownSignal() *shutdownSignal { return &shutdownSignal{ch: make(chan struct{})} }
+
+func (s *shutdownSignal) trigger() { s.once.Do(func() { close(s.ch) }) }
+
+func (s *shutdownSignal) triggered() bool {
+	select {
+	case <-s.ch:
+		return true
+	default:
+		return false
+	}
+}
+
+// streamShutdown ends streaming handlers with CodeUnavailable when the panel
+// shuts down, so that clients reconnect to the next instance.
+type streamShutdown struct{ sig *shutdownSignal }
+
+func (s streamShutdown) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc { return next }
+
+func (s streamShutdown) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
+	return next
+}
+
+func (s streamShutdown) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
+		if s.sig.triggered() {
+			return connect.NewError(connect.CodeUnavailable, errPanelShutdown)
+		}
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go func() {
+			select {
+			case <-s.sig.ch:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		err := next(ctx, conn)
+		if s.sig.triggered() {
+			return connect.NewError(connect.CodeUnavailable, errPanelShutdown)
+		}
+		return err
+	}
+}
+
+var errPanelShutdown = errors.New("panel shutting down, reconnect")
+
+// ReloadSigningKeys reads the action signing keys from the database and, when
+// they changed (keys rotate --stage/--activate), sends the new key set to all
+// connected agents.
+func (a *App) ReloadSigningKeys(ctx context.Context) error {
+	changed, err := a.Signer.Reload(ctx, a.keys)
+	if err != nil {
+		return fmt.Errorf("reload signing keys: %w", err)
+	}
+	if !changed {
+		return nil
+	}
+	active, next := a.Signer.KeyIDs()
+	n := a.Gateway.PushSigningKeys()
+	a.Log.Warn("action signing keys changed, key set sent to connected agents", "active_key_id", active, "next_key_id", next, "agents", n)
+	return nil
+}
+
+// signingKeysLoop reloads the signing keys every agent.signing_keys_reload_interval.
+func (a *App) signingKeysLoop(ctx context.Context) {
+	t := time.NewTicker(a.Cfg.Agent.SigningKeysReloadInterval.Duration)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := a.ReloadSigningKeys(ctx); err != nil && ctx.Err() == nil {
+				a.Log.Error("signing key reload failed", "err", err)
+			}
+		}
+	}
 }
 
 // sessionCleanupLoop periodically removes expired sessions.

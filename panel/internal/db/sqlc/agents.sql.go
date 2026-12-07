@@ -77,6 +77,18 @@ func (q *Queries) CreateEnrollToken(ctx context.Context, arg CreateEnrollTokenPa
 	return i, err
 }
 
+const deletePanelSecret = `-- name: DeletePanelSecret :execrows
+DELETE FROM panel_secrets WHERE name = $1
+`
+
+func (q *Queries) DeletePanelSecret(ctx context.Context, name string) (int64, error) {
+	result, err := q.db.Exec(ctx, deletePanelSecret, name)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getAgentCert = `-- name: GetAgentCert :one
 SELECT serial, agent_id, agent_kind, not_after, created_at, revoked_at FROM agent_certs WHERE serial = $1
 `
@@ -144,6 +156,18 @@ func (q *Queries) InsertPanelSecret(ctx context.Context, arg InsertPanelSecretPa
 	return result.RowsAffected(), nil
 }
 
+const latestAgentCertIssuedAt = `-- name: LatestAgentCertIssuedAt :one
+SELECT created_at FROM agent_certs WHERE agent_id = $1 ORDER BY created_at DESC LIMIT 1
+`
+
+// Time the newest certificate of an agent was issued (registration or renewal).
+func (q *Queries) LatestAgentCertIssuedAt(ctx context.Context, agentID uuid.UUID) (time.Time, error) {
+	row := q.db.QueryRow(ctx, latestAgentCertIssuedAt, agentID)
+	var created_at time.Time
+	err := row.Scan(&created_at)
+	return created_at, err
+}
+
 const revokeAgentCerts = `-- name: RevokeAgentCerts :execrows
 UPDATE agent_certs SET revoked_at = now() WHERE agent_id = $1 AND revoked_at IS NULL
 `
@@ -154,4 +178,19 @@ func (q *Queries) RevokeAgentCerts(ctx context.Context, agentID uuid.UUID) (int6
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const upsertPanelSecret = `-- name: UpsertPanelSecret :exec
+INSERT INTO panel_secrets (name, ciphertext) VALUES ($1, $2)
+ON CONFLICT (name) DO UPDATE SET ciphertext = EXCLUDED.ciphertext
+`
+
+type UpsertPanelSecretParams struct {
+	Name       string
+	Ciphertext []byte
+}
+
+func (q *Queries) UpsertPanelSecret(ctx context.Context, arg UpsertPanelSecretParams) error {
+	_, err := q.db.Exec(ctx, upsertPanelSecret, arg.Name, arg.Ciphertext)
+	return err
 }

@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/logthrottle"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -34,11 +35,14 @@ type Ingester struct {
 
 	mu      sync.Mutex
 	budgets map[uuid.UUID]*rate.Limiter
+	// rejectLogs throttles the "metrics samples rejected" record per server.
+	rejectLogs map[uuid.UUID]*logthrottle.Window
 }
 
 // NewIngester returns an ingester. hub may be nil.
 func NewIngester(db TxBeginner, hub *Hub, cfg Config, log *slog.Logger) *Ingester {
-	return &Ingester{db: db, hub: hub, cfg: cfg, log: log, now: time.Now, budgets: map[uuid.UUID]*rate.Limiter{}}
+	return &Ingester{db: db, hub: hub, cfg: cfg, log: log, now: time.Now,
+		budgets: map[uuid.UUID]*rate.Limiter{}, rejectLogs: map[uuid.UUID]*logthrottle.Window{}}
 }
 
 // allowRows takes n rows from the server's ingest budget.
@@ -57,7 +61,33 @@ func (in *Ingester) allowRows(serverID uuid.UUID, n int, now time.Time) bool {
 func (in *Ingester) Forget(serverID uuid.UUID) {
 	in.mu.Lock()
 	delete(in.budgets, serverID)
+	delete(in.rejectLogs, serverID)
 	in.mu.Unlock()
+}
+
+// logRejected is the only log site for rejected samples. Rejections are
+// caused by agent input, so at most one record per server and
+// metrics.rejected_log_interval is written; it carries the number of batches
+// with rejections that were not logged since the previous record
+// (suppressed_batches) and the rejected samples of all batches since then,
+// including this one (rejected_total).
+func (in *Ingester) logRejected(serverID uuid.UUID, res Result, now time.Time) {
+	if in.log == nil {
+		return
+	}
+	in.mu.Lock()
+	w := in.rejectLogs[serverID]
+	if w == nil {
+		w = logthrottle.New(in.cfg.RejectedLogInterval.Duration, 1)
+		in.rejectLogs[serverID] = w
+	}
+	in.mu.Unlock()
+	ok, suppressed, suppressedRejected := w.Allow(now, int64(res.Rejected))
+	if !ok {
+		return
+	}
+	in.log.Warn("metrics samples rejected", "server_id", serverID, "rejected", res.Rejected, "accepted", res.Accepted,
+		"first_error", res.FirstError, "suppressed_batches", suppressed, "rejected_total", suppressedRejected+int64(res.Rejected))
 }
 
 // Result summarizes an ingested batch.
@@ -124,8 +154,8 @@ func (in *Ingester) Ingest(ctx context.Context, serverID uuid.UUID, batch *agent
 		rows += 1 + len(vs.disks) + len(vs.nets)
 	}
 	res.Accepted = len(valid)
-	if res.Rejected > 0 && in.log != nil {
-		in.log.Warn("metrics samples rejected", "server_id", serverID, "rejected", res.Rejected, "accepted", res.Accepted, "first_error", res.FirstError)
+	if res.Rejected > 0 {
+		in.logRejected(serverID, res, now)
 	}
 	if len(valid) == 0 {
 		return res, nil

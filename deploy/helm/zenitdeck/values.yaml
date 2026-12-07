@@ -56,6 +56,12 @@ config:
     # disk and interface); larger batches are rejected.
     ingest_rows_per_minute: 3000
     ingest_burst_rows: 100000
+  # Prometheus metrics of the panel (GET /metrics, no authentication). The
+  # default is only reachable inside the pod; set listen to ":9100" so Prometheus
+  # can scrape the pod (the container port "metrics" is then exposed) and restrict
+  # access with a NetworkPolicy. An empty value disables the listener.
+  telemetry:
+    listen: "127.0.0.1:9100"
   releases_dir: /var/lib/zenitdeck/releases
   agent_version: latest
   log:

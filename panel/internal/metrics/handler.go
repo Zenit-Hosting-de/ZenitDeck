@@ -120,7 +120,10 @@ func (h *Handler) QueryRange(ctx context.Context, req *connect.Request[apiv1.Que
 // WatchLatest sends the current latest sample of every requested server (all
 // servers when none are given) and then every new sample until the client
 // disconnects. Updates for clients that cannot keep up are dropped; the next
-// sample of the server (one interval later) supersedes them anyway.
+// sample of the server (one interval later) supersedes them anyway. The
+// stream ends when the client disconnects or the panel shuts down (the
+// shutdown interceptor of the server cancels ctx and ends it with
+// Unavailable, so clients reconnect).
 func (h *Handler) WatchLatest(ctx context.Context, req *connect.Request[apiv1.WatchLatestRequest], stream *connect.ServerStream[apiv1.WatchLatestResponse]) error {
 	ids, err := h.parseIDs(req.Msg.GetServerIds())
 	if err != nil {
@@ -130,6 +133,12 @@ func (h *Handler) WatchLatest(ctx context.Context, req *connect.Request[apiv1.Wa
 	// between is lost; duplicates are filtered by time below.
 	sub := h.hub.Subscribe(ids)
 	defer sub.Close()
+	// Send the response headers at once: clients (and the browser fetch API)
+	// only see the stream as open once headers arrive, which would otherwise
+	// wait for the first sample.
+	if err := stream.Send(nil); err != nil {
+		return err
+	}
 
 	snapshot, err := h.latest(ctx, ids)
 	if err != nil {

@@ -1,8 +1,13 @@
 package config
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -64,6 +69,41 @@ func TestLoad(t *testing.T) {
 		{name: "stream duration above session age", env: base, file: `{"auth":{"max_stream_duration":"13h"}}`, wantErr: true},
 		{name: "no streams per user", env: base, file: `{"auth":{"max_streams_per_user":0}}`, wantErr: true},
 		{name: "zero rate burst", env: base, file: `{"auth":{"login_rate_limit":{"every":"1s","burst":0}}}`, wantErr: true},
+		{name: "telemetry default", env: base, check: func(t *testing.T, c Config) {
+			if c.Telemetry.Listen != "127.0.0.1:9100" {
+				t.Fatalf("telemetry.listen %q", c.Telemetry.Listen)
+			}
+		}},
+		{name: "telemetry disabled in file", env: base, file: `{"telemetry":{"listen":""}}`, check: func(t *testing.T, c Config) {
+			if c.Telemetry.Listen != "" {
+				t.Fatalf("telemetry.listen %q", c.Telemetry.Listen)
+			}
+		}},
+		{name: "telemetry env override", env: map[string]string{"ZENITDECK_DATABASE_URL": "x", "ZENITDECK_TELEMETRY_LISTEN": "127.0.0.1:0"},
+			check: func(t *testing.T, c Config) {
+				if c.Telemetry.Listen != "127.0.0.1:0" {
+					t.Fatalf("telemetry.listen %q", c.Telemetry.Listen)
+				}
+			}},
+		{name: "telemetry disabled by env", env: map[string]string{"ZENITDECK_DATABASE_URL": "x", "ZENITDECK_TELEMETRY_LISTEN": "off"},
+			check: func(t *testing.T, c Config) {
+				if c.Telemetry.Listen != "" {
+					t.Fatalf("telemetry.listen %q", c.Telemetry.Listen)
+				}
+			}},
+		{name: "telemetry without port", env: base, file: `{"telemetry":{"listen":"localhost"}}`, wantErr: true},
+		{name: "renewal fraction too low", env: base, file: `{"agent":{"renewal_fraction":0.1}}`, wantErr: true},
+		{name: "renewal slack negative", env: base, file: `{"agent":{"renewal_slack":"-1h"}}`, wantErr: true},
+		{name: "renewal interval beyond window", env: base, file: `{"agent":{"cert_validity":"24h","renewal_min_interval":"5h"}}`, wantErr: true},
+		{name: "renewal settings", env: base, file: `{"agent":{"renewal_fraction":0.75,"renewal_slack":"10m","renewal_min_interval":"10m"}}`,
+			check: func(t *testing.T, c Config) {
+				if c.Agent.RenewalFraction != 0.75 || c.Agent.RenewalMinInterval.Duration != 10*time.Minute {
+					t.Fatalf("renewal settings %+v", c.Agent)
+				}
+			}},
+		{name: "no event log budget", env: base, file: `{"agent":{"event_log_per_minute":0}}`, wantErr: true},
+		{name: "zero key reload interval", env: base, file: `{"agent":{"signing_keys_reload_interval":"0s"}}`, wantErr: true},
+		{name: "zero rate limit audit interval", env: base, file: `{"enroll":{"rate_limit_audit_interval":"0s"}}`, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -92,7 +132,7 @@ func TestDeployExamples(t *testing.T) {
 		name string
 		path string
 	}{
-		{"panel.example.json", filepath.Join("..", "..", "..", "deploy", "config", "panel.example.json")},
+		{"panel.example.json", examplePath},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -104,6 +144,101 @@ func TestDeployExamples(t *testing.T) {
 			}
 			if c.Metrics.RetentionRaw.Duration != 7*24*time.Hour || c.Metrics.IngestTimeout.Duration != 10*time.Second {
 				t.Fatalf("metrics section not applied: %+v", c.Metrics)
+			}
+		})
+	}
+}
+
+var examplePath = filepath.Join("..", "..", "..", "deploy", "config", "panel.example.json")
+
+// jsonKeys returns the dotted JSON keys reachable from t. Structs that decode
+// themselves (durations) and non-struct types are leaves; fields tagged
+// json:"-" are skipped.
+func jsonKeys(t reflect.Type, prefix string) []string {
+	unmarshaler := reflect.TypeFor[json.Unmarshaler]()
+	var keys []string
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "-" {
+			continue
+		}
+		if name == "" {
+			name = f.Name
+		}
+		key := prefix + name
+		ft := f.Type
+		if ft.Kind() == reflect.Struct && !reflect.PointerTo(ft).Implements(unmarshaler) {
+			keys = append(keys, jsonKeys(ft, key+".")...)
+			continue
+		}
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// TestExampleIsComplete keeps deploy/config/panel.example.json the complete
+// field reference (docs/DEVELOPMENT.md 2.2): every key reachable from Config
+// must appear in it.
+func TestExampleIsComplete(t *testing.T) {
+	data, err := os.ReadFile(examplePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	keys := jsonKeys(reflect.TypeFor[Config](), "")
+	sort.Strings(keys)
+	if len(keys) < 50 {
+		t.Fatalf("only %d keys found by reflection: %v", len(keys), keys)
+	}
+	for _, key := range keys {
+		t.Run(key, func(t *testing.T) {
+			var cur any = doc
+			for _, part := range strings.Split(key, ".") {
+				m, ok := cur.(map[string]any)
+				if !ok {
+					t.Fatalf("%s: parent of %q is not an object", key, part)
+				}
+				if cur, ok = m[part]; !ok {
+					t.Fatalf("panel.example.json lacks %q", key)
+				}
+			}
+		})
+	}
+}
+
+// TestExampleDecodesStrictly decodes the example with unknown fields
+// rejected and validates it once the required secrets are set.
+func TestExampleDecodesStrictly(t *testing.T) {
+	data, err := os.ReadFile(examplePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name    string
+		env     map[string]string
+		wantErr bool
+	}{
+		{"with secrets", map[string]string{"ZENITDECK_DATABASE_URL": "postgres://localhost/zd", "ZENITDECK_MASTER_KEY": "x"}, false},
+		{"without database url", map[string]string{}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Default()
+			dec := json.NewDecoder(bytes.NewReader(data))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&cfg); err != nil {
+				t.Fatalf("strict decode: %v", err)
+			}
+			applyEnv(&cfg, func(k string) string { return tt.env[k] })
+			if err := cfg.finalize(); (err != nil) != tt.wantErr {
+				t.Fatalf("finalize: %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}

@@ -6,64 +6,306 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/proto/security"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
 
-const signingKeyName = "action-signing-key-v1"
+const (
+	// legacySigningKeyName held the single signing key seed of earlier
+	// versions. It is migrated into signingKeysName on first start and
+	// removed when a rotated key is activated.
+	legacySigningKeyName = "action-signing-key-v1"
+	// signingKeysName holds the keyRecord (active and staged key).
+	signingKeysName = "action-signing-keys"
+)
 
-// Signer signs actions sent to agents.
-type Signer struct {
-	priv  ed25519.PrivateKey
-	keyID string
+// Rotation errors.
+var (
+	ErrAlreadyStaged = errors.New("a next signing key is already staged")
+	ErrNotStaged     = errors.New("no next signing key staged (run \"keys rotate --stage\" first)")
+	ErrConfirmation  = errors.New("confirmation does not match the staged key id")
+	ErrStagedTooNew  = errors.New("the staged key has not been distributed long enough")
+)
+
+// keyRecord is the sealed content of signingKeysName.
+type keyRecord struct {
+	Active   []byte    `json:"active"`
+	Next     []byte    `json:"next,omitempty"`
+	StagedAt time.Time `json:"staged_at,omitzero"`
 }
 
-// LoadSigner loads or creates the action signing key.
-func LoadSigner(ctx context.Context, s *Store) (*Signer, error) {
-	seed, err := s.GetOrCreate(ctx, signingKeyName, func() ([]byte, error) {
-		seed := make([]byte, ed25519.SeedSize)
-		_, err := rand.Read(seed)
-		return seed, err
-	})
-	if err != nil {
-		return nil, err
-	}
+type signingKey struct {
+	priv ed25519.PrivateKey
+	id   string
+}
+
+func newSigningKey(seed []byte) (*signingKey, error) {
 	if len(seed) != ed25519.SeedSize {
 		return nil, errors.New("invalid signing key seed")
 	}
-	return NewSigner(ed25519.NewKeyFromSeed(seed)), nil
+	priv := ed25519.NewKeyFromSeed(seed)
+	return &signingKey{priv: priv, id: KeyID(priv.Public().(ed25519.PublicKey))}, nil
 }
 
-// NewSigner wraps an existing key.
-func NewSigner(priv ed25519.PrivateKey) *Signer {
-	pub := priv.Public().(ed25519.PublicKey)
+// KeyID derives the key id of a public key (first 8 bytes of its SHA-256, hex).
+func KeyID(pub ed25519.PublicKey) string {
 	sum := sha256.Sum256(pub)
-	return &Signer{priv: priv, keyID: hex.EncodeToString(sum[:8])}
+	return hex.EncodeToString(sum[:8])
 }
 
-// PublicKeys returns the keys agents must trust.
+func (k *signingKey) public() *agentv1.SigningKey {
+	return &agentv1.SigningKey{KeyId: k.id, PublicKey: k.priv.Public().(ed25519.PublicKey)}
+}
+
+// Signer signs actions sent to agents. It holds the active key and, during a
+// rotation (SECURITY.md 4.2), the staged next key. Actions and key sets are
+// always signed with the active key; key sets list both keys so that agents
+// learn the next key over the channel they already trust.
+type Signer struct {
+	mu       sync.RWMutex
+	active   *signingKey
+	next     *signingKey
+	stagedAt time.Time
+}
+
+// LoadSigner loads the signing keys (creating the first key when missing).
+func LoadSigner(ctx context.Context, s *Store) (*Signer, error) {
+	rec, err := s.loadKeyRecord(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sg := &Signer{}
+	if err := sg.set(rec); err != nil {
+		return nil, err
+	}
+	return sg, nil
+}
+
+// NewSigner wraps an existing key (no staged key).
+func NewSigner(priv ed25519.PrivateKey) *Signer {
+	return &Signer{active: &signingKey{priv: priv, id: KeyID(priv.Public().(ed25519.PublicKey))}}
+}
+
+func (s *Signer) set(rec keyRecord) error {
+	active, err := newSigningKey(rec.Active)
+	if err != nil {
+		return fmt.Errorf("active signing key: %w", err)
+	}
+	var next *signingKey
+	if len(rec.Next) > 0 {
+		if next, err = newSigningKey(rec.Next); err != nil {
+			return fmt.Errorf("next signing key: %w", err)
+		}
+	}
+	s.mu.Lock()
+	s.active, s.next, s.stagedAt = active, next, rec.StagedAt
+	s.mu.Unlock()
+	return nil
+}
+
+// Reload reads the keys from the store and reports whether the key ids
+// changed (then connected agents need a new key set).
+func (s *Signer) Reload(ctx context.Context, st *Store) (bool, error) {
+	rec, err := st.loadKeyRecord(ctx)
+	if err != nil {
+		return false, err
+	}
+	a1, n1 := s.KeyIDs()
+	if err := s.set(rec); err != nil {
+		return false, err
+	}
+	a2, n2 := s.KeyIDs()
+	return a1 != a2 || n1 != n2, nil
+}
+
+// KeyIDs returns the ids of the active and the staged key ("" when none).
+func (s *Signer) KeyIDs() (active, next string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.next != nil {
+		next = s.next.id
+	}
+	return s.active.id, next
+}
+
+// PublicKeys returns the keys agents must trust: the active and, during a
+// rotation, the staged key.
 func (s *Signer) PublicKeys() []*agentv1.SigningKey {
-	return []*agentv1.SigningKey{{KeyId: s.keyID, PublicKey: s.priv.Public().(ed25519.PublicKey)}}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	keys := []*agentv1.SigningKey{s.active.public()}
+	if s.next != nil {
+		keys = append(keys, s.next.public())
+	}
+	return keys
 }
 
-// Sign signs an action envelope.
+// Sign signs an action envelope with the active key.
 func (s *Signer) Sign(env *agentv1.ActionEnvelope) (*agentv1.SignedAction, error) {
-	return security.SignAction(s.priv, s.keyID, env)
+	s.mu.RLock()
+	k := s.active
+	s.mu.RUnlock()
+	return security.SignAction(k.priv, k.id, env)
 }
 
-// SignKeySet signs the current public keys for one agent. Agents only accept a
-// key set signed by a key they already trust (SECURITY.md 4.2), so a party that
-// controls only the TLS channel cannot install its own signing key.
+// SignKeySet signs the current public keys for one agent with the active key.
+// Agents only accept a key set signed by a key they already trust
+// (SECURITY.md 4.2), so a party that controls only the TLS channel cannot
+// install its own signing key.
 func (s *Signer) SignKeySet(agentID string, issuedAt time.Time) (*agentv1.SignedKeySet, error) {
-	return security.SignKeySet(s.priv, s.keyID, &agentv1.SigningKeySet{
+	s.mu.RLock()
+	k := s.active
+	s.mu.RUnlock()
+	return security.SignKeySet(k.priv, k.id, &agentv1.SigningKeySet{
 		AgentId:  agentID,
 		IssuedAt: timestamppb.New(issuedAt),
 		Keys:     s.PublicKeys(),
 	})
+}
+
+// loadKeyRecord reads the signing key record, migrating the single key of
+// earlier versions (or creating a first key) when it does not exist yet.
+func (s *Store) loadKeyRecord(ctx context.Context) (keyRecord, error) {
+	var rec keyRecord
+	data, err := s.get(ctx, signingKeysName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		seed, err := s.GetOrCreate(ctx, legacySigningKeyName, newSeed)
+		if err != nil {
+			return rec, err
+		}
+		data, err = s.GetOrCreate(ctx, signingKeysName, func() ([]byte, error) {
+			return json.Marshal(keyRecord{Active: seed})
+		})
+		if err != nil {
+			return rec, err
+		}
+	} else if err != nil {
+		return rec, err
+	}
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return rec, fmt.Errorf("decode signing keys: %w", err)
+	}
+	return rec, nil
+}
+
+func newSeed() ([]byte, error) {
+	seed := make([]byte, ed25519.SeedSize)
+	_, err := rand.Read(seed)
+	return seed, err
+}
+
+// Rotation is the outcome of a rotation step.
+type Rotation struct {
+	ActiveKeyID string
+	NextKeyID   string
+	// PreviousKeyID is the key replaced by Activate.
+	PreviousKeyID string
+	StagedAt      time.Time
+}
+
+// lockSigningKeys serializes rotation steps (concurrent CLI invocations).
+func lockSigningKeys(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('zenitdeck.action-signing-keys'))")
+	return err
+}
+
+// StageSigningKey creates the next signing key inside tx. Until it is
+// activated, key sets list it next to the active key (signed with the active
+// key), so connected agents learn to trust it.
+func (s *Store) StageSigningKey(ctx context.Context, tx pgx.Tx, now time.Time) (Rotation, error) {
+	if err := lockSigningKeys(ctx, tx); err != nil {
+		return Rotation{}, err
+	}
+	st := s.WithTx(tx)
+	rec, err := st.loadKeyRecord(ctx)
+	if err != nil {
+		return Rotation{}, err
+	}
+	active, err := newSigningKey(rec.Active)
+	if err != nil {
+		return Rotation{}, err
+	}
+	if len(rec.Next) > 0 {
+		next, _ := newSigningKey(rec.Next)
+		id := ""
+		if next != nil {
+			id = next.id
+		}
+		return Rotation{}, fmt.Errorf("%w (%s)", ErrAlreadyStaged, id)
+	}
+	if rec.Next, err = newSeed(); err != nil {
+		return Rotation{}, err
+	}
+	rec.StagedAt = now.UTC()
+	next, err := newSigningKey(rec.Next)
+	if err != nil {
+		return Rotation{}, err
+	}
+	if err := st.putKeyRecord(ctx, rec); err != nil {
+		return Rotation{}, err
+	}
+	return Rotation{ActiveKeyID: active.id, NextKeyID: next.id, StagedAt: rec.StagedAt}, nil
+}
+
+// ActivateSigningKey makes the staged key the active one inside tx. confirm
+// must equal the staged key id; the key must have been staged at least minAge
+// before now (so that the panel distributed it to connected agents). The old
+// key is removed: key sets signed with the new key no longer list it.
+func (s *Store) ActivateSigningKey(ctx context.Context, tx pgx.Tx, confirm string, now time.Time, minAge time.Duration) (Rotation, error) {
+	if err := lockSigningKeys(ctx, tx); err != nil {
+		return Rotation{}, err
+	}
+	st := s.WithTx(tx)
+	rec, err := st.loadKeyRecord(ctx)
+	if err != nil {
+		return Rotation{}, err
+	}
+	if len(rec.Next) == 0 {
+		return Rotation{}, ErrNotStaged
+	}
+	old, err := newSigningKey(rec.Active)
+	if err != nil {
+		return Rotation{}, err
+	}
+	next, err := newSigningKey(rec.Next)
+	if err != nil {
+		return Rotation{}, err
+	}
+	if confirm != next.id {
+		return Rotation{}, fmt.Errorf("%w (staged key id %s)", ErrConfirmation, next.id)
+	}
+	if age := now.Sub(rec.StagedAt); age < minAge {
+		return Rotation{}, fmt.Errorf("%w: staged %s ago, wait until %s", ErrStagedTooNew, age.Round(time.Second), rec.StagedAt.Add(minAge).Format(time.RFC3339))
+	}
+	if err := st.putKeyRecord(ctx, keyRecord{Active: rec.Next}); err != nil {
+		return Rotation{}, err
+	}
+	// The seed of the first key may still be stored under its old name.
+	if _, err := st.q.DeletePanelSecret(ctx, legacySigningKeyName); err != nil {
+		return Rotation{}, err
+	}
+	return Rotation{ActiveKeyID: next.id, PreviousKeyID: old.id, StagedAt: rec.StagedAt}, nil
+}
+
+func (s *Store) putKeyRecord(ctx context.Context, rec keyRecord) error {
+	data, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	sealed, err := s.sealer.Seal(data, aad(signingKeysName))
+	if err != nil {
+		return err
+	}
+	return s.q.UpsertPanelSecret(ctx, sqlc.UpsertPanelSecretParams{Name: signingKeysName, Ciphertext: sealed})
 }

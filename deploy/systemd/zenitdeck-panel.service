@@ -25,6 +25,10 @@ Group=zenitdeck
 EnvironmentFile=/etc/zenitdeck/panel.env
 # `serve` applies pending (embedded, idempotent) database migrations before serving.
 ExecStart=/usr/local/bin/zenitdeck-panel serve --config /etc/zenitdeck/panel.json
+# `systemctl reload` makes the panel pick up a signing key staged or activated with
+# `zenitdeck-panel keys rotate` right away (otherwise within
+# agent.signing_keys_reload_interval).
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=30s

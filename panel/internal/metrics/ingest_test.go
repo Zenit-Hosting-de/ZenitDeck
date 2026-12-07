@@ -3,7 +3,9 @@ package metrics
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -111,6 +113,95 @@ func TestConfigValidateIngestBudget(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("err = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// recordHandler collects log records for assertions.
+type recordHandler struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (h *recordHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *recordHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	h.records = append(h.records, r)
+	h.mu.Unlock()
+	return nil
+}
+func (h *recordHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *recordHandler) WithGroup(string) slog.Handler      { return h }
+
+func (h *recordHandler) matching(msg string) []map[string]any {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []map[string]any
+	for _, r := range h.records {
+		if r.Message != msg {
+			continue
+		}
+		attrs := map[string]any{}
+		r.Attrs(func(a slog.Attr) bool { attrs[a.Key] = a.Value.Any(); return true })
+		out = append(out, attrs)
+	}
+	return out
+}
+
+// TestIngestRejectedLogThrottle checks that rejected samples are logged at
+// most once per server and metrics.rejected_log_interval, with the counts of
+// what was suppressed in between.
+func TestIngestRejectedLogThrottle(t *testing.T) {
+	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	// Two samples at the same time: one is rejected as too close.
+	bad := func(now time.Time) *agentv1.MetricsBatch {
+		return &agentv1.MetricsBatch{Samples: []*agentv1.MetricSample{goodSample(now.Add(-time.Minute)), goodSample(now.Add(-time.Minute))}}
+	}
+	tests := []struct {
+		name string
+		// offsets of the bad batches from t0
+		batches   []time.Duration
+		wantLogs  int
+		wantLast  map[string]int64 // suppressed_batches, rejected_total of the last record
+		otherSrv  bool
+		wantOther int
+	}{
+		{"single batch", []time.Duration{0}, 1, map[string]int64{"suppressed_batches": 0, "rejected_total": 1}, false, 0},
+		{"many batches inside the window", []time.Duration{0, time.Second, 10 * time.Second, 59 * time.Second}, 1,
+			map[string]int64{"suppressed_batches": 0, "rejected_total": 1}, false, 0},
+		{"new record after the window carries the suppressed counts", []time.Duration{0, time.Second, 2 * time.Second, time.Minute}, 2,
+			map[string]int64{"suppressed_batches": 2, "rejected_total": 3}, false, 0},
+		{"other servers have their own window", []time.Duration{0, time.Second}, 1,
+			map[string]int64{"suppressed_batches": 0, "rejected_total": 1}, true, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := &recordHandler{}
+			in := NewIngester(noDB{}, nil, DefaultConfig(), slog.New(rec))
+			id := uuid.New()
+			for _, off := range tt.batches {
+				now := t0.Add(off)
+				in.now = func() time.Time { return now }
+				if _, err := in.Ingest(context.Background(), id, bad(now)); !errors.Is(err, errNoDB) {
+					t.Fatalf("ingest: %v", err)
+				}
+			}
+			if tt.otherSrv {
+				in.now = func() time.Time { return t0 }
+				if _, err := in.Ingest(context.Background(), uuid.New(), bad(t0)); !errors.Is(err, errNoDB) {
+					t.Fatalf("ingest: %v", err)
+				}
+			}
+			logs := rec.matching("metrics samples rejected")
+			if len(logs) != tt.wantLogs+tt.wantOther {
+				t.Fatalf("%d records, want %d: %v", len(logs), tt.wantLogs+tt.wantOther, logs)
+			}
+			last := logs[tt.wantLogs-1]
+			for k, want := range tt.wantLast {
+				if got := last[k]; got != want {
+					t.Errorf("%s = %v (%T), want %d", k, got, got, want)
+				}
 			}
 		})
 	}

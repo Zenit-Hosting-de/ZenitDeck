@@ -7,6 +7,9 @@
 //	zenitdeck-panel [--config FILE] admin create --username NAME --role admin|operator|readonly [--display-name NAME]
 //	zenitdeck-panel gen-master-key
 //	zenitdeck-panel [--config FILE] audit verify
+//	zenitdeck-panel [--config FILE] keys show
+//	zenitdeck-panel [--config FILE] keys rotate --stage
+//	zenitdeck-panel [--config FILE] keys rotate --activate [--confirm KEY_ID]
 //
 // The configuration file is JSON (default /etc/zenitdeck/panel.json, optional);
 // secrets and deployment specific values can be overridden with ZENITDECK_*
@@ -24,6 +27,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/term"
 
@@ -48,6 +52,10 @@ func main() {
 }
 
 // env bundles the process environment so commands are testable.
+// rotationClock is the time source of the key rotation steps (nil:
+// time.Now); tests move it forward instead of sleeping.
+var rotationClock func() time.Time
+
 type env struct {
 	stdin  *os.File
 	stdout io.Writer
@@ -69,6 +77,12 @@ commands:
                                  from ZENITDECK_ADMIN_PASSWORD or prompted for
   gen-master-key                 print a new random master key (ZENITDECK_MASTER_KEY)
   audit verify                   verify the audit log hash chain
+  keys show                      print the active and the staged action signing key
+  keys rotate --stage            create the next action signing key; the running panel
+                                 sends it to connected agents (signed with the active key)
+  keys rotate --activate [--confirm KEY_ID]
+                                 make the staged key active and drop the old one; asks
+                                 for the staged key id unless --confirm is given
   version                        print the build version
 `)
 }
@@ -99,6 +113,8 @@ func run(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.W
 		err = e.genMasterKey(rest[1:])
 	case "audit":
 		err = e.audit(ctx, rest[1:])
+	case "keys":
+		err = e.keys(ctx, rest[1:])
 	case "version", "--version":
 		fmt.Fprintln(stdout, "zenitdeck-panel", version.String())
 		return 0
@@ -174,7 +190,12 @@ func (e *env) openDeps(ctx context.Context) (*server.Deps, error) {
 	if err != nil {
 		return nil, err
 	}
-	return server.OpenDeps(ctx, cfg, log)
+	d, err := server.OpenDeps(ctx, cfg, log)
+	if err != nil {
+		return nil, err
+	}
+	d.Now = rotationClock
+	return d, nil
 }
 
 func (e *env) serve(ctx context.Context, args []string) error {
@@ -194,6 +215,22 @@ func (e *env) serve(ctx context.Context, args []string) error {
 		return err
 	}
 	defer app.Close()
+	// SIGHUP reloads the action signing keys at once (after "keys rotate").
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-hup:
+				if err := app.ReloadSigningKeys(ctx); err != nil {
+					log.Error("signing key reload failed", "err", err)
+				}
+			}
+		}
+	}()
 	return app.Run(ctx)
 }
 
@@ -324,5 +361,89 @@ func (e *env) audit(ctx context.Context, args []string) error {
 		return fmt.Errorf("audit chain broken at entry %d", broken)
 	}
 	fmt.Fprintln(e.stdout, "audit chain intact")
+	return nil
+}
+
+const keysUsage = "usage: zenitdeck-panel keys show | keys rotate --stage | keys rotate --activate [--confirm KEY_ID]"
+
+// keys implements the action signing key rotation (SECURITY.md 4.2, 5.1).
+func (e *env) keys(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return usageError{keysUsage}
+	}
+	switch args[0] {
+	case "show":
+		if err := e.parse(e.newFlagSet("keys show"), args[1:]); err != nil {
+			return err
+		}
+		d, err := e.openDeps(ctx)
+		if err != nil {
+			return err
+		}
+		defer d.Close()
+		active, next, err := d.SigningKeyIDs(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(e.stdout, "active key:", active)
+		if next == "" {
+			next = "-"
+		}
+		fmt.Fprintln(e.stdout, "staged key:", next)
+		return nil
+	case "rotate":
+	default:
+		return usageError{keysUsage}
+	}
+	fs := e.newFlagSet("keys rotate")
+	stage := fs.Bool("stage", false, "create the next signing key")
+	activate := fs.Bool("activate", false, "make the staged signing key active")
+	confirm := fs.String("confirm", "", "staged key id (confirmation for --activate)")
+	if err := e.parse(fs, args[1:]); err != nil {
+		return err
+	}
+	if *stage == *activate {
+		return usageError{"exactly one of --stage and --activate is required"}
+	}
+	d, err := e.openDeps(ctx)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if *stage {
+		rot, err := d.StageSigningKey(ctx)
+		if err != nil {
+			return err
+		}
+		wait := 2 * d.Cfg.Agent.SigningKeysReloadInterval.Duration
+		fmt.Fprintf(e.stdout, "next signing key %s staged (active key %s)\n", rot.NextKeyID, rot.ActiveKeyID)
+		fmt.Fprintf(e.stdout, "The running panel sends it to connected agents within %s (or at once on SIGHUP,\n", d.Cfg.Agent.SigningKeysReloadInterval.Duration)
+		fmt.Fprintln(e.stdout, "e.g. \"systemctl reload zenitdeck-panel\"). Agents that are offline until activation must be re-enrolled.")
+		fmt.Fprintf(e.stdout, "Activate it after %s with: zenitdeck-panel keys rotate --activate --confirm %s\n", wait, rot.NextKeyID)
+		return nil
+	}
+	_, next, err := d.SigningKeyIDs(ctx)
+	if err != nil {
+		return err
+	}
+	if next == "" {
+		return errors.New("no staged signing key: run \"zenitdeck-panel keys rotate --stage\" first")
+	}
+	if *confirm == "" {
+		fmt.Fprintf(e.stderr, "Activating removes the current signing key. Agents that did not receive key %s\n", next)
+		fmt.Fprintln(e.stderr, "(offline since it was staged) must be re-enrolled.")
+		fmt.Fprint(e.stderr, "Type the staged key id to confirm: ")
+		line, err := bufio.NewReader(e.stdin).ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		*confirm = strings.TrimSpace(line)
+	}
+	rot, err := d.ActivateSigningKey(ctx, *confirm, 2*d.Cfg.Agent.SigningKeysReloadInterval.Duration)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(e.stdout, "signing key %s active, key %s removed (staged %s)\n", rot.ActiveKeyID, rot.PreviousKeyID, rot.StagedAt.Format(time.RFC3339))
+	fmt.Fprintln(e.stdout, "The running panel sends the new key set to connected agents with its next reload (SIGHUP for at once).")
 	return nil
 }

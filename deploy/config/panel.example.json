@@ -18,7 +18,12 @@
     "offline_after_missed_heartbeats": 3,
     "cert_validity": "2160h",
     "action_ttl": "60s",
-    "hello_timeout": "30s"
+    "hello_timeout": "30s",
+    "renewal_fraction": 0.6666666666666666,
+    "renewal_slack": "1h",
+    "renewal_min_interval": "1h",
+    "event_log_per_minute": 30,
+    "signing_keys_reload_interval": "1m"
   },
   "database": {
     "url": "",
@@ -44,7 +49,10 @@
       "threads": 2
     },
     "fresh_mfa_window": "10m",
-    "totp_issuer": "ZenitDeck"
+    "totp_issuer": "ZenitDeck",
+    "stream_recheck_interval": "1m",
+    "max_stream_duration": "1h",
+    "max_streams_per_user": 16
   },
   "enroll": {
     "token_ttl": "1h",
@@ -52,7 +60,11 @@
     "rate_limit": {
       "every": "6s",
       "burst": 10
-    }
+    },
+    "rate_limit_audit_interval": "1m"
+  },
+  "telemetry": {
+    "listen": "127.0.0.1:9100"
   },
   "metrics": {
     "retention_raw": "7d",
@@ -73,7 +85,8 @@
     "latest_max_age": "24h",
     "max_points": 500,
     "max_servers_per_request": 1000,
-    "subscriber_buffer": 64
+    "subscriber_buffer": 64,
+    "rejected_log_interval": "1m"
   },
   "releases_dir": "/var/lib/zenitdeck/releases",
   "agent_version": "latest",

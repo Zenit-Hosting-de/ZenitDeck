@@ -23,3 +23,14 @@ SELECT ciphertext FROM panel_secrets WHERE name = $1;
 
 -- name: InsertPanelSecret :execrows
 INSERT INTO panel_secrets (name, ciphertext) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING;
+
+-- name: LatestAgentCertIssuedAt :one
+-- Time the newest certificate of an agent was issued (registration or renewal).
+SELECT created_at FROM agent_certs WHERE agent_id = $1 ORDER BY created_at DESC LIMIT 1;
+
+-- name: UpsertPanelSecret :exec
+INSERT INTO panel_secrets (name, ciphertext) VALUES ($1, $2)
+ON CONFLICT (name) DO UPDATE SET ciphertext = EXCLUDED.ciphertext;
+
+-- name: DeletePanelSecret :execrows
+DELETE FROM panel_secrets WHERE name = $1;

@@ -142,18 +142,8 @@ func (c *CA) SignAgentCSR(csrPEM []byte, agentID uuid.UUID, kind string, validit
 	if kind != KindNode && kind != KindCluster {
 		return IssuedCert{}, fmt.Errorf("invalid agent kind %q", kind)
 	}
-	block, _ := pem.Decode(csrPEM)
-	if block == nil || block.Type != "CERTIFICATE REQUEST" {
-		return IssuedCert{}, errors.New("CSR is not PEM encoded")
-	}
-	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	csr, err := ParseCSR(csrPEM)
 	if err != nil {
-		return IssuedCert{}, fmt.Errorf("parse CSR: %w", err)
-	}
-	if err := csr.CheckSignature(); err != nil {
-		return IssuedCert{}, fmt.Errorf("CSR signature: %w", err)
-	}
-	if err := checkPublicKey(csr.PublicKey); err != nil {
 		return IssuedCert{}, err
 	}
 	now := c.now()
@@ -179,6 +169,32 @@ func (c *CA) SignAgentCSR(csrPEM []byte, agentID uuid.UUID, kind string, validit
 		Serial:   SerialString(serial),
 		NotAfter: tmpl.NotAfter,
 	}, nil
+}
+
+// ParseCSR decodes a PEM encoded agent CSR, verifies its proof of possession
+// and checks that the key type is supported.
+func ParseCSR(csrPEM []byte) (*x509.CertificateRequest, error) {
+	block, _ := pem.Decode(csrPEM)
+	if block == nil || block.Type != "CERTIFICATE REQUEST" {
+		return nil, errors.New("CSR is not PEM encoded")
+	}
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("parse CSR: %w", err)
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return nil, fmt.Errorf("CSR signature: %w", err)
+	}
+	if err := checkPublicKey(csr.PublicKey); err != nil {
+		return nil, err
+	}
+	return csr, nil
+}
+
+// SamePublicKey reports whether two agent public keys are equal.
+func SamePublicKey(a, b crypto.PublicKey) bool {
+	ak, ok := a.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && ak.Equal(b)
 }
 
 func checkPublicKey(pub crypto.PublicKey) error {

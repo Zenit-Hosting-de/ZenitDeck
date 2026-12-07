@@ -26,6 +26,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/keystore"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/pki"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/ratelimit"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
@@ -33,6 +34,9 @@ import (
 
 // TokenPrefix marks node enrollment tokens.
 const TokenPrefix = "zdt_"
+
+// MaxInventoryBytes bounds the inventory of a registration (JSON encoded).
+const MaxInventoryBytes = 64 << 10
 
 // ErrInvalidRequest wraps validation errors of CreateToken (caller errors, not internal ones).
 var ErrInvalidRequest = errors.New("invalid request")
@@ -47,6 +51,11 @@ type Options struct {
 	// RateEvery and RateBurst limit registration attempts per client IP.
 	RateEvery time.Duration
 	RateBurst int
+	// RateLimitAuditEvery bounds the audit entries of rate limited attempts
+	// to one per client IP and interval.
+	RateLimitAuditEvery time.Duration
+	// Telemetry counts registration attempts; nil discards them.
+	Telemetry *telemetry.Metrics
 }
 
 // Service creates tokens and handles registrations.
@@ -58,6 +67,9 @@ type Service struct {
 	log     *slog.Logger
 	opts    Options
 	limiter *ratelimit.Limiter
+	// limitedAudit throttles the audit entries of rate limited attempts.
+	limitedAudit *ratelimit.Limiter
+	tm           *telemetry.Metrics
 }
 
 // NewService returns a service.
@@ -68,8 +80,13 @@ func NewService(pool *pgxpool.Pool, ca *pki.CA, signer *keystore.Signer, al *aud
 	if opts.RateBurst <= 0 {
 		opts.RateBurst = 10
 	}
+	if opts.RateLimitAuditEvery <= 0 {
+		opts.RateLimitAuditEvery = time.Minute
+	}
 	return &Service{pool: pool, ca: ca, signer: signer, audit: al, log: log, opts: opts,
-		limiter: ratelimit.New(opts.RateEvery, opts.RateBurst)}
+		limiter:      ratelimit.New(opts.RateEvery, opts.RateBurst),
+		limitedAudit: ratelimit.New(opts.RateLimitAuditEvery, 1),
+		tm:           telemetry.Discard(opts.Telemetry)}
 }
 
 // Token is a freshly created enrollment token. The plain value is only available here.
@@ -128,31 +145,39 @@ func (s *Service) InstallCommand(token string) string {
 // Register implements agentv1connect.EnrollmentServiceHandler.
 func (s *Service) Register(ctx context.Context, req *connect.Request[agentv1.RegisterRequest]) (*connect.Response[agentv1.RegisterResponse], error) {
 	ip := web.ClientIP(ctx)
-	if !s.limiter.Allow(ip) {
-		return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("too many registration attempts"))
-	}
-	m := req.Msg
-	fail := func(code connect.Code, reason string, details map[string]any) error {
+	fail := func(code connect.Code, result, reason string, details map[string]any) error {
+		s.tm.EnrollRegistrations.WithLabelValues(result).Inc()
 		_ = s.audit.Write(ctx, audit.Entry{Actor: "anonymous", IP: ip, Action: "agent.register", Result: audit.ResultDenied, Error: reason, Details: details})
 		return connect.NewError(code, errors.New(reason))
 	}
+	if !s.limiter.Allow(ip) {
+		// Audited, but at most once per IP and interval so that an attacker
+		// cannot flood the audit log through this unauthenticated endpoint.
+		if s.limitedAudit.Allow(ip) {
+			return nil, fail(connect.CodeResourceExhausted, telemetry.EnrollRateLimited, "rate limited", nil)
+		}
+		s.tm.EnrollRegistrations.WithLabelValues(telemetry.EnrollRateLimited).Inc()
+		return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("rate limited"))
+	}
+	m := req.Msg
 	if m.GetKind() != agentv1.AgentKind_AGENT_KIND_NODE {
-		return nil, fail(connect.CodeUnimplemented, "only node agents can register in this version", nil)
+		return nil, fail(connect.CodeUnimplemented, telemetry.EnrollError, "only node agents can register in this version", nil)
 	}
 	if !strings.HasPrefix(m.GetToken(), TokenPrefix) || len(m.GetToken()) > 128 {
-		return nil, fail(connect.CodeUnauthenticated, "invalid or expired token", nil)
+		return nil, fail(connect.CodeUnauthenticated, telemetry.EnrollInvalidToken, "invalid or expired token", nil)
 	}
 	// Validate the CSR before touching the token so malformed requests do not burn it.
-	if _, err := s.ca.SignAgentCSR(m.GetCsrPem(), uuid.New(), pki.KindNode, time.Minute); err != nil {
-		return nil, fail(connect.CodeInvalidArgument, "invalid CSR: "+err.Error(), nil)
+	if _, err := pki.ParseCSR(m.GetCsrPem()); err != nil {
+		return nil, fail(connect.CodeInvalidArgument, telemetry.EnrollInvalidCSR, "invalid CSR: "+err.Error(), nil)
 	}
 	inv := m.GetInventory()
 	invJSON, err := protojson.Marshal(inv)
 	if err != nil {
+		s.tm.EnrollRegistrations.WithLabelValues(telemetry.EnrollError).Inc()
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	if len(invJSON) > 64<<10 {
-		return nil, fail(connect.CodeInvalidArgument, "inventory too large", nil)
+	if len(invJSON) > MaxInventoryBytes {
+		return nil, fail(connect.CodeInvalidArgument, telemetry.EnrollError, "inventory too large", nil)
 	}
 
 	var (
@@ -216,12 +241,14 @@ func (s *Service) Register(ctx context.Context, req *connect.Request[agentv1.Reg
 		})
 	})
 	if errors.Is(err, errTokenInvalid) {
-		return nil, fail(connect.CodeUnauthenticated, "invalid or expired token", map[string]any{"hostname": inv.GetHostname()})
+		return nil, fail(connect.CodeUnauthenticated, telemetry.EnrollInvalidToken, "invalid or expired token", map[string]any{"hostname": inv.GetHostname()})
 	}
 	if err != nil {
+		s.tm.EnrollRegistrations.WithLabelValues(telemetry.EnrollError).Inc()
 		s.log.Error("registration failed", "err", err)
 		return nil, connect.NewError(connect.CodeInternal, errors.New("registration failed"))
 	}
+	s.tm.EnrollRegistrations.WithLabelValues(telemetry.EnrollOK).Inc()
 	s.log.Info("agent registered", "server_id", serverID, "name", serverName, "ip", ip)
 	return connect.NewResponse(&agentv1.RegisterResponse{
 		AgentId:           serverID.String(),

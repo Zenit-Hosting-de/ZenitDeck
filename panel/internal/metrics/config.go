@@ -65,6 +65,9 @@ type Config struct {
 	// SubscriberBuffer is the per WatchLatest stream queue; updates for slow
 	// subscribers are dropped when it is full.
 	SubscriberBuffer int `json:"subscriber_buffer"`
+	// RejectedLogInterval bounds the log records about rejected samples to one
+	// per server and interval; each record carries the suppressed counts.
+	RejectedLogInterval Duration `json:"rejected_log_interval"`
 }
 
 // DefaultConfig returns the defaults from docs/ARCHITECTURE.md.
@@ -91,6 +94,7 @@ func DefaultConfig() Config {
 		MaxPoints:            500,
 		MaxServersPerRequest: 1000,
 		SubscriberBuffer:     64,
+		RejectedLogInterval:  Duration{time.Minute},
 	}
 }
 
@@ -160,6 +164,9 @@ func (c Config) Validate() error {
 	}
 	if c.SubscriberBuffer < 1 {
 		errs = append(errs, errors.New("metrics.subscriber_buffer must be positive"))
+	}
+	if c.RejectedLogInterval.Duration < time.Second || c.RejectedLogInterval.Duration > day {
+		errs = append(errs, errors.New("metrics.rejected_log_interval must be between 1s and 1d"))
 	}
 	return errors.Join(errs...)
 }
