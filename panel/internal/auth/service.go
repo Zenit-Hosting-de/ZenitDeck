@@ -39,6 +39,12 @@ type Principal struct {
 	MFAAt time.Time
 }
 
+// FreshMFA reports whether the second factor was verified within window
+// before now (step-up for destructive operations, auth.fresh_mfa_window).
+func (p Principal) FreshMFA(now time.Time, window time.Duration) bool {
+	return p.MFA && !p.MFAAt.IsZero() && now.Sub(p.MFAAt) <= window
+}
+
 // Options configures the service.
 type Options struct {
 	IdleTimeout       time.Duration

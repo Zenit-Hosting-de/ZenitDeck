@@ -1,0 +1,371 @@
+// Package maintenance implements the maintenance mode of servers (Phase 1
+// step 5): a time limited window (servers.maintenance_until /
+// maintenance_reason) during which alerts of the server are silenced
+// (panel/internal/alerts reads the column, Service.MaintenanceUntil implements
+// alerts.MaintenanceSource) and staged rollouts skip the server unless the
+// rollout explicitly includes servers in maintenance.
+//
+// Hooks: Phase 2 registers a Hook that drains a Kubernetes node before it
+// enters maintenance (Enter fails → the window is not set) and uncordons it
+// when the window is cleared or expires (Exit). Expired windows are cleared by
+// Service.Run (Exit hooks, audit as actor "system").
+//
+// Every Set/Clear is audited with its result.
+package maintenance
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
+)
+
+// Hook is called around maintenance windows (MaintenanceHook of the
+// milestone description). Enter runs before the window is stored; an error
+// aborts SetMaintenance. Exit runs after the window was cleared or expired;
+// errors are logged and audited.
+type Hook interface {
+	Enter(ctx context.Context, serverID uuid.UUID) error
+	Exit(ctx context.Context, serverID uuid.UUID) error
+}
+
+// MaintenanceHook is an alias of Hook.
+type MaintenanceHook = Hook //nolint:revive // name from the milestone description
+
+// Store is the database access (*sqlc.Queries).
+type Store interface {
+	SetServerMaintenance(ctx context.Context, arg sqlc.SetServerMaintenanceParams) (sqlc.SetServerMaintenanceRow, error)
+	ClearServerMaintenance(ctx context.Context, id uuid.UUID) (sqlc.ClearServerMaintenanceRow, error)
+	GetServerMaintenance(ctx context.Context, id uuid.UUID) (sqlc.GetServerMaintenanceRow, error)
+	ListServersInMaintenance(ctx context.Context, at time.Time) ([]sqlc.ListServersInMaintenanceRow, error)
+	ListExpiredMaintenance(ctx context.Context, at time.Time) ([]sqlc.ListExpiredMaintenanceRow, error)
+}
+
+var _ Store = (*sqlc.Queries)(nil)
+
+// Auditor writes audit entries (*audit.Logger).
+type Auditor interface {
+	Write(ctx context.Context, e audit.Entry) error
+}
+
+// Duration is a JSON duration string.
+type Duration = jobs.Duration
+
+// Config is the "maintenance" section of the panel configuration.
+type Config struct {
+	// MaxDuration is the longest window that can be set.
+	MaxDuration Duration `json:"max_duration"`
+	// MaxReasonLength bounds the reason (characters).
+	MaxReasonLength int `json:"max_reason_length"`
+	// ExpiryInterval is how often expired windows are cleared (Exit hooks).
+	ExpiryInterval Duration `json:"expiry_interval"`
+	// HookTimeout bounds one Enter/Exit hook call (drain can be slow).
+	HookTimeout Duration `json:"hook_timeout"`
+}
+
+// DefaultConfig returns the defaults.
+func DefaultConfig() Config {
+	return Config{
+		MaxDuration:     Duration{Duration: 30 * 24 * time.Hour},
+		MaxReasonLength: 500,
+		ExpiryInterval:  Duration{Duration: time.Minute},
+		HookTimeout:     Duration{Duration: 15 * time.Minute},
+	}
+}
+
+// Validate checks the configuration.
+func (c Config) Validate() error {
+	var errs []error
+	if c.MaxDuration.Duration < time.Minute || c.MaxDuration.Duration > 366*24*time.Hour {
+		errs = append(errs, errors.New("maintenance.max_duration must be between 1m and 366d"))
+	}
+	if c.MaxReasonLength < 10 || c.MaxReasonLength > 4000 {
+		errs = append(errs, errors.New("maintenance.max_reason_length must be between 10 and 4000"))
+	}
+	if c.ExpiryInterval.Duration < time.Second {
+		errs = append(errs, errors.New("maintenance.expiry_interval must be at least 1s"))
+	}
+	if c.HookTimeout.Duration < time.Second {
+		errs = append(errs, errors.New("maintenance.hook_timeout must be at least 1s"))
+	}
+	return errors.Join(errs...)
+}
+
+// Window is an active maintenance window.
+type Window struct {
+	ServerID   uuid.UUID
+	ServerName string
+	Until      time.Time
+	Reason     string
+	SetBy      string
+}
+
+// Actor is who performs a change (for the audit log).
+type Actor struct {
+	UserID uuid.UUID
+	Name   string
+	IP     string
+}
+
+// Errors.
+var (
+	ErrNotFound = errors.New("server not found")
+	// ErrInvalid wraps validation errors.
+	ErrInvalid = errors.New("invalid maintenance request")
+	// ErrHook wraps an Enter hook failure.
+	ErrHook = errors.New("maintenance hook failed")
+)
+
+// Service sets and clears maintenance windows.
+type Service struct {
+	store Store
+	audit Auditor
+	hooks []Hook
+	cfg   Config
+	log   *slog.Logger
+	now   func() time.Time
+}
+
+// New returns the service.
+func New(store Store, al Auditor, cfg Config, log *slog.Logger) (*Service, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if store == nil || al == nil || log == nil {
+		return nil, errors.New("maintenance: missing dependency")
+	}
+	return &Service{store: store, audit: al, cfg: cfg, log: log.With("component", "maintenance"), now: time.Now}, nil
+}
+
+// AddHook registers a hook (before the service is used).
+func (s *Service) AddHook(h Hook) { s.hooks = append(s.hooks, h) }
+
+// ValidateReason checks and cleans a reason.
+func (s *Service) ValidateReason(reason string) (string, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return "", fmt.Errorf("%w: reason is required", ErrInvalid)
+	}
+	if utf8.RuneCountInString(reason) > s.cfg.MaxReasonLength {
+		return "", fmt.Errorf("%w: reason longer than %d characters", ErrInvalid, s.cfg.MaxReasonLength)
+	}
+	if !utf8.ValidString(reason) || strings.ContainsFunc(reason, unicode.IsControl) {
+		return "", fmt.Errorf("%w: reason contains control characters", ErrInvalid)
+	}
+	return reason, nil
+}
+
+func (s *Service) entry(a Actor, action string, id uuid.UUID) audit.Entry {
+	return audit.Entry{
+		ActorUserID: uuid.NullUUID{UUID: a.UserID, Valid: a.UserID != uuid.Nil},
+		Actor:       a.Name, IP: a.IP, Action: action, TargetKind: "server", TargetID: id.String(),
+		Details: map[string]any{}, Result: audit.ResultOK,
+	}
+}
+
+func (s *Service) write(ctx context.Context, e audit.Entry, err error) {
+	if err != nil {
+		e.Result, e.Error = audit.ResultError, truncate(err.Error(), 500)
+		if errors.Is(err, ErrInvalid) {
+			e.Result = audit.ResultDenied
+		}
+	}
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if aerr := s.audit.Write(actx, e); aerr != nil {
+		s.log.Error("audit maintenance change", "action", e.Action, "err", aerr)
+	}
+}
+
+// Set puts a server into maintenance until the given time. Enter hooks run
+// first (only when the server was not in maintenance yet); a hook error
+// aborts. Extending an active window does not run hooks again.
+func (s *Service) Set(ctx context.Context, a Actor, serverID uuid.UUID, until time.Time, reason string) (w Window, err error) {
+	e := s.entry(a, "server.maintenance.set", serverID)
+	e.Details["until"] = until.UTC().Format(time.RFC3339)
+	defer func() { s.write(ctx, e, err) }()
+
+	reason, err = s.ValidateReason(reason)
+	if err != nil {
+		return Window{}, err
+	}
+	e.Details["reason"] = reason
+	now := s.now()
+	if !until.After(now) {
+		return Window{}, fmt.Errorf("%w: until must lie in the future", ErrInvalid)
+	}
+	if until.Sub(now) > s.cfg.MaxDuration.Duration {
+		return Window{}, fmt.Errorf("%w: maintenance window longer than %s", ErrInvalid, s.cfg.MaxDuration.Duration)
+	}
+	cur, err := s.store.GetServerMaintenance(ctx, serverID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Window{}, ErrNotFound
+	}
+	if err != nil {
+		return Window{}, err
+	}
+	e.Details["name"] = cur.Name
+	active := cur.MaintenanceUntil != nil && cur.MaintenanceUntil.After(now)
+	e.Details["extended"] = active
+	if !active {
+		for i, h := range s.hooks {
+			if herr := s.callHook(ctx, h.Enter, serverID); herr != nil {
+				// Undo the hooks that already entered (e.g. uncordon).
+				for j := i - 1; j >= 0; j-- {
+					if xerr := s.callHook(ctx, s.hooks[j].Exit, serverID); xerr != nil {
+						s.log.Error("maintenance exit hook after failed enter", "server_id", serverID, "err", xerr)
+					}
+				}
+				return Window{}, fmt.Errorf("%w: %w", ErrHook, herr)
+			}
+		}
+	}
+	u := until.UTC()
+	row, err := s.store.SetServerMaintenance(ctx, sqlc.SetServerMaintenanceParams{
+		ID: serverID, MaintenanceUntil: &u, MaintenanceReason: reason, MaintenanceSetBy: a.Name,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Window{}, ErrNotFound
+	}
+	if err != nil {
+		return Window{}, err
+	}
+	return Window{ServerID: row.ID, ServerName: row.Name, Until: deref(row.MaintenanceUntil), Reason: row.MaintenanceReason,
+		SetBy: row.MaintenanceSetBy}, nil
+}
+
+// Clear ends the maintenance window of a server and runs the Exit hooks
+// (in reverse order) if a window was active.
+func (s *Service) Clear(ctx context.Context, a Actor, serverID uuid.UUID) (err error) {
+	e := s.entry(a, "server.maintenance.clear", serverID)
+	defer func() { s.write(ctx, e, err) }()
+	cur, err := s.store.GetServerMaintenance(ctx, serverID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	e.Details["name"] = cur.Name
+	return s.clear(ctx, serverID, cur.MaintenanceUntil != nil, e.Details)
+}
+
+func (s *Service) clear(ctx context.Context, serverID uuid.UUID, hadWindow bool, details map[string]any) error {
+	if _, err := s.store.ClearServerMaintenance(ctx, serverID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if !hadWindow {
+		details["was_active"] = false
+		return nil
+	}
+	var hookErrs []error
+	for i := len(s.hooks) - 1; i >= 0; i-- {
+		if err := s.callHook(ctx, s.hooks[i].Exit, serverID); err != nil {
+			hookErrs = append(hookErrs, err)
+		}
+	}
+	if len(hookErrs) > 0 {
+		return fmt.Errorf("%w: %w", ErrHook, errors.Join(hookErrs...))
+	}
+	return nil
+}
+
+func (s *Service) callHook(ctx context.Context, f func(context.Context, uuid.UUID) error, id uuid.UUID) error {
+	hctx, cancel := context.WithTimeout(ctx, s.cfg.HookTimeout.Duration)
+	defer cancel()
+	return f(hctx, id)
+}
+
+// List returns the active windows.
+func (s *Service) List(ctx context.Context) ([]Window, error) {
+	rows, err := s.store.ListServersInMaintenance(ctx, s.now())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Window, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, Window{ServerID: r.ID, ServerName: r.Name, Until: deref(r.MaintenanceUntil),
+			Reason: r.MaintenanceReason, SetBy: r.MaintenanceSetBy})
+	}
+	return out, nil
+}
+
+// MaintenanceUntil implements alerts.MaintenanceSource.
+func (s *Service) MaintenanceUntil(ctx context.Context) (map[uuid.UUID]time.Time, error) {
+	ws, err := s.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]time.Time, len(ws))
+	for _, w := range ws {
+		out[w.ServerID] = w.Until
+	}
+	return out, nil
+}
+
+// ExpireOnce clears expired windows (Exit hooks run, audited as "system").
+func (s *Service) ExpireOnce(ctx context.Context) (int, error) {
+	rows, err := s.store.ListExpiredMaintenance(ctx, s.now())
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, r := range rows {
+		if ctx.Err() != nil {
+			return n, ctx.Err()
+		}
+		e := s.entry(Actor{Name: "system"}, "server.maintenance.expire", r.ID)
+		e.Details["name"] = r.Name
+		e.Details["until"] = deref(r.MaintenanceUntil).UTC().Format(time.RFC3339)
+		cerr := s.clear(ctx, r.ID, true, e.Details)
+		s.write(ctx, e, cerr)
+		if cerr == nil || errors.Is(cerr, ErrHook) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// Run clears expired windows every ExpiryInterval until ctx ends.
+func (s *Service) Run(ctx context.Context) {
+	t := time.NewTicker(s.cfg.ExpiryInterval.Duration)
+	defer t.Stop()
+	for {
+		if _, err := s.ExpireOnce(ctx); err != nil && ctx.Err() == nil {
+			s.log.Warn("expire maintenance windows", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func deref(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return *t
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}

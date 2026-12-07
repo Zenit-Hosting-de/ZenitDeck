@@ -210,6 +210,21 @@ func (h *ServerHandler) ListServers(ctx context.Context, req *connect.Request[ap
 	if err := enroll.ValidateLabels(selector); err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
+	var members map[uuid.UUID]bool
+	if cid := req.Msg.GetClusterId(); cid != "" {
+		clusterID, err := uuid.Parse(cid)
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("cluster_id: invalid id"))
+		}
+		ids, err := h.q.ListClusterMemberIDs(ctx, clusterID)
+		if err != nil {
+			return nil, h.internal("list cluster members", err)
+		}
+		members = make(map[uuid.UUID]bool, len(ids))
+		for _, id := range ids {
+			members[id] = true
+		}
+	}
 	rows, err := h.q.ListServers(ctx)
 	if err != nil {
 		return nil, h.internal("list servers", err)
@@ -237,7 +252,7 @@ func (h *ServerHandler) ListServers(ctx context.Context, req *connect.Request[ap
 	}
 	out := make([]*apiv1.Server, 0, len(rows))
 	for _, s := range rows {
-		if !matchLabels(byServer[s.ID], selector) {
+		if !matchLabels(byServer[s.ID], selector) || (members != nil && !members[s.ID]) {
 			continue
 		}
 		ps, err := h.toProto(s, byServer[s.ID], certs[s.ID])
@@ -608,7 +623,7 @@ func (h *ServerHandler) internal(what string, err error) error {
 
 // freshMFA reports whether the second factor was verified within window.
 func freshMFA(p auth.Principal, now time.Time, window time.Duration) bool {
-	return p.MFA && !p.MFAAt.IsZero() && now.Sub(p.MFAAt) <= window
+	return p.FreshMFA(now, window)
 }
 
 func parseID(s string) (uuid.UUID, error) {

@@ -142,6 +142,43 @@ type Options struct {
 	Audit *audit.Logger
 	// Telemetry records the gateway metrics; nil discards them.
 	Telemetry *telemetry.Metrics
+
+	// Progress receives ActionProgress messages; nil drops them.
+	Progress ProgressSink
+	// Connections is notified when the control stream of an agent is
+	// registered or removed; nil notifies nobody.
+	Connections ConnectionObserver
+	// Events receives the agent events (after the per-connection rate
+	// limit) for alerting; nil drops them.
+	Events EventSink
+}
+
+// ProgressSink receives the progress messages of running actions
+// (implemented by *updates.ProgressRouter). It must not block.
+type ProgressSink interface {
+	HandleActionProgress(agentID uuid.UUID, p *agentv1.ActionProgress)
+}
+
+// ConnectionObserver is told about control stream registrations
+// (implemented by *updates.Connections). Its methods must not block.
+type ConnectionObserver interface {
+	AgentConnected(agentID uuid.UUID)
+	AgentDisconnected(agentID uuid.UUID)
+}
+
+// EventSink receives agent events (implemented by *alerts.EventHub). The
+// server id is always the authenticated agent id of the stream. Publish must
+// not block.
+type EventSink interface {
+	Publish(serverID uuid.UUID, ev *agentv1.Event) bool
+}
+
+// StreamHandler serves the data stream RPC (implemented by *streams.Broker).
+type StreamHandler interface {
+	HandleStream(gs agentv1.AgentGatewayService_StreamServer) error
+	Reject(agentID uuid.UUID, actionID, reason string) bool
+	OwnsAction(agentID uuid.UUID, actionID string) bool
+	CloseAgent(agentID uuid.UUID)
 }
 
 // agentStore is the database access of the per-message handlers (tests
@@ -194,6 +231,47 @@ type Gateway struct {
 	// afterIdentify, set by tests before serving, runs after a stream's
 	// identity was checked and before its Hello is read.
 	afterIdentify func(agentID uuid.UUID)
+
+	// streams serves AgentGatewayService.Stream; nil refuses data streams.
+	// Set by SetStreamHandler before serving.
+	streams StreamHandler
+}
+
+// SetStreamHandler enables data streams (AgentGatewayService.Stream, log
+// follow and terminal). Call it before the gateway serves.
+func (g *Gateway) SetStreamHandler(h StreamHandler) { g.streams = h }
+
+// Stream implements the agent data stream RPC (ARCHITECTURE 3.2/3.5). The
+// broker checks the client certificate with IdentifyStream and pairs the
+// stream with a pending open request.
+func (g *Gateway) Stream(stream agentv1.AgentGatewayService_StreamServer) error {
+	if g.streams == nil {
+		return status.Error(codes.Unimplemented, "data streams are not enabled")
+	}
+	return g.streams.HandleStream(stream)
+}
+
+// SendToAgent queues a message on the control stream of a connected agent
+// without waiting for queue space (stream open requests). It reports false
+// when the agent is not connected or its queue is full.
+func (g *Gateway) SendToAgent(agentID uuid.UUID, m *agentv1.PanelMessage) bool {
+	g.mu.RLock()
+	c := g.conns[agentID]
+	g.mu.RUnlock()
+	return c != nil && c.tryEnqueue(m)
+}
+
+// IdentifyStream checks the client certificate of a data stream exactly like
+// Control does (certificate record, revocation, server row, node kind).
+func (g *Gateway) IdentifyStream(ctx context.Context) (uuid.UUID, error) {
+	id, err := g.identify(ctx)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if id.kind != pki.KindNode {
+		return uuid.Nil, errors.New("cluster agents are not supported yet")
+	}
+	return id.agentID, nil
 }
 
 // New creates a gateway.
@@ -399,6 +477,10 @@ func (g *Gateway) Disconnect(agentID uuid.UUID, reason string) {
 	g.mu.RUnlock()
 	if c != nil {
 		c.close(fmt.Errorf("%w: %s", errRevoked, reason))
+	}
+	// Revocation also ends the data streams (log follow, terminal).
+	if g.streams != nil {
+		g.streams.CloseAgent(agentID)
 	}
 }
 
@@ -646,6 +728,9 @@ func (g *Gateway) register(ctx context.Context, log *slog.Logger, c *conn, hello
 	if old != nil {
 		old.close(errReplaced)
 	}
+	if g.opts.Connections != nil {
+		g.opts.Connections.AgentConnected(c.agentID)
+	}
 	return nil
 }
 
@@ -663,6 +748,13 @@ func (g *Gateway) unregister(log *slog.Logger, c *conn) {
 	g.mu.Unlock()
 	if current {
 		g.writeOffline(log, c.agentID)
+		if g.opts.Connections != nil {
+			g.opts.Connections.AgentDisconnected(c.agentID)
+		}
+		// Data streams run on the agent's connection and end with it.
+		if g.streams != nil {
+			g.streams.CloseAgent(c.agentID)
+		}
 	}
 }
 
@@ -743,8 +835,17 @@ func (g *Gateway) handle(ctx context.Context, log *slog.Logger, c *conn, msg *ag
 	case *agentv1.AgentMessage_ActionAck:
 		id := m.ActionAck.GetActionId()
 		known := c.isPending(id)
-		if known && m.ActionAck.GetStatus() == agentv1.AckStatus_ACK_STATUS_REJECTED {
-			known = c.resolve(id, outcome{err: fmt.Errorf("%w: %s", ErrRejected, m.ActionAck.GetReason())})
+		if m.ActionAck.GetStatus() == agentv1.AckStatus_ACK_STATUS_REJECTED {
+			if known {
+				known = c.resolve(id, outcome{err: fmt.Errorf("%w: %s", ErrRejected, m.ActionAck.GetReason())})
+			}
+			// Stream authorizations are not pending actions: a rejection
+			// fails the waiting stream open at once.
+			if g.streams != nil && g.streams.Reject(c.agentID, id, m.ActionAck.GetReason()) {
+				known = true
+			}
+		} else if !known && g.streams != nil && g.streams.OwnsAction(c.agentID, id) {
+			known = true
 		}
 		if !known {
 			g.logUnknownAction(log, c, "action ack for unknown action", id, "status", m.ActionAck.GetStatus().String())
@@ -757,7 +858,9 @@ func (g *Gateway) handle(ctx context.Context, log *slog.Logger, c *conn, msg *ag
 			g.logUnknownAction(log, c, "action result for unknown action", id, "status", m.ActionResult.GetStatus().String())
 		}
 	case *agentv1.AgentMessage_ActionProgress:
-		// Progress is surfaced to workflows in later milestones.
+		if g.opts.Progress != nil {
+			g.opts.Progress.HandleActionProgress(c.agentID, m.ActionProgress)
+		}
 	case *agentv1.AgentMessage_Metrics:
 		g.ingestMetrics(ctx, log, c, m.Metrics)
 	case *agentv1.AgentMessage_Event:
@@ -860,6 +963,11 @@ func (g *Gateway) handleAgentEvent(ctx context.Context, log *slog.Logger, c *con
 		return
 	}
 	logEvent(log, ev)
+	// Alerting (unit_failed and agent_event rules); keyed by the
+	// authenticated agent id, never an id from the message.
+	if g.opts.Events != nil {
+		g.opts.Events.Publish(c.agentID, ev)
+	}
 	if g.events == nil {
 		return
 	}

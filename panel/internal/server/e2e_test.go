@@ -3,11 +3,14 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -132,7 +135,7 @@ func eventually(t *testing.T, what string, timeout time.Duration, cond func() er
 func TestEndToEndRealAgent(t *testing.T) {
 	dsn := startPostgres(t)
 	bin := buildAgent(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 
 	httpPort, agentPort := freePort(t), freePort(t)
@@ -146,6 +149,13 @@ func TestEndToEndRealAgent(t *testing.T) {
 	cfg.Agent.HeartbeatIntervalSeconds = 1
 	cfg.Agent.OfflineAfterMissedHeartbeats = 2
 	cfg.Agent.MetricsIntervalSeconds = 1
+	// Alerts: fast evaluation, notifications to a fake Telegram Bot API.
+	tg := newFakeTelegram(t)
+	cfg.Alerts.Enabled = true
+	cfg.Alerts.EvaluationInterval.Duration = time.Second
+	cfg.Alerts.StartupGrace.Duration = 0
+	cfg.Alerts.Telegram.APIBaseURL = tg.srv.URL
+	cfg.Alerts.Notify.CAFile = tg.caFile
 	log := slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	app, err := server.New(ctx, cfg, log)
@@ -196,8 +206,23 @@ func TestEndToEndRealAgent(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	seed := `{"metrics": {"interval_seconds": 1, "buffer_max_minutes": 5}, "policy": {"terminal": false}, "log": {"level": "debug"}}`
-	if err := os.WriteFile(cfgPath, []byte(seed), 0o644); err != nil {
+	// No package manager and no firewall (policy), a fake journalctl and the
+	// terminal for the current user only.
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := json.Marshal(map[string]any{
+		"metrics":  map[string]any{"interval_seconds": 1, "buffer_max_minutes": 5},
+		"policy":   map[string]any{"terminal": true, "terminal_users": []string{me.Username}, "services": true, "system": true, "firewall": false},
+		"packages": map[string]any{"manager": "none"},
+		"services": map[string]any{"journal": map[string]any{"journalctl_path": writeFakeJournalctl(t, dir)}},
+		"log":      map[string]any{"level": "debug"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, seed, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	enroll := exec.CommandContext(ctx, bin, "enroll", "--panel", base, "--ca", app.CA.Fingerprint(),
@@ -235,7 +260,7 @@ func TestEndToEndRealAgent(t *testing.T) {
 		if inv.GetHostname() == "" || inv.GetKernel() == "" || inv.GetCpuCount() == 0 || inv.GetMemoryTotalBytes() == 0 {
 			return fmt.Errorf("incomplete inventory %v", inv)
 		}
-		if s.GetCapabilities().GetTerminal() || !s.GetCapabilities().GetServices() {
+		if c := s.GetCapabilities(); !c.GetTerminal() || !c.GetServices() || !c.GetSystem() || c.GetFirewall() || c.GetPackageManager() != "" {
 			return fmt.Errorf("capabilities do not reflect the local policy: %v", s.GetCapabilities())
 		}
 		return nil
@@ -321,11 +346,26 @@ func TestEndToEndRealAgent(t *testing.T) {
 		})
 	}
 
-	// --- kill -> OFFLINE, restart -> ONLINE ---------------------------------------
+	// --- Phase 1 features (1.3 - 1.7) ----------------------------------------------
+	checkServicesAndLogs(t, ctx, viewerC.http, adminC.http, base, serverID)
+	checkUpdates(t, ctx, viewerC.http, adminC.http, base, serverID)
+	checkClusters(t, ctx, viewerC.http, adminC.http, base, serverID)
+	checkTerminal(t, ctx, adminC, base, serverID, me.Username)
+	ruleID := setupOfflineAlert(t, ctx, adminC.http, base, serverID, tg)
+
+	// --- kill -> OFFLINE (alert fires), restart -> ONLINE (alert resolves) -------
 	agent.kill()
 	waitStatus(apiv1.ServerStatus_SERVER_STATUS_OFFLINE)
+	waitAlertState(t, ctx, viewerC.http, base, ruleID, serverID, apiv1.AlertState_ALERT_STATE_FIRING)
+	eventually(t, "offline notification", 30*time.Second, func() error {
+		if !tg.received(agentServerName) {
+			return errors.New("no notification naming the server yet")
+		}
+		return nil
+	})
 	agent = startAgent(t, bin, cfgPath, stateDir)
 	waitStatus(apiv1.ServerStatus_SERVER_STATUS_ONLINE)
+	waitAlertState(t, ctx, viewerC.http, base, ruleID, serverID, apiv1.AlertState_ALERT_STATE_RESOLVED)
 	if _, err := adminC.server.PingServer(ctx, connect.NewRequest(&apiv1.PingServerRequest{Id: serverID})); err != nil {
 		t.Fatalf("ping after restart: %v", err)
 	}

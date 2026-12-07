@@ -62,6 +62,18 @@ config:
   # access with a NetworkPolicy. An empty value disables the listener.
   telemetry:
     listen: "127.0.0.1:9100"
+  # Alerting: rule evaluation and notifications (mail, Discord, Telegram).
+  # Channel credentials are stored encrypted in the database, not here.
+  alerts:
+    enabled: true
+    time_zone: Europe/Berlin
+  # Web terminal (WebSocket GET /ws/terminal). The Ingress must pass WebSocket
+  # upgrades and keep idle connections open longer than ping_interval (e.g.
+  # nginx.ingress.kubernetes.io/proxy-read-timeout: "3600").
+  terminal:
+    enabled: true
+    min_role: admin
+    ping_interval: 30s
   releases_dir: /var/lib/zenitdeck/releases
   agent_version: latest
   log:
@@ -136,6 +148,8 @@ agentService:
   nodePort: null
 
 # Optional Ingress for the HTTP service only (never for the agent port).
+# The web terminal uses a WebSocket on /ws/terminal: the controller must allow
+# upgrades and long-lived connections (see config.terminal above).
 ingress:
   enabled: false
   className: ""

@@ -16,23 +16,33 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/alerts"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/api"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clusterapi"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clustertypes"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/config"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/drift"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/enroll"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/keystore"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/maintenance"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/metrics"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/pki"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/rollout"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/rpclog"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/serviceunits"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/streams"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/terminal"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/updates"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/version"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 	"github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1/agentv1connect"
-	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
 	"github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1/apiv1connect"
 )
 
@@ -60,6 +70,38 @@ type App struct {
 
 	// Telemetry holds the panel's own Prometheus metrics (telemetry.listen).
 	Telemetry *telemetry.Metrics
+
+	// Streams pairs data stream requests (log follow, terminal) with the
+	// agents' Stream RPCs.
+	Streams *streams.Broker
+	// ServiceUnits serves ServiceUnitService (systemd units, journal).
+	ServiceUnits *serviceunits.Handler
+
+	// Jobs is the persistent job engine (updates, rollouts, drift checks).
+	Jobs *jobs.Engine
+	// Updates serves UpdateService; UpdateScheduler enqueues the periodic
+	// package list refreshes.
+	Updates         *updates.Service
+	UpdateScheduler *updates.Scheduler
+
+	// Logical clusters: drift checks, rollouts, maintenance windows and the
+	// LogicalCluster/Rollout/Maintenance services.
+	Drift       *drift.Checker
+	Rollouts    *rollout.Manager
+	Maintenance *maintenance.Service
+	Clusters    *clusterapi.Service
+
+	// Alerting: agent event hub (fed by the gateway), alert state hub
+	// (WatchAlerts), notification sender, evaluator and AlertService.
+	AlertEvents    *alerts.EventHub
+	AlertHub       *alerts.Hub
+	AlertNotifier  *alerts.Notifier
+	AlertEvaluator *alerts.Evaluator
+	Alerts         *alerts.Service
+
+	// Terminal serves TerminalService, TerminalWS the terminal WebSocket.
+	Terminal   *terminal.Service
+	TerminalWS *terminal.WSHandler
 
 	handler   http.Handler
 	publicTLS *tls.Config
@@ -140,6 +182,10 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 		// The previous certificates are revoked; close their connection.
 		OnReenrolled: func(id uuid.UUID) { a.Gateway.Disconnect(id, "agent enrolled again") },
 	})
+	// Created before the gateway, which feeds them.
+	progress := updates.NewProgressRouter()
+	connections := updates.NewConnections()
+	a.AlertEvents = alerts.NewEventHub(cfg.Alerts.EventBuffer)
 	a.Gateway = gateway.New(d.Pool, ca, signer, d.Log.With("component", "gateway"), gateway.Options{
 		Hostnames:         cfg.Agent.Hostnames,
 		HeartbeatInterval: time.Duration(cfg.Agent.HeartbeatIntervalSeconds) * time.Second,
@@ -173,7 +219,14 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 
 		Audit:     d.Audit,
 		Telemetry: a.Telemetry,
+
+		Progress:    progress,
+		Connections: connections,
+		Events:      a.AlertEvents,
 	})
+	if err := a.buildFeatures(ctx, progress, connections); err != nil {
+		return nil, err
+	}
 	// Issued now, so that its expiry is exported from the start.
 	if err := a.Gateway.PrepareServerCertificate(); err != nil {
 		return nil, fmt.Errorf("agent gateway certificate: %w", err)
@@ -187,6 +240,130 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 	return a, nil
 }
 
+// buildFeatures creates the components of Phase 1 steps 3-7 (services and
+// logs, updates and jobs, logical clusters, alerts, terminal). It runs after
+// the gateway exists and before the HTTP handler is built.
+func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRouter, connections *updates.Connections) error {
+	d, cfg := a.Deps, a.Cfg
+	var err error
+
+	// Data streams and service units.
+	if a.Streams, err = streams.NewBroker(streams.Options{
+		Config:   cfg.Streams,
+		Send:     a.Gateway.SendToAgent,
+		Identify: a.Gateway.IdentifyStream,
+		Log:      d.Log.With("component", "streams"),
+	}); err != nil {
+		return fmt.Errorf("streams: %w", err)
+	}
+	a.Gateway.SetStreamHandler(a.Streams)
+	if a.ServiceUnits, err = serviceunits.NewHandler(a.Gateway, serviceunits.BrokerOpener{Broker: a.Streams}, a.Signer,
+		d.Audit, d.Log.With("component", "api"), cfg.ServiceUnits); err != nil {
+		return fmt.Errorf("service units: %w", err)
+	}
+
+	// Job engine and updates. Every job kind is registered before the engine runs.
+	if a.Jobs, err = jobs.New(d.Pool, cfg.Jobs, d.Log.With("component", "jobs")); err != nil {
+		return fmt.Errorf("jobs: %w", err)
+	}
+	runner, err := updates.NewRunner(updates.RunnerDeps{
+		Store: d.Q, Agents: a.Gateway, Jobs: a.Jobs, Audit: d.Audit, Progress: progress, Conns: connections,
+		Log: d.Log.With("component", "updates"),
+	}, cfg.Updates)
+	if err != nil {
+		return fmt.Errorf("updates: %w", err)
+	}
+	if err := runner.Register(a.Jobs); err != nil {
+		return fmt.Errorf("updates: %w", err)
+	}
+	if a.Updates, err = updates.NewService(d.Pool, d.Q, a.Jobs, a.Gateway, d.Audit, d.Log.With("component", "api"), cfg.Updates,
+		updates.ServiceOptions{FreshMFAWindow: cfg.Auth.FreshMFAWindow.Duration}); err != nil {
+		return fmt.Errorf("updates: %w", err)
+	}
+	a.UpdateScheduler = updates.NewScheduler(d.Q, a.Jobs, d.Pool, cfg.Updates, d.Log)
+
+	// Logical clusters: drift checks, rollouts, maintenance windows.
+	if a.Drift, err = drift.NewChecker(d.Q, a.Gateway, drift.DefaultRegistry(), cfg.Drift, d.Log.With("component", "drift")); err != nil {
+		return fmt.Errorf("drift: %w", err)
+	}
+	if err := a.Drift.Register(a.Jobs); err != nil {
+		return fmt.Errorf("drift: %w", err)
+	}
+	if a.Rollouts, err = rollout.New(rollout.Deps{
+		Pool:     d.Pool,
+		Jobs:     a.Jobs,
+		Executor: &rollout.DefaultExecutor{Agents: a.Gateway, Jobs: a.Jobs, Drift: a.Drift, Cfg: cfg.Rollout},
+		Health: &rollout.GatewayProber{Agents: a.Gateway, Metrics: d.Q,
+			ActionTimeout: cfg.Rollout.ActionTimeout.Duration, MetricsMaxAge: cfg.Rollout.MetricsMaxAge.Duration},
+		Audit: d.Audit,
+		Log:   d.Log.With("component", "rollout"),
+	}, cfg.Rollout); err != nil {
+		return fmt.Errorf("rollout: %w", err)
+	}
+	if err := a.Rollouts.Register(a.Jobs); err != nil {
+		return fmt.Errorf("rollout: %w", err)
+	}
+	if a.Maintenance, err = maintenance.New(d.Q, d.Audit, cfg.Maintenance, d.Log.With("component", "maintenance")); err != nil {
+		return fmt.Errorf("maintenance: %w", err)
+	}
+	if a.Clusters, err = clusterapi.New(clusterapi.Deps{
+		Pool: d.Pool, Jobs: a.Jobs, Drift: a.Drift, Types: clustertypes.DefaultRegistry(), Rollouts: a.Rollouts,
+		Maintenance: a.Maintenance, Agents: a.Gateway, Audit: d.Audit, Log: d.Log.With("component", "api"),
+	}, cfg.Clusters); err != nil {
+		return fmt.Errorf("clusters: %w", err)
+	}
+
+	// Alerts. The notifier exists even with alerts disabled: TestChannel
+	// sends synchronously through it.
+	alog := d.Log.With("component", "alerts")
+	a.AlertHub = alerts.NewHub(cfg.Alerts.WatchBuffer)
+	rootCAs, err := cfg.Alerts.Notify.RootCAs()
+	if err != nil {
+		return err
+	}
+	if a.AlertNotifier, err = alerts.NewNotifier(cfg.Alerts, alerts.NewDBChannels(d.Q, d.Sealer), alog,
+		alerts.NotifierOptions{RootCAs: rootCAs}); err != nil {
+		return fmt.Errorf("alerts: %w", err)
+	}
+	if a.AlertEvaluator, err = alerts.NewEvaluator(cfg.Alerts, alerts.EvaluatorDeps{
+		Store: d.Q, Maintenance: a.Maintenance, Events: a.AlertEvents, Notify: a.AlertNotifier, Hub: a.AlertHub,
+		Log: alog, PublicURL: cfg.PublicURL,
+	}); err != nil {
+		return fmt.Errorf("alerts: %w", err)
+	}
+	if a.Alerts, err = alerts.NewService(cfg.Alerts, alerts.ServiceDeps{
+		Pool: d.Pool, Sealer: d.Sealer, Audit: d.Audit, Hub: a.AlertHub, Tester: a.AlertNotifier,
+		PublicURL: cfg.PublicURL, Log: d.Log.With("component", "api"),
+	}); err != nil {
+		return fmt.Errorf("alerts: %w", err)
+	}
+
+	// Terminal. Sessions left open by a previous run (crash, kill) are closed.
+	tlog := d.Log.With("component", "terminal")
+	tstore := terminal.NewPGStore(d.Pool)
+	if n, err := tstore.CloseStale(ctx, time.Now()); err != nil {
+		return fmt.Errorf("terminal sessions: %w", err)
+	} else if n > 0 {
+		tlog.Warn("closed stale terminal sessions", "count", n)
+	}
+	tickets := terminal.NewTicketStore(cfg.Terminal.TicketTTL.Duration, cfg.Terminal.MaxTickets, cfg.Terminal.MaxTicketsPerUser)
+	if a.Terminal, err = terminal.NewService(terminal.ServiceOptions{
+		Config: cfg.Terminal, Tickets: tickets, Store: tstore, Sealer: d.Sealer, Servers: terminal.NewPGServerLookup(d.Pool),
+		Agents: a.Gateway, Audit: d.Audit, Log: tlog, FreshMFAWindow: cfg.Auth.FreshMFAWindow.Duration,
+	}); err != nil {
+		return fmt.Errorf("terminal: %w", err)
+	}
+	if a.TerminalWS, err = terminal.NewWSHandler(terminal.WSOptions{
+		Config: cfg.Terminal, PublicURL: cfg.PublicURL, Tickets: tickets, Auth: d.Auth,
+		Opener: &terminal.BrokerOpener{Broker: a.Streams, Signer: a.Signer, TTL: cfg.Agent.ActionTTL.Duration},
+		Store:  tstore, Sealer: d.Sealer, Audit: d.Audit, Log: tlog,
+		RecheckInterval: cfg.Auth.StreamRecheckInterval.Duration,
+	}); err != nil {
+		return fmt.Errorf("terminal: %w", err)
+	}
+	return nil
+}
+
 // Handler returns the public HTTP handler (UI, API, enrollment, downloads).
 func (a *App) Handler() http.Handler { return a.handler }
 
@@ -197,12 +374,8 @@ func (a *App) PublicTLSConfig() *tls.Config { return a.publicTLS }
 func (a *App) buildHandler() http.Handler {
 	cfg := a.Cfg
 	rlog := a.Log.With("component", "rpc")
-	rpcMetrics := rpclog.Metrics(a.Telemetry, rpclog.Procedures(
-		apiv1.File_zenitdeck_api_v1_auth_proto.Services().ByName("AuthService"),
-		apiv1.File_zenitdeck_api_v1_server_proto.Services().ByName("ServerService"),
-		apiv1.File_zenitdeck_api_v1_metrics_proto.Services().ByName("MetricsService"),
-		agentv1.File_zenitdeck_agent_v1_agent_proto.Services().ByName("EnrollmentService"),
-	))
+	rpcMetrics := rpclog.Metrics(a.Telemetry, rpclog.Procedures(append(api.Services(),
+		agentv1.File_zenitdeck_agent_v1_agent_proto.Services().ByName("EnrollmentService"))...))
 	// Order (outermost first): RPC metrics, request log, authentication and authorization,
 	// user capture for the request log, end of streams on shutdown, and the
 	// panic recovery right around the handler.
@@ -250,6 +423,25 @@ func (a *App) buildHandler() http.Handler {
 	// WatchLatest is a long-lived server stream; http.Server sets no WriteTimeout.
 	path, h = apiv1connect.NewMetricsServiceHandler(metricsHandler, interceptors)
 	mux.Handle(path, limit(h))
+	// FollowJournal, WatchJob, WatchRollout and WatchAlerts are long-lived
+	// server streams as well.
+	path, h = apiv1connect.NewServiceUnitServiceHandler(a.ServiceUnits, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewUpdateServiceHandler(a.Updates, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewLogicalClusterServiceHandler(a.Clusters, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewRolloutServiceHandler(a.Clusters, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewMaintenanceServiceHandler(a.Clusters, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewAlertServiceHandler(a.Alerts, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewTerminalServiceHandler(a.Terminal, interceptors)
+	mux.Handle(path, limit(h))
+	// The terminal WebSocket authenticates with a single-use ticket bound to
+	// the session and client IP (inside ClientIPMiddleware); no body limit.
+	mux.Handle("GET "+terminal.WebSocketPath, a.TerminalWS)
 	// Enrollment authenticates with the one-time token itself, not with a session.
 	path, h = agentv1connect.NewEnrollmentServiceHandler(a.Enroll,
 		connect.WithInterceptors(rpcMetrics, rpclog.Interceptor(rlog)), rpclog.Recover(rlog))
@@ -356,6 +548,32 @@ func (a *App) Serve(ctx context.Context) error {
 	if a.MetricsMode == metrics.ModePlain {
 		go metrics.RunCleanup(ctx, a.Pool, a.Cfg.Metrics, a.Log.With("component", "metrics"))
 	}
+	// Background work of the feature components. The job engine finishes or
+	// releases its running jobs on shutdown; it is awaited before returning
+	// (the database pool is closed afterwards).
+	var bg sync.WaitGroup
+	bg.Go(func() {
+		if err := a.Jobs.Run(ctx); err != nil && ctx.Err() == nil {
+			a.Log.Error("job engine stopped", "err", err)
+		}
+	})
+	bg.Go(func() { a.UpdateScheduler.Run(ctx) })
+	bg.Go(func() { a.Rollouts.Run(ctx) })
+	bg.Go(func() { a.Maintenance.Run(ctx) })
+	// Single panel instance: the evaluator is the only writer of alert state.
+	if a.Cfg.Alerts.Enabled {
+		bg.Go(func() {
+			if err := a.AlertNotifier.Run(ctx); err != nil && ctx.Err() == nil {
+				a.Log.Error("alert notifier stopped", "err", err)
+			}
+		})
+		bg.Go(func() {
+			if err := a.AlertEvaluator.Run(ctx); err != nil && ctx.Err() == nil {
+				a.Log.Error("alert evaluator stopped", "err", err)
+			}
+		})
+	}
+	defer bg.Wait()
 
 	httpSrv := &http.Server{
 		Handler:           a.handler,
@@ -420,6 +638,13 @@ func (a *App) Serve(ctx context.Context) error {
 	cancel()
 	sctx, scancel := context.WithTimeout(context.Background(), a.Cfg.HTTP.ShutdownTimeout.Duration)
 	defer scancel()
+	// Hijacked WebSocket connections are not tracked by http.Server: end the
+	// terminal sessions (recorded and audited as panel shutdown) while the
+	// agent connections still exist, so that their data streams are not torn
+	// down first and the sessions do not end as agent errors.
+	if err := a.TerminalWS.Shutdown(sctx); err != nil {
+		a.Log.Warn("terminal shutdown", "err", err)
+	}
 	a.Gateway.Shutdown()
 	grpcSrv.Stop()
 	if err := httpSrv.Shutdown(sctx); err != nil {

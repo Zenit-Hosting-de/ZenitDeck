@@ -12,7 +12,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/alerts"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clusterapi"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/drift"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/maintenance"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/metrics"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/rollout"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/serviceunits"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/streams"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/terminal"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/updates"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 )
 
@@ -31,6 +41,26 @@ type Config struct {
 	Telemetry TelemetryConfig `json:"telemetry"`
 	// Metrics configures metric ingestion, retention and queries.
 	Metrics metrics.Config `json:"metrics"`
+	// Streams configures agent data streams (log follow, terminal).
+	Streams streams.Config `json:"streams"`
+	// ServiceUnits configures systemd unit management and journal access.
+	ServiceUnits serviceunits.Config `json:"service_units"`
+	// Jobs configures the persistent job engine.
+	Jobs jobs.Config `json:"jobs"`
+	// Updates configures package updates and reboots.
+	Updates updates.Config `json:"updates"`
+	// Rollout configures staged rollouts over logical clusters.
+	Rollout rollout.Config `json:"rollout"`
+	// Drift configures the configuration drift checks of logical clusters.
+	Drift drift.Config `json:"drift"`
+	// Maintenance configures server maintenance windows.
+	Maintenance maintenance.Config `json:"maintenance"`
+	// Clusters configures the logical cluster API.
+	Clusters clusterapi.Config `json:"clusters"`
+	// Alerts configures alert evaluation and notifications.
+	Alerts alerts.Config `json:"alerts"`
+	// Terminal configures the web terminal.
+	Terminal terminal.Config `json:"terminal"`
 
 	// ReleasesDir holds mirrored, signed agent releases served to agents and install.sh.
 	ReleasesDir string `json:"releases_dir"`
@@ -302,6 +332,16 @@ func Default() Config {
 		},
 		Telemetry:    TelemetryConfig{Listen: "127.0.0.1:9100"},
 		Metrics:      metrics.DefaultConfig(),
+		Streams:      streams.DefaultConfig(),
+		ServiceUnits: serviceunits.DefaultConfig(),
+		Jobs:         jobs.DefaultConfig(),
+		Updates:      updates.DefaultConfig(),
+		Rollout:      rollout.DefaultConfig(),
+		Drift:        drift.DefaultConfig(),
+		Maintenance:  maintenance.DefaultConfig(),
+		Clusters:     clusterapi.DefaultConfig(),
+		Alerts:       alerts.DefaultConfig(),
+		Terminal:     terminal.DefaultConfig(),
 		ReleasesDir:  "/var/lib/zenitdeck/releases",
 		AgentVersion: "latest",
 		Log:          LogConfig{Level: "info", Format: "json"},
@@ -493,7 +533,45 @@ func (c *Config) finalize() error {
 	if err := c.Metrics.Validate(); err != nil {
 		return err
 	}
-	return nil
+	// Reboot rollouts need the same fresh second factor as RebootServer.
+	c.Clusters.FreshMFAWindow = c.Auth.FreshMFAWindow.Duration
+	// Each section prefixes its errors with its JSON name.
+	return errors.Join(
+		c.Streams.Validate(),
+		c.ServiceUnits.Validate(),
+		c.Jobs.Validate(),
+		c.Updates.Validate(),
+		c.Rollout.Validate(),
+		c.Drift.Validate(),
+		c.Maintenance.Validate(),
+		c.Clusters.Validate(),
+		c.Alerts.Validate(),
+		c.Terminal.Validate(),
+		c.validateCrossLimits(),
+	)
+}
+
+// validateCrossLimits checks limits that span sections: a limit of an outer
+// layer that is shorter than the inner one would end the work early with a
+// misleading error.
+func (c *Config) validateCrossLimits() error {
+	var errs []error
+	// The terminal runs over a broker data stream: the broker would close the
+	// stream (agent_error, "connection lost") before the terminal's own limits.
+	if c.Terminal.Enabled {
+		if sm := c.Streams.MaxDuration.Duration; sm > 0 && c.Terminal.MaxDuration.Duration > sm {
+			errs = append(errs, fmt.Errorf("terminal.max_duration (%s) must not exceed streams.max_duration (%s)", c.Terminal.MaxDuration.Duration, sm))
+		}
+		if si := c.Streams.IdleTimeout.Duration; si > 0 && (c.Terminal.IdleTimeout.Duration <= 0 || c.Terminal.IdleTimeout.Duration > si) {
+			errs = append(errs, fmt.Errorf("terminal.idle_timeout must be set and must not exceed streams.idle_timeout (%s)", si))
+		}
+	}
+	// A delegated rollout step (install_updates, reboot) must have time for
+	// the whole child job; on step timeout the child is canceled.
+	if need := max(c.Updates.InstallJobTimeout(), c.Updates.RebootJobTimeout()); c.Rollout.StepTimeout.Duration < need {
+		errs = append(errs, fmt.Errorf("rollout.step_timeout (%s) must not be shorter than the updates job timeout (%s: upgrade_timeout + 4 x action_timeout + reconnect_timeout + max_reboot_delay + 2 x hook_timeout)", c.Rollout.StepTimeout.Duration, need))
+	}
+	return errors.Join(errs...)
 }
 
 // validateRenewal checks the certificate renewal settings against the

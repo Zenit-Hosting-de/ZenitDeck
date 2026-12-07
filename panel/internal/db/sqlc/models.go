@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type AgentCert struct {
@@ -28,6 +29,72 @@ type AgentEvent struct {
 	Details  []byte
 }
 
+type Alert struct {
+	ID                   uuid.UUID
+	RuleID               uuid.UUID
+	ServerID             uuid.UUID
+	Fingerprint          string
+	State                string
+	Severity             string
+	StartedAt            time.Time
+	FiringAt             *time.Time
+	ResolvedAt           *time.Time
+	LastNotifiedAt       *time.Time
+	NotifyCount          int32
+	LastSeenAt           time.Time
+	AcknowledgedBy       string
+	AcknowledgedByUserID uuid.NullUUID
+	AcknowledgedAt       *time.Time
+	AcknowledgeComment   string
+	Suppressed           bool
+	Value                float64
+	Details              []byte
+}
+
+type AlertChannel struct {
+	ID        uuid.UUID
+	Name      string
+	Kind      string
+	Enabled   bool
+	Config    []byte
+	SecretEnc []byte
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+type AlertRule struct {
+	ID                    uuid.UUID
+	Name                  string
+	Description           string
+	Scope                 []byte
+	ConditionKind         string
+	Condition             []byte
+	Severity              string
+	RepeatIntervalSeconds int32
+	Enabled               bool
+	SendResolved          bool
+	CreatedBy             string
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
+}
+
+type AlertRuleChannel struct {
+	RuleID    uuid.UUID
+	ChannelID uuid.UUID
+}
+
+type AlertSilence struct {
+	ID              uuid.UUID
+	RuleID          uuid.NullUUID
+	ServerID        uuid.NullUUID
+	StartsAt        time.Time
+	EndsAt          time.Time
+	Comment         string
+	CreatedBy       string
+	CreatedByUserID uuid.NullUUID
+	CreatedAt       time.Time
+}
+
 type AuditLog struct {
 	ID          int64
 	Ts          time.Time
@@ -44,6 +111,31 @@ type AuditLog struct {
 	Hash        []byte
 }
 
+type ClusterConfigItem struct {
+	ID        uuid.UUID
+	ClusterID uuid.UUID
+	Name      string
+	Kind      string
+	Spec      []byte
+	Roles     []string
+	Version   int32
+	UpdatedBy string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+type DriftReport struct {
+	ClusterID   uuid.UUID
+	ServerID    uuid.UUID
+	ItemID      uuid.UUID
+	ItemVersion int32
+	InSync      bool
+	Observed    []byte
+	Diff        []byte
+	Error       string
+	CheckedAt   time.Time
+}
+
 type EnrollToken struct {
 	ID        uuid.UUID
 	TokenHash []byte
@@ -57,6 +149,61 @@ type EnrollToken struct {
 	ServerID  uuid.NullUUID
 }
 
+type Job struct {
+	ID              uuid.UUID
+	Kind            string
+	Payload         []byte
+	State           string
+	RunAt           time.Time
+	Attempts        int32
+	MaxAttempts     int32
+	OnLeaseExpiry   string
+	LockedBy        pgtype.Text
+	LockedUntil     *time.Time
+	ParentID        uuid.NullUUID
+	DedupeKey       pgtype.Text
+	CreatedBy       string
+	CreatedByUserID uuid.NullUUID
+	TargetKind      string
+	TargetID        string
+	CreatedAt       time.Time
+	StartedAt       *time.Time
+	FinishedAt      *time.Time
+	CanceledBy      string
+	Result          []byte
+	Error           string
+	LastMessage     string
+	Percent         int32
+}
+
+type JobEvent struct {
+	JobID   uuid.UUID
+	Seq     int64
+	Ts      time.Time
+	Kind    string
+	State   string
+	Message string
+	Percent int32
+}
+
+type LogicalCluster struct {
+	ID          uuid.UUID
+	Name        string
+	Type        string
+	Description string
+	Config      []byte
+	CreatedBy   string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type LogicalClusterMember struct {
+	ClusterID uuid.UUID
+	ServerID  uuid.UUID
+	Roles     []string
+	AddedAt   time.Time
+}
+
 type PanelSecret struct {
 	Name       string
 	Ciphertext []byte
@@ -64,14 +211,17 @@ type PanelSecret struct {
 }
 
 type Server struct {
-	ID           uuid.UUID
-	Name         string
-	Status       string
-	AgentVersion string
-	Inventory    []byte
-	Capabilities []byte
-	LastSeenAt   *time.Time
-	CreatedAt    time.Time
+	ID                uuid.UUID
+	Name              string
+	Status            string
+	AgentVersion      string
+	Inventory         []byte
+	Capabilities      []byte
+	LastSeenAt        *time.Time
+	CreatedAt         time.Time
+	MaintenanceUntil  *time.Time
+	MaintenanceReason string
+	MaintenanceSetBy  string
 }
 
 type ServerDiskMetric struct {
@@ -190,6 +340,21 @@ type ServerNetMetric struct {
 	TxErrors  int64
 }
 
+type ServerUpdate struct {
+	ServerID              uuid.UUID
+	Manager               string
+	Updates               []byte
+	SecurityCount         int32
+	TotalCount            int32
+	SecurityInfoAvailable bool
+	RebootRequired        bool
+	RebootReasons         []byte
+	RefreshedAt           *time.Time
+	RefreshError          string
+	LastUpgrade           []byte
+	UpdatedAt             time.Time
+}
+
 type Session struct {
 	IDHash     []byte
 	UserID     uuid.UUID
@@ -199,6 +364,33 @@ type Session struct {
 	MfaAt      *time.Time
 	Ip         string
 	UserAgent  string
+}
+
+type TerminalRecordingChunk struct {
+	SessionID uuid.UUID
+	Seq       int32
+	Data      []byte
+	CreatedAt time.Time
+}
+
+type TerminalSession struct {
+	ID                 uuid.UUID
+	UserID             uuid.NullUUID
+	Username           string
+	ServerID           uuid.UUID
+	ServerName         string
+	LoginUser          string
+	ClientIp           string
+	Cols               int32
+	Rows               int32
+	StartedAt          time.Time
+	EndedAt            *time.Time
+	ExitCode           pgtype.Int4
+	EndReason          string
+	InputBytes         int64
+	OutputBytes        int64
+	RecordingBytes     int64
+	RecordingTruncated bool
 }
 
 type User struct {
@@ -219,4 +411,48 @@ type UserTotp struct {
 	SecretEnc    []byte
 	LastUsedStep int64
 	ConfirmedAt  *time.Time
+}
+
+type Workflow struct {
+	ID                 uuid.UUID
+	Kind               string
+	Name               string
+	Target             []byte
+	Action             []byte
+	Plan               []byte
+	Strategy           []byte
+	Status             string
+	ClusterID          uuid.NullUUID
+	IncludeMaintenance bool
+	CurrentBatch       int32
+	TotalBatches       int32
+	Failures           int32
+	JobID              uuid.NullUUID
+	CreatedBy          string
+	CreatedByUserID    uuid.NullUUID
+	ConfirmedBy        string
+	Error              string
+	Rev                int64
+	CreatedAt          time.Time
+	StartedAt          *time.Time
+	FinishedAt         *time.Time
+	UpdatedAt          time.Time
+}
+
+type WorkflowStep struct {
+	ID             uuid.UUID
+	WorkflowID     uuid.UUID
+	Idx            int32
+	Batch          int32
+	TargetServerID uuid.NullUUID
+	ServerName     string
+	Action         []byte
+	Status         string
+	ChildJobID     uuid.NullUUID
+	Message        string
+	Error          string
+	Result         []byte
+	Health         []byte
+	StartedAt      *time.Time
+	FinishedAt     *time.Time
 }

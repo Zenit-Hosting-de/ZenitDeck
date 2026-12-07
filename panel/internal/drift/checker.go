@@ -1,0 +1,418 @@
+package drift
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
+
+	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
+)
+
+// KindCheck is the job kind of a drift check.
+const KindCheck = "drift.check"
+
+// Store is the database access of the package (*sqlc.Queries).
+type Store interface {
+	GetLogicalCluster(ctx context.Context, id uuid.UUID) (sqlc.LogicalCluster, error)
+	ListConfigItems(ctx context.Context, clusterID uuid.UUID) ([]sqlc.ClusterConfigItem, error)
+	ListClusterMembers(ctx context.Context, clusterID uuid.UUID) ([]sqlc.ListClusterMembersRow, error)
+	UpsertDriftReport(ctx context.Context, arg sqlc.UpsertDriftReportParams) error
+	DeleteDriftReportsOfNonMembers(ctx context.Context, clusterID uuid.UUID) (int64, error)
+}
+
+var _ Store = (*sqlc.Queries)(nil)
+
+// Item is a configuration item as used for observation and reconcile (a
+// snapshot: a rollout keeps the version it was planned with).
+type Item struct {
+	ID      uuid.UUID       `json:"id"`
+	Name    string          `json:"name"`
+	Kind    string          `json:"kind"`
+	Version int32           `json:"version"`
+	Spec    json.RawMessage `json:"spec"`
+	Roles   []string        `json:"roles,omitempty"`
+}
+
+// ItemFromRow converts a database row.
+func ItemFromRow(r sqlc.ClusterConfigItem) Item {
+	return Item{ID: r.ID, Name: r.Name, Kind: r.Kind, Version: r.Version, Spec: r.Spec, Roles: r.Roles}
+}
+
+// CheckPayload is the payload of drift.check.
+type CheckPayload struct {
+	ClusterID uuid.UUID   `json:"cluster_id"`
+	ItemIDs   []uuid.UUID `json:"item_ids,omitempty"`
+	ServerIDs []uuid.UUID `json:"server_ids,omitempty"`
+}
+
+// CheckResult is the result of drift.check.
+type CheckResult struct {
+	Checked   int `json:"checked"`
+	InSync    int `json:"in_sync"`
+	OutOfSync int `json:"out_of_sync"`
+	Errors    int `json:"errors"`
+}
+
+// Output receives progress lines (*jobs.Job).
+type Output interface {
+	Progress(msg string, percent int)
+	Log(msg string)
+}
+
+// Checker observes items on servers, stores drift reports and reconciles.
+type Checker struct {
+	store  Store
+	agents Agent
+	reg    *Registry
+	cfg    Config
+	log    *slog.Logger
+}
+
+// NewChecker creates the checker.
+func NewChecker(store Store, agents Agent, reg *Registry, cfg Config, log *slog.Logger) (*Checker, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if store == nil || agents == nil || reg == nil || log == nil {
+		return nil, errors.New("drift: missing dependency")
+	}
+	return &Checker{store: store, agents: agents, reg: reg, cfg: cfg, log: log.With("component", "drift")}, nil
+}
+
+// Registry returns the kind registry.
+func (c *Checker) Registry() *Registry { return c.reg }
+
+// Config returns the configuration.
+func (c *Checker) Config() Config { return c.cfg }
+
+// Register registers the drift.check job handler. Checks are read-only and
+// idempotent (requeued after a crash).
+func (c *Checker) Register(e *jobs.Engine) error {
+	return e.Register(KindCheck, func(ctx context.Context, j *jobs.Job) (any, error) {
+		var p CheckPayload
+		if err := j.Decode(&p); err != nil {
+			return nil, err
+		}
+		return c.Check(ctx, p, j.CreatedBy, "job:"+j.ID.String(), j)
+	}, jobs.KindOptions{MaxAttempts: 2, Timeout: c.cfg.CheckTimeout.Duration, OnLeaseExpiry: jobs.LeaseRequeue})
+}
+
+// ValidateSpec validates and normalizes a spec of kind (size and kind rules).
+func (c *Checker) ValidateSpec(kind string, spec json.RawMessage) (json.RawMessage, error) {
+	k, ok := c.reg.Get(kind)
+	if !ok {
+		return nil, fmt.Errorf("unknown config item kind %q", truncate(kind, 32))
+	}
+	if len(spec) > c.cfg.MaxSpecBytes {
+		return nil, fmt.Errorf("spec larger than %d bytes", c.cfg.MaxSpecBytes)
+	}
+	return k.Validate(spec, c.cfg.Limits())
+}
+
+type pair struct {
+	member sqlc.ListClusterMembersRow
+	item   Item
+}
+
+// Check observes the selected items on the selected members and stores the
+// reports.
+func (c *Checker) Check(ctx context.Context, p CheckPayload, requestedBy, auditID string, out Output) (CheckResult, error) {
+	var res CheckResult
+	if _, err := c.store.GetLogicalCluster(ctx, p.ClusterID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return res, errors.New("cluster not found")
+		}
+		return res, jobs.Retryable(err)
+	}
+	rows, err := c.store.ListConfigItems(ctx, p.ClusterID)
+	if err != nil {
+		return res, jobs.Retryable(err)
+	}
+	members, err := c.store.ListClusterMembers(ctx, p.ClusterID)
+	if err != nil {
+		return res, jobs.Retryable(err)
+	}
+	if _, err := c.store.DeleteDriftReportsOfNonMembers(ctx, p.ClusterID); err != nil {
+		c.log.Warn("delete stale drift reports", "cluster_id", p.ClusterID, "err", err)
+	}
+	var items []Item
+	for _, r := range rows {
+		if len(p.ItemIDs) == 0 || slices.Contains(p.ItemIDs, r.ID) {
+			items = append(items, ItemFromRow(r))
+		}
+	}
+	// Group the work per server: one server's items are observed sequentially
+	// (the agent serializes package operations anyway).
+	perServer := map[uuid.UUID][]pair{}
+	var order []uuid.UUID
+	for _, m := range members {
+		if len(p.ServerIDs) > 0 && !slices.Contains(p.ServerIDs, m.ServerID) {
+			continue
+		}
+		for _, it := range items {
+			if !Applies(it.Roles, m.Roles) {
+				continue
+			}
+			if _, seen := perServer[m.ServerID]; !seen {
+				order = append(order, m.ServerID)
+			}
+			perServer[m.ServerID] = append(perServer[m.ServerID], pair{member: m, item: it})
+		}
+	}
+	total := 0
+	for _, ps := range perServer {
+		total += len(ps)
+	}
+	if total == 0 {
+		out.Progress("nothing to check", 100)
+		return res, nil
+	}
+	out.Progress(fmt.Sprintf("checking %d items on %d servers", total, len(order)), 0)
+
+	var (
+		mu   sync.Mutex
+		wg   sync.WaitGroup
+		sem  = make(chan struct{}, c.cfg.Concurrency)
+		done int
+	)
+	for _, sid := range order {
+		if ctx.Err() != nil {
+			break
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		work := perServer[sid]
+		wg.Go(func() {
+			defer func() { <-sem }()
+			for _, w := range work {
+				if ctx.Err() != nil {
+					return
+				}
+				_, diffs, oerr := c.observeAndStore(ctx, p.ClusterID, w.member.ServerID, w.item, requestedBy, auditID)
+				mu.Lock()
+				done++
+				res.Checked++
+				switch {
+				case oerr != nil:
+					res.Errors++
+					out.Log(fmt.Sprintf("%s / %s: %s", w.member.ServerName, w.item.Name, oerr))
+				case len(diffs) == 0:
+					res.InSync++
+				default:
+					res.OutOfSync++
+					out.Log(fmt.Sprintf("%s / %s: %d differences", w.member.ServerName, w.item.Name, len(diffs)))
+				}
+				n := done
+				mu.Unlock()
+				out.Progress(fmt.Sprintf("%d/%d checked", n, total), n*100/total)
+			}
+		})
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
+	out.Progress(fmt.Sprintf("%d in sync, %d drifted, %d errors", res.InSync, res.OutOfSync, res.Errors), 100)
+	return res, nil
+}
+
+// Observe reads the state of item on a server and compares it.
+func (c *Checker) Observe(ctx context.Context, serverID uuid.UUID, item Item, requestedBy, auditID string) (json.RawMessage, []Diff, error) {
+	k, ok := c.reg.Get(item.Kind)
+	if !ok {
+		return nil, nil, fmt.Errorf("unsupported config item kind %q", item.Kind)
+	}
+	act, decode, err := k.ObserveAction(item.Spec)
+	if err != nil {
+		return nil, nil, err
+	}
+	res, err := c.execute(ctx, serverID, act, requestedBy, auditID)
+	if err != nil {
+		return nil, nil, err
+	}
+	observed, err := decode(res)
+	if err != nil {
+		return nil, nil, err
+	}
+	diffs, err := k.Compare(item.Spec, observed)
+	if err != nil {
+		return observed, nil, err
+	}
+	return observed, diffs, nil
+}
+
+func (c *Checker) observeAndStore(ctx context.Context, clusterID, serverID uuid.UUID, item Item, requestedBy, auditID string) (json.RawMessage, []Diff, error) {
+	observed, diffs, err := c.Observe(ctx, serverID, item, requestedBy, auditID)
+	if ctx.Err() != nil {
+		return observed, diffs, ctx.Err() // do not store "canceled" as an observation
+	}
+	c.storeReport(ctx, clusterID, serverID, item, observed, diffs, err)
+	return observed, diffs, err
+}
+
+func (c *Checker) storeReport(ctx context.Context, clusterID, serverID uuid.UUID, item Item, observed json.RawMessage, diffs []Diff, oerr error) {
+	if observed == nil {
+		observed = json.RawMessage(`{}`)
+	}
+	if diffs == nil {
+		diffs = []Diff{}
+	}
+	p := sqlc.UpsertDriftReportParams{
+		ClusterID: clusterID, ServerID: serverID, ItemID: item.ID, ItemVersion: item.Version,
+		InSync: oerr == nil && len(diffs) == 0, Observed: observed, Diff: mustJSON(diffs),
+	}
+	if oerr != nil {
+		p.Error = cleanMsg(oerr.Error(), 1000)
+	}
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := c.store.UpsertDriftReport(sctx, p); err != nil {
+		// The item or the membership may have been deleted meanwhile.
+		c.log.Warn("store drift report", "cluster_id", clusterID, "server_id", serverID, "item_id", item.ID, "err", err)
+	}
+}
+
+// ReconcileResult describes the reconcile of one item on one server.
+type ReconcileResult struct {
+	ItemID  uuid.UUID `json:"item_id"`
+	Name    string    `json:"name"`
+	Kind    string    `json:"kind"`
+	Changed bool      `json:"changed"`
+	Summary string    `json:"summary,omitempty"`
+	Before  []Diff    `json:"before,omitempty"`
+	After   []Diff    `json:"after,omitempty"`
+	Error   string    `json:"error,omitempty"`
+}
+
+// ReconcileItem observes item on a server and, if it drifted, applies the
+// kind's reconcile action and verifies the result. The drift report is
+// updated with the final observation. A remaining drift is an error.
+func (c *Checker) ReconcileItem(ctx context.Context, clusterID, serverID uuid.UUID, item Item, requestedBy, auditID string) (ReconcileResult, error) {
+	res := ReconcileResult{ItemID: item.ID, Name: item.Name, Kind: item.Kind}
+	fail := func(err error) (ReconcileResult, error) {
+		res.Error = cleanMsg(err.Error(), 1000)
+		return res, err
+	}
+	k, ok := c.reg.Get(item.Kind)
+	if !ok {
+		return fail(fmt.Errorf("unsupported config item kind %q", item.Kind))
+	}
+	observed, diffs, err := c.Observe(ctx, serverID, item, requestedBy, auditID)
+	if err != nil {
+		if ctx.Err() == nil {
+			c.storeReport(ctx, clusterID, serverID, item, observed, diffs, err)
+		}
+		return fail(err)
+	}
+	res.Before = diffs
+	if len(diffs) == 0 {
+		c.storeReport(ctx, clusterID, serverID, item, observed, diffs, nil)
+		return res, nil
+	}
+	act, err := k.ReconcileAction(item.Spec, observed, c.cfg.Limits())
+	if err != nil {
+		c.storeReport(ctx, clusterID, serverID, item, observed, diffs, nil)
+		return fail(err)
+	}
+	res.Summary = act.Summary
+	r, err := c.execute(ctx, serverID, act, requestedBy, auditID)
+	if err == nil && act.Check != nil {
+		err = act.Check(r)
+	}
+	res.Changed = err == nil || r != nil
+	if err != nil {
+		if ctx.Err() == nil {
+			c.storeReport(ctx, clusterID, serverID, item, observed, diffs, nil)
+		}
+		return fail(err)
+	}
+	observed, diffs, err = c.Observe(ctx, serverID, item, requestedBy, auditID)
+	if ctx.Err() == nil {
+		c.storeReport(ctx, clusterID, serverID, item, observed, diffs, err)
+	}
+	if err != nil {
+		return fail(fmt.Errorf("verify: %w", err))
+	}
+	res.After = diffs
+	if len(diffs) > 0 {
+		return fail(fmt.Errorf("still drifted after reconcile: %s", describe(diffs)))
+	}
+	return res, nil
+}
+
+// AgentError is an error reported by the agent in an ActionResult.
+type AgentError struct{ Msg string }
+
+func (e *AgentError) Error() string { return "agent: " + e.Msg }
+
+func (c *Checker) execute(ctx context.Context, serverID uuid.UUID, act Action, requestedBy, auditID string) (*agentv1.ActionResult, error) {
+	if !c.agents.IsConnected(serverID) {
+		return nil, errors.New("agent not connected")
+	}
+	timeout := c.cfg.ObserveTimeout.Duration
+	if act.Long {
+		timeout = c.cfg.ApplyTimeout.Duration
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	res, err := c.agents.Execute(ctx, gateway.Request{AgentID: serverID, RequestedBy: requestedBy, AuditID: auditID, Set: act.Set})
+	if err != nil {
+		if errors.Is(err, gateway.ErrNotConnected) {
+			return nil, errors.New("agent not connected")
+		}
+		return nil, err
+	}
+	switch res.GetStatus() {
+	case agentv1.ResultStatus_RESULT_STATUS_OK:
+		return res, nil
+	case agentv1.ResultStatus_RESULT_STATUS_CANCELED:
+		return res, &AgentError{Msg: "canceled"}
+	}
+	msg := cleanMsg(res.GetError(), 1000)
+	if msg == "" {
+		msg = "action failed"
+	}
+	return res, &AgentError{Msg: msg}
+}
+
+func describe(diffs []Diff) string {
+	parts := make([]string, 0, min(len(diffs), 5))
+	for i, d := range diffs {
+		if i == 5 {
+			parts = append(parts, fmt.Sprintf("and %d more", len(diffs)-5))
+			break
+		}
+		parts = append(parts, fmt.Sprintf("%s: want %q, have %q", d.Path, d.Expected, d.Actual))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// cleanMsg removes control characters and bounds the length.
+func cleanMsg(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == utf8.RuneError {
+			return -1
+		}
+		return r
+	}, s)
+	return truncate(s, n)
+}

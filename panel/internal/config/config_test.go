@@ -51,6 +51,17 @@ func TestLoad(t *testing.T) {
 		{name: "ttl above max", env: base, file: `{"enroll":{"token_ttl":"48h"}}`, wantErr: true},
 		{name: "half tls config", env: base, file: `{"http":{"tls_cert_file":"/x"}}`, wantErr: true},
 		{name: "bad log format", env: base, file: `{"log":{"format":"xml"}}`, wantErr: true},
+		// Cross-section limits: the terminal must fit into the data stream
+		// limits, a rollout step must outlast the delegated update job.
+		{name: "terminal longer than stream", env: base, file: `{"terminal":{"max_duration":"24h"}}`, wantErr: true},
+		{name: "terminal without idle timeout under stream idle timeout", env: base, file: `{"terminal":{"idle_timeout":"0s"}}`, wantErr: true},
+		{name: "terminal idle above stream idle", env: base, file: `{"terminal":{"idle_timeout":"45m"}}`, wantErr: true},
+		{name: "terminal limits within stream limits", env: base,
+			file: `{"terminal":{"max_duration":"24h","idle_timeout":"0s"},"streams":{"max_duration":"0s","idle_timeout":"0s"}}`},
+		{name: "disabled terminal not checked", env: base, file: `{"terminal":{"enabled":false,"max_duration":"24h"}}`},
+		{name: "rollout step shorter than install job", env: base, file: `{"rollout":{"step_timeout":"2h"}}`, wantErr: true},
+		{name: "rollout step fits shorter update timeouts", env: base,
+			file: `{"rollout":{"step_timeout":"2h"},"updates":{"upgrade_timeout":"30m","hook_timeout":"5m","max_reboot_delay":"30m"}}`},
 		{name: "metrics section", env: base, file: `{"metrics":{"retention_raw":"3d","retention_1m":"10d","cleanup_interval":"30m"}}`,
 			check: func(t *testing.T, c Config) {
 				if c.Metrics.RetentionRaw.Duration != 72*time.Hour || c.Metrics.Retention1h.Duration != 400*24*time.Hour ||

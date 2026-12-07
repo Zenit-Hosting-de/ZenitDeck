@@ -14,7 +14,7 @@ import (
 const createServer = `-- name: CreateServer :one
 INSERT INTO servers (id, name, agent_version, inventory)
 VALUES ($1, $2, $3, $4)
-RETURNING id, name, status, agent_version, inventory, capabilities, last_seen_at, created_at
+RETURNING id, name, status, agent_version, inventory, capabilities, last_seen_at, created_at, maintenance_until, maintenance_reason, maintenance_set_by
 `
 
 type CreateServerParams struct {
@@ -41,6 +41,9 @@ func (q *Queries) CreateServer(ctx context.Context, arg CreateServerParams) (Ser
 		&i.Capabilities,
 		&i.LastSeenAt,
 		&i.CreatedAt,
+		&i.MaintenanceUntil,
+		&i.MaintenanceReason,
+		&i.MaintenanceSetBy,
 	)
 	return i, err
 }
@@ -64,7 +67,7 @@ func (q *Queries) DeleteServerLabels(ctx context.Context, serverID uuid.UUID) er
 }
 
 const getServer = `-- name: GetServer :one
-SELECT id, name, status, agent_version, inventory, capabilities, last_seen_at, created_at FROM servers WHERE id = $1
+SELECT id, name, status, agent_version, inventory, capabilities, last_seen_at, created_at, maintenance_until, maintenance_reason, maintenance_set_by FROM servers WHERE id = $1
 `
 
 func (q *Queries) GetServer(ctx context.Context, id uuid.UUID) (Server, error) {
@@ -79,6 +82,9 @@ func (q *Queries) GetServer(ctx context.Context, id uuid.UUID) (Server, error) {
 		&i.Capabilities,
 		&i.LastSeenAt,
 		&i.CreatedAt,
+		&i.MaintenanceUntil,
+		&i.MaintenanceReason,
+		&i.MaintenanceSetBy,
 	)
 	return i, err
 }
@@ -147,7 +153,7 @@ func (q *Queries) ListServerLabels(ctx context.Context) ([]ServerLabel, error) {
 }
 
 const listServers = `-- name: ListServers :many
-SELECT id, name, status, agent_version, inventory, capabilities, last_seen_at, created_at FROM servers ORDER BY name
+SELECT id, name, status, agent_version, inventory, capabilities, last_seen_at, created_at, maintenance_until, maintenance_reason, maintenance_set_by FROM servers ORDER BY name
 `
 
 func (q *Queries) ListServers(ctx context.Context) ([]Server, error) {
@@ -168,6 +174,9 @@ func (q *Queries) ListServers(ctx context.Context) ([]Server, error) {
 			&i.Capabilities,
 			&i.LastSeenAt,
 			&i.CreatedAt,
+			&i.MaintenanceUntil,
+			&i.MaintenanceReason,
+			&i.MaintenanceSetBy,
 		); err != nil {
 			return nil, err
 		}
@@ -180,7 +189,7 @@ func (q *Queries) ListServers(ctx context.Context) ([]Server, error) {
 }
 
 const lockServer = `-- name: LockServer :one
-SELECT id, name, status, agent_version, inventory, capabilities, last_seen_at, created_at FROM servers WHERE id = $1 FOR UPDATE
+SELECT id, name, status, agent_version, inventory, capabilities, last_seen_at, created_at, maintenance_until, maintenance_reason, maintenance_set_by FROM servers WHERE id = $1 FOR UPDATE
 `
 
 // Locks the server row until the end of the transaction.
@@ -196,6 +205,9 @@ func (q *Queries) LockServer(ctx context.Context, id uuid.UUID) (Server, error) 
 		&i.Capabilities,
 		&i.LastSeenAt,
 		&i.CreatedAt,
+		&i.MaintenanceUntil,
+		&i.MaintenanceReason,
+		&i.MaintenanceSetBy,
 	)
 	return i, err
 }

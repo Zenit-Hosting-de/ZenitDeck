@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -11,8 +10,6 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/reflect/protoregistry"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
@@ -22,29 +19,24 @@ import (
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
 )
 
-// apiProcedures returns every procedure of every service in the zenitdeck.api.*
-// packages of the generated descriptors, so new services are covered automatically.
+// apiProcedures returns every procedure of every service the panel serves
+// (Services), so new methods of a served service are covered automatically.
+// Services that are generated but not mounted yet stay out of the check;
+// their procedures are denied by default.
 func apiProcedures(t *testing.T) []string {
 	t.Helper()
-	// Reference the generated packages so their descriptors are registered.
-	_ = apiv1.File_zenitdeck_api_v1_auth_proto
-	_ = apiv1.File_zenitdeck_api_v1_server_proto
 	var procs []string
-	protoregistry.GlobalFiles.RangeFiles(func(fd protoreflect.FileDescriptor) bool {
-		if !strings.HasPrefix(string(fd.Package()), "zenitdeck.api.") {
-			return true
+	for _, svc := range Services() {
+		if svc == nil {
+			t.Fatal("Services() contains an unknown service name")
 		}
-		svcs := fd.Services()
-		for i := 0; i < svcs.Len(); i++ {
-			methods := svcs.Get(i).Methods()
-			for j := 0; j < methods.Len(); j++ {
-				procs = append(procs, "/"+string(svcs.Get(i).FullName())+"/"+string(methods.Get(j).Name()))
-			}
+		methods := svc.Methods()
+		for j := 0; j < methods.Len(); j++ {
+			procs = append(procs, "/"+string(svc.FullName())+"/"+string(methods.Get(j).Name()))
 		}
-		return true
-	})
+	}
 	if len(procs) == 0 {
-		t.Fatal("no API procedures found in the descriptor registry")
+		t.Fatal("no API procedures found")
 	}
 	return procs
 }
@@ -119,6 +111,32 @@ func TestPolicyRoles(t *testing.T) {
 		{"/zenitdeck.api.v1.ServerService/ListServerEvents", readonly, 0},
 		{"/zenitdeck.api.v1.ServerService/ListServerEvents", admin, 0},
 		{"/zenitdeck.api.v1.ServerService/DoesNotExist", admin, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.ServiceUnitService/ListUnits", readonly, 0},
+		{"/zenitdeck.api.v1.ServiceUnitService/FollowJournal", readonly, 0},
+		{"/zenitdeck.api.v1.ServiceUnitService/ControlUnit", readonly, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.ServiceUnitService/ControlUnit", operator, 0},
+		{"/zenitdeck.api.v1.UpdateService/ListUpdates", readonly, 0},
+		{"/zenitdeck.api.v1.UpdateService/InstallUpdates", readonly, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.UpdateService/InstallUpdates", operator, 0},
+		{"/zenitdeck.api.v1.UpdateService/RebootServer", operator, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.UpdateService/RebootServer", admin, 0},
+		{"/zenitdeck.api.v1.UpdateService/WatchJob", readonly, 0},
+		{"/zenitdeck.api.v1.LogicalClusterService/ListClusters", readonly, 0},
+		{"/zenitdeck.api.v1.LogicalClusterService/CreateCluster", readonly, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.LogicalClusterService/DeleteCluster", operator, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.LogicalClusterService/DeleteCluster", admin, 0},
+		{"/zenitdeck.api.v1.RolloutService/WatchRollout", readonly, 0},
+		{"/zenitdeck.api.v1.RolloutService/StartRollout", operator, 0},
+		{"/zenitdeck.api.v1.MaintenanceService/SetMaintenance", readonly, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.AlertService/WatchAlerts", readonly, 0},
+		{"/zenitdeck.api.v1.AlertService/AcknowledgeAlert", readonly, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.AlertService/AcknowledgeAlert", operator, 0},
+		{"/zenitdeck.api.v1.AlertService/CreateRule", operator, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.AlertService/CreateRule", admin, 0},
+		{"/zenitdeck.api.v1.TerminalService/CreateTerminalTicket", readonly, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.TerminalService/CreateTerminalTicket", operator, 0},
+		{"/zenitdeck.api.v1.TerminalService/GetRecording", operator, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.TerminalService/GetRecording", admin, 0},
 	}
 	for _, tt := range tests {
 		name := tt.procedure + "/anonymous"
