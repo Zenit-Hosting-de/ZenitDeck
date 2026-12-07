@@ -42,7 +42,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     cd panel \
  && GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
-      -ldflags "-s -w -X main.version=${VERSION} -X github.com/zenit-hosting-de/zenitdeck/panel/internal/version.Version=${VERSION}" \
+      -ldflags "-s -w -X github.com/zenit-hosting-de/zenitdeck/panel/internal/version.Version=${VERSION}" \
       -o /out/zenitdeck-panel ./cmd/zenitdeck-panel \
  && mkdir -p /out/var/lib/zenitdeck/releases /out/etc/zenitdeck
 

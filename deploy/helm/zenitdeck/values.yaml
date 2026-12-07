@@ -42,6 +42,20 @@ config:
     endpoint: deck.example.org:8443
     hostnames:
       - deck.example.org
+  # Server metrics. Retention of the 1m/1h aggregates and compression need
+  # TimescaleDB; on plain PostgreSQL the panel deletes raw rows itself and history
+  # only reaches back retention_raw. max_sample_age must exceed the agents'
+  # metrics.buffer_max_minutes (default 60) so buffered samples are accepted.
+  metrics:
+    retention_raw: 7d
+    retention_1m: 30d
+    retention_1h: 400d
+    compress_after: 7d
+    max_sample_age: 75m
+    # Per-server budget of stored metric rows (one per sample plus one per
+    # disk and interface); larger batches are rejected.
+    ingest_rows_per_minute: 3000
+    ingest_burst_rows: 100000
   releases_dir: /var/lib/zenitdeck/releases
   agent_version: latest
   log:

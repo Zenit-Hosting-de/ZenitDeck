@@ -10,3 +10,6 @@ node_modules/
 /panel-frontend/.angular/
 .env
 *.local.json
+# Local secrets (dev release key, panel.env) and scratch output.
+/.dev/
+/tmp/

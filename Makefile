@@ -53,8 +53,7 @@ MODULE_PREFIX  := github.com/zenit-hosting-de/zenitdeck
 AGENT_VERSION_PKG ?= $(MODULE_PREFIX)/agent/internal/version
 PANEL_VERSION_PKG ?= $(MODULE_PREFIX)/panel/internal/version
 AGENT_LDFLAGS  := -s -w -X $(AGENT_VERSION_PKG).Version=$(VERSION) -X $(AGENT_VERSION_PKG).Commit=$(COMMIT)
-PANEL_LDFLAGS  := -s -w -X $(PANEL_VERSION_PKG).Version=$(VERSION) -X $(PANEL_VERSION_PKG).Commit=$(COMMIT) \
-	-X main.version=$(VERSION)
+PANEL_LDFLAGS  := -s -w -X $(PANEL_VERSION_PKG).Version=$(VERSION) -X $(PANEL_VERSION_PKG).Commit=$(COMMIT)
 
 PANEL_PKG := ./cmd/zenitdeck-panel
 PANEL_BIN := $(DIST_DIR)/zenitdeck-panel

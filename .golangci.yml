@@ -73,6 +73,9 @@ linters:
       rules:
         - name: blank-imports
         - name: context-as-argument
+          arguments:
+            # Test helpers conventionally take t first.
+            - allowTypesBefore: "*testing.T"
         - name: context-keys-type
         - name: dot-imports
         - name: error-naming
