@@ -24,7 +24,7 @@ Alle Prüfungen hängen am Fingerprint des Release-Schlüssels: SHA-256 über di
 openssl pkey -pubin -in release.pub -outform DER | sha256sum
 ```
 
-Den erwarteten Wert **aus einer Quelle außerhalb des Panels** beschaffen (Release-Seite im Repository, interne Dokumentation, Ansible-Variable) und festhalten. Der Wert ändert sich nur bei einer Schlüsselrotation (Abschnitt 3.4).
+Den erwarteten Wert **aus einer Quelle außerhalb des Panels** beschaffen (Release-Notes jedes Releases auf GitHub, interne Dokumentation, Ansible-Variable) und festhalten. Auf einem mit `install-panel.sh` installierten Panel steht der bei der Installation bestätigte Wert in `/etc/zenitdeck/release-key.fingerprint`. Der Wert ändert sich nur bei einer Schlüsselrotation (Abschnitt 3.4).
 
 ## 3. Agent-Releases im Panel bereitstellen
 
@@ -66,6 +66,22 @@ sudo -u zenitdeck zenitdeck-panel --config /etc/zenitdeck/panel.json \
 
 sudo -u zenitdeck zenitdeck-panel --config /etc/zenitdeck/panel.json releases status
 ```
+
+**Privates Repository:** Die GitHub-URL ist dann nur mit Token erreichbar, und `releases import` sendet kein Token. Das Asset deshalb über die API laden und den Dateipfad angeben (das Verzeichnis muss für `zenitdeck` lesbar sein, nicht unter `/root` oder `/home`):
+
+```bash
+read -rs GITHUB_TOKEN && export GITHUB_TOKEN
+API=https://api.github.com/repos/zenit-hosting-de/zenitdeck
+ID=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" "$API/releases/tags/$VERSION" |
+  grep -oE '"(url|name)": *"[^"]*"' | grep -B1 "\"zenitdeck-agent-releases-$VERSION.tar.gz\"" | grep -oE '[0-9]+"$' | tr -d '"')
+sudo install -d -m 0755 /var/tmp/zenitdeck-import
+sudo curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/octet-stream" \
+  -o /var/tmp/zenitdeck-import/agent-releases.tar.gz "$API/releases/assets/$ID"
+sudo chmod 0644 /var/tmp/zenitdeck-import/agent-releases.tar.gz
+sudo zenitdeck-panelctl releases import --fingerprint "$FP" /var/tmp/zenitdeck-import/agent-releases.tar.gz
+```
+
+Einfacher: `sudo --preserve-env=GITHUB_TOKEN zenitdeck-panel-install --version $VERSION` aktualisiert Panel und Agent-Release in einem Schritt (INSTALL.md 11).
 
 Ohne Internetzugang des Panel-Hosts das Asset auf einem anderen Rechner laden, mit `deploy/install/verify-release.sh` prüfen (Abschnitt 7), kopieren und den Dateipfad statt der URL angeben. Wer das Panel mit `deploy/install/install-panel.sh` installiert, bekommt den ersten Import bereits dort; spätere Releases werden wie oben importiert.
 
@@ -234,7 +250,7 @@ openssl pkeyutl -verify -pubin -inkey release.pub -rawin -in SHA256SUMS -sigfile
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-Container-Images (Panel, Cluster-Agent) werden per Digest referenziert und mit cosign (keyless, GitHub OIDC) signiert; die Digests stehen in `zenitdeck-panel-image.txt` und `zenitdeck-cluster-agent-image.txt` (beide in `SHA256SUMS`):
+Container-Images (Panel, Cluster-Agent) werden per Digest referenziert; die Digests stehen in `zenitdeck-panel-image.txt` und `zenitdeck-cluster-agent-image.txt` (beide in `SHA256SUMS`, also durch den Release-Schlüssel abgedeckt). Bei öffentlichem Repository sind sie zusätzlich mit cosign (keyless, GitHub OIDC) signiert; bei privatem Repository entfällt die cosign-Signatur (RELEASES.md). Prüfung bei öffentlichem Repository:
 
 ```bash
 cosign verify "$(cat zenitdeck-cluster-agent-image.txt)" \

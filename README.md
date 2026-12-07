@@ -9,7 +9,7 @@ Selbst gehostetes Management-Panel für Linux-Server und Kubernetes-Cluster.
 | Cluster-Agent | `cluster-agent/` | Image `ghcr.io/zenit-hosting-de/zenitdeck-cluster-agent` (per Digest) |
 | CLI `zenitdeck` | `panel/cmd/zenitdeck` | `zenitdeck-cli-<os>-<arch>` |
 
-Jedes Release enthält ein mit dem Release-Schlüssel signiertes `SHA256SUMS` über alle Assets; Images sind mit cosign signiert.
+Jedes Release enthält ein mit dem Release-Schlüssel signiertes `SHA256SUMS` über alle Assets; Images werden per Digest referenziert (bei öffentlichem Repository zusätzlich cosign-signiert).
 
 ## Installation und Betrieb
 

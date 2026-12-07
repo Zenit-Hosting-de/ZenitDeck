@@ -42,6 +42,12 @@ while [ "$#" -gt 0 ]; do
 	esac
 done
 [[ $keep =~ ^[0-9]+$ ]] && [ "$keep" -ge 1 ] || die "--keep must be a positive number"
+# RHEL family: prefer the newest PGDG client (/usr/pgsql-<major>/bin) over an older
+# distribution client earlier in PATH (Debian's pg_wrapper already picks the newest).
+pgdg=$(find /usr -maxdepth 1 -type d -name 'pgsql-[0-9]*' 2>/dev/null | sort -V | tail -n 1)
+if [ -n "$pgdg" ] && [ -x "$pgdg/bin/pg_dump" ]; then
+	PATH="$pgdg/bin:$PATH"
+fi
 command -v pg_dump >/dev/null 2>&1 || die "pg_dump not found (install the PostgreSQL client of the server's major version)"
 command -v psql >/dev/null 2>&1 || die "psql not found"
 [ -r "$envfile" ] || die "$envfile not readable"

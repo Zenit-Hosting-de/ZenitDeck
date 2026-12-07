@@ -17,7 +17,8 @@
 #                                        backups in /var/backups/zenitdeck and the
 #                                        zenitdeck user
 #
-# The database is never dropped; the script prints the SQL to do it manually.
+# The database is never dropped (also not one created with install-panel.sh
+# --with-local-db); the script prints the SQL to do it manually.
 set -euo pipefail
 
 purge=0 yes=0
@@ -29,7 +30,7 @@ while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--purge) purge=1; shift ;;
 	--yes) yes=1; shift ;;
-	-h | --help) sed -n '2,19p' "$0"; exit 0 ;;
+	-h | --help) sed -n '2,21p' "$0"; exit 0 ;;
 	*) die "unknown option $1" ;;
 	esac
 done
@@ -55,10 +56,12 @@ remove /etc/systemd/system/zenitdeck-panel.service /etc/systemd/system/zenitdeck
 	/etc/systemd/system/zenitdeck-panel-backup.service /etc/systemd/system/zenitdeck-panel-backup.timer
 command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload
 remove /usr/local/bin/zenitdeck-panel /usr/local/bin/zenitdeck-panel.previous \
-	/usr/local/sbin/zenitdeck-panelctl /usr/local/sbin/zenitdeck-panel-backup /usr/local/sbin/zenitdeck-panel-restore
+	/usr/local/sbin/zenitdeck-panelctl /usr/local/sbin/zenitdeck-panel-backup /usr/local/sbin/zenitdeck-panel-restore \
+	/usr/local/sbin/zenitdeck-panel-install
 
 if [ "$purge" -eq 1 ]; then
-	remove /etc/zenitdeck/panel.json /etc/zenitdeck/panel.env /etc/zenitdeck/master.key /etc/zenitdeck/tls
+	remove /etc/zenitdeck/panel.json /etc/zenitdeck/panel.env /etc/zenitdeck/master.key /etc/zenitdeck/tls \
+		/etc/zenitdeck/release-key.fingerprint /etc/zenitdeck/.admin-pending
 	# /etc/zenitdeck and /var/lib/zenitdeck are shared with a node agent on the same
 	# host (agent.json, identity): only remove them when nothing else is left.
 	rmdir /etc/zenitdeck 2>/dev/null || true

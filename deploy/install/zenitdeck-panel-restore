@@ -44,6 +44,12 @@ done
 [ -n "$dir" ] || die "backup directory missing (see --help)"
 [ "$yes" -eq 1 ] || die "restoring replaces the panel's data; confirm with --yes"
 [ "$(id -u)" -eq 0 ] || die "must run as root"
+# RHEL family: prefer the newest PGDG client (/usr/pgsql-<major>/bin) over an older
+# distribution client earlier in PATH (Debian's pg_wrapper already picks the newest).
+pgdg=$(find /usr -maxdepth 1 -type d -name 'pgsql-[0-9]*' 2>/dev/null | sort -V | tail -n 1)
+if [ -n "$pgdg" ] && [ -x "$pgdg/bin/pg_dump" ]; then
+	PATH="$pgdg/bin:$PATH"
+fi
 for c in pg_restore psql sha256sum; do
 	command -v "$c" >/dev/null 2>&1 || die "$c not found"
 done

@@ -14,7 +14,8 @@
 #   zenitdeck-panelctl releases import --fingerprint sha256:<hex> /path/to/zenitdeck-agent-releases-<version>.tar.gz
 #
 # Environment overrides (rarely needed): ZENITDECK_PANEL_BIN, ZENITDECK_CONFIG,
-# ZENITDECK_ENV_FILE, ZENITDECK_USER.
+# ZENITDECK_ENV_FILE, ZENITDECK_USER. ZENITDECK_ADMIN_PASSWORD is passed on to
+# "admin create" (automation only; otherwise the password is prompted for).
 set -euo pipefail
 
 bin=${ZENITDECK_PANEL_BIN:-/usr/local/bin/zenitdeck-panel}
@@ -52,11 +53,22 @@ props=(
 if [ -f "$envfile" ]; then
 	props+=(--property=EnvironmentFile="$envfile")
 fi
+# Non-interactive "admin create": systemd-run copies the value of a bare
+# --setenv=NAME from its own environment, so the password never reaches argv.
+if [ -n "${ZENITDECK_ADMIN_PASSWORD:-}" ]; then
+	props+=(--setenv=ZENITDECK_ADMIN_PASSWORD)
+fi
 # Arguments that name files (e.g. a release tarball for "releases import") must
 # be readable by the panel user; ProtectHome hides /root and /home.
 if [ -t 0 ] && [ -t 1 ]; then
 	props+=(--pty) # password prompts of "admin create" need a terminal
 else
 	props+=(--pipe)
+fi
+if [ "$#" -ge 2 ] && [ "$1" = admin ] && [ "$2" = create ]; then
+	systemd-run "${props[@]}" -- "$bin" --config "$config" "$@"
+	# The first administrator exists now: install-panel.sh must not ask for one again.
+	rm -f -- "$(dirname -- "$config")/.admin-pending"
+	exit 0
 fi
 exec systemd-run "${props[@]}" -- "$bin" --config "$config" "$@"

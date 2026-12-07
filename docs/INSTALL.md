@@ -1,6 +1,66 @@
 # ZenitDeck – Panel installieren und betreiben
 
-Diese Anleitung richtet sich an Betreiber. Sie beschreibt die Installation des Panels auf einer eigenen VM (systemd, empfohlen), mit Docker Compose und mit dem Helm-Chart, außerdem TLS, den ersten Administrator, Backup und Wiederherstellung, Updates und die Deinstallation. Agents (Installation, Update, Entfernen, Prüfen von Release-Artefakten) beschreibt [INSTALL-AGENT.md](INSTALL-AGENT.md). Hintergründe: [ARCHITECTURE.md](ARCHITECTURE.md) 2.4 (Listener) und 11 (Betrieb und Auslieferung), [SECURITY.md](SECURITY.md) 4.7 (Master-Key), 4.9 (Audit), 4.10 (Lieferkette), [RELEASES.md](RELEASES.md) (Verzeichnis der Agent-Releases).
+Diese Anleitung richtet sich an Betreiber. Sie beginnt mit dem **Schnellstart** (ein Befehl auf einer frischen VM). Danach folgen die Einzelheiten: Installation auf einer eigenen VM (systemd, empfohlen), mit Docker Compose und mit dem Helm-Chart, TLS, der erste Administrator, Backup und Wiederherstellung, Updates und die Deinstallation. Agents (Installation, Update, Entfernen, Prüfen von Release-Artefakten) beschreibt [INSTALL-AGENT.md](INSTALL-AGENT.md). Hintergründe: [ARCHITECTURE.md](ARCHITECTURE.md) 2.4 (Listener) und 11 (Betrieb und Auslieferung), [SECURITY.md](SECURITY.md) 4.7 (Master-Key), 4.9 (Audit), 4.10 (Lieferkette), [RELEASES.md](RELEASES.md) (Releases erstellen, Verzeichnis der Agent-Releases).
+
+## Schnellstart (5 Minuten)
+
+Voraussetzungen:
+
+- Frische VM mit **Debian 12, Ubuntu 22.04/24.04 oder RHEL/Rocky/Alma 9** (`amd64` oder `arm64`), root-Zugang.
+- Ein DNS-Name (z. B. `deck.example.org`), der auf die VM zeigt. Eingehend erreichbar: **80 und 443** (Web-Oberfläche, Let's Encrypt) und **8443** (Agents).
+- Es muss ein veröffentlichtes Release geben ([RELEASES.md](RELEASES.md), „Release erstellen“).
+
+**1. Script holen.** Solange das Repository privat ist, braucht jeder Download ein GitHub-Token mit Lesezugriff auf das Repository (Fine-grained Token mit „Contents: Read-only“ für `zenit-hosting-de/zenitdeck` oder klassisches Token mit `repo`):
+
+```bash
+read -rs GITHUB_TOKEN && export GITHUB_TOKEN          # Token einfügen, Enter (keine Anzeige)
+curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github.raw" \
+  -o install-panel.sh https://api.github.com/repos/zenit-hosting-de/zenitdeck/contents/deploy/install/install-panel.sh
+less install-panel.sh                                  # lesen, bevor es mit root-Rechten läuft
+```
+
+Alternativen: `gh release download --repo zenit-hosting-de/zenitdeck --pattern install-panel.sh` (GitHub-CLI, angemeldet) oder bei einem öffentlichen Repository ohne Token `curl --proto '=https' -fsSLO https://github.com/zenit-hosting-de/zenitdeck/releases/latest/download/install-panel.sh`. Das Script ist auch im signierten `SHA256SUMS` jedes Releases gelistet (`verify-release.sh`, INSTALL-AGENT.md 7).
+
+**2. Installieren** – ein Befehl:
+
+```bash
+sudo --preserve-env=GITHUB_TOKEN bash install-panel.sh \
+  --public-url https://deck.example.org --with-local-db --caddy
+```
+
+Das Script fragt zweimal nach:
+
+1. **Fingerprint des Release-Schlüssels** (`sha256:…`): mit dem Fingerprint in den Release-Notes des Releases auf GitHub vergleichen und mit `yes` bestätigen. Er wird in `/etc/zenitdeck/release-key.fingerprint` festgehalten; jedes spätere Update muss mit demselben Schlüssel signiert sein. Wer den Wert vorher kennt, übergibt ihn mit `--key-fingerprint sha256:…` und wird nicht gefragt.
+2. **Erster Administrator**: Benutzername, Passwort (zweimal), danach werden TOTP-URL und -Secret **einmalig** angezeigt – sofort in die Authenticator-App übernehmen.
+
+Die Release-Notes jedes Releases enthalten denselben Befehl fertig ausgefüllt mit `--version` und `--key-fingerprint`; damit entfällt die erste Rückfrage. Statt `--preserve-env` geht auch `sudo ZENITDECK_GITHUB_TOKEN=<token> bash install-panel.sh …` (das Token steht dann kurz in der Prozessliste).
+
+Am Ende steht eine Zusammenfassung mit URL, Agent-Port, Ablageort von Secrets und Backups und den nächsten Schritten.
+
+**3. Loslegen.** `https://deck.example.org` öffnen, anmelden, dann **Server → „Server hinzufügen“**: Die Oberfläche zeigt den Einzeiler, der den Agent auf einem Server installiert ([INSTALL-AGENT.md](INSTALL-AGENT.md) 4). **Den Master-Key `/etc/zenitdeck/master.key` jetzt offline sichern** (Abschnitt 10.1).
+
+Was der Befehl tut:
+
+| Schritt | Einzelheiten |
+|---|---|
+| Release bestimmen | neuestes Release über die GitHub-API (`--version vX.Y.Z` für ein bestimmtes); privates Repository: Token aus `GITHUB_TOKEN`/`ZENITDECK_GITHUB_TOKEN`, interaktiv wird bei 404 danach gefragt. Das Token wird nicht gespeichert. |
+| Prüfen | Fingerprint von `release.pub` (Bestätigung, `--key-fingerprint` oder gepinnter Wert), Ed25519-Signatur von `SHA256SUMS`, Prüfsumme jedes Assets (Abschnitt 2) |
+| `--with-local-db` | PostgreSQL 16 und TimescaleDB aus den Paketquellen der Hersteller (PGDG, Timescale; Schlüssel-Fingerprints im Script fest hinterlegt), `shared_preload_libraries`, Rolle und Datenbank mit Zufallspasswort, `CREATE EXTENSION timescaledb` vor der ersten Migration (Abschnitt 3 beschreibt dasselbe von Hand) |
+| `--caddy` | Caddy aus der offiziellen Paketquelle (Debian/Ubuntu: Cloudsmith, RHEL: COPR `@caddy/caddy`) als Reverse-Proxy auf 443 mit automatischem Let's-Encrypt-Zertifikat; Port 8443 bleibt direkt am Panel (Abschnitt 5.1). Optional `--acme-email`. |
+| Installieren | Systembenutzer, Binary, Units, Hilfsprogramme, `zenitdeck-panel init` (Konfiguration, Master-Key), Import des signierten Agent-Releases, Migration, Start, Healthcheck, Firewall (firewalld/ufw, falls aktiv) |
+| Admin | `zenitdeck-panelctl admin create` interaktiv (`--admin-user NAME` setzt den Namen, `--no-admin` überspringt) |
+
+Ohne `--caddy`, `--behind-proxy` oder `--tls-cert` fragt das Script, wie das Panel zu einem Zertifikat kommt. Ohne `--with-local-db` erwartet es die Datenbank-URL in `ZENITDECK_DATABASE_URL` (Abschnitt 4.1).
+
+**Update:** `sudo --preserve-env=GITHUB_TOKEN zenitdeck-panel-install` – dieselben Prüfungen gegen den gepinnten Schlüssel, Backup, Migration, Neustart (Abschnitt 11).
+
+**Docker statt systemd:** Docker mit Compose-Plugin muss installiert sein; bei privatem Image vorher `docker login ghcr.io` (Abschnitt 8). Dann:
+
+```bash
+sudo --preserve-env=GITHUB_TOKEN bash install-panel.sh --compose --public-url https://deck.example.org --caddy
+```
+
+**Ohne Rückfragen** (Automatisierung): `--key-fingerprint sha256:…` und entweder `--no-admin` oder `ZENITDECK_ADMIN_PASSWORD` in der Umgebung (Benutzername per `--admin-user NAME`, sonst `admin`); ohne Terminal bricht das Script ab, statt einem unbestätigten Schlüssel zu vertrauen (`--yes-trust-fingerprint` erzwingt es ausdrücklich).
 
 ## 1. Überblick
 
@@ -41,7 +101,15 @@ Die Panel-Befehle selbst (`zenitdeck-panel help`): `serve`, `migrate`, `init`, `
 
 ## 2. Release-Schlüssel und Artefakte prüfen
 
-Alle Binaries, das Deploy-Bundle und die Agent-Releases sind mit dem Release-Schlüssel der CI signiert (SECURITY.md 4.10). Vor der ersten Installation den **Fingerprint des Release-Schlüssels** (`sha256:<hex>`) aus einer Quelle außerhalb des Downloads beschaffen (Release-Seite im Repository, interne Dokumentation) und notieren. Er wird für `install-panel.sh --key-fingerprint` und `releases import --fingerprint` gebraucht und ändert sich nur bei einer Schlüsselrotation.
+Alle Binaries, das Deploy-Bundle und die Agent-Releases sind mit dem Release-Schlüssel der CI signiert (SECURITY.md 4.10). Der **Fingerprint des Release-Schlüssels** (`sha256:<hex>`) steht in den Release-Notes jedes Releases und ändert sich nur bei einer Schlüsselrotation. Er muss aus einer Quelle außerhalb des Downloads stammen: Release-Seite im Repository (angemeldet, über HTTPS) oder interne Dokumentation.
+
+`install-panel.sh` behandelt ihn so:
+
+- `--key-fingerprint sha256:…` angegeben: `release.pub` muss genau diesen Fingerprint haben.
+- Sonst bei einer bestehenden Installation: der bei der ersten Installation gepinnte Wert (`/etc/zenitdeck/release-key.fingerprint`, bei Compose `release-key.fingerprint` im Compose-Verzeichnis, sonst `release.pub` in `releases_dir`). Ein anderer Schlüssel bricht ab.
+- Sonst (erste Installation): Das Script zeigt den Fingerprint und verlangt die Eingabe `yes` nach dem Vergleich mit den Release-Notes (Trust on first use). Ohne Terminal bricht es ab, außer mit `--yes-trust-fingerprint`.
+
+Für `releases import --fingerprint` (manuelle Imports) denselben Wert verwenden; `cat /etc/zenitdeck/release-key.fingerprint` zeigt ihn.
 
 Manuelle Prüfung (z. B. für eine Installation ohne Script):
 
@@ -56,9 +124,11 @@ openssl pkeyutl -verify -pubin -inkey release.pub -rawin -in SHA256SUMS -sigfile
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-`deploy/install/verify-release.sh` fasst diese Schritte zusammen (INSTALL-AGENT.md 7). Das Panel-Image wird per Digest referenziert und mit cosign signiert; der Digest steht in `zenitdeck-panel-image.txt`.
+`deploy/install/verify-release.sh` fasst diese Schritte zusammen (INSTALL-AGENT.md 7). Das Panel-Image wird per Digest referenziert; der Digest steht in `zenitdeck-panel-image.txt` (in `SHA256SUMS`). Bei öffentlichem Repository ist es zusätzlich mit cosign signiert.
 
 ## 3. PostgreSQL und TimescaleDB vorbereiten
+
+`install-panel.sh --with-local-db` erledigt diesen Abschnitt auf Debian 12, Ubuntu 22.04/24.04 und der RHEL-9-Familie vollständig (Datenbank auf derselben VM, Verbindung über `127.0.0.1` mit Zufallspasswort in `/etc/zenitdeck/panel.env`). Die folgenden Schritte gelten für eine getrennte Datenbank, andere Distributionen oder die Einrichtung von Hand.
 
 Das Panel braucht PostgreSQL ≥ 16. Ohne TimescaleDB läuft es weiter, speichert Metriken dann aber in normalen Tabellen (keine Kompression, keine Aufbewahrung der 1m/1h-Aggregate). **Wichtig:** Die Erweiterung muss vor dem ersten Start des Panels in der Datenbank angelegt sein. Die Migrationen entscheiden beim ersten Lauf, ob Hypertables oder normale Tabellen angelegt werden; eine nachträgliche Umstellung gibt es nicht.
 
@@ -126,24 +196,33 @@ Verbindung (`ZENITDECK_DATABASE_URL`):
 
 ### 4.1 Mit `install-panel.sh`
 
-Das Script liegt im Repository und im Deploy-Bundle jedes Releases. Es lädt das Release, prüft Fingerprint, Signatur und Prüfsummen, legt Benutzer, Verzeichnisse und Units an, erzeugt Konfiguration und Master-Key (`zenitdeck-panel init`), importiert das signierte Agent-Release, migriert die Datenbank und startet den Dienst. Erneut ausgeführt ändert es nichts an bestehender Konfiguration.
+Das Script liegt im Repository und im Deploy-Bundle jedes Releases; nach der Installation zusätzlich als `/usr/local/sbin/zenitdeck-panel-install` (aus dem geprüften Bundle, für Updates). Es bestimmt das Release, prüft Fingerprint, Signatur und Prüfsummen, legt Benutzer, Verzeichnisse und Units an, erzeugt Konfiguration und Master-Key (`zenitdeck-panel init`), importiert das signierte Agent-Release, migriert die Datenbank, startet den Dienst und legt den ersten Administrator an. Erneut ausgeführt ändert es nichts an bestehender Konfiguration und aktualisiert nur auf ein neueres Release. Herunterladen wie im Schnellstart.
+
+Mit einer bestehenden Datenbank (Abschnitt 3) kommt die URL aus der Umgebung, nicht von der Kommandozeile (Prozessliste, Shell-Historie):
 
 ```bash
-VERSION=v1.4.2
-FP=sha256:…                                          # Abschnitt 2
-curl --proto '=https' -fsSLO https://raw.githubusercontent.com/zenit-hosting-de/zenitdeck/$VERSION/deploy/install/install-panel.sh
-less install-panel.sh                                # lesen, bevor es mit root-Rechten läuft
-
-# Die Datenbank-URL kommt aus der Umgebung, nicht von der Kommandozeile (Prozessliste, Shell-Historie):
-read -rs DBURL && sudo env ZENITDECK_DATABASE_URL="$DBURL" bash install-panel.sh \
-  --version "$VERSION" --key-fingerprint "$FP" \
-  --public-url https://deck.example.org --behind-proxy
+read -rs DBURL && sudo env ZENITDECK_DATABASE_URL="$DBURL" GITHUB_TOKEN="$GITHUB_TOKEN" bash install-panel.sh \
+  --public-url https://deck.example.org --caddy
 unset DBURL
 ```
 
-Optionen: `--behind-proxy` (TLS über einen Reverse-Proxy auf derselben VM, Abschnitt 5.1) oder `--tls-cert /etc/zenitdeck/tls/fullchain.pem --tls-key /etc/zenitdeck/tls/privkey.pem` (eigenes Zertifikat, Abschnitt 5.2; beide Dateien müssen für den Benutzer `zenitdeck` lesbar sein, sonst bricht das Script vor dem Start ab); `--from-dir DIR` für bereits heruntergeladene Assets (ohne Internet); `--no-start` installiert nur. Ohne `ZENITDECK_DATABASE_URL` bleibt der Dienst gestoppt und das Script nennt die nächsten Schritte.
+| Option | Wirkung |
+|---|---|
+| `--public-url URL` | öffentliche HTTPS-Adresse (nur bei der ersten Installation) |
+| `--version vX.Y.Z` | bestimmtes Release statt des neuesten |
+| `--key-fingerprint sha256:…` | erwarteter Release-Schlüssel (Abschnitt 2); ohne: gepinnter Wert bzw. Rückfrage |
+| `--yes-trust-fingerprint` | ersten Schlüssel ohne Rückfrage annehmen (nur wenn der Kanal anderweitig gesichert ist) |
+| `--with-local-db` | PostgreSQL 16 + TimescaleDB auf der VM einrichten (Abschnitt 3) |
+| `--caddy [--acme-email ADRESSE]` | Caddy als Reverse-Proxy mit Let's Encrypt (Abschnitt 5.1) |
+| `--behind-proxy` | eigener Reverse-Proxy auf derselben VM, Panel auf `127.0.0.1:8080` (Abschnitt 5.1) |
+| `--tls-cert F --tls-key F` | eigenes Zertifikat (Abschnitt 5.2; beide Dateien müssen für `zenitdeck` lesbar sein, sonst bricht das Script vor dem Start ab) |
+| `--admin-user NAME`, `--no-admin` | Name des ersten Administrators bzw. keinen anlegen |
+| `--compose [--compose-dir DIR]` | Docker Compose statt systemd (Abschnitt 8) |
+| `--from-dir DIR`, `--base-url URL` | bereits heruntergeladene Assets (offline) bzw. eigener HTTPS-Spiegel |
+| `--repo OWNER/NAME` | anderes GitHub-Repository (Fork, Spiegel) |
+| `--skip-backup`, `--no-start` | kein Backup vor einem Update bzw. nur installieren, nicht starten |
 
-Danach: ersten Administrator anlegen (Abschnitt 7) und den Master-Key sichern (Abschnitt 10.1).
+Ohne Datenbank-URL und ohne `--with-local-db` bleibt der Dienst gestoppt und das Script nennt die nächsten Schritte. Danach den Master-Key sichern (Abschnitt 10.1).
 
 ### 4.2 Manuell
 
@@ -167,7 +246,8 @@ sudo install -m 0644 systemd/zenitdeck-panel.service systemd/zenitdeck-panel-bac
 sudo install -m 0755 install/zenitdeck-panelctl install/zenitdeck-panel-backup install/zenitdeck-panel-restore /usr/local/sbin/
 sudo systemctl daemon-reload
 
-# 5. Agent-Release importieren (INSTALL-AGENT.md 3), prüfen, starten
+# 5. Agent-Release importieren (INSTALL-AGENT.md 3), prüfen, starten. Die URL funktioniert nur bei einem
+#    öffentlichen Repository; sonst das Asset mit Token laden und den Dateipfad angeben (INSTALL-AGENT.md 3.2).
 sudo zenitdeck-panelctl releases import --fingerprint "$FP" \
   "https://github.com/zenit-hosting-de/zenitdeck/releases/download/$VERSION/zenitdeck-agent-releases-$VERSION.tar.gz"
 sudo zenitdeck-panelctl check
@@ -185,9 +265,11 @@ sudo systemctl enable --now zenitdeck-panel zenitdeck-panel-backup.timer
 | `/etc/zenitdeck/panel.json` | `root:zenitdeck 0640` | Konfiguration ohne Secrets |
 | `/etc/zenitdeck/panel.env` | `root:zenitdeck 0640` | `ZENITDECK_DATABASE_URL` (EnvironmentFile) |
 | `/etc/zenitdeck/master.key` | `root:zenitdeck 0640` | Master-Key (KEK), `secrets.master_key_file` |
+| `/etc/zenitdeck/release-key.fingerprint` | `root:root 0644` | gepinnter Release-Schlüssel für Updates (Abschnitt 2) |
 | `/etc/zenitdeck/tls/` | `root:zenitdeck 0750` | eigenes Zertifikat (optional) |
 | `/var/lib/zenitdeck/releases/` | `zenitdeck:zenitdeck 0750` | signierte Agent-Releases (`releases_dir`) |
 | `/var/backups/zenitdeck/` | `root:root 0700` | Backups (Abschnitt 10) |
+| `/usr/local/sbin/zenitdeck-panel-install` | `root:root 0755` | `install-panel.sh` aus dem geprüften Release (Updates) |
 
 Der Dienst läuft als `zenitdeck` mit `ProtectSystem=strict`, `NoNewPrivileges`, privatem `/tmp` und Systemaufruf-Filter (Unit-Datei). Er kann die Konfiguration und den Master-Key nur lesen. `zenitdeck-panel check` meldet Secret-Dateien, die für alle lesbar oder für die Gruppe schreibbar sind, als Fehler.
 
@@ -225,7 +307,9 @@ Browser, die CLI und der `install.sh`-Einzeiler (`curl … | sudo bash`) brauche
 
 Das Panel lauscht mit `init --behind-proxy` nur auf `127.0.0.1:8080` und spricht dort HTTP (`http.insecure: true`, `http.trusted_proxies`: Loopback). Der Proxy terminiert TLS auf 443, holt das Zertifikat per ACME und leitet weiter. Anforderungen: WebSocket-Upgrades (`/ws/…`, `/k8s/clusters/`), lange Leerlaufzeiten (Terminal, Exec, Streams: ≥ 1 h), Request-Größe ≥ 16 MiB (`kubernetes.proxy_max_request_bytes`), `X-Forwarded-For` setzen. `public_url` ist die HTTPS-Adresse des Proxys.
 
-Caddy (`/etc/caddy/Caddyfile`, Zertifikat automatisch per ACME):
+`install-panel.sh --caddy` richtet genau das ein: Caddy aus der offiziellen Paketquelle (Signaturschlüssel per Fingerprint geprüft), `/etc/caddy/Caddyfile` wie unten mit dem Namen aus `--public-url`, Panel mit `--behind-proxy`. Das Script ersetzt nur eine Caddyfile, die noch dem Paket-Standard entspricht oder von ihm stammt (Kommentar `Managed by zenitdeck install-panel.sh`); eine eigene Caddyfile bleibt unangetastet und das Script bricht mit einem Hinweis ab. Let's Encrypt braucht einen öffentlichen DNS-Eintrag und erreichbare Ports 80/443; Zustand: `journalctl -u caddy`.
+
+Caddy von Hand (`/etc/caddy/Caddyfile`, Zertifikat automatisch per ACME):
 
 ```
 deck.example.org {
@@ -327,7 +411,7 @@ Geprüft werden: Rechte von `panel.json`, `panel.env` und Master-Key, gültiger 
 
 ## 7. Erster Administrator
 
-Es gibt **keinen Standardbenutzer und kein Standardpasswort**. Den ersten Administrator legt ein Befehl an, der direkten Zugriff auf Datenbank und Master-Key braucht (also nur der Betreiber des Hosts):
+Es gibt **keinen Standardbenutzer und kein Standardpasswort**. Den ersten Administrator legt ein Befehl an, der direkten Zugriff auf Datenbank und Master-Key braucht (also nur der Betreiber des Hosts). `install-panel.sh` ruft ihn am Ende der ersten Installation interaktiv auf (Benutzername wird abgefragt; `--admin-user`, `--no-admin`). Von Hand:
 
 ```bash
 sudo zenitdeck-panelctl admin create --username alice --role admin --display-name "Alice"
@@ -343,22 +427,39 @@ kubectl -n zenitdeck exec -it deploy/zenitdeck -- zenitdeck-panel admin create -
 
 `deploy/compose/` enthält `compose.yaml` (Panel + `timescale/timescaledb`, PostgreSQL 16) und `setup.sh`. Das Panel-Image ist distroless und läuft als UID 65532 mit schreibgeschütztem Dateisystem; die Datenbank ist nur im internen Netz erreichbar.
 
+**Image aus einem privaten Repository:** Die Images unter `ghcr.io/zenit-hosting-de/` erben die Sichtbarkeit des Repositorys. Entweder einmalig auf dem Docker-Host anmelden – mit einem **klassischen** Token mit dem Recht `read:packages` (Fine-grained Tokens unterstützen die Container-Registry nicht):
+
 ```bash
-sudo cp -r deploy/compose /opt/zenitdeck && cd /opt/zenitdeck
+read -rs CR_PAT && printf '%s' "$CR_PAT" | sudo docker login ghcr.io -u <github-benutzer> --password-stdin; unset CR_PAT
+```
+
+oder das Paket in GitHub öffentlich machen (Organisation → Packages → `zenitdeck-panel` → Package settings → Change visibility). Die Release-Assets enthalten den Digest (durch `SHA256SUMS` signiert); cosign-Signaturen gibt es nur bei öffentlichem Repository.
+
+**Mit `install-panel.sh` (empfohlen, ein Befehl):**
+
+```bash
+sudo --preserve-env=GITHUB_TOKEN bash install-panel.sh --compose --public-url https://deck.example.org --caddy
+```
+
+Das Script prüft das Release wie bei der VM-Installation, legt `compose.yaml`, `setup.sh` und sich selbst in `/opt/zenitdeck` ab (`--compose-dir`), ruft `setup.sh` auf, fixiert das Image auf den signierten Digest aus `zenitdeck-panel-image.txt`, startet die Container (`docker compose up -d --wait`), importiert das Agent-Release und legt den ersten Administrator an. `--caddy` installiert Caddy auf dem Host (Panel nur auf `127.0.0.1:8080`), `--behind-proxy` überlässt den Proxy dem Betreiber. Update: `sudo --preserve-env=GITHUB_TOKEN bash /opt/zenitdeck/install-panel.sh --compose` (Datenbank-Dump nach `/opt/zenitdeck/backups`, neues Image, Agent-Import). Eigene Änderungen an `compose.yaml` gehören in `compose.override.yaml`, weil das Script `compose.yaml` bei Updates ersetzt.
+
+**Von Hand:**
+
+```bash
+sudo cp -r deploy/compose /opt/zenitdeck && cd /opt/zenitdeck       # oder aus dem Deploy-Bundle des Releases
 sudo ./setup.sh --version v1.4.2 --public-url https://deck.example.org --behind-proxy   # oder --tls
-sudo docker compose up -d
-sudo docker compose ps                 # panel: healthy
-sudo docker compose exec panel zenitdeck-panel releases import --fingerprint "$FP" \
-  "https://github.com/zenit-hosting-de/zenitdeck/releases/download/v1.4.2/zenitdeck-agent-releases-v1.4.2.tar.gz"
+sudo docker compose up -d --wait
+# Agent-Release: Asset zenitdeck-agent-releases-v1.4.2.tar.gz nach ./import legen (chmod 0644)
+sudo docker compose exec panel zenitdeck-panel releases import --fingerprint "$FP" /import/zenitdeck-agent-releases-v1.4.2.tar.gz
 sudo docker compose exec panel zenitdeck-panel check
 sudo docker compose exec panel zenitdeck-panel admin create --username alice --role admin
 ```
 
-`setup.sh` legt einmalig an (bestehende Dateien bleiben): `secrets/master_key` (UID 65532, `0400`), `secrets/db_password` (UID 70, `0400`), `panel.env` (`ZENITDECK_DATABASE_URL`, `0600`), `panel.json` (UID 65532, `0640`) und `.env` (Image-Version, veröffentlichte Ports). Das Image sollte per Digest fest­gelegt werden (`ZENITDECK_IMAGE=ghcr.io/…/zenitdeck-panel`, `ZENITDECK_VERSION=v1.4.2@sha256:…` aus `zenitdeck-panel-image.txt`).
+`setup.sh` legt einmalig an (bestehende Dateien bleiben): `secrets/master_key` (UID 65532, `0400`), `secrets/db_password` (UID 70, `0400`), `panel.env` (`ZENITDECK_DATABASE_URL`, `0600`), `panel.json` (UID 65532, `0640`) und `.env` (Image-Version, veröffentlichte Ports). Das Image sollte per Digest festgelegt werden: `setup.sh --version v1.4.2 --image ghcr.io/…/zenitdeck-panel@sha256:…` (Inhalt von `zenitdeck-panel-image.txt`) schreibt `ZENITDECK_IMAGE` und `ZENITDECK_VERSION=v1.4.2@sha256:…`; `install-panel.sh --compose` tut das automatisch. Ein erneuter Aufruf mit `--version` ändert nur diese Zeilen in `.env`.
 
 TLS: `--behind-proxy` veröffentlicht 8080 nur auf `127.0.0.1` und vertraut dem Compose-Netz `ZENITDECK_EDGE_SUBNET` als Proxy; der Proxy läuft auf dem Host (Abschnitt 5.1). `--tls` erwartet `tls/fullchain.pem` und `tls/privkey.pem` (lesbar für UID 65532). Ohne beides gilt Abschnitt 5.3.
 
-Offline-Import: Tarball nach `./import/` legen (`chmod 0644`) und `docker compose run --rm --no-deps panel releases import --fingerprint "$FP" /import/<datei>` ausführen.
+Den Tarball lädt man bei einem privaten Repository mit Token über die API (`install-panel.sh --compose` erledigt das); bei einem öffentlichen genügt die Download-URL des Assets. Ohne laufendes Panel: `docker compose run --rm --no-deps panel releases import --fingerprint "$FP" /import/<datei>`.
 
 ## 9. Kubernetes mit Helm
 
@@ -465,12 +566,13 @@ Migrationen laufen nur vorwärts. **Vor jedem Update ein Backup**; ein Downgrade
 VM:
 
 ```bash
-sudo bash install-panel.sh --upgrade --version v1.5.0 --key-fingerprint "$FP"
+sudo --preserve-env=GITHUB_TOKEN zenitdeck-panel-install                   # neuestes Release
+sudo --preserve-env=GITHUB_TOKEN zenitdeck-panel-install --version v1.5.0  # bestimmtes Release
 ```
 
-Das Script prüft das neue Release, führt `zenitdeck-panel-backup` aus, stoppt den Dienst, ersetzt Binary, Units und Hilfsprogramme (das alte Binary bleibt als `/usr/local/bin/zenitdeck-panel.previous`), migriert, startet und wartet auf `/healthz`. Schlägt die Migration fehl, bleibt der Dienst gestoppt: Ursache beheben oder Backup wiederherstellen und `zenitdeck-panel.previous` zurückkopieren. Das neue Agent-Release wird mit importiert; verbundene Agents aktualisiert man danach (INSTALL-AGENT.md 5).
+Das Script prüft das neue Release gegen den gepinnten Schlüssel (Abschnitt 2), führt `zenitdeck-panel-backup` aus, stoppt den Dienst, ersetzt Binary, Units und Hilfsprogramme (das alte Binary bleibt als `/usr/local/bin/zenitdeck-panel.previous`), migriert, startet und wartet auf `/healthz`. Schlägt die Migration fehl, bleibt der Dienst gestoppt: Ursache beheben oder Backup wiederherstellen und `zenitdeck-panel.previous` zurückkopieren. Das neue Agent-Release wird mit importiert; verbundene Agents aktualisiert man danach (INSTALL-AGENT.md 5).
 
-Docker Compose: Backup (10.4), `ZENITDECK_VERSION` in `.env` ändern, `docker compose pull && docker compose up -d`, dann neues Agent-Release importieren. Das TimescaleDB-Image nur bewusst aktualisieren (Erweiterungsversion danach mit `ALTER EXTENSION timescaledb UPDATE;` anheben).
+Docker Compose: `sudo --preserve-env=GITHUB_TOKEN bash /opt/zenitdeck/install-panel.sh --compose` (Dump, neues Image per Digest, Agent-Import). Von Hand: Backup (10.4), `./setup.sh --version v1.5.0`, `docker compose up -d --wait`, dann neues Agent-Release importieren. Das TimescaleDB-Image nur bewusst aktualisieren (Erweiterungsversion danach mit `ALTER EXTENSION timescaledb UPDATE;` anheben).
 
 Helm: Backup, dann `helm upgrade zenitdeck deploy/helm/zenitdeck -n zenitdeck --reuse-values --set image.digest=sha256:… --set releases.import.version=v1.5.0`. Die Strategie `Recreate` stellt sicher, dass nie zwei Versionen gleichzeitig migrieren.
 
@@ -479,7 +581,7 @@ Helm: Backup, dann `helm upgrade zenitdeck deploy/helm/zenitdeck -n zenitdeck --
 1. Zuerst die Agents entfernen oder einem anderen Panel zuordnen (INSTALL-AGENT.md 6). Server im Panel löschen widerruft ihre Zertifikate.
 2. Letztes Backup erstellen und den Master-Key aufbewahren, falls die Daten noch gebraucht werden könnten.
 3. Entfernen:
-   - VM: `sudo zenitdeck-panel-uninstall` entfernt Dienst, Units und Binaries und behält Konfiguration, Master-Key, Releases, Backups, Benutzer und das Deinstallationsprogramm selbst. `sudo zenitdeck-panel-uninstall --purge --yes` (auch direkt im Anschluss) löscht zusätzlich `/etc/zenitdeck` **einschließlich des Master-Keys**, `releases_dir`, `/var/backups/zenitdeck`, den Benutzer und sich selbst. Die Datenbank wird nie gelöscht; danach als Superuser `DROP DATABASE zenitdeck; DROP ROLE zenitdeck;`.
+   - VM: `sudo zenitdeck-panel-uninstall` entfernt Dienst, Units, Binaries und `zenitdeck-panel-install` und behält Konfiguration, Master-Key, Releases, Backups, Benutzer und das Deinstallationsprogramm selbst. `sudo zenitdeck-panel-uninstall --purge --yes` (auch direkt im Anschluss) löscht zusätzlich `/etc/zenitdeck` **einschließlich des Master-Keys**, `releases_dir`, `/var/backups/zenitdeck`, den Benutzer und sich selbst. Die Datenbank wird nie gelöscht; danach als Superuser `DROP DATABASE zenitdeck; DROP ROLE zenitdeck;`. Mit `--with-local-db` installierte Pakete (PostgreSQL, TimescaleDB, Caddy) und die Paketquellen `/etc/apt/sources.list.d/zenitdeck-*.list` bzw. `/etc/yum.repos.d/zenitdeck-*.repo` bleiben ebenfalls; bei Bedarf mit dem Paketmanager entfernen.
    - Docker Compose: `docker compose down` (Volumes bleiben), `docker compose down -v` löscht Datenbank und Releases unwiderruflich; danach `secrets/` und `panel.env` löschen.
    - Helm: `helm uninstall zenitdeck -n zenitdeck`. PersistentVolumeClaim und das Secret `zenitdeck-panel` bleiben bestehen und werden bei Bedarf von Hand gelöscht (`kubectl -n zenitdeck delete pvc,secret …`).
 
@@ -491,12 +593,17 @@ Die CLI (`zenitdeck-cli-<os>-<arch>` im Release) prüfen wie in Abschnitt 2, dan
 
 | Symptom | Ursache und Abhilfe |
 |---|---|
+| `install-panel.sh`: `no published release found` / `GitHub answered 404` | Privates Repository ohne Token: `GITHUB_TOKEN` setzen und mit `sudo --preserve-env=GITHUB_TOKEN` übergeben (`sudo` verwirft die Umgebung sonst). Oder es gibt noch kein Release (RELEASES.md). |
+| `install-panel.sh`: `the release key changed` | Das Release ist mit einem anderen Schlüssel signiert als dem gepinnten. Abbrechen und klären; nach einer bewussten Rotation INSTALL-AGENT.md 3.4. |
+| `install-panel.sh`: `no terminal to confirm the release key` | Nicht interaktiv: `--key-fingerprint sha256:…` aus den Release-Notes übergeben. |
+| `install-panel.sh --caddy`: kein Zertifikat | DNS zeigt nicht auf die VM oder 80/443 sind nicht erreichbar: `journalctl -u caddy`. |
+| Compose: `pull access denied` / `unauthorized` für `ghcr.io/…` | Privates Image: `docker login ghcr.io` mit klassischem Token (`read:packages`) oder Paket öffentlich machen (Abschnitt 8). |
 | `install.sh` antwortet 503 | Kein Agent-Release importiert: `releases import` (INSTALL-AGENT.md 3), `releases status`. |
 | `curl: (60) SSL certificate problem` beim Agent-Einzeiler | Panel liefert das Zertifikat der internen CA aus (Abschnitt 5). |
 | Dienst startet nicht: `no master key configured` / `read master key file` | `secrets.master_key_file` falsch oder nicht lesbar für `zenitdeck` (`root:zenitdeck 0640`). |
 | `database url missing` | `ZENITDECK_DATABASE_URL` in `/etc/zenitdeck/panel.env` leer. |
 | `install-panel.sh`: `… is not readable by the service user zenitdeck` | Zertifikat oder Schlüssel nur für root lesbar: Kopie unter `/etc/zenitdeck/tls` mit `root:zenitdeck 0640` (Abschnitt 5.2). |
-| Backup: `server version mismatch` | `pg_dump` älter als der Server: `postgresql-client-16` (oder neuer) aus PGDG installieren (Abschnitt 3.1). |
+| Backup: `server version mismatch` | `pg_dump` älter als der Server: `postgresql-client-16` (oder neuer) aus PGDG installieren (Abschnitt 3.1; `--with-local-db` installiert ihn). |
 | `/healthz` 503, Healthcheck `unhealthy` | Datenbank nicht erreichbar (`journalctl -u zenitdeck-panel`, `check`). |
 | `check`: `timescaledb … not created` | Erweiterung nach dem ersten Start angelegt: Metriken bleiben in normalen Tabellen. Bei einer neuen Installation Datenbank neu anlegen (Abschnitt 3.3). |
 | `check`: Schema neuer als Binary | Älteres Binary gegen eine bereits migrierte Datenbank: neueres Binary installieren oder Backup wiederherstellen. |
