@@ -53,6 +53,9 @@ Annahmen: Die Panel-VM und ihr Betriebssystem werden vom Admin-Team sicher betri
 - Client-Zertifikate: 90 Tage, automatische Erneuerung, Schlüssel bleibt auf dem Gerät (CSR-Verfahren).
 - Erneuerung nur unter Bedingungen, damit ein gestohlenes Zertifikat nicht beliebig verlängert oder ein fremder Schlüssel untergeschoben werden kann: Die CSR muss denselben öffentlichen Schlüssel wie das verbundene Zertifikat tragen, das Zertifikat muss im Erneuerungsfenster liegen (`agent.renewal_fraction` der Laufzeit, abzüglich `agent.renewal_slack`), und seit der letzten Ausstellung für den Agent muss `agent.renewal_min_interval` (Standard 1 h, geprüft gegen `agent_certs`, also auch über Panel-Neustarts hinweg) vergangen sein. Jede Ausstellung wird zusammen mit dem Audit-Eintrag `agent.cert_renew` in einer Transaktion geschrieben.
 - **Widerruf**: Das Panel ist einziger Prüfer und prüft bei jedem Verbindungsaufbau die Seriennummer gegen `agent_certs.revoked_at` → Widerruf wirkt sofort, bestehende Verbindungen werden getrennt. Keine CRL-/OCSP-Verteilung nötig.
+- **Vorgänger-Zertifikate**: Nach einer Erneuerung verbindet sich der Agent sofort mit dem neuen Zertifikat. Nimmt das Panel eine Verbindung mit einem Zertifikat an, widerruft es alle älteren Zertifikate desselben Agents (Audit `agent.cert_retire`). Ein entwendetes älteres Zertifikat kann daher nach der ersten Verbindung mit dem Nachfolger nicht mehr verwendet werden, auch wenn es formal noch gültig wäre.
+- **Ablauf während der Verbindung**: Die Liveness-Prüfung trennt Verbindungen, deren Client-Zertifikat abgelaufen ist (`zenitdeck_agent_disconnects_total{reason="cert_expired"}`); eine einmal aufgebaute Verbindung überdauert das Zertifikat nicht.
+- Fehler der Datenbank bei der Identitätsprüfung führen zu `unavailable`, nicht zu `permission_denied`: Ein vorübergehender Ausfall bringt Agents nicht dazu, eine Neuregistrierung zu empfehlen, und nur abgelehnte Zertifikate werden als solche gemeldet.
 - **CA-Rotation**: neue CA wird parallel ausgerollt (beide im Trust-Bundle der Agents), Agents erhalten neue Zertifikate, alte CA wird entfernt.
 
 ### 4.2 Signierte Aktionen und Replay-Schutz
@@ -74,7 +77,14 @@ Annahmen: Die Panel-VM und ihr Betriebssystem werden vom Admin-Team sicher betri
 - Nur typisierte Aktionen mit strikter Parametervalidierung (Unit-Namen per Regex, Paketnamen, Pfade kanonisiert und gegen `allowed_roots` geprüft, keine Shell-Interpolation – Prozesse werden mit Argument-Arrays gestartet).
 - Freie Befehle nur im **Terminal-Modus**: explizite, signierte Aktion; nur Rolle Admin (konfigurierbar Operator); Sitzung vollständig aufgezeichnet; lokal per Policy abschaltbar.
 - **Lokale Policy** in `/etc/zenitdeck/agent.json`: Fähigkeiten (Terminal, Dateimanager, Firewall, Pakete, Benutzer, Kubernetes) und erlaubte Pfade. Das Panel kann sie **nicht** ändern. Damit kann z. B. ein besonders sensibler Server ohne Terminal und Dateimanager betrieben werden, auch wenn das Panel kompromittiert ist.
-- Der Agent läuft als root (nötig für Pakete, Firewall, Benutzer), wird aber per systemd gehärtet, soweit es die Funktionen zulassen: `NoNewPrivileges` (für den Agent-Prozess selbst; Terminal-/Update-Kindprozesse laufen über einen eigenen Unit-Pfad), `ProtectKernelModules`, `ProtectKernelTunables` (Ausnahme Sysctl-Aktion), `ProtectClock`, `RestrictNamespaces`, `LockPersonality`, `MemoryDenyWriteExecute`, `SystemCallArchitectures=native`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`. Die genaue Liste wird pro Funktion getestet und in `deploy/systemd/` dokumentiert.
+- Der Agent läuft als root (nötig für Pakete, Firewall, Benutzer), wird aber per systemd gehärtet, soweit es die Funktionen zulassen. Maßgeblich ist `deploy/systemd/zenitdeck-agent.service`; die Unit, die `install.sh` schreibt, muss damit übereinstimmen (Test `TestAgentUnitInSync` in `panel/internal/web`).
+  - **Gesetzt**: `ProtectKernelModules=yes`, `ProtectClock=yes`, `LockPersonality=yes`, `RestrictRealtime=yes`, `SystemCallArchitectures=native`, `Restart=always`.
+  - **Bewusst nicht gesetzt**:
+    - `NoNewPrivileges`: Paket-Upgrades, Terminal-Sitzungen und das Selbst-Update starten privilegierte Hilfsprozesse (sudo, su, Paketmanager-Hooks).
+    - `ProtectSystem`/`ProtectHome`: Der Agent schreibt in `/etc` (Firewall, Benutzer, Sysctl, Dateimanager innerhalb von `allowed_roots`) und `/home` (`authorized_keys`).
+    - `ProtectKernelTunables`: wegen der Sysctl-Aktion.
+    - `RestrictNamespaces`/`MemoryDenyWriteExecute`: Sie würden an k3s-/RKE2-Installer und Container-Runtimes vererbt, die über den Agent gestartet werden.
+  - Die Begrenzung erfolgt stattdessen über typisierte, signierte Aktionen und die lokale Policy.
 - **Firewall-Schutz vor Selbstaussperrung**: Änderungen werden mit `rollback_after` (Standard 60 s) angewendet; ohne Bestätigung über eine *neue* Verbindung zum Panel rollt der Agent automatisch zurück. Regeln, die Agent-Ausgang zum Panel, SSH oder (bei Nodes) Kubernetes-Ports blockieren würden, erzeugen eine Warnung bzw. Blockade im Plan.
 
 ### 4.4 Cluster-Agent: minimale Rechte
@@ -152,8 +162,8 @@ Das Backend prüft die Bestätigung (Name im Request), nicht nur das Frontend.
 ### 4.10 Lieferkette und Installation
 
 - Agent-Binaries und `install.sh` werden mit dem **Release-Schlüssel** signiert, der nicht im Panel liegt. Der Agent prüft Updates gegen den im Binary eingebetteten Release-Public-Key. → Ein kompromittiertes Panel kann **keine** manipulierten Agent-Binaries per Selbst-Update verteilen.
-- `install.sh` enthält den Release-Public-Key und prüft Binary + `SHA256SUMS`-Signatur vor der Installation. Einschränkung: Das Script selbst kommt vom Panel. Für maximale Sicherheit kann es vorab aus dem Repo/Release bezogen und lokal geprüft werden (dokumentierte Alternative zum Einzeiler).
-- Enroll-Tokens: single-use, TTL (Standard 1 h), gehasht, Rate-Limit, Audit.
+- `install.sh` enthält den Release-Public-Key und prüft Binary + `SHA256SUMS`-Signatur vor der Installation. Einschränkung: Das Script selbst kommt vom Panel. Gegen ein kompromittiertes Panel hilft die **geprüfte Installation** (RELEASES.md „Geprüfte Installation“): Das Script wird zuerst gespeichert, `bash install.sh --show-key` gibt den SHA-256-Fingerprint des eingebetteten Release-Keys aus, der mit dem unabhängig veröffentlichten Fingerprint verglichen wird; erst dann wird es ausgeführt. Das Panel zeigt den Fingerprint und den passenden Befehl beim Erzeugen eines Tokens an (`release_key_fingerprint`, `verified_install_command`), das ersetzt aber nicht den Vergleich mit einer Quelle außerhalb des Panels.
+- Enroll-Tokens: single-use, TTL (Standard 1 h), gehasht, Rate-Limit, Audit. Offene Tokens sind auflistbar und können von Admins widerrufen werden (Audit `enroll_token.revoke`); verbrauchte und abgelaufene Tokens werden nach `enroll.token_retention` gelöscht.
 - Cluster-Agent-Image wird per Digest referenziert und mit cosign signiert.
 
 ---
@@ -219,7 +229,9 @@ Wiederherstellung: Cluster-Agent-Zertifikat widerrufen, Deployment und Secret l�
 |---|---|---|
 | Diebstahl eines Admin-Passworts | ohne 2FA kein Login | 2FA Pflicht, Sperre, Alarm bei Login von neuer IP |
 | Diebstahl eines kubeconfig-Tokens | Zugriff mit Rechten des Benutzers bis Ablauf | kurze TTL, Widerruf, Audit |
-| Abgefangenes Enroll-Token | Angreifer registriert fremden Rechner als Server | TTL 1 h, single-use, neuer Server erscheint im UI + Audit; Admin kann Zertifikat widerrufen |
+| Abgefangenes Enroll-Token | Angreifer registriert fremden Rechner als Server | TTL 1 h, single-use, Token vor Verwendung widerrufbar (`RevokeEnrollToken`), neuer Server erscheint im UI + Audit; Admin kann Zertifikat widerrufen |
+| Manipuliertes `install.sh` vom kompromittierten Panel | fremdes Binary wird installiert | geprüfte Installation: Fingerprint des Release-Keys im Script (`--show-key`) gegen veröffentlichten Fingerprint prüfen |
+| Gestohlenes älteres Agent-Zertifikat | Verbindung als Agent | Vorgänger werden bei der ersten Verbindung mit dem Nachfolger widerrufen; Ablauf trennt laufende Verbindungen |
 | DB-Backup gestohlen (ohne KEK) | Metadaten, Hashes lesbar; Geheimnisse nicht | KEK getrennt sichern |
 | MITM zwischen Agent und Panel | keine Wirkung | CA-Pinning, mTLS, signierte Aktionen |
 | Replay einer abgefangenen Aktion | abgelehnt | Nonce + Zeitfenster + Ziel-Bindung |
