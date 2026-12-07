@@ -54,6 +54,7 @@ jobs:
           make build-agent build-release-sign VERSION="$VERSION" \
             AGENT_RELEASE_PUBKEY_FILE="$RUNNER_TEMP/release.pub"
           make build-panel-release VERSION="$VERSION"
+          make build-cli-release VERSION="$VERSION"
 
       - name: Sign agent release
         env:
@@ -75,7 +76,9 @@ jobs:
           cp dist/releases/agent/"$VERSION"/* assets/
           cp dist/releases/release.pub assets/
           cp dist/zenitdeck-panel-linux-amd64 dist/zenitdeck-panel-linux-arm64 assets/
+          cp dist/zenitdeck-cli-* assets/
           (cd assets && sha256sum zenitdeck-panel-* > SHA256SUMS.panel)
+          (cd assets && sha256sum zenitdeck-cli-* > SHA256SUMS.cli)
           # Releases directory tarball, ready to unpack into the panel's releases_dir.
           tar -C dist/releases -czf "assets/zenitdeck-agent-releases-$VERSION.tar.gz" .
           ls -l assets

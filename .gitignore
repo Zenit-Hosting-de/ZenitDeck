@@ -5,6 +5,8 @@
 /agent/zenitdeck-agent
 /agent/cmd/zenitdeck-agent/zenitdeck-agent
 /panel/cmd/zenitdeck-panel/zenitdeck-panel
+/panel/cmd/zenitdeck/zenitdeck
+/panel/cmd/zenitdeck/zenitdeck.exe
 *.test
 *.out
 coverage.*
