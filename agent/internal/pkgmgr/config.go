@@ -18,6 +18,7 @@ import (
 //	  "query_timeout_minutes": 10,
 //	  "progress_interval_ms": 1000,
 //	  "reboot_method": "auto",
+//	  "reboot_check_interval_seconds": 900,
 //	  "apt": {"full_upgrade": true, "use_unattended_upgrade": true, "lock_timeout_seconds": 120, "needrestart_mode": "l"},
 //	  "dnf": {"security_minimal": true},
 //	  "pacman": {"db_path": "/var/lib/zenitdeck/pacman-db"}
@@ -44,10 +45,14 @@ type Config struct {
 	// RebootMethod is "auto" (systemd-run if present, else timer),
 	// "systemd-run" (transient systemd timer, survives an agent restart) or
 	// "timer" (in-process timer, then systemctl reboot).
-	RebootMethod string       `json:"reboot_method"`
-	APT          APTConfig    `json:"apt"`
-	DNF          DNFConfig    `json:"dnf"`
-	Pacman       PacmanConfig `json:"pacman"`
+	RebootMethod string `json:"reboot_method"`
+	// RebootCheckIntervalSeconds is the interval at which the agent checks
+	// whether a reboot is required and reports changes as reboot_required /
+	// reboot_not_required events (only with policy.packages).
+	RebootCheckIntervalSeconds int          `json:"reboot_check_interval_seconds"`
+	APT                        APTConfig    `json:"apt"`
+	DNF                        DNFConfig    `json:"dnf"`
+	Pacman                     PacmanConfig `json:"pacman"`
 }
 
 // APTConfig configures the apt backend.
@@ -90,6 +95,9 @@ const (
 	DefaultMaxExecTimeoutMinutes = 240
 	DefaultQueryTimeoutMinutes   = 10
 	DefaultProgressIntervalMS    = 1000
+	DefaultRebootCheckSeconds    = 900
+	MinRebootCheckSeconds        = 60
+	MaxRebootCheckSeconds        = 86400
 	DefaultAPTLockTimeoutSeconds = 120
 	DefaultPacmanDBPath          = "/var/lib/zenitdeck/pacman-db"
 )
@@ -104,16 +112,17 @@ const (
 // DefaultConfig returns the documented defaults.
 func DefaultConfig() Config {
 	return Config{
-		Manager:               "auto",
-		ExecMode:              ExecAuto,
-		ExecTimeoutMinutes:    DefaultExecTimeoutMinutes,
-		MaxExecTimeoutMinutes: DefaultMaxExecTimeoutMinutes,
-		QueryTimeoutMinutes:   DefaultQueryTimeoutMinutes,
-		ProgressIntervalMS:    DefaultProgressIntervalMS,
-		RebootMethod:          RebootAuto,
-		APT:                   APTConfig{FullUpgrade: true, UseUnattendedUpgrade: true, LockTimeoutSeconds: DefaultAPTLockTimeoutSeconds, NeedrestartMode: "l"},
-		DNF:                   DNFConfig{SecurityMinimal: true},
-		Pacman:                PacmanConfig{DBPath: DefaultPacmanDBPath},
+		Manager:                    "auto",
+		ExecMode:                   ExecAuto,
+		ExecTimeoutMinutes:         DefaultExecTimeoutMinutes,
+		MaxExecTimeoutMinutes:      DefaultMaxExecTimeoutMinutes,
+		QueryTimeoutMinutes:        DefaultQueryTimeoutMinutes,
+		ProgressIntervalMS:         DefaultProgressIntervalMS,
+		RebootMethod:               RebootAuto,
+		RebootCheckIntervalSeconds: DefaultRebootCheckSeconds,
+		APT:                        APTConfig{FullUpgrade: true, UseUnattendedUpgrade: true, LockTimeoutSeconds: DefaultAPTLockTimeoutSeconds, NeedrestartMode: "l"},
+		DNF:                        DNFConfig{SecurityMinimal: true},
+		Pacman:                     PacmanConfig{DBPath: DefaultPacmanDBPath},
 	}
 }
 
@@ -149,6 +158,9 @@ func (c Config) Validate() error {
 	default:
 		add("reboot_method", fmt.Errorf("unknown method %q (auto, systemd-run, timer)", c.RebootMethod))
 	}
+	if c.RebootCheckIntervalSeconds < MinRebootCheckSeconds || c.RebootCheckIntervalSeconds > MaxRebootCheckSeconds {
+		add("reboot_check_interval_seconds", fmt.Errorf("must be between %d and %d", MinRebootCheckSeconds, MaxRebootCheckSeconds))
+	}
 	if c.APT.LockTimeoutSeconds < 0 || c.APT.LockTimeoutSeconds > 3600 {
 		add("apt.lock_timeout_seconds", errors.New("must be between 0 and 3600"))
 	}
@@ -177,6 +189,11 @@ func (c Config) ExecTimeout(requestedSeconds uint32) time.Duration {
 // QueryTimeout returns the timeout of non-upgrade operations.
 func (c Config) QueryTimeout() time.Duration {
 	return time.Duration(c.QueryTimeoutMinutes) * time.Minute
+}
+
+// RebootCheckInterval returns the interval of the reboot status watcher.
+func (c Config) RebootCheckInterval() time.Duration {
+	return time.Duration(c.RebootCheckIntervalSeconds) * time.Second
 }
 
 // ProgressInterval returns the progress batching interval.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ type fakeBus struct {
 	typeProps map[string]map[string]any
 	jobResult string // "" = never completes
 	jobErr    error
+	propsErr  map[string]error
 	calls     []string
 	closed    bool
 }
@@ -71,6 +73,9 @@ func (f *fakeBus) ListUnitFilesByPatternsContext(context.Context, []string, []st
 }
 
 func (f *fakeBus) GetUnitPropertiesContext(_ context.Context, unit string) (map[string]any, error) {
+	if err := f.propsErr[unit]; err != nil {
+		return nil, err
+	}
 	p, ok := f.props[unit]
 	if !ok {
 		return map[string]any{"Id": unit, "LoadState": "not-found", "ActiveState": "inactive", "SubState": "dead"}, nil
@@ -363,6 +368,110 @@ func TestControlUnit(t *testing.T) {
 			}
 			if strings.Join(got, "|") != strings.Join(tt.wantCalls, "|") {
 				t.Fatalf("calls = %v, want %v", got, tt.wantCalls)
+			}
+		})
+	}
+}
+
+// sshAlias registers ssh.service with its Debian alias sshd.service.
+func sshAlias(b *fakeBus) {
+	ssh := map[string]any{"Id": "ssh.service", "Names": []string{"ssh.service", "sshd.service"},
+		"LoadState": "loaded", "ActiveState": "active", "SubState": "running"}
+	b.props["ssh.service"] = ssh
+	b.props["sshd.service"] = ssh
+}
+
+func TestControlUnitProtectedAliases(t *testing.T) {
+	stop := agentv1.UnitOperation_UNIT_OPERATION_STOP
+	tests := []struct {
+		name      string
+		unit      string
+		op        agentv1.UnitOperation
+		protected []string
+		bus       func(*fakeBus)
+		wantErr   error
+		wantCall  string
+	}{
+		{name: "direct name", unit: "ssh.service", op: stop, protected: []string{"ssh.service"}, bus: sshAlias, wantErr: ErrProtected},
+		{name: "alias of protected unit", unit: "sshd.service", op: stop, protected: []string{"ssh.service"}, bus: sshAlias, wantErr: ErrProtected},
+		{name: "canonical name of protected alias", unit: "ssh.service", op: agentv1.UnitOperation_UNIT_OPERATION_RESTART,
+			protected: []string{"sshd.service"}, bus: sshAlias, wantErr: ErrProtected},
+		{name: "disable alias refused", unit: "sshd.service", op: agentv1.UnitOperation_UNIT_OPERATION_DISABLE,
+			protected: []string{"ssh.service"}, bus: sshAlias, wantErr: ErrProtected},
+		{name: "unrelated unit", unit: "nginx.service", op: stop, protected: []string{"ssh.service"}, bus: sshAlias,
+			wantCall: "stop/replace nginx.service"},
+		{name: "start of alias allowed", unit: "sshd.service", op: agentv1.UnitOperation_UNIT_OPERATION_START,
+			protected: []string{"ssh.service"}, bus: sshAlias, wantCall: "start/replace sshd.service"},
+		{name: "resolution error refused", unit: "nginx.service", op: stop, protected: []string{"ssh.service"},
+			bus: func(b *fakeBus) { b.propsErr = map[string]error{"nginx.service": errors.New("dbus timeout")} }, wantErr: ErrUnresolved},
+		{name: "no protected units skips resolution", unit: "nginx.service", op: stop, protected: []string{},
+			bus: func(b *fakeBus) { b.propsErr = map[string]error{"nginx.service": errors.New("dbus timeout")} }, wantErr: nil, wantCall: "stop/replace nginx.service"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bus := newFake()
+			tt.bus(bus)
+			m := newManager(t, bus, Config{ProtectedUnits: tt.protected})
+			_, err := m.ControlUnit(context.Background(), tt.unit, tt.op)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tt.wantErr)
+				}
+				for _, c := range bus.calls {
+					if !strings.HasPrefix(c, "typeprops") {
+						t.Fatalf("operation executed despite refusal: %v", bus.calls)
+					}
+				}
+				return
+			}
+			if tt.wantCall == "" {
+				t.Fatal("test case needs wantErr or wantCall")
+			}
+			// A status read after the operation may fail in the fake (props
+			// error); only the executed job matters here.
+			if !slices.Contains(bus.calls, tt.wantCall) {
+				t.Fatalf("calls = %v, want %q (err %v)", bus.calls, tt.wantCall, err)
+			}
+		})
+	}
+}
+
+func TestProtectedFlag(t *testing.T) {
+	tests := []struct {
+		name      string
+		protected []string
+		unit      string
+		want      bool
+	}{
+		{name: "agent unit by default", protected: nil, unit: AgentUnit, want: true},
+		{name: "plain unit", protected: nil, unit: "nginx.service", want: false},
+		{name: "alias resolved in status", protected: []string{"sshd.service"}, unit: "ssh.service", want: true},
+		{name: "protection disabled", protected: []string{}, unit: AgentUnit, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bus := newFake()
+			sshAlias(bus)
+			bus.units = append(bus.units, dbus.UnitStatus{Name: AgentUnit, LoadState: "loaded", ActiveState: "active", SubState: "running"})
+			m := newManager(t, bus, Config{ProtectedUnits: tt.protected})
+			u, err := m.UnitStatus(context.Background(), tt.unit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.GetProtected() != tt.want {
+				t.Fatalf("UnitStatus protected = %v, want %v", u.GetProtected(), tt.want)
+			}
+			if tt.unit == "ssh.service" {
+				return // not part of the listed units
+			}
+			list, err := m.ListUnits(context.Background(), nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, lu := range list {
+				if lu.GetName() == tt.unit && lu.GetProtected() != tt.want {
+					t.Fatalf("ListUnits protected = %v, want %v", lu.GetProtected(), tt.want)
+				}
 			}
 		})
 	}

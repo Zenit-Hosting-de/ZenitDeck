@@ -4,11 +4,16 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/inventory"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/journal"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/streams"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/systemd"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/terminal/termconfig"
 )
 
 const validFP = "sha256:3f1c000000000000000000000000000000000000000000000000000000000abc"
@@ -253,7 +258,8 @@ func TestInventoryDefaultsMatch(t *testing.T) {
 var agentExamplePath = filepath.Join("..", "..", "..", "deploy", "config", "agent.example.json")
 
 // TestAgentExample keeps deploy/config/agent.example.json loadable and equal
-// to the defaults (it documents them), apart from the panel section.
+// to the defaults (it documents them), apart from the panel section. The
+// optional services and metrics fields are spelled out with their defaults.
 func TestAgentExample(t *testing.T) {
 	c, err := Load(agentExamplePath)
 	if err != nil {
@@ -261,10 +267,84 @@ func TestAgentExample(t *testing.T) {
 	}
 	want := Default()
 	want.Panel = c.Panel
+	want.Services = defaultServices()
 	got, _ := json.Marshal(c)
 	exp, _ := json.Marshal(want)
 	if string(got) != string(exp) {
 		t.Fatalf("agent.example.json differs from the defaults:\n got %s\nwant %s", got, exp)
+	}
+}
+
+// jsonKeys lists the dotted JSON keys of all leaf fields of a struct type.
+func jsonKeys(t reflect.Type, prefix string) []string {
+	var keys []string
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "-" {
+			continue
+		}
+		if name == "" {
+			name = f.Name
+		}
+		if f.Type.Kind() == reflect.Struct {
+			keys = append(keys, jsonKeys(f.Type, prefix+name+".")...)
+			continue
+		}
+		keys = append(keys, prefix+name)
+	}
+	return keys
+}
+
+// docKeys lists the dotted keys of all leaves of a decoded JSON document.
+func docKeys(v any, prefix string) []string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return []string{strings.TrimSuffix(prefix, ".")}
+	}
+	var keys []string
+	for k, sub := range m {
+		keys = append(keys, docKeys(sub, prefix+k+".")...)
+	}
+	return keys
+}
+
+// TestAgentExampleIsComplete keeps deploy/config/agent.example.json the
+// complete field reference: every key reachable from Config must appear in
+// it and it must not contain unknown keys.
+func TestAgentExampleIsComplete(t *testing.T) {
+	data, err := os.ReadFile(agentExamplePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	want := jsonKeys(reflect.TypeFor[Config](), "")
+	if len(want) < 60 {
+		t.Fatalf("only %d keys found by reflection: %v", len(want), want)
+	}
+	got := docKeys(doc, "")
+	tests := []struct {
+		name     string
+		from, in []string
+		msg      string
+	}{
+		{"missing", want, got, "agent.example.json lacks %q"},
+		{"unknown", got, want, "agent.example.json has unknown key %q"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, k := range tt.from {
+				if !slices.Contains(tt.in, k) {
+					t.Errorf(tt.msg, k)
+				}
+			}
+		})
 	}
 }
 
@@ -332,5 +412,16 @@ func TestPolicyLaterCapabilities(t *testing.T) {
 				t.Fatalf("reloaded = %+v (%v), %v", r.Policy, r.PolicyNotices(), err)
 			}
 		})
+	}
+}
+
+// defaultServices returns the services section with every default spelled
+// out, as agent.example.json documents it.
+func defaultServices() Services {
+	return Services{
+		Systemd:  systemd.Config{}.WithDefaults(),
+		Journal:  journal.Config{}.WithDefaults(),
+		Streams:  streams.Config{}.WithDefaults(),
+		Terminal: termconfig.Config{}.WithDefaults(),
 	}
 }

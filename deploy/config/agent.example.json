@@ -7,7 +7,10 @@
   "metrics": {
     "interval_seconds": 10,
     "buffer_max_minutes": 60,
-    "batch_max_samples": 60
+    "batch_max_samples": 60,
+    "fs_types": [],
+    "net_exclude": [],
+    "disk_devices": []
   },
   "clock": {
     "max_correction_seconds": 600
@@ -19,6 +22,75 @@
   "inventory": {
     "max_interfaces": 64,
     "max_addresses_per_interface": 16
+  },
+  "services": {
+    "systemd": {
+      "protected_units": ["zenitdeck-agent.service"],
+      "job_timeout_seconds": 90,
+      "failed_poll_seconds": 10
+    },
+    "journal": {
+      "journalctl_path": "/usr/bin/journalctl",
+      "default_limit": 500,
+      "max_limit": 5000,
+      "grep_scan_limit": 50000,
+      "query_timeout_seconds": 30,
+      "follow_max_lines_per_second": 200,
+      "follow_batch_max_entries": 100,
+      "follow_batch_interval_ms": 250,
+      "max_backlog": 1000
+    },
+    "streams": {
+      "max_concurrent": 16,
+      "close_timeout_seconds": 5
+    },
+    "terminal": {
+      "idle_timeout_seconds": 900,
+      "max_duration_seconds": 14400,
+      "kill_grace_seconds": 2,
+      "output_chunk_bytes": 32768,
+      "flush_millis": 20,
+      "path": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "default_term": "xterm-256color",
+      "passwd_file": "/etc/passwd",
+      "group_file": "/etc/group",
+      "shells_file": "/etc/shells",
+      "proc_dir": "/proc"
+    }
+  },
+  "packages": {
+    "manager": "auto",
+    "exec_mode": "auto",
+    "exec_timeout_minutes": 60,
+    "max_exec_timeout_minutes": 240,
+    "query_timeout_minutes": 10,
+    "progress_interval_ms": 1000,
+    "reboot_method": "auto",
+    "reboot_check_interval_seconds": 900,
+    "apt": {
+      "full_upgrade": true,
+      "use_unattended_upgrade": true,
+      "lock_timeout_seconds": 120,
+      "needrestart_mode": "l"
+    },
+    "dnf": {
+      "security_minimal": true
+    },
+    "pacman": {
+      "db_path": "/var/lib/zenitdeck/pacman-db"
+    }
+  },
+  "sysctl": {
+    "deny": ["kernel.modprobe", "kernel.core_pattern", "kernel.poweroff_cmd", "kernel.hotplug", "kernel.usermodehelper", "fs.binfmt_misc"],
+    "drop_in_path": "/etc/sysctl.d/90-zenitdeck.conf"
+  },
+  "time_sync": {
+    "chrony_configs": ["/etc/chrony/chrony.conf", "/etc/chrony.conf"],
+    "chrony_drop_in": "/etc/chrony.d/zenitdeck.conf",
+    "chrony_units": ["chronyd.service", "chrony.service"],
+    "timesyncd_drop_in": "/etc/systemd/timesyncd.conf.d/90-zenitdeck.conf",
+    "ntp_configs": ["/etc/ntpsec/ntp.conf", "/etc/ntp.conf"],
+    "command_timeout_seconds": 30
   },
   "policy": {
     "terminal": true,

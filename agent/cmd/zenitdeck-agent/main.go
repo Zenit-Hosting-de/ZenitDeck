@@ -22,6 +22,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -277,6 +279,9 @@ func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
 	if cfg.Policy.Services {
 		go reportFailedUnits(ctx, feat.units, client, log)
 	}
+	if cfg.Policy.Packages && feat.rebootStatus != nil {
+		go reportRebootStatus(ctx, cfg.Packages, feat.rebootStatus, client, log)
+	}
 
 	err = client.Run(ctx)
 	cancel()
@@ -292,6 +297,8 @@ type features struct {
 	units   *systemd.Manager
 	streams *streams.Manager
 	caps    *agentv1.Capabilities
+	// rebootStatus is nil when the host has no supported package manager.
+	rebootStatus pkgmgr.RebootStatusFunc
 }
 
 func (f *features) close() {
@@ -341,6 +348,9 @@ func registerFeatures(cfg config.Config, stateDir string, d *actions.Dispatcher,
 		return nil, fmt.Errorf("packages: %w", err)
 	}
 	packages.Register(d, pkgHandler)
+	if pkgHandler.Manager != nil {
+		f.rebootStatus = pkgHandler.Manager.RebootStatus
+	}
 
 	sc, err := sysctl.New("/", cfg.Sysctl)
 	if err != nil {
@@ -385,6 +395,39 @@ func reportFailedUnits(ctx context.Context, units *systemd.Manager, client *conn
 		}
 		return ok
 	})
+}
+
+// reportRebootStatus sends reboot_required / reboot_not_required events
+// when the reboot status changes.
+func reportRebootStatus(ctx context.Context, cfg pkgmgr.Config, status pkgmgr.RebootStatusFunc, client *conn.Client, log *slog.Logger) {
+	query := func(ctx context.Context) (*pkgmgr.RebootInfo, error) {
+		ctx, cancel := context.WithTimeout(ctx, cfg.QueryTimeout())
+		defer cancel()
+		ri, err := status(ctx)
+		if err != nil && ctx.Err() == nil {
+			log.Warn("reboot status check failed", "err", err)
+		}
+		return ri, err
+	}
+	pkgmgr.WatchReboot(ctx, cfg.RebootCheckInterval(), query, func(_ context.Context, ev pkgmgr.RebootEvent) bool {
+		ok := client.SendEvent(rebootEvent(ev))
+		log.Info("reboot status changed", "kind", ev.Kind, "reasons", ev.Reasons, "reported", ok)
+		return ok
+	})
+}
+
+// rebootEvent converts a reboot status change into the agent event the
+// panel alert evaluator matches.
+func rebootEvent(ev pkgmgr.RebootEvent) *agentv1.Event {
+	if ev.Kind == pkgmgr.EventRebootNotRequired {
+		return &agentv1.Event{Kind: ev.Kind, Message: "no reboot is required", Time: timestamppb.New(ev.Time)}
+	}
+	msg := "a reboot is required"
+	if len(ev.Reasons) > 0 {
+		msg += " (" + strings.Join(ev.Reasons, "; ") + ")"
+	}
+	attrs := map[string]string{"reasons": strings.Join(ev.Reasons, "\n"), "truncated": strconv.FormatBool(ev.Truncated)}
+	return &agentv1.Event{Kind: ev.Kind, Message: msg, Attributes: attrs, Time: timestamppb.New(ev.Time)}
 }
 
 // unitEvent converts a systemd unit event into the agent event the panel

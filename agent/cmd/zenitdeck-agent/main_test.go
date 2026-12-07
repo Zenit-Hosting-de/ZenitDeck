@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/config"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/identity"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/pkgmgr"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/systemd"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/testpki"
 
@@ -176,6 +178,40 @@ func TestUnitEvent(t *testing.T) {
 				if ev.GetAttributes()[k] != v {
 					t.Fatalf("attributes = %v", ev.GetAttributes())
 				}
+			}
+		})
+	}
+}
+
+func TestRebootEvent(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name    string
+		ev      pkgmgr.RebootEvent
+		kind    string
+		message string
+		attrs   map[string]string
+	}{
+		{name: "required", ev: pkgmgr.RebootEvent{Kind: pkgmgr.EventRebootRequired, Reasons: []string{"kernel", "libc6"}, Time: now},
+			kind: "reboot_required", message: "a reboot is required (kernel; libc6)",
+			attrs: map[string]string{"reasons": "kernel\nlibc6", "truncated": "false"}},
+		{name: "required truncated", ev: pkgmgr.RebootEvent{Kind: pkgmgr.EventRebootRequired, Reasons: []string{"kernel"}, Truncated: true, Time: now},
+			kind: "reboot_required", message: "a reboot is required (kernel)",
+			attrs: map[string]string{"reasons": "kernel", "truncated": "true"}},
+		{name: "required without reasons", ev: pkgmgr.RebootEvent{Kind: pkgmgr.EventRebootRequired, Time: now},
+			kind: "reboot_required", message: "a reboot is required",
+			attrs: map[string]string{"reasons": "", "truncated": "false"}},
+		{name: "not required", ev: pkgmgr.RebootEvent{Kind: pkgmgr.EventRebootNotRequired, Time: now},
+			kind: "reboot_not_required", message: "no reboot is required", attrs: map[string]string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev := rebootEvent(tt.ev)
+			if ev.GetKind() != tt.kind || ev.GetMessage() != tt.message || !ev.GetTime().AsTime().Equal(now) {
+				t.Fatalf("event = %v", ev)
+			}
+			if !maps.Equal(ev.GetAttributes(), tt.attrs) {
+				t.Fatalf("attributes = %v", ev.GetAttributes())
 			}
 		})
 	}

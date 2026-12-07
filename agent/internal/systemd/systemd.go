@@ -56,7 +56,11 @@ func SystemDialer(ctx context.Context) (Bus, error) {
 // Errors.
 var (
 	ErrProtected = errors.New("unit is protected by the local agent configuration")
-	ErrJobFailed = errors.New("systemd job did not complete")
+	// ErrUnresolved: the names (id and aliases) of a unit could not be read
+	// before a stop, restart or disable, so the protected unit check cannot
+	// be applied; the operation is refused (fail closed).
+	ErrUnresolved = errors.New("unit names could not be resolved for the protected unit check")
+	ErrJobFailed  = errors.New("systemd job did not complete")
 )
 
 // Manager implements the service operations.
@@ -123,6 +127,7 @@ func (m *Manager) CheckOperation(unit string, op agentv1.UnitOperation) error {
 		return nil
 	case agentv1.UnitOperation_UNIT_OPERATION_STOP, agentv1.UnitOperation_UNIT_OPERATION_RESTART,
 		agentv1.UnitOperation_UNIT_OPERATION_DISABLE:
+		// Plain name check only; aliases are resolved by ControlUnit.
 		if m.Protected(unit) {
 			return fmt.Errorf("%s %s: %w", strings.ToLower(strings.TrimPrefix(op.String(), "UNIT_OPERATION_")), unit, ErrProtected)
 		}
@@ -131,7 +136,8 @@ func (m *Manager) CheckOperation(unit string, op agentv1.UnitOperation) error {
 	return fmt.Errorf("unsupported operation %v", op)
 }
 
-// Protected reports whether unit is in the protected list.
+// Protected reports whether unit is in the protected list (plain name
+// comparison; ControlUnit additionally checks the unit's id and aliases).
 func (m *Manager) Protected(unit string) bool {
 	for _, p := range m.cfg.ProtectedUnits {
 		if p == unit {
@@ -139,6 +145,61 @@ func (m *Manager) Protected(unit string) bool {
 		}
 	}
 	return false
+}
+
+// protectedOp reports whether op is refused for protected units.
+func protectedOp(op agentv1.UnitOperation) bool {
+	switch op {
+	case agentv1.UnitOperation_UNIT_OPERATION_STOP, agentv1.UnitOperation_UNIT_OPERATION_RESTART,
+		agentv1.UnitOperation_UNIT_OPERATION_DISABLE:
+		return true
+	}
+	return false
+}
+
+// unitNames returns the requested name plus the unit's Id and Names
+// properties (systemd resolves aliases such as sshd.service -> ssh.service
+// in StopUnit/RestartUnit/DisableUnitFiles, so every name must be checked).
+func unitNames(unit string, props map[string]any) []string {
+	names := []string{unit}
+	if id := str(props["Id"]); id != "" {
+		names = append(names, id)
+	}
+	if ns, ok := props["Names"].([]string); ok {
+		names = append(names, ns...)
+	}
+	return names
+}
+
+// protectedName returns the first protected name among names, if any.
+func (m *Manager) protectedName(names []string) (string, bool) {
+	for _, n := range names {
+		if m.Protected(n) {
+			return n, true
+		}
+	}
+	return "", false
+}
+
+// checkResolved enforces protected_units on the canonical unit: it reads the
+// unit's Id and Names over D-Bus and refuses op when any of them is
+// protected, or when the names cannot be read.
+func (m *Manager) checkResolved(ctx context.Context, bus Bus, unit string, op agentv1.UnitOperation) error {
+	if !protectedOp(op) || len(m.cfg.ProtectedUnits) == 0 {
+		return nil
+	}
+	opn := strings.ToLower(strings.TrimPrefix(op.String(), "UNIT_OPERATION_"))
+	props, err := bus.GetUnitPropertiesContext(ctx, unit)
+	if err != nil {
+		return fmt.Errorf("%s %s: %w: %w", opn, unit, ErrUnresolved, err)
+	}
+	if name, ok := m.protectedName(unitNames(unit, props)); ok {
+		if name == unit {
+			return fmt.Errorf("%s %s: %w", opn, unit, ErrProtected)
+		}
+		return fmt.Errorf("%s %s (alias of protected %s): %w", opn, unit, name, ErrProtected)
+	}
+	return nil
 }
 
 // ListUnits returns the loaded units matching patterns and states, restricted
@@ -183,6 +244,7 @@ func (m *Manager) ListUnits(ctx context.Context, patterns, states []string) ([]*
 			ActiveState:   u.ActiveState,
 			SubState:      u.SubState,
 			UnitFileState: fileStates[u.Name],
+			Protected:     m.Protected(u.Name),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -217,6 +279,7 @@ func (m *Manager) UnitStatus(ctx context.Context, unit string) (*agentv1.Unit, e
 	if id := str(props["Id"]); id != "" && ValidateUnitName(id) == nil {
 		u.Name = id
 	}
+	_, u.Protected = m.protectedName(unitNames(unit, props))
 	ts := u64(props["StateChangeTimestamp"])
 	if ts == 0 {
 		ts = u64(props["ActiveEnterTimestamp"])
@@ -255,6 +318,9 @@ func (m *Manager) ControlUnit(ctx context.Context, unit string, op agentv1.UnitO
 	}
 	bus, err := m.conn(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := m.checkResolved(ctx, bus, unit, op); err != nil {
 		return nil, err
 	}
 	var job func(context.Context, string, string, chan<- string) (int, error)
