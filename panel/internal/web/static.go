@@ -3,8 +3,10 @@ package web
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/x509"
 	"embed"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -254,6 +256,37 @@ func ParseReleasePublicKey(data []byte) (string, error) {
 	}
 	out := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: block.Bytes})
 	return strings.TrimRight(string(out), "\n"), nil
+}
+
+// ReleaseKeyFingerprint returns "sha256:<hex>" of the DER encoded release
+// public key in <releasesDir>/release.pub, the key install.sh verifies the
+// agent with (install.sh --show-key prints the same value).
+func ReleaseKeyFingerprint(releasesDir string) (string, error) {
+	root, err := os.OpenRoot(releasesDir)
+	if err != nil {
+		return "", fmt.Errorf("%w: releases directory: %w", ErrReleaseUnavailable, err)
+	}
+	defer root.Close()
+	pubPEM, err := readSmall(root, "release.pub")
+	if err != nil {
+		return "", fmt.Errorf("%w: release.pub: %w", ErrReleaseUnavailable, err)
+	}
+	canonical, err := ParseReleasePublicKey(pubPEM)
+	if err != nil {
+		return "", fmt.Errorf("%w: release.pub: %w", ErrReleaseUnavailable, err)
+	}
+	return PublicKeyFingerprint(canonical)
+}
+
+// PublicKeyFingerprint returns "sha256:<hex>" of the DER bytes of a PEM
+// "PUBLIC KEY" block.
+func PublicKeyFingerprint(pemKey string) (string, error) {
+	block, _ := pem.Decode([]byte(pemKey))
+	if block == nil || block.Type != "PUBLIC KEY" {
+		return "", errors.New("expected a PEM \"PUBLIC KEY\" block")
+	}
+	sum := sha256.Sum256(block.Bytes)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
 var installTmpl = template.Must(template.New("install.sh").Funcs(template.FuncMap{"sq": shellQuote}).Parse(installScriptTemplate))

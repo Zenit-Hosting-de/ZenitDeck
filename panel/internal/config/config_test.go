@@ -104,6 +104,11 @@ func TestLoad(t *testing.T) {
 		{name: "no event log budget", env: base, file: `{"agent":{"event_log_per_minute":0}}`, wantErr: true},
 		{name: "zero key reload interval", env: base, file: `{"agent":{"signing_keys_reload_interval":"0s"}}`, wantErr: true},
 		{name: "zero rate limit audit interval", env: base, file: `{"enroll":{"rate_limit_audit_interval":"0s"}}`, wantErr: true},
+		{name: "token cleanup too often", env: base, file: `{"enroll":{"token_cleanup_interval":"1s"}}`, wantErr: true},
+		{name: "negative token retention", env: base, file: `{"enroll":{"token_retention":"-1h"}}`, wantErr: true},
+		{name: "zero token retention", env: base, file: `{"enroll":{"token_retention":"0s"}}`},
+		{name: "db timeout too short", env: base, file: `{"agent":{"db_timeout":"1ms"}}`, wantErr: true},
+		{name: "db timeout too long", env: base, file: `{"agent":{"db_timeout":"2m"}}`, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

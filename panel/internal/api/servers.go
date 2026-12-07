@@ -96,10 +96,64 @@ func (h *ServerHandler) CreateEnrollToken(ctx context.Context, req *connect.Requ
 		return nil, h.writeFailed(ctx, entry, err)
 	}
 	return connect.NewResponse(&apiv1.CreateEnrollTokenResponse{
-		Token:          tok.Value,
-		ExpiresAt:      timestamppb.New(tok.ExpiresAt),
-		InstallCommand: tok.InstallCommand,
+		Token:                  tok.Value,
+		ExpiresAt:              timestamppb.New(tok.ExpiresAt),
+		InstallCommand:         tok.InstallCommand,
+		Id:                     tok.ID.String(),
+		ReleaseKeyFingerprint:  tok.ReleaseKeyFingerprint,
+		VerifiedInstallCommand: tok.VerifiedInstallCommand,
 	}), nil
+}
+
+// ListEnrollTokens returns the open enrollment tokens (never their value).
+func (h *ServerHandler) ListEnrollTokens(ctx context.Context, _ *connect.Request[apiv1.ListEnrollTokensRequest]) (*connect.Response[apiv1.ListEnrollTokensResponse], error) {
+	toks, err := h.enroll.ListOpenTokens(ctx, h.q)
+	if err != nil {
+		return nil, h.internal("list enrollment tokens", err)
+	}
+	out := make([]*apiv1.EnrollToken, 0, len(toks))
+	for _, t := range toks {
+		out = append(out, enrollTokenToProto(t))
+	}
+	return connect.NewResponse(&apiv1.ListEnrollTokensResponse{Tokens: out}), nil
+}
+
+func enrollTokenToProto(t enroll.OpenToken) *apiv1.EnrollToken {
+	return &apiv1.EnrollToken{
+		Id: t.ID.String(), Name: t.Name, Labels: t.Labels, CreatedBy: t.CreatedBy,
+		CreatedAt: timestamppb.New(t.CreatedAt), ExpiresAt: timestamppb.New(t.ExpiresAt),
+	}
+}
+
+var errTokenNotFound = connect.NewError(connect.CodeNotFound, enroll.ErrTokenNotFound)
+
+// RevokeEnrollToken deletes an open enrollment token (e.g. one that leaked
+// into a ticket) before its TTL runs out. Audited as enroll_token.revoke.
+func (h *ServerHandler) RevokeEnrollToken(ctx context.Context, req *connect.Request[apiv1.RevokeEnrollTokenRequest]) (*connect.Response[apiv1.RevokeEnrollTokenResponse], error) {
+	id, err := uuid.Parse(req.Msg.GetId())
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid token id"))
+	}
+	p := mustPrincipal(ctx)
+	entry := actorEntry(ctx, p, "enroll_token.revoke")
+	entry.TargetKind, entry.TargetID = "enroll_token", id.String()
+	err = pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
+		row, err := h.enroll.RevokeToken(ctx, sqlc.New(tx), id)
+		if err != nil {
+			return err
+		}
+		e := entry
+		e.Details = map[string]any{"name": row.Name, "expires_at": row.ExpiresAt.UTC().Format(time.RFC3339)}
+		return h.audit.WriteTx(ctx, tx, e)
+	})
+	if errors.Is(err, enroll.ErrTokenNotFound) {
+		return nil, h.writeFailed(ctx, entry, errTokenNotFound)
+	}
+	if err != nil {
+		return nil, h.writeFailed(ctx, entry, err)
+	}
+	h.log.Info("enrollment token revoked", "token_id", id, "by", p.Username)
+	return connect.NewResponse(&apiv1.RevokeEnrollTokenResponse{}), nil
 }
 
 // ListServers returns all servers matching the label selector.

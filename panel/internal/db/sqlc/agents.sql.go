@@ -89,6 +89,38 @@ func (q *Queries) DeletePanelSecret(ctx context.Context, name string) (int64, er
 	return result.RowsAffected(), nil
 }
 
+const deleteStaleEnrollTokens = `-- name: DeleteStaleEnrollTokens :execrows
+DELETE FROM enroll_tokens WHERE expires_at < $1 OR used_at < $1
+`
+
+// Removes tokens that expired or were used before the cutoff.
+func (q *Queries) DeleteStaleEnrollTokens(ctx context.Context, cutoff time.Time) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteStaleEnrollTokens, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteUnusedEnrollToken = `-- name: DeleteUnusedEnrollToken :one
+DELETE FROM enroll_tokens WHERE id = $1 AND used_at IS NULL
+RETURNING id, name, expires_at
+`
+
+type DeleteUnusedEnrollTokenRow struct {
+	ID        uuid.UUID
+	Name      string
+	ExpiresAt time.Time
+}
+
+// Revokes an enrollment token that was not used yet.
+func (q *Queries) DeleteUnusedEnrollToken(ctx context.Context, id uuid.UUID) (DeleteUnusedEnrollTokenRow, error) {
+	row := q.db.QueryRow(ctx, deleteUnusedEnrollToken, id)
+	var i DeleteUnusedEnrollTokenRow
+	err := row.Scan(&i.ID, &i.Name, &i.ExpiresAt)
+	return i, err
+}
+
 const getAgentCert = `-- name: GetAgentCert :one
 SELECT serial, agent_id, agent_kind, not_after, created_at, revoked_at FROM agent_certs WHERE serial = $1
 `
@@ -168,6 +200,53 @@ func (q *Queries) LatestAgentCertIssuedAt(ctx context.Context, agentID uuid.UUID
 	return created_at, err
 }
 
+const listOpenEnrollTokens = `-- name: ListOpenEnrollTokens :many
+SELECT t.id, t.kind, t.name, t.labels, t.expires_at, t.created_at, COALESCE(u.username, '')::text AS created_by
+FROM enroll_tokens AS t
+LEFT JOIN users AS u ON u.id = t.created_by
+WHERE t.used_at IS NULL AND t.expires_at > now()
+ORDER BY t.created_at DESC, t.id
+`
+
+type ListOpenEnrollTokensRow struct {
+	ID        uuid.UUID
+	Kind      string
+	Name      string
+	Labels    []byte
+	ExpiresAt time.Time
+	CreatedAt time.Time
+	CreatedBy string
+}
+
+// Enrollment tokens that can still be used, newest first (never the hash).
+func (q *Queries) ListOpenEnrollTokens(ctx context.Context) ([]ListOpenEnrollTokensRow, error) {
+	rows, err := q.db.Query(ctx, listOpenEnrollTokens)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenEnrollTokensRow
+	for rows.Next() {
+		var i ListOpenEnrollTokensRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Name,
+			&i.Labels,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.CreatedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const revokeAgentCerts = `-- name: RevokeAgentCerts :execrows
 UPDATE agent_certs SET revoked_at = now() WHERE agent_id = $1 AND revoked_at IS NULL
 `
@@ -178,6 +257,41 @@ func (q *Queries) RevokeAgentCerts(ctx context.Context, agentID uuid.UUID) (int6
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const revokePredecessorCerts = `-- name: RevokePredecessorCerts :many
+UPDATE agent_certs AS c SET revoked_at = now()
+WHERE c.agent_id = $1 AND c.serial <> $2 AND c.revoked_at IS NULL
+  AND c.created_at < (SELECT n.created_at FROM agent_certs AS n WHERE n.serial = $2)
+RETURNING c.serial
+`
+
+type RevokePredecessorCertsParams struct {
+	AgentID uuid.UUID
+	Serial  string
+}
+
+// Retires the certificates of an agent that were issued before the given
+// (connecting) certificate: once a renewed certificate is in use, a copy of
+// an older one must not stay valid until its own expiry (SECURITY.md 4.1).
+func (q *Queries) RevokePredecessorCerts(ctx context.Context, arg RevokePredecessorCertsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, revokePredecessorCerts, arg.AgentID, arg.Serial)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var serial string
+		if err := rows.Scan(&serial); err != nil {
+			return nil, err
+		}
+		items = append(items, serial)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const upsertPanelSecret = `-- name: UpsertPanelSecret :exec

@@ -34,3 +34,29 @@ ON CONFLICT (name) DO UPDATE SET ciphertext = EXCLUDED.ciphertext;
 
 -- name: DeletePanelSecret :execrows
 DELETE FROM panel_secrets WHERE name = $1;
+
+-- name: RevokePredecessorCerts :many
+-- Retires the certificates of an agent that were issued before the given
+-- (connecting) certificate: once a renewed certificate is in use, a copy of
+-- an older one must not stay valid until its own expiry (SECURITY.md 4.1).
+UPDATE agent_certs AS c SET revoked_at = now()
+WHERE c.agent_id = sqlc.arg(agent_id) AND c.serial <> sqlc.arg(serial) AND c.revoked_at IS NULL
+  AND c.created_at < (SELECT n.created_at FROM agent_certs AS n WHERE n.serial = sqlc.arg(serial))
+RETURNING c.serial;
+
+-- name: ListOpenEnrollTokens :many
+-- Enrollment tokens that can still be used, newest first (never the hash).
+SELECT t.id, t.kind, t.name, t.labels, t.expires_at, t.created_at, COALESCE(u.username, '')::text AS created_by
+FROM enroll_tokens AS t
+LEFT JOIN users AS u ON u.id = t.created_by
+WHERE t.used_at IS NULL AND t.expires_at > now()
+ORDER BY t.created_at DESC, t.id;
+
+-- name: DeleteUnusedEnrollToken :one
+-- Revokes an enrollment token that was not used yet.
+DELETE FROM enroll_tokens WHERE id = $1 AND used_at IS NULL
+RETURNING id, name, expires_at;
+
+-- name: DeleteStaleEnrollTokens :execrows
+-- Removes tokens that expired or were used before the cutoff.
+DELETE FROM enroll_tokens WHERE expires_at < sqlc.arg(cutoff) OR used_at < sqlc.arg(cutoff);

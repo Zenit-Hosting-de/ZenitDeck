@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -25,6 +26,9 @@ const (
 	DisconnectShutdown         = "shutdown"
 	DisconnectRevoked          = "revoked"
 	DisconnectPanic            = "panic"
+	// DisconnectCertExpired: the client certificate of the stream passed
+	// its NotAfter while connected.
+	DisconnectCertExpired = "cert_expired"
 )
 
 // Label values of zenitdeck_agent_connections_rejected_total{reason}.
@@ -87,7 +91,14 @@ type Metrics struct {
 	IngestDuration         prometheus.Histogram
 
 	EnrollRegistrations *prometheus.CounterVec // result
+
+	RPCRequests *prometheus.CounterVec   // procedure, code
+	RPCDuration *prometheus.HistogramVec // procedure
 }
+
+// ProcedureOther is the procedure label of requests to unknown procedures
+// (the label set stays bounded whatever clients send).
+const ProcedureOther = "other"
 
 // New creates the metrics in a fresh registry that also contains the Go
 // runtime and process collectors.
@@ -124,6 +135,11 @@ func New() *Metrics {
 			[]float64{.001, .0025, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10}),
 		EnrollRegistrations: f.counterVec("enroll_registrations_total",
 			"Agent registration attempts by result.", "result"),
+		RPCRequests: f.counterVec("rpc_requests_total",
+			"Connect API requests (unary calls and streams) by procedure and status code.", "procedure", "code"),
+		RPCDuration: f.histogramVec("rpc_duration_seconds",
+			"Duration of Connect API requests (streams: until they end) by procedure.",
+			[]float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60, 300, 3600}, "procedure"),
 	}
 	// Pre-create the documented label values so that they are exported as 0
 	// before the first event (rate() and alerts need the series to exist).
@@ -131,7 +147,7 @@ func New() *Metrics {
 		m.AgentConnections.WithLabelValues(r)
 		m.MetricsSamples.WithLabelValues(r)
 	}
-	for _, r := range []string{DisconnectHeartbeatTimeout, DisconnectReplaced, DisconnectStreamClosed, DisconnectShutdown} {
+	for _, r := range []string{DisconnectHeartbeatTimeout, DisconnectReplaced, DisconnectStreamClosed, DisconnectShutdown, DisconnectCertExpired} {
 		m.AgentDisconnects.WithLabelValues(r)
 	}
 	for _, r := range []string{BatchTooLarge, BatchRateLimited, BatchDBError} {
@@ -147,6 +163,20 @@ func New() *Metrics {
 		m.AgentCertRenewals.WithLabelValues(r)
 	}
 	return m
+}
+
+// SetBuildInfo exports zenitdeck_build_info{version,commit} = 1.
+func (m *Metrics) SetBuildInfo(version, commit string) {
+	g := prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: namespace, Name: "build_info",
+		Help: "Version and commit of the running panel (always 1)."}, []string{"version", "commit"})
+	m.registry.MustRegister(g)
+	g.WithLabelValues(version, commit).Set(1)
+}
+
+// RegisterDBPool exports the statistics of the database pool, read once per
+// scrape.
+func (m *Metrics) RegisterDBPool(stat func() *pgxpool.Stat) {
+	m.registry.MustRegister(newPoolCollector(stat))
 }
 
 // Discard returns m, or a fresh unexported set when m is nil, so that
@@ -215,6 +245,12 @@ func (f factory) counterVec(name, help string, labels ...string) *prometheus.Cou
 	c := prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: namespace, Name: name, Help: help}, labels)
 	f.r.MustRegister(c)
 	return c
+}
+
+func (f factory) histogramVec(name, help string, buckets []float64, labels ...string) *prometheus.HistogramVec {
+	h := prometheus.NewHistogramVec(prometheus.HistogramOpts{Namespace: namespace, Name: name, Help: help, Buckets: buckets}, labels)
+	f.r.MustRegister(h)
+	return h
 }
 
 func (f factory) histogram(name, help string, buckets []float64) prometheus.Histogram {

@@ -90,6 +90,10 @@ type AgentConfig struct {
 	// rotated action signing keys ("zenitdeck-panel keys rotate") and pushes a
 	// new key set to connected agents. SIGHUP reloads at once.
 	SigningKeysReloadInterval Duration `json:"signing_keys_reload_interval"`
+	// DBTimeout bounds every database call the gateway makes while handling an
+	// agent message (heartbeat, inventory, certificate renewal), so that a
+	// hung query or an exhausted pool cannot stall an agent's stream.
+	DBTimeout Duration `json:"db_timeout"`
 }
 
 // TelemetryConfig configures the Prometheus listener of the panel.
@@ -165,6 +169,11 @@ type EnrollConfig struct {
 	// RateLimitAuditInterval bounds the audit entries for rate limited
 	// registration attempts to one per client IP and interval.
 	RateLimitAuditInterval Duration `json:"rate_limit_audit_interval"`
+	// TokenCleanupInterval is how often used and expired tokens are deleted.
+	TokenCleanupInterval Duration `json:"token_cleanup_interval"`
+	// TokenRetention keeps used and expired tokens this long (for
+	// troubleshooting) before the cleanup deletes them.
+	TokenRetention Duration `json:"token_retention"`
 }
 
 // LogConfig configures logging.
@@ -211,6 +220,7 @@ func Default() Config {
 			RenewalMinInterval:           Duration{time.Hour},
 			EventLogPerMinute:            30,
 			SigningKeysReloadInterval:    Duration{time.Minute},
+			DBTimeout:                    Duration{5 * time.Second},
 		},
 		DB: DBConfig{MaxConns: 20},
 		Auth: AuthConfig{
@@ -234,6 +244,8 @@ func Default() Config {
 			RateLimit:   RateLimit{Every: Duration{6 * time.Second}, Burst: 10},
 			// One minute: the default rate limit refills in 6 s per attempt.
 			RateLimitAuditInterval: Duration{time.Minute},
+			TokenCleanupInterval:   Duration{time.Hour},
+			TokenRetention:         Duration{7 * 24 * time.Hour},
 		},
 		Telemetry:    TelemetryConfig{Listen: "127.0.0.1:9100"},
 		Metrics:      metrics.DefaultConfig(),
@@ -398,6 +410,15 @@ func (c *Config) finalize() error {
 	}
 	if d := c.Enroll.RateLimitAuditInterval.Duration; d < time.Second || d > 24*time.Hour {
 		return errors.New("enroll.rate_limit_audit_interval must be between 1s and 24h")
+	}
+	if d := c.Enroll.TokenCleanupInterval.Duration; d < time.Minute || d > 24*time.Hour {
+		return errors.New("enroll.token_cleanup_interval must be between 1m and 24h")
+	}
+	if d := c.Enroll.TokenRetention.Duration; d < 0 || d > 365*24*time.Hour {
+		return errors.New("enroll.token_retention must be between 0 and 8760h")
+	}
+	if d := c.Agent.DBTimeout.Duration; d < 100*time.Millisecond || d > time.Minute {
+		return errors.New("agent.db_timeout must be between 100ms and 1m")
 	}
 	if c.Telemetry.Listen != "" {
 		if _, port, err := net.SplitHostPort(c.Telemetry.Listen); err != nil || port == "" {

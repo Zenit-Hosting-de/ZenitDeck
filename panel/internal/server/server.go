@@ -31,7 +31,9 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/version"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
+	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 	"github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1/agentv1connect"
+	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
 	"github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1/apiv1connect"
 )
 
@@ -109,6 +111,8 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 		return nil, fmt.Errorf("action signing key: %w", err)
 	}
 	a := &App{Deps: d, CA: ca, Signer: signer, keys: ks, Telemetry: telemetry.New()}
+	a.Telemetry.SetBuildInfo(version.Version, version.Commit)
+	a.Telemetry.RegisterDBPool(d.Pool.Stat)
 	a.streams = newShutdownSignal()
 	mlog := d.Log.With("component", "metrics")
 	if a.MetricsMode, err = metrics.ApplyRetention(ctx, d.Pool, cfg.Metrics, mlog); err != nil {
@@ -122,6 +126,7 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 	a.Enroll = enroll.NewService(d.Pool, ca, signer, d.Audit, d.Log.With("component", "enroll"), enroll.Options{
 		PublicURL:       cfg.PublicURL,
 		GatewayEndpoint: cfg.Agent.Endpoint,
+		ReleasesDir:     cfg.ReleasesDir,
 		CertValidity:    cfg.Agent.CertValidity.Duration,
 		DefaultTTL:      cfg.Enroll.TokenTTL.Duration,
 		MaxTTL:          cfg.Enroll.MaxTokenTTL.Duration,
@@ -142,6 +147,7 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 
 		Metrics:              a.MetricsIngester,
 		MetricsIngestTimeout: cfg.Metrics.IngestTimeout.Duration,
+		DBTimeout:            cfg.Agent.DBTimeout.Duration,
 
 		RenewalFraction:    cfg.Agent.RenewalFraction,
 		RenewalSlack:       cfg.Agent.RenewalSlack.Duration,
@@ -170,11 +176,18 @@ func (a *App) PublicTLSConfig() *tls.Config { return a.publicTLS }
 func (a *App) buildHandler() http.Handler {
 	cfg := a.Cfg
 	rlog := a.Log.With("component", "rpc")
-	// Order (outermost first): request log, authentication and authorization,
+	rpcMetrics := rpclog.Metrics(a.Telemetry, rpclog.Procedures(
+		apiv1.File_zenitdeck_api_v1_auth_proto.Services().ByName("AuthService"),
+		apiv1.File_zenitdeck_api_v1_server_proto.Services().ByName("ServerService"),
+		apiv1.File_zenitdeck_api_v1_metrics_proto.Services().ByName("MetricsService"),
+		agentv1.File_zenitdeck_agent_v1_agent_proto.Services().ByName("EnrollmentService"),
+	))
+	// Order (outermost first): RPC metrics, request log, authentication and authorization,
 	// user capture for the request log, end of streams on shutdown, and the
 	// panic recovery right around the handler.
 	interceptors := connect.WithHandlerOptions(
 		connect.WithInterceptors(
+			rpcMetrics,
 			rpclog.Interceptor(rlog),
 			auth.Interceptor(a.Auth, api.Policy(), auth.WithDeniedHook(a.auditDenied),
 				auth.WithStreamLimits(auth.StreamLimits{
@@ -214,7 +227,7 @@ func (a *App) buildHandler() http.Handler {
 	mux.Handle(path, limit(h))
 	// Enrollment authenticates with the one-time token itself, not with a session.
 	path, h = agentv1connect.NewEnrollmentServiceHandler(a.Enroll,
-		connect.WithInterceptors(rpclog.Interceptor(rlog)), rpclog.Recover(rlog))
+		connect.WithInterceptors(rpcMetrics, rpclog.Interceptor(rlog)), rpclog.Recover(rlog))
 	mux.Handle(path, limit(h))
 
 	mux.Handle("GET /install.sh", web.InstallScriptHandler(web.InstallScriptOptions{
@@ -350,6 +363,7 @@ func (a *App) Serve(ctx context.Context) error {
 	}
 	go a.sessionCleanupLoop(ctx)
 	go a.signingKeysLoop(ctx)
+	go a.Enroll.RunTokenCleanup(ctx, a.Cfg.Enroll.TokenCleanupInterval.Duration, a.Cfg.Enroll.TokenRetention.Duration)
 	if a.MetricsMode == metrics.ModePlain {
 		go metrics.RunCleanup(ctx, a.Pool, a.Cfg.Metrics, a.Log.With("component", "metrics"))
 	}
@@ -508,7 +522,7 @@ func (a *App) ReloadSigningKeys(ctx context.Context) error {
 		return nil
 	}
 	active, next := a.Signer.KeyIDs()
-	n := a.Gateway.PushSigningKeys()
+	n := a.Gateway.PushSigningKeys(ctx)
 	a.Log.Warn("action signing keys changed, key set sent to connected agents", "active_key_id", active, "next_key_id", next, "agents", n)
 	return nil
 }

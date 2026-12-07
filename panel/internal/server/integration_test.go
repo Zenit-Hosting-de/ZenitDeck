@@ -524,7 +524,12 @@ func TestPanelIntegration(t *testing.T) {
 		!strings.Contains(body, `zenitdeck_agent_connections_total{result="accepted"} 1`) ||
 		!strings.Contains(body, `zenitdeck_enroll_registrations_total{result="ok"} 1`) ||
 		!strings.Contains(body, `zenitdeck_enroll_registrations_total{result="invalid_token"} 1`) ||
-		!strings.Contains(body, "go_goroutines") || !strings.Contains(body, "zenitdeck_metrics_watch_subscribers 0") {
+		!strings.Contains(body, "go_goroutines") || !strings.Contains(body, "zenitdeck_metrics_watch_subscribers 0") ||
+		!strings.Contains(body, `zenitdeck_rpc_requests_total{code="ok",procedure="/zenitdeck.agent.v1.EnrollmentService/Register"} 1`) ||
+		!strings.Contains(body, `zenitdeck_rpc_requests_total{code="unauthenticated",procedure="/zenitdeck.agent.v1.EnrollmentService/Register"} 1`) ||
+		!strings.Contains(body, `zenitdeck_rpc_duration_seconds_count{procedure="/zenitdeck.api.v1.ServerService/CreateEnrollToken"}`) ||
+		!strings.Contains(body, "zenitdeck_db_pool_max_connections ") || !strings.Contains(body, "zenitdeck_db_pool_acquire_waits_total ") ||
+		!strings.Contains(body, `zenitdeck_build_info{commit=`) {
 		t.Fatalf("unexpected telemetry:\n%s", body)
 	}
 	// /metrics is never served on the public listener.

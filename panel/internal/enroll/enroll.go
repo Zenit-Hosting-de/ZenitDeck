@@ -17,13 +17,15 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/inventory"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/keystore"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/logthrottle"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/pki"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/ratelimit"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
@@ -36,7 +38,8 @@ import (
 const TokenPrefix = "zdt_"
 
 // MaxInventoryBytes bounds the inventory of a registration (JSON encoded).
-const MaxInventoryBytes = 64 << 10
+// Larger inventories are shortened (inventory.Bound), not refused.
+const MaxInventoryBytes = inventory.MaxBytes
 
 // ErrInvalidRequest wraps validation errors of CreateToken (caller errors, not internal ones).
 var ErrInvalidRequest = errors.New("invalid request")
@@ -45,9 +48,12 @@ var ErrInvalidRequest = errors.New("invalid request")
 type Options struct {
 	PublicURL       string
 	GatewayEndpoint string
-	CertValidity    time.Duration
-	DefaultTTL      time.Duration
-	MaxTTL          time.Duration
+	// ReleasesDir holds release.pub; its fingerprint is shown with new
+	// tokens for the verified installation (docs/RELEASES.md).
+	ReleasesDir  string
+	CertValidity time.Duration
+	DefaultTTL   time.Duration
+	MaxTTL       time.Duration
 	// RateEvery and RateBurst limit registration attempts per client IP.
 	RateEvery time.Duration
 	RateBurst int
@@ -70,6 +76,8 @@ type Service struct {
 	// limitedAudit throttles the audit entries of rate limited attempts.
 	limitedAudit *ratelimit.Limiter
 	tm           *telemetry.Metrics
+	// invWarns throttles the warnings about shortened inventories.
+	invWarns *logthrottle.Window
 }
 
 // NewService returns a service.
@@ -86,7 +94,8 @@ func NewService(pool *pgxpool.Pool, ca *pki.CA, signer *keystore.Signer, al *aud
 	return &Service{pool: pool, ca: ca, signer: signer, audit: al, log: log, opts: opts,
 		limiter:      ratelimit.New(opts.RateEvery, opts.RateBurst),
 		limitedAudit: ratelimit.New(opts.RateLimitAuditEvery, 1),
-		tm:           telemetry.Discard(opts.Telemetry)}
+		tm:           telemetry.Discard(opts.Telemetry),
+		invWarns:     logthrottle.New(time.Minute, 10)}
 }
 
 // Token is a freshly created enrollment token. The plain value is only available here.
@@ -95,6 +104,10 @@ type Token struct {
 	Value          string
 	ExpiresAt      time.Time
 	InstallCommand string
+	// ReleaseKeyFingerprint and VerifiedInstallCommand are empty when the
+	// panel has no valid release key (install.sh is unavailable then, too).
+	ReleaseKeyFingerprint  string
+	VerifiedInstallCommand string
 }
 
 // CreateToken creates a one-time node enrollment token using q, which may be bound
@@ -134,12 +147,100 @@ func (s *Service) CreateToken(ctx context.Context, q *sqlc.Queries, name string,
 	if err != nil {
 		return Token{}, err
 	}
-	return Token{ID: id, Value: value, ExpiresAt: rec.ExpiresAt, InstallCommand: s.InstallCommand(value)}, nil
+	tok := Token{ID: id, Value: value, ExpiresAt: rec.ExpiresAt, InstallCommand: s.InstallCommand(value)}
+	if fp, err := web.ReleaseKeyFingerprint(s.opts.ReleasesDir); err == nil {
+		tok.ReleaseKeyFingerprint = fp
+		tok.VerifiedInstallCommand = s.VerifiedInstallCommand(value, fp)
+	} else {
+		s.log.Warn("release key unavailable, no verified install command", "err", err)
+	}
+	return tok, nil
 }
 
 // InstallCommand returns the one-liner shown to the admin.
 func (s *Service) InstallCommand(token string) string {
 	return fmt.Sprintf("curl -fsSL %s/install.sh | sudo bash -s -- --token %s --ca %s", s.opts.PublicURL, token, s.ca.Fingerprint())
+}
+
+// VerifiedInstallCommand returns the alternative to the one-liner (SECURITY.md
+// 4.10, docs/RELEASES.md): install.sh is saved to a file, the fingerprint of
+// the release key it verifies the agent with is printed for comparison with
+// releaseKeyFP, and the script is run with the token in the environment.
+func (s *Service) VerifiedInstallCommand(token, releaseKeyFP string) string {
+	return fmt.Sprintf("curl -fsSL -o install.sh %s/install.sh\n"+
+		"bash install.sh --show-key   # must print %s\n"+
+		"sudo env ZENITDECK_ENROLL_TOKEN=%s bash install.sh --ca %s",
+		s.opts.PublicURL, releaseKeyFP, token, s.ca.Fingerprint())
+}
+
+// OpenToken is an enrollment token that can still be used.
+type OpenToken struct {
+	ID        uuid.UUID
+	Name      string
+	Labels    map[string]string
+	CreatedBy string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+}
+
+// ListOpenTokens returns the tokens that are neither used nor expired.
+func (s *Service) ListOpenTokens(ctx context.Context, q *sqlc.Queries) ([]OpenToken, error) {
+	rows, err := q.ListOpenEnrollTokens(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]OpenToken, 0, len(rows))
+	for _, r := range rows {
+		if r.Kind != pki.KindNode {
+			continue
+		}
+		labels := map[string]string{}
+		if err := json.Unmarshal(r.Labels, &labels); err != nil {
+			return nil, fmt.Errorf("labels of token %s: %w", r.ID, err)
+		}
+		out = append(out, OpenToken{ID: r.ID, Name: r.Name, Labels: labels, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt})
+	}
+	return out, nil
+}
+
+// ErrTokenNotFound is returned by RevokeToken for unknown or already used tokens.
+var ErrTokenNotFound = errors.New("enrollment token not found or already used")
+
+// RevokeToken deletes an unused token (q may be bound to the caller's
+// transaction, so the revocation commits together with its audit record). A
+// registration with it then fails like one with an unknown token.
+func (s *Service) RevokeToken(ctx context.Context, q *sqlc.Queries, id uuid.UUID) (sqlc.DeleteUnusedEnrollTokenRow, error) {
+	row, err := q.DeleteUnusedEnrollToken(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return row, ErrTokenNotFound
+	}
+	return row, err
+}
+
+// CleanupTokens deletes tokens that expired or were used more than retention
+// ago and returns their number.
+func (s *Service) CleanupTokens(ctx context.Context, retention time.Duration) (int64, error) {
+	return sqlc.New(s.pool).DeleteStaleEnrollTokens(ctx, time.Now().Add(-retention))
+}
+
+// RunTokenCleanup calls CleanupTokens every interval until ctx ends.
+func (s *Service) RunTokenCleanup(ctx context.Context, interval, retention time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		n, err := s.CleanupTokens(ctx, retention)
+		switch {
+		case err != nil && ctx.Err() == nil:
+			s.log.Warn("enrollment token cleanup failed", "err", err)
+		case n > 0:
+			s.log.Info("stale enrollment tokens removed", "count", n)
+		}
+	}
 }
 
 // Register implements agentv1connect.EnrollmentServiceHandler.
@@ -171,22 +272,63 @@ func (s *Service) Register(ctx context.Context, req *connect.Request[agentv1.Reg
 		return nil, fail(connect.CodeInvalidArgument, telemetry.EnrollInvalidCSR, "invalid CSR: "+err.Error(), nil)
 	}
 	inv := m.GetInventory()
-	invJSON, err := protojson.Marshal(inv)
+	bounded, err := inventory.Bound(inv, MaxInventoryBytes)
 	if err != nil {
 		s.tm.EnrollRegistrations.WithLabelValues(telemetry.EnrollError).Inc()
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	if len(invJSON) > MaxInventoryBytes {
-		return nil, fail(connect.CodeInvalidArgument, telemetry.EnrollError, "inventory too large", nil)
+	if bounded.DroppedInterfaces > 0 || bounded.Truncated {
+		if ok, suppressed, _ := s.invWarns.Allow(time.Now(), 0); ok {
+			s.log.Warn("registration inventory too large, shortened", "ip", ip, "dropped_interfaces", bounded.DroppedInterfaces,
+				"fields_truncated", bounded.Truncated, "limit_bytes", MaxInventoryBytes, "suppressed", suppressed)
+		}
 	}
+	invJSON := bounded.JSON
 
-	var (
-		serverID   uuid.UUID
-		serverName string
-		issued     pki.IssuedCert
-		keySet     *agentv1.SignedKeySet
-	)
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	// A concurrent registration with the same name can commit between the
+	// name check and the insert. The transaction (token included) is then
+	// rolled back and repeated, which picks the next free suffix.
+	var reg registration
+	for attempt := 1; ; attempt++ {
+		reg, err = s.register(ctx, m, invJSON, ip)
+		if !isNameConflict(err) || attempt >= registerAttempts {
+			break
+		}
+		s.log.Info("server name taken by a concurrent registration, retrying", "name", reg.name, "attempt", attempt)
+	}
+	if errors.Is(err, errTokenInvalid) {
+		return nil, fail(connect.CodeUnauthenticated, telemetry.EnrollInvalidToken, "invalid or expired token", map[string]any{"hostname": inv.GetHostname()})
+	}
+	if err != nil {
+		s.tm.EnrollRegistrations.WithLabelValues(telemetry.EnrollError).Inc()
+		s.log.Error("registration failed", "err", err)
+		return nil, connect.NewError(connect.CodeInternal, errors.New("registration failed"))
+	}
+	s.tm.EnrollRegistrations.WithLabelValues(telemetry.EnrollOK).Inc()
+	s.log.Info("agent registered", "server_id", reg.id, "name", reg.name, "ip", ip)
+	return connect.NewResponse(&agentv1.RegisterResponse{
+		AgentId:           reg.id.String(),
+		CertificatePem:    reg.issued.PEM,
+		CaBundlePem:       s.ca.CertPEM(),
+		GatewayEndpoint:   s.opts.GatewayEndpoint,
+		SignedSigningKeys: reg.keySet,
+	}), nil
+}
+
+// registration is the outcome of one registration transaction.
+type registration struct {
+	id     uuid.UUID
+	name   string
+	issued pki.IssuedCert
+	keySet *agentv1.SignedKeySet
+}
+
+// register consumes the token and creates the server, its labels, its
+// certificate and the audit record in one transaction.
+func (s *Service) register(ctx context.Context, m *agentv1.RegisterRequest, invJSON []byte, ip string) (registration, error) {
+	var reg registration
+	inv := m.GetInventory()
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
 		tok, err := q.ConsumeEnrollToken(ctx, hashToken(m.GetToken()))
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -198,15 +340,15 @@ func (s *Service) Register(ctx context.Context, req *connect.Request[agentv1.Reg
 		if tok.Kind != pki.KindNode {
 			return errTokenInvalid
 		}
-		serverName, err = uniqueName(ctx, q, firstNonEmpty(tok.Name, SanitizeName(inv.GetHostname()), "server"))
+		reg.name, err = uniqueName(ctx, q, firstNonEmpty(tok.Name, SanitizeName(inv.GetHostname()), "server"))
 		if err != nil {
 			return err
 		}
-		serverID, err = uuid.NewV7()
+		reg.id, err = uuid.NewV7()
 		if err != nil {
 			return err
 		}
-		if _, err := q.CreateServer(ctx, sqlc.CreateServerParams{ID: serverID, Name: serverName, Inventory: invJSON}); err != nil {
+		if _, err := q.CreateServer(ctx, sqlc.CreateServerParams{ID: reg.id, Name: reg.name, Inventory: invJSON}); err != nil {
 			return err
 		}
 		var labels map[string]string
@@ -214,56 +356,71 @@ func (s *Service) Register(ctx context.Context, req *connect.Request[agentv1.Reg
 			return err
 		}
 		for k, v := range labels {
-			if err := q.InsertServerLabel(ctx, sqlc.InsertServerLabelParams{ServerID: serverID, Key: k, Value: v}); err != nil {
+			if err := q.InsertServerLabel(ctx, sqlc.InsertServerLabelParams{ServerID: reg.id, Key: k, Value: v}); err != nil {
 				return err
 			}
 		}
-		issued, err = s.ca.SignAgentCSR(m.GetCsrPem(), serverID, pki.KindNode, s.opts.CertValidity)
+		reg.issued, err = s.ca.SignAgentCSR(m.GetCsrPem(), reg.id, pki.KindNode, s.opts.CertValidity)
 		if err != nil {
 			return err
 		}
-		if err := q.InsertAgentCert(ctx, sqlc.InsertAgentCertParams{Serial: issued.Serial, AgentID: serverID, AgentKind: pki.KindNode, NotAfter: issued.NotAfter}); err != nil {
+		if err := q.InsertAgentCert(ctx, sqlc.InsertAgentCertParams{Serial: reg.issued.Serial, AgentID: reg.id, AgentKind: pki.KindNode, NotAfter: reg.issued.NotAfter}); err != nil {
 			return err
 		}
 		// The action signing keys are signed with the CA key the agent pins,
 		// so they do not depend on the (possibly only publicly trusted) HTTPS
 		// channel of this request.
-		keySet, err = s.ca.SignKeySet(&agentv1.SigningKeySet{
-			AgentId: serverID.String(), IssuedAt: timestamppb.Now(), Keys: s.signer.PublicKeys(),
+		reg.keySet, err = s.ca.SignKeySet(&agentv1.SigningKeySet{
+			AgentId: reg.id.String(), IssuedAt: timestamppb.Now(), Keys: s.signer.PublicKeys(),
 		})
 		if err != nil {
 			return err
 		}
 		// The registration only commits together with its audit record.
 		return s.audit.WriteTx(ctx, tx, audit.Entry{
-			Actor: "agent:" + serverID.String(), IP: ip, Action: "agent.register", TargetKind: "server", TargetID: serverID.String(),
-			Details: map[string]any{"name": serverName, "hostname": inv.GetHostname(), "cert_serial": issued.Serial, "enroll_token_id": tok.ID.String()},
+			Actor: "agent:" + reg.id.String(), IP: ip, Action: "agent.register", TargetKind: "server", TargetID: reg.id.String(),
+			Details: map[string]any{"name": reg.name, "hostname": inv.GetHostname(), "cert_serial": reg.issued.Serial, "enroll_token_id": tok.ID.String()},
 		})
 	})
-	if errors.Is(err, errTokenInvalid) {
-		return nil, fail(connect.CodeUnauthenticated, telemetry.EnrollInvalidToken, "invalid or expired token", map[string]any{"hostname": inv.GetHostname()})
-	}
-	if err != nil {
-		s.tm.EnrollRegistrations.WithLabelValues(telemetry.EnrollError).Inc()
-		s.log.Error("registration failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("registration failed"))
-	}
-	s.tm.EnrollRegistrations.WithLabelValues(telemetry.EnrollOK).Inc()
-	s.log.Info("agent registered", "server_id", serverID, "name", serverName, "ip", ip)
-	return connect.NewResponse(&agentv1.RegisterResponse{
-		AgentId:           serverID.String(),
-		CertificatePem:    issued.PEM,
-		CaBundlePem:       s.ca.CertPEM(),
-		GatewayEndpoint:   s.opts.GatewayEndpoint,
-		SignedSigningKeys: keySet,
-	}), nil
+	return reg, err
 }
 
 var errTokenInvalid = errors.New("token invalid")
 
+// registerAttempts bounds the retries of a registration whose server name was
+// taken by a concurrent registration.
+const registerAttempts = 5
+
+// maxNameLen is the maximum length of a server name (ValidateName).
+const maxNameLen = 63
+
+// uniqueViolation is the SQLSTATE of a unique constraint violation.
+const uniqueViolation = "23505"
+
+// isNameConflict reports a unique violation of servers.name.
+func isNameConflict(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == uniqueViolation && pe.ConstraintName == "servers_name_key"
+}
+
+// nameWithSuffix returns base for n < 2, otherwise base-n. base is shortened
+// (and trailing '.' and '-' removed) so that the result is a valid name of at
+// most 63 characters.
+func nameWithSuffix(base string, n int) string {
+	suffix := ""
+	if n >= 2 {
+		suffix = fmt.Sprintf("-%d", n)
+	}
+	if len(base)+len(suffix) > maxNameLen {
+		base = strings.TrimRight(base[:maxNameLen-len(suffix)], ".-")
+	}
+	return base + suffix
+}
+
+// uniqueName returns the first free name of base, base-2, base-3, ...
 func uniqueName(ctx context.Context, q *sqlc.Queries, base string) (string, error) {
-	name := base
-	for i := 2; i < 1000; i++ {
+	for i := 1; i < 1000; i++ {
+		name := nameWithSuffix(base, i)
 		exists, err := q.ServerNameExists(ctx, name)
 		if err != nil {
 			return "", err
@@ -271,7 +428,6 @@ func uniqueName(ctx context.Context, q *sqlc.Queries, base string) (string, erro
 		if !exists {
 			return name, nil
 		}
-		name = fmt.Sprintf("%s-%d", base, i)
 	}
 	return "", errors.New("no free server name")
 }

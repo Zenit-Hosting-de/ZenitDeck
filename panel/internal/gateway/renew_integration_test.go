@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
@@ -191,4 +192,98 @@ func mustPEM(t *testing.T, b []byte) []byte {
 		t.Fatal("no PEM block")
 	}
 	return block.Bytes
+}
+
+// TestRetirePredecessorsDB checks that connecting with a certificate revokes
+// the agent's older certificates (with an agent.cert_retire audit entry), and
+// that connecting with an older certificate revokes nothing.
+func TestRetirePredecessorsDB(t *testing.T) {
+	pool := startDB(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	g := New(pool, nil, nil, quiet, Options{Audit: audit.New(pool, quiet), Telemetry: telemetry.New()})
+	now := time.Now()
+
+	tests := []struct {
+		name string
+		// ages of the agent's certificates (index = cert number); revoked
+		// marks certificates that are already revoked.
+		ages    []time.Duration
+		revoked []bool
+		// connecting is the index of the certificate the agent connects with.
+		connecting  int
+		wantRevoked []bool
+	}{
+		{"single certificate", []time.Duration{time.Hour}, []bool{false}, 0, []bool{false}},
+		{"renewed certificate retires the old one", []time.Duration{60 * 24 * time.Hour, time.Hour}, []bool{false, false}, 1, []bool{true, false}},
+		{"older certificate retires nothing", []time.Duration{60 * 24 * time.Hour, time.Hour}, []bool{false, false}, 0, []bool{false, false}},
+		{"all predecessors", []time.Duration{120 * 24 * time.Hour, 60 * 24 * time.Hour, time.Hour}, []bool{false, false, false}, 2, []bool{true, true, false}},
+		{"middle certificate keeps the newer one", []time.Duration{120 * 24 * time.Hour, 60 * 24 * time.Hour, time.Hour}, []bool{false, false, false}, 1, []bool{true, false, false}},
+		{"already revoked stays revoked", []time.Duration{60 * 24 * time.Hour, time.Hour}, []bool{true, false}, 1, []bool{true, false}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			agentID := uuid.New()
+			if _, err := q.CreateServer(ctx, sqlc.CreateServerParams{ID: agentID, Name: "srv-" + agentID.String()[:8], Inventory: []byte("{}")}); err != nil {
+				t.Fatal(err)
+			}
+			// Another agent's certificates are never touched.
+			otherID := uuid.New()
+			if err := q.InsertAgentCert(ctx, sqlc.InsertAgentCertParams{Serial: "other-" + otherID.String(), AgentID: otherID, AgentKind: pki.KindNode, NotAfter: now.Add(time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
+			serials := make([]string, len(tt.ages))
+			for i, age := range tt.ages {
+				serials[i] = fmt.Sprintf("c%d-%s", i, agentID)
+				if err := q.InsertAgentCert(ctx, sqlc.InsertAgentCertParams{Serial: serials[i], AgentID: agentID, AgentKind: pki.KindNode, NotAfter: now.Add(90*24*time.Hour - age)}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, "UPDATE agent_certs SET created_at = $2, revoked_at = CASE WHEN $3 THEN now() END WHERE serial = $1",
+					serials[i], now.Add(-age), tt.revoked[i]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			g.retirePredecessors(ctx, quiet, agentID, serials[tt.connecting])
+
+			newlyRevoked := 0
+			for i, serial := range serials {
+				rec, err := q.GetAgentCert(ctx, serial)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (rec.RevokedAt != nil) != tt.wantRevoked[i] {
+					t.Errorf("certificate %d revoked = %v, want %v", i, rec.RevokedAt != nil, tt.wantRevoked[i])
+				}
+				if tt.wantRevoked[i] && !tt.revoked[i] {
+					newlyRevoked++
+				}
+			}
+			if rec, err := q.GetAgentCert(ctx, "other-"+otherID.String()); err != nil || rec.RevokedAt != nil {
+				t.Fatalf("other agent's certificate: %+v %v", rec, err)
+			}
+			var audits int
+			var details []byte
+			err := pool.QueryRow(ctx, "SELECT count(*), COALESCE(max(details::text), '') FROM audit_log WHERE action = 'agent.cert_retire' AND target_id = $1",
+				agentID.String()).Scan(&audits, &details)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := map[bool]int{true: 1, false: 0}[newlyRevoked > 0]; audits != want {
+				t.Fatalf("%d audit entries, want %d", audits, want)
+			}
+			if newlyRevoked > 0 {
+				var d struct {
+					CertSerial     string   `json:"cert_serial"`
+					RetiredSerials []string `json:"retired_serials"`
+				}
+				if err := json.Unmarshal(details, &d); err != nil {
+					t.Fatal(err)
+				}
+				if d.CertSerial != serials[tt.connecting] || len(d.RetiredSerials) != newlyRevoked {
+					t.Fatalf("audit details %s", details)
+				}
+			}
+		})
+	}
 }

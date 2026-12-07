@@ -1,11 +1,17 @@
 package web
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -63,6 +69,7 @@ func TestInstallScriptRun(t *testing.T) {
 		enrolled    bool
 		active      bool
 		force       bool
+		tokenInEnv  bool // ZENITDECK_ENROLL_TOKEN instead of --token
 		enrollExit  int
 		wantOK      bool
 		wantAgent   string // "old" or "new" binary installed afterwards
@@ -79,6 +86,8 @@ func TestInstallScriptRun(t *testing.T) {
 			wantAgent: "old", wantActive: true, wantStopped: true,
 			wantEnroll: "new enroll --panel https://deck.example.org --ca sha256:" + strings.Repeat("a", 64) + " --force token=" + token},
 		{name: "fresh install", wantOK: true, wantAgent: "new", wantActive: true,
+			wantEnroll: "new enroll --panel https://deck.example.org --ca sha256:" + strings.Repeat("a", 64) + " token=" + token},
+		{name: "verified install with the token in the environment", tokenInEnv: true, wantOK: true, wantAgent: "new", wantActive: true,
 			wantEnroll: "new enroll --panel https://deck.example.org --ca sha256:" + strings.Repeat("a", 64) + " token=" + token},
 	}
 	for _, tt := range tests {
@@ -122,7 +131,10 @@ func TestInstallScriptRun(t *testing.T) {
 				}
 				s = strings.Replace(s, old, repl, 1)
 			}
-			args := []string{"-s", "--", "--token", token, "--ca", "sha256:" + strings.Repeat("a", 64)}
+			args := []string{"-s", "--", "--ca", "sha256:" + strings.Repeat("a", 64)}
+			if !tt.tokenInEnv {
+				args = append(args, "--token", token)
+			}
 			if tt.force {
 				args = append(args, "--force")
 			}
@@ -131,6 +143,9 @@ func TestInstallScriptRun(t *testing.T) {
 			cmd.Env = []string{
 				"PATH=" + stubs + ":" + os.Getenv("PATH"), "STATE=" + state, "ENROLL_EXIT=" + strconv.Itoa(tt.enrollExit),
 				"TMPDIR=" + root,
+			}
+			if tt.tokenInEnv {
+				cmd.Env = append(cmd.Env, "ZENITDECK_ENROLL_TOKEN="+token)
 			}
 			out, err := cmd.CombinedOutput()
 			if (err == nil) != tt.wantOK {
@@ -153,4 +168,168 @@ func TestInstallScriptRun(t *testing.T) {
 			}
 		})
 	}
+}
+
+// unitDirectives returns the directives of a systemd unit as "[Section] Key=Value"
+// lines in file order; comments and blank lines are ignored.
+func unitDirectives(t *testing.T, unit string) []string {
+	t.Helper()
+	var out []string
+	section := ""
+	for _, line := range strings.Split(unit, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";"):
+			continue
+		case strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]"):
+			section = line
+			continue
+		}
+		if section == "" {
+			t.Fatalf("directive outside a section: %q", line)
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			t.Fatalf("not a directive: %q", line)
+		}
+		out = append(out, section+" "+strings.TrimSpace(k)+"="+strings.TrimSpace(v))
+	}
+	return out
+}
+
+// heredoc returns the body of the heredoc started by "<<'marker'" in script.
+func heredoc(t *testing.T, script, marker string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(script, "<<'"+marker+"'")
+	if !ok {
+		t.Fatalf("heredoc %s not found", marker)
+	}
+	// The body starts on the next line ("<<'X' || true" is allowed).
+	if _, rest, ok = strings.Cut(rest, "\n"); !ok {
+		t.Fatalf("heredoc %s has no body", marker)
+	}
+	body, _, ok := strings.Cut(rest, "\n"+marker+"\n")
+	if !ok {
+		t.Fatalf("heredoc %s not terminated", marker)
+	}
+	return body
+}
+
+// TestAgentUnitInSync keeps the unit install.sh writes identical (apart from
+// comments) to the reference copy deploy/systemd/zenitdeck-agent.service,
+// whose header documents the applied and omitted hardening (SECURITY.md 4.3).
+func TestAgentUnitInSync(t *testing.T) {
+	ref, err := os.ReadFile(filepath.Join("..", "..", "..", "deploy", "systemd", "zenitdeck-agent.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := unitDirectives(t, string(ref))
+	got := unitDirectives(t, heredoc(t, installScriptTemplate, "ZENITDECK_UNIT"))
+	if len(want) < 8 {
+		t.Fatalf("reference unit has only %d directives", len(want))
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("unit in install.sh.tmpl differs from deploy/systemd/zenitdeck-agent.service\ninstall.sh:\n%s\n\nreference:\n%s",
+			strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	// The hardening SECURITY.md 4.3 lists as applied must be in the unit.
+	for _, d := range []string{"ProtectKernelModules=yes", "ProtectClock=yes", "LockPersonality=yes", "RestrictRealtime=yes", "SystemCallArchitectures=native"} {
+		if !slices.Contains(want, "[Service] "+d) {
+			t.Errorf("unit lacks %s", d)
+		}
+	}
+}
+
+func TestUnitDirectives(t *testing.T) {
+	tests := []struct {
+		name string
+		unit string
+		want []string
+	}{
+		{"comments and blanks ignored", "# c\n[Unit]\n\nDescription = x\n; c\n[Service]\nType=simple\n", []string{"[Unit] Description=x", "[Service] Type=simple"}},
+		{"same key in two sections", "[A]\nK=1\n[B]\nK=1\n", []string{"[A] K=1", "[B] K=1"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := unitDirectives(t, tt.unit); !slices.Equal(got, tt.want) {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestReleaseKeyFingerprint checks that the fingerprint the panel shows
+// (CreateEnrollTokenResponse.release_key_fingerprint) is the one of the key
+// embedded in the generated install.sh, and that the script prints the same
+// value with --show-key.
+func TestReleaseKeyFingerprint(t *testing.T) {
+	pub := releasePubPEM(t)
+	tests := []struct {
+		name    string
+		files   map[string]string
+		wantErr bool
+	}{
+		{"valid key", map[string]string{"release.pub": string(pub)}, false},
+		{"missing key", map[string]string{}, true},
+		{"invalid key", map[string]string{"release.pub": "garbage"}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range tt.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fp, err := ReleaseKeyFingerprint(dir)
+			if tt.wantErr {
+				if err == nil || !errors.Is(err, ErrReleaseUnavailable) {
+					t.Fatalf("err = %v, want ErrReleaseUnavailable", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			if err := RenderInstallScript(&buf, InstallScriptData{PanelURL: "https://deck.example.org", Version: "1.0.0", PublicKeyPEM: mustCanonical(t, pub)}); err != nil {
+				t.Fatal(err)
+			}
+			script := buf.String()
+			block, _ := pem.Decode([]byte(heredoc(t, script, "ZENITDECK_RELEASE_KEY")))
+			if block == nil {
+				t.Fatal("no key embedded in install.sh")
+			}
+			sum := sha256.Sum256(block.Bytes)
+			if want := "sha256:" + hex.EncodeToString(sum[:]); fp != want {
+				t.Fatalf("fingerprint %s, embedded key has %s", fp, want)
+			}
+			// install.sh --show-key computes it with openssl.
+			bash, berr := exec.LookPath("bash")
+			_, oerr := exec.LookPath("openssl")
+			if berr != nil || oerr != nil {
+				t.Skip("bash or openssl not available")
+			}
+			path := filepath.Join(t.TempDir(), "install.sh")
+			if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := exec.Command(bash, path, "--show-key").CombinedOutput()
+			if err != nil {
+				t.Fatalf("--show-key: %v\n%s", err, out)
+			}
+			if got := strings.TrimSpace(string(out)); got != fp {
+				t.Fatalf("install.sh --show-key printed %q, want %q", got, fp)
+			}
+		})
+	}
+}
+
+func mustCanonical(t *testing.T, pub []byte) string {
+	t.Helper()
+	s, err := ParseReleasePublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }

@@ -21,6 +21,8 @@ func Policy() map[string]auth.Access {
 
 		// ServerService
 		apiv1connect.ServerServiceCreateEnrollTokenProcedure:  {MinRole: auth.RoleOperator},
+		apiv1connect.ServerServiceListEnrollTokensProcedure:   {MinRole: auth.RoleOperator},
+		apiv1connect.ServerServiceRevokeEnrollTokenProcedure:  {MinRole: auth.RoleAdmin},
 		apiv1connect.ServerServiceListServersProcedure:        {MinRole: auth.RoleReadonly},
 		apiv1connect.ServerServiceGetServerProcedure:          {MinRole: auth.RoleReadonly},
 		apiv1connect.ServerServiceUpdateServerLabelsProcedure: {MinRole: auth.RoleOperator},

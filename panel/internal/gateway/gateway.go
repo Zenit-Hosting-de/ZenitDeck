@@ -30,6 +30,7 @@ import (
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/inventory"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/keystore"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/logthrottle"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/metrics"
@@ -54,6 +55,7 @@ var (
 	errShutdown         = errors.New("panel shutting down")
 	errRevoked          = errors.New("disconnected by the panel")
 	errPanic            = errors.New("internal error while handling an agent message")
+	errCertExpired      = errors.New("client certificate expired")
 )
 
 // Default renewal policy (config agent.renewal_*).
@@ -62,6 +64,7 @@ const (
 	DefaultRenewalSlack       = time.Hour
 	DefaultRenewalMinInterval = time.Hour
 	DefaultEventLogPerMinute  = 30
+	DefaultDBTimeout          = 5 * time.Second
 )
 
 // Options configures the gateway.
@@ -77,6 +80,11 @@ type Options struct {
 	Metrics MetricsIngester
 	// MetricsIngestTimeout bounds the storage of one MetricsBatch.
 	MetricsIngestTimeout time.Duration
+	// DBTimeout bounds each database call made while handling an agent
+	// message (heartbeat, inventory, certificate renewal) and the queueing of
+	// the answer. Messages are handled in the stream's receive goroutine, so
+	// an unbounded call would stop all receiving for the agent.
+	DBTimeout time.Duration
 
 	// RenewalFraction of the lifetime of the connected certificate must have
 	// passed (minus RenewalSlack) before a renewal is issued.
@@ -119,6 +127,14 @@ type Gateway struct {
 
 	certMu     sync.Mutex
 	serverCert *tls.Certificate
+
+	// invWarns throttles the warnings about inventories the gateway had to
+	// shorten (across all agents: Hello happens once per connection).
+	invWarns *logthrottle.Window
+
+	// afterIdentify, set by tests before serving, runs after a stream's
+	// identity was checked and before its Hello is read.
+	afterIdentify func(agentID uuid.UUID)
 }
 
 // New creates a gateway.
@@ -132,6 +148,9 @@ func New(pool *pgxpool.Pool, ca *pki.CA, signer *keystore.Signer, log *slog.Logg
 	if opts.MetricsIngestTimeout == 0 {
 		opts.MetricsIngestTimeout = 10 * time.Second
 	}
+	if opts.DBTimeout == 0 {
+		opts.DBTimeout = DefaultDBTimeout
+	}
 	if opts.RenewalFraction == 0 {
 		opts.RenewalFraction = DefaultRenewalFraction
 	}
@@ -142,7 +161,8 @@ func New(pool *pgxpool.Pool, ca *pki.CA, signer *keystore.Signer, log *slog.Logg
 		opts.EventLogPerMinute = DefaultEventLogPerMinute
 	}
 	return &Gateway{pool: pool, q: sqlc.New(pool), ca: ca, signer: signer, log: log, opts: opts,
-		tm: telemetry.Discard(opts.Telemetry), now: time.Now, conns: map[uuid.UUID]*conn{}}
+		tm: telemetry.Discard(opts.Telemetry), now: time.Now, conns: map[uuid.UUID]*conn{},
+		invWarns: logthrottle.New(time.Minute, inventoryWarnsPerMinute)}
 }
 
 // TLSConfig returns the server TLS configuration: TLS 1.3 only, client certificate
@@ -194,26 +214,43 @@ func (g *Gateway) Start(ctx context.Context) error {
 func (g *Gateway) livenessLoop(ctx context.Context) {
 	t := time.NewTicker(g.opts.HeartbeatInterval)
 	defer t.Stop()
-	limit := g.opts.HeartbeatInterval * time.Duration(g.opts.MissedHeartbeats)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			g.mu.RLock()
-			var stale []*conn
-			for _, c := range g.conns {
-				if time.Since(c.lastSeen()) > limit {
-					stale = append(stale, c)
-				}
-			}
-			g.mu.RUnlock()
-			for _, c := range stale {
-				g.log.Warn("agent missed heartbeats, closing connection", "agent_id", c.agentID)
-				g.tm.AgentHeartbeatTimeouts.Inc()
-				c.close(errHeartbeatTimeout)
-			}
+			g.checkLiveness(g.now())
 		}
+	}
+}
+
+// checkLiveness closes connections that missed their heartbeats and
+// connections whose client certificate expired while connected: the TLS
+// handshake only checks the validity once, so a long-lived stream would
+// otherwise outlive its certificate (SECURITY.md 4.1). The agent reconnects
+// with its renewed certificate, or has to be enrolled again.
+func (g *Gateway) checkLiveness(now time.Time) {
+	limit := g.opts.HeartbeatInterval * time.Duration(g.opts.MissedHeartbeats)
+	var stale, expired []*conn
+	g.mu.RLock()
+	for _, c := range g.conns {
+		switch {
+		case c.cert != nil && now.After(c.cert.NotAfter):
+			expired = append(expired, c)
+		case now.Sub(c.lastSeen()) > limit:
+			stale = append(stale, c)
+		}
+	}
+	g.mu.RUnlock()
+	for _, c := range expired {
+		g.log.Warn("client certificate of a connected agent expired, closing connection",
+			"agent_id", c.agentID, "cert_serial", c.serial, "not_after", c.cert.NotAfter)
+		c.close(errCertExpired)
+	}
+	for _, c := range stale {
+		g.log.Warn("agent missed heartbeats, closing connection", "agent_id", c.agentID)
+		g.tm.AgentHeartbeatTimeouts.Inc()
+		c.close(errHeartbeatTimeout)
 	}
 }
 
@@ -270,8 +307,10 @@ func (g *Gateway) ConnectedAgents() int {
 }
 
 // PushSigningKeys sends the current action signing keys (signed with the
-// active key) to every connected agent, e.g. after a key rotation step.
-func (g *Gateway) PushSigningKeys() int {
+// active key) to every connected agent, e.g. after a key rotation step. An
+// agent whose send queue stays full until ctx ends is skipped (it receives
+// the keys with its next Welcome).
+func (g *Gateway) PushSigningKeys(ctx context.Context) int {
 	g.mu.RLock()
 	conns := make([]*conn, 0, len(g.conns))
 	for _, c := range g.conns {
@@ -286,7 +325,7 @@ func (g *Gateway) PushSigningKeys() int {
 			g.log.Error("sign key set", "agent_id", c.agentID, "err", err)
 			continue
 		}
-		if c.enqueue(&agentv1.PanelMessage{Msg: &agentv1.PanelMessage_SigningKeysUpdate{SigningKeysUpdate: &agentv1.SigningKeysUpdate{
+		if c.enqueue(ctx, &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_SigningKeysUpdate{SigningKeysUpdate: &agentv1.SigningKeysUpdate{
 			SignedSigningKeys: set,
 		}}}) {
 			sent++
@@ -308,6 +347,8 @@ func disconnectReason(cause error) string {
 		return telemetry.DisconnectRevoked
 	case errors.Is(cause, errPanic):
 		return telemetry.DisconnectPanic
+	case errors.Is(cause, errCertExpired):
+		return telemetry.DisconnectCertExpired
 	}
 	return telemetry.DisconnectStreamClosed
 }
@@ -323,11 +364,12 @@ func (g *Gateway) Control(stream agentv1.AgentGatewayService_ControlServer) erro
 	ctx := stream.Context()
 	id, err := g.identify(ctx)
 	if err != nil {
-		g.rejectConn(telemetry.RejectCertificate)
-		g.log.Warn("agent connection rejected", "err", err)
-		return status.Error(codes.PermissionDenied, "certificate not accepted")
+		return g.rejectIdentity(g.log, err)
 	}
 	agentID, serial := id.agentID, id.serial
+	if g.afterIdentify != nil {
+		g.afterIdentify(agentID)
+	}
 	if id.kind != pki.KindNode {
 		g.rejectConn(telemetry.RejectUnsupportedKind)
 		return status.Error(codes.Unimplemented, "cluster agents are not supported yet")
@@ -346,12 +388,14 @@ func (g *Gateway) Control(stream agentv1.AgentGatewayService_ControlServer) erro
 	c := g.newConn(agentID, serial, id.cert, hello, cancel, ctx.Done())
 	c.touch()
 
-	invJSON, capsJSON, err := helloJSON(hello)
+	inv, capsJSON, err := helloJSON(hello)
 	if err != nil {
 		g.rejectConn(telemetry.RejectInvalidHello)
 		log.Warn("agent hello rejected", "err", err)
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
+	g.warnInventoryShortened(log, "hello", inv)
+	invJSON := inv.JSON
 
 	// The status write and the registration happen in one critical section
 	// (the cleanup of a replaced connection writes "offline" under the same
@@ -362,9 +406,11 @@ func (g *Gateway) Control(stream agentv1.AgentGatewayService_ControlServer) erro
 		g.rejectConn(telemetry.RejectShutdown)
 		return status.Error(codes.Unavailable, "panel shutting down")
 	}
-	n, err := g.q.SetServerOnline(ctx, sqlc.SetServerOnlineParams{
+	dctx, dcancel := g.dbContext(ctx)
+	n, err := g.q.SetServerOnline(dctx, sqlc.SetServerOnlineParams{
 		ID: agentID, AgentVersion: truncate(hello.GetAgentVersion(), 64), Inventory: invJSON, Capabilities: capsJSON,
 	})
+	dcancel()
 	if err != nil {
 		g.mu.Unlock()
 		g.rejectConn(telemetry.RejectInternal)
@@ -388,6 +434,7 @@ func (g *Gateway) Control(stream agentv1.AgentGatewayService_ControlServer) erro
 	g.mu.Unlock()
 	g.tm.AgentConnections.WithLabelValues("accepted").Inc()
 	log.Info("agent connected", "version", hello.GetAgentVersion())
+	g.retirePredecessors(ctx, log, agentID, serial)
 
 	defer func() {
 		g.mu.Lock()
@@ -500,17 +547,22 @@ func (g *Gateway) handle(ctx context.Context, log *slog.Logger, c *conn, msg *ag
 	switch m := msg.Msg.(type) {
 	case *agentv1.AgentMessage_Heartbeat:
 		if c.shouldPersistHeartbeat() {
-			if err := g.q.TouchServer(ctx, c.agentID); err != nil {
+			dctx, cancel := g.dbContext(ctx)
+			defer cancel()
+			if err := g.q.TouchServer(dctx, c.agentID); err != nil {
 				log.Warn("touch server", "err", err)
 			}
 		}
 	case *agentv1.AgentMessage_Inventory:
-		b, err := boundedJSON(m.Inventory, MaxInventoryBytes)
+		inv, err := inventory.Bound(m.Inventory, MaxInventoryBytes)
 		if err != nil {
-			log.Warn("inventory dropped", "err", err)
+			g.warnThrottled(log, c, "inventory dropped", "err", err)
 			return
 		}
-		if err := g.q.SetServerInventory(ctx, sqlc.SetServerInventoryParams{ID: c.agentID, Inventory: b}); err != nil {
+		g.warnInventoryShortened(log, "inventory", inv)
+		dctx, cancel := g.dbContext(ctx)
+		defer cancel()
+		if err := g.q.SetServerInventory(dctx, sqlc.SetServerInventoryParams{ID: c.agentID, Inventory: inv.JSON}); err != nil {
 			log.Warn("store inventory", "err", err)
 		}
 	case *agentv1.AgentMessage_ActionAck:
@@ -536,10 +588,17 @@ func (g *Gateway) handle(ctx context.Context, log *slog.Logger, c *conn, msg *ag
 	case *agentv1.AgentMessage_Event:
 		g.logAgentEvent(log, c, m.Event)
 	case *agentv1.AgentMessage_CertificateRequest:
-		g.renewCertificate(ctx, log, c, m.CertificateRequest.GetCsrPem())
+		dctx, cancel := g.dbContext(ctx)
+		defer cancel()
+		g.renewCertificate(dctx, log, c, m.CertificateRequest.GetCsrPem())
 	case *agentv1.AgentMessage_Hello:
 		log.Warn("unexpected second hello")
 	}
+}
+
+// dbContext bounds a database call made while handling an agent message.
+func (g *Gateway) dbContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, g.opts.DBTimeout)
 }
 
 // ingestMetrics stores a metrics batch of the connected agent. The server id is
@@ -644,7 +703,8 @@ func (g *Gateway) renewalDecision(now time.Time, cert *x509.Certificate, csr *x5
 
 // renewCertificate answers a CertificateRequest of the connected agent. Only
 // requests that pass renewalDecision are signed; the new certificate and its
-// audit entry are stored in one transaction before it is sent.
+// audit entry are stored in one transaction before it is sent. ctx bounds the
+// database calls and the queueing of the answer (agent.db_timeout).
 func (g *Gateway) renewCertificate(ctx context.Context, log *slog.Logger, c *conn, csrPEM []byte) {
 	reject := func(result string, err error) {
 		g.tm.AgentCertRenewals.WithLabelValues(result).Inc()
@@ -698,10 +758,42 @@ func (g *Gateway) renewCertificate(ctx context.Context, log *slog.Logger, c *con
 	}
 	c.setLastRenewal(now)
 	g.tm.AgentCertRenewals.WithLabelValues(telemetry.RenewalIssued).Inc()
-	c.enqueue(&agentv1.PanelMessage{Msg: &agentv1.PanelMessage_CertificateRenewal{CertificateRenewal: &agentv1.CertificateRenewal{
+	// Not delivered (queue full until the timeout, or disconnected): the
+	// agent asks again after its retry interval; the minimum interval is
+	// measured from this issuance.
+	c.enqueue(ctx, &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_CertificateRenewal{CertificateRenewal: &agentv1.CertificateRenewal{
 		CertificatePem: issued.PEM, CaBundlePem: g.ca.CertPEM(),
 	}}})
 	log.Info("agent certificate renewed", "new_serial", issued.Serial, "not_after", issued.NotAfter)
+}
+
+// retirePredecessors revokes the certificates of the agent that were issued
+// before the one it connected with. Once a renewed certificate is in use, a
+// copy of an older one must not stay valid until its own expiry (SECURITY.md
+// 4.1). Connecting with an older certificate retires nothing. Failures are
+// logged; the next connection retries.
+func (g *Gateway) retirePredecessors(ctx context.Context, log *slog.Logger, agentID uuid.UUID, serial string) {
+	dctx, cancel := g.dbContext(ctx)
+	defer cancel()
+	var retired []string
+	err := pgx.BeginFunc(dctx, g.pool, func(tx pgx.Tx) error {
+		var err error
+		retired, err = sqlc.New(tx).RevokePredecessorCerts(dctx, sqlc.RevokePredecessorCertsParams{AgentID: agentID, Serial: serial})
+		if err != nil || len(retired) == 0 || g.opts.Audit == nil {
+			return err
+		}
+		return g.opts.Audit.WriteTx(dctx, tx, audit.Entry{
+			Actor: "agent:" + agentID.String(), Action: "agent.cert_retire", TargetKind: "server", TargetID: agentID.String(),
+			Details: map[string]any{"cert_serial": serial, "retired_serials": retired},
+		})
+	})
+	if err != nil {
+		log.Error("retire predecessor certificates", "err", err)
+		return
+	}
+	if len(retired) > 0 {
+		log.Info("older agent certificates retired", "retired_serials", retired)
+	}
 }
 
 // identity is the verified identity of a connecting agent.
@@ -713,35 +805,98 @@ type identity struct {
 	cert *x509.Certificate
 }
 
+// admissionError is a refused control stream: the gRPC code returned to the
+// agent and the reason label of zenitdeck_agent_connections_rejected_total.
+type admissionError struct {
+	code   codes.Code
+	reason string
+	err    error
+}
+
+func (e *admissionError) Error() string { return e.err.Error() }
+func (e *admissionError) Unwrap() error { return e.err }
+
+// errCertRejected marks an identity the panel does not accept (unknown,
+// revoked or mismatching certificate, server gone). The agent cannot recover
+// without being enrolled again.
+func errCertRejected(err error) error {
+	return &admissionError{code: codes.PermissionDenied, reason: telemetry.RejectCertificate, err: err}
+}
+
+// errIdentityUnavailable marks a failed identity check (database error). The
+// agent retries; it must not be told that its certificate is invalid.
+func errIdentityUnavailable(err error) error {
+	return &admissionError{code: codes.Unavailable, reason: telemetry.RejectInternal, err: err}
+}
+
+// rejectIdentity counts and logs a failed identify and returns the status for
+// the agent. Errors without classification are treated as rejections.
+func (g *Gateway) rejectIdentity(log *slog.Logger, err error) error {
+	var ae *admissionError
+	if !errors.As(err, &ae) {
+		ae = &admissionError{code: codes.PermissionDenied, reason: telemetry.RejectCertificate, err: err}
+	}
+	g.rejectConn(ae.reason)
+	if ae.code == codes.PermissionDenied {
+		log.Warn("agent connection rejected", "err", err)
+		return status.Error(codes.PermissionDenied, "certificate not accepted")
+	}
+	log.Error("agent identity check failed, connection refused for now", "err", err)
+	return status.Error(ae.code, "panel temporarily unavailable, retry later")
+}
+
+// identityQuerier is the database access of the identity check.
+type identityQuerier interface {
+	GetAgentCert(ctx context.Context, serial string) (sqlc.AgentCert, error)
+	GetServer(ctx context.Context, id uuid.UUID) (sqlc.Server, error)
+}
+
 // identify validates the verified client certificate against the database.
+// Errors are *admissionError values.
 func (g *Gateway) identify(ctx context.Context) (identity, error) {
 	p, ok := peer.FromContext(ctx)
 	if !ok {
-		return identity{}, errors.New("no peer")
+		return identity{}, errCertRejected(errors.New("no peer"))
 	}
 	info, ok := p.AuthInfo.(credentials.TLSInfo)
 	if !ok || len(info.State.VerifiedChains) == 0 || len(info.State.VerifiedChains[0]) == 0 {
-		return identity{}, errors.New("no verified client certificate")
+		return identity{}, errCertRejected(errors.New("no verified client certificate"))
 	}
-	cert := info.State.VerifiedChains[0][0]
+	dctx, cancel := g.dbContext(ctx)
+	defer cancel()
+	return checkIdentity(dctx, g.q, info.State.VerifiedChains[0][0])
+}
+
+// checkIdentity checks an authenticated client certificate against its
+// agent_certs record and the server row. Missing rows, a revoked certificate
+// and a mismatching record reject the certificate; any other database error
+// is reported as unavailable.
+func checkIdentity(ctx context.Context, q identityQuerier, cert *x509.Certificate) (identity, error) {
 	id, kind, err := pki.AgentIdentity(cert)
 	if err != nil {
-		return identity{}, err
+		return identity{}, errCertRejected(err)
 	}
 	serial := pki.SerialString(cert.SerialNumber)
-	rec, err := g.q.GetAgentCert(ctx, serial)
-	if err != nil {
-		return identity{}, fmt.Errorf("unknown certificate %s: %w", serial, err)
+	rec, err := q.GetAgentCert(ctx, serial)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return identity{}, errCertRejected(fmt.Errorf("unknown certificate %s", serial))
+	case err != nil:
+		return identity{}, errIdentityUnavailable(fmt.Errorf("load certificate %s: %w", serial, err))
 	}
 	if rec.RevokedAt != nil {
-		return identity{}, fmt.Errorf("certificate %s revoked", serial)
+		return identity{}, errCertRejected(fmt.Errorf("certificate %s revoked", serial))
 	}
 	if rec.AgentID != id || rec.AgentKind != kind {
-		return identity{}, errors.New("certificate does not match record")
+		return identity{}, errCertRejected(errors.New("certificate does not match record"))
 	}
 	if kind == pki.KindNode {
-		if _, err := g.q.GetServer(ctx, id); err != nil {
-			return identity{}, fmt.Errorf("server %s not found: %w", id, err)
+		_, err := q.GetServer(ctx, id)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return identity{}, errCertRejected(fmt.Errorf("server %s not found", id))
+		case err != nil:
+			return identity{}, errIdentityUnavailable(fmt.Errorf("load server %s: %w", id, err))
 		}
 	}
 	return identity{agentID: id, kind: kind, serial: serial, cert: cert}, nil
@@ -857,7 +1012,11 @@ func (g *Gateway) execute(ctx context.Context, c *conn, r Request, kind *string)
 		return nil, ErrDisconnected
 	}
 	defer c.unregister(env.ActionId)
-	if !c.enqueue(&agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Action{Action: signed}}) {
+	if !c.enqueue(ctx, &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Action{Action: signed}}) {
+		if err := ctx.Err(); err != nil {
+			// The send queue stayed full (slow or flow-controlled agent).
+			return nil, err
+		}
 		return nil, ErrDisconnected
 	}
 	select {
@@ -867,7 +1026,8 @@ func (g *Gateway) execute(ctx context.Context, c *conn, r Request, kind *string)
 		}
 		return o.result, nil
 	case <-ctx.Done():
-		c.enqueue(&agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Cancel{Cancel: &agentv1.Cancel{ActionId: env.ActionId}}})
+		// Best effort: the action expires on the agent anyway (action_ttl).
+		c.tryEnqueue(&agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Cancel{Cancel: &agentv1.Cancel{ActionId: env.ActionId}}})
 		return nil, ctx.Err()
 	}
 }
@@ -949,10 +1109,30 @@ func (c *conn) shouldPersistHeartbeat() bool {
 
 func (c *conn) close(cause error) { c.cancel(cause) }
 
-// enqueue queues a message for the agent. It never accepts a message once the
-// connection is closed: a select with both cases ready picks one at random,
-// so done is checked first.
-func (c *conn) enqueue(m *agentv1.PanelMessage) bool {
+// enqueue queues a message for the agent and waits while the send queue is
+// full, until the connection closes or ctx ends. It never accepts a message
+// once the connection is closed: a select with several cases ready picks one
+// at random, so done and ctx are checked first.
+func (c *conn) enqueue(ctx context.Context, m *agentv1.PanelMessage) bool {
+	select {
+	case <-c.done:
+		return false
+	case <-ctx.Done():
+		return false
+	default:
+	}
+	select {
+	case c.send <- m:
+		return true
+	case <-c.done:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// tryEnqueue queues a message only if the send queue has room.
+func (c *conn) tryEnqueue(m *agentv1.PanelMessage) bool {
 	select {
 	case <-c.done:
 		return false
@@ -961,7 +1141,7 @@ func (c *conn) enqueue(m *agentv1.PanelMessage) bool {
 	select {
 	case c.send <- m:
 		return true
-	case <-c.done:
+	default:
 		return false
 	}
 }
@@ -1024,9 +1204,24 @@ func truncate(s string, n int) string {
 	return s
 }
 
+// inventoryWarnsPerMinute bounds the "inventory shortened" warnings.
+const inventoryWarnsPerMinute = 10
+
+// warnInventoryShortened logs (throttled) that the panel had to shorten an
+// inventory to MaxInventoryBytes.
+func (g *Gateway) warnInventoryShortened(log *slog.Logger, source string, r inventory.Result) {
+	if r.DroppedInterfaces == 0 && !r.Truncated {
+		return
+	}
+	if ok, suppressed, _ := g.invWarns.Allow(g.now(), 0); ok {
+		log.Warn("agent inventory too large, shortened", "source", source, "dropped_interfaces", r.DroppedInterfaces,
+			"fields_truncated", r.Truncated, "limit_bytes", MaxInventoryBytes, "suppressed", suppressed)
+	}
+}
+
 // Size limits for data an agent stores in the panel (SECURITY.md 5.2/5.3).
 const (
-	MaxInventoryBytes    = 64 << 10
+	MaxInventoryBytes    = inventory.MaxBytes
 	MaxCapabilitiesBytes = 16 << 10
 	MaxFileRoots         = 64
 	MaxFileRootLen       = 4096
@@ -1051,22 +1246,23 @@ func boundedJSON(m proto.Message, limit int) ([]byte, error) {
 	return b, nil
 }
 
-// helloJSON validates and encodes inventory and capabilities of a Hello.
-func helloJSON(h *agentv1.Hello) (inv, caps []byte, err error) {
+// helloJSON validates and encodes inventory and capabilities of a Hello. An
+// oversized inventory is not an error: it is shortened (inventory.Bound).
+func helloJSON(h *agentv1.Hello) (inv inventory.Result, caps []byte, err error) {
 	roots := h.GetCapabilities().GetFileRoots()
 	if len(roots) > MaxFileRoots {
-		return nil, nil, fmt.Errorf("too many file roots (%d)", len(roots))
+		return inv, nil, fmt.Errorf("too many file roots (%d)", len(roots))
 	}
 	for _, r := range roots {
 		if len(r) > MaxFileRootLen {
-			return nil, nil, errors.New("file root too long")
+			return inv, nil, errors.New("file root too long")
 		}
 	}
-	if inv, err = boundedJSON(h.GetInventory(), MaxInventoryBytes); err != nil {
-		return nil, nil, err
+	if inv, err = inventory.Bound(h.GetInventory(), MaxInventoryBytes); err != nil {
+		return inv, nil, err
 	}
 	if caps, err = boundedJSON(h.GetCapabilities(), MaxCapabilitiesBytes); err != nil {
-		return nil, nil, err
+		return inv, nil, err
 	}
 	return inv, caps, nil
 }

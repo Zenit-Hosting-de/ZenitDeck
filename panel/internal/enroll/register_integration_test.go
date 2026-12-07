@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/migrations"
@@ -92,6 +94,41 @@ func auditCount(t *testing.T, pool *pgxpool.Pool, ip, result, errText string) in
 		t.Fatal(err)
 	}
 	return n
+}
+
+// manyInterfaces returns n virtual interfaces.
+func manyInterfaces(n int) []*agentv1.NetworkInterface {
+	out := make([]*agentv1.NetworkInterface, n)
+	for i := range n {
+		out[i] = &agentv1.NetworkInterface{
+			Name: fmt.Sprintf("veth%06d", i), Mac: "02:42:ac:11:00:02",
+			Addresses: []string{fmt.Sprintf("fe80::42:acff:fe11:%x/64", i), fmt.Sprintf("10.%d.%d.1/24", i/256, i%256)},
+		}
+	}
+	return out
+}
+
+// checkStoredInventory checks that the stored inventory (as PostgreSQL
+// renders it) fits MaxInventoryBytes and accounts for all interfaces.
+func checkStoredInventory(t *testing.T, q *sqlc.Queries, id string, interfaces int) {
+	t.Helper()
+	srv, err := q.GetServer(context.Background(), uuid.MustParse(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(srv.Inventory) > MaxInventoryBytes {
+		t.Fatalf("stored inventory has %d bytes", len(srv.Inventory))
+	}
+	var inv agentv1.Inventory
+	if err := protojson.Unmarshal(srv.Inventory, &inv); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(inv.GetInterfaces()) + int(inv.GetInterfacesOmitted()); got != interfaces {
+		t.Fatalf("%d interfaces stored + omitted, want %d", got, interfaces)
+	}
+	if interfaces > 0 && inv.GetInterfacesOmitted() == 0 {
+		t.Fatal("no interfaces omitted")
+	}
 }
 
 // TestRegisterIntegration covers every outcome of Register against a real
@@ -223,12 +260,112 @@ func TestRegisterIntegration(t *testing.T) {
 			_, err := register(ip, req)
 			return err
 		}, connect.CodeUnimplemented, telemetry.EnrollError, nil},
-		{"inventory too large", func(t *testing.T, ip string) error {
+		{"oversized field is shortened", func(t *testing.T, ip string) error {
 			req := request(newToken(t, ""))
 			req.Inventory.Kernel = strings.Repeat("k", MaxInventoryBytes)
-			_, err := register(ip, req)
+			res, err := register(ip, req)
+			if err == nil {
+				checkStoredInventory(t, q, res.Msg.GetAgentId(), 0)
+			}
 			return err
-		}, connect.CodeInvalidArgument, telemetry.EnrollError, nil},
+		}, 0, telemetry.EnrollOK, nil},
+		{"2000 interfaces are shortened", func(t *testing.T, ip string) error {
+			req := request(newToken(t, ""))
+			req.Inventory.Interfaces = manyInterfaces(2000)
+			res, err := register(ip, req)
+			if err == nil {
+				checkStoredInventory(t, q, res.Msg.GetAgentId(), 2000)
+			}
+			return err
+		}, 0, telemetry.EnrollOK, nil},
+		{"63 character hostname that exists gets a valid name", func(t *testing.T, ip string) error {
+			host := strings.Repeat("h", 63)
+			var names []string
+			for range 2 {
+				req := request(newToken(t, ""))
+				req.Inventory.Hostname = host
+				res, err := register(ip, req)
+				if err != nil {
+					return err
+				}
+				srv, err := q.GetServer(ctx, uuid.MustParse(res.Msg.GetAgentId()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				names = append(names, srv.Name)
+			}
+			if names[0] != host || names[1] != strings.Repeat("h", 61)+"-2" {
+				t.Fatalf("names %v", names)
+			}
+			for _, n := range names {
+				if err := ValidateName(n); err != nil {
+					t.Fatalf("stored name %q is invalid: %v", n, err)
+				}
+			}
+			return nil
+		}, 0, telemetry.EnrollOK, nil},
+		{"parallel registrations with the same hostname", func(t *testing.T, ip string) error {
+			const n = 4
+			toks := make([]string, n)
+			for i := range toks {
+				toks[i] = newToken(t, "")
+			}
+			errs := make(chan error, n)
+			ids := make(chan string, n)
+			start := make(chan struct{})
+			for i := range n {
+				go func() {
+					<-start
+					req := request(toks[i])
+					req.Inventory.Hostname = "same-host"
+					res, err := svc.Register(web.WithClientIP(ctx, fmt.Sprintf("%s%d", ip, i)), connect.NewRequest(req))
+					if err == nil {
+						ids <- res.Msg.GetAgentId()
+					}
+					errs <- err
+				}()
+			}
+			close(start)
+			for range n {
+				if err := <-errs; err != nil {
+					return err
+				}
+			}
+			close(ids)
+			names := map[string]bool{}
+			for id := range ids {
+				srv, err := q.GetServer(ctx, uuid.MustParse(id))
+				if err != nil {
+					t.Fatal(err)
+				}
+				names[srv.Name] = true
+			}
+			if len(names) != n || !names["same-host"] || !names["same-host-2"] {
+				t.Fatalf("names %v, want %d distinct", names, n)
+			}
+			return nil
+		}, 0, telemetry.EnrollOK, nil},
+		{"revoked token", func(t *testing.T, ip string) error {
+			tok, err := svc.CreateToken(ctx, q, "", nil, 0, uuid.Nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.RevokeToken(ctx, q, tok.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.RevokeToken(ctx, q, tok.ID); !errors.Is(err, ErrTokenNotFound) {
+				t.Fatalf("second revoke: %v", err)
+			}
+			_, err = register(ip, request(tok.Value))
+			if err == nil || err.Error() != "unauthenticated: invalid or expired token" {
+				t.Fatalf("revoked token: %v, want the unknown-token error", err)
+			}
+			return err
+		}, connect.CodeUnauthenticated, telemetry.EnrollInvalidToken, func(t *testing.T, ip string) {
+			if n := auditCount(t, pool, ip, audit.ResultDenied, "invalid or expired token"); n != 1 {
+				t.Fatalf("%d denied audit entries, want 1", n)
+			}
+		}},
 		{"rate limited", func(t *testing.T, ip string) error {
 			var err error
 			for range burst + 3 {
@@ -282,5 +419,126 @@ func TestRegisterIntegration(t *testing.T) {
 	}
 	if id, err := audit.New(pool, quiet).Verify(ctx); err != nil || id != 0 {
 		t.Fatalf("audit chain: %d %v", id, err)
+	}
+}
+
+// TestEnrollTokensIntegration covers listing, revoking and the cleanup of
+// enrollment tokens against a real database.
+func TestEnrollTokensIntegration(t *testing.T) {
+	pool := startDB(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	caData, err := pki.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := pki.Load(caData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, signKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(pool, ca, keystore.NewSigner(signKey), audit.New(pool, quiet), quiet, Options{
+		PublicURL: "https://deck.example.org", GatewayEndpoint: "deck.example.org:8443", ReleasesDir: t.TempDir(),
+		CertValidity: 90 * 24 * time.Hour, DefaultTTL: time.Hour, MaxTTL: 24 * time.Hour,
+	})
+	userID := uuid.New()
+	if _, err := pool.Exec(ctx, "INSERT INTO users (id, username, password_hash, role) VALUES ($1, 'alice', 'x', 'admin')", userID); err != nil {
+		t.Fatal(err)
+	}
+	insert := func(t *testing.T, name string, expires time.Time, used *time.Time) uuid.UUID {
+		t.Helper()
+		id := uuid.New()
+		if _, err := q.CreateEnrollToken(ctx, sqlc.CreateEnrollTokenParams{
+			ID: id, TokenHash: []byte(id.String()), Kind: pki.KindNode, Name: name, Labels: []byte(`{"env":"test"}`),
+			ExpiresAt: expires, CreatedBy: uuid.NullUUID{UUID: userID, Valid: true},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if used != nil {
+			if _, err := pool.Exec(ctx, "UPDATE enroll_tokens SET used_at = $2 WHERE id = $1", id, *used); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return id
+	}
+	now := time.Now()
+	ago := func(d time.Duration) *time.Time { v := now.Add(-d); return &v }
+	open := insert(t, "open", now.Add(time.Hour), nil)
+	insert(t, "expired-recently", now.Add(-time.Hour), nil)
+	insert(t, "expired-long-ago", now.Add(-30*24*time.Hour), nil)
+	insert(t, "used-recently", now.Add(time.Hour), ago(time.Minute))
+	insert(t, "used-long-ago", now.Add(-29*24*time.Hour), ago(30*24*time.Hour))
+	created, err := svc.CreateToken(ctx, q, "web01", map[string]string{"env": "prod"}, 0, uuid.Nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.ReleaseKeyFingerprint != "" || created.VerifiedInstallCommand != "" {
+		t.Fatalf("verified install offered without release key: %+v", created)
+	}
+
+	tests := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"list shows only open tokens", func(t *testing.T) {
+			toks, err := svc.ListOpenTokens(ctx, q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]OpenToken{}
+			for _, tok := range toks {
+				got[tok.Name] = tok
+			}
+			if len(toks) != 2 || got["open"].ID != open || got["web01"].ID != created.ID {
+				t.Fatalf("open tokens %+v", toks)
+			}
+			if got["open"].CreatedBy != "alice" || got["web01"].CreatedBy != "" || got["open"].Labels["env"] != "test" {
+				t.Fatalf("token details %+v", got)
+			}
+		}},
+		{"revoke removes an open token", func(t *testing.T) {
+			row, err := svc.RevokeToken(ctx, q, open)
+			if err != nil || row.Name != "open" {
+				t.Fatalf("revoke: %+v %v", row, err)
+			}
+			toks, err := svc.ListOpenTokens(ctx, q)
+			if err != nil || len(toks) != 1 || toks[0].ID != created.ID {
+				t.Fatalf("after revoke: %+v %v", toks, err)
+			}
+		}},
+		{"revoke of an unknown token", func(t *testing.T) {
+			if _, err := svc.RevokeToken(ctx, q, uuid.New()); !errors.Is(err, ErrTokenNotFound) {
+				t.Fatalf("err = %v", err)
+			}
+		}},
+		{"cleanup deletes tokens past the retention", func(t *testing.T) {
+			n, err := svc.CleanupTokens(ctx, 7*24*time.Hour)
+			if err != nil || n != 2 {
+				t.Fatalf("cleanup removed %d (%v), want 2", n, err)
+			}
+			var left []string
+			rows, err := pool.Query(ctx, "SELECT name FROM enroll_tokens ORDER BY name")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var name string
+				if err := rows.Scan(&name); err != nil {
+					t.Fatal(err)
+				}
+				left = append(left, name)
+			}
+			rows.Close()
+			if strings.Join(left, ",") != "expired-recently,used-recently,web01" {
+				t.Fatalf("tokens left: %v", left)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, tt.run)
 	}
 }

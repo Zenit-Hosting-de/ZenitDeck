@@ -23,7 +23,8 @@
     "renewal_slack": "1h",
     "renewal_min_interval": "1h",
     "event_log_per_minute": 30,
-    "signing_keys_reload_interval": "1m"
+    "signing_keys_reload_interval": "1m",
+    "db_timeout": "5s"
   },
   "database": {
     "url": "",
@@ -61,7 +62,9 @@
       "every": "6s",
       "burst": 10
     },
-    "rate_limit_audit_interval": "1m"
+    "rate_limit_audit_interval": "1m",
+    "token_cleanup_interval": "1h",
+    "token_retention": "168h"
   },
   "telemetry": {
     "listen": "127.0.0.1:9100"

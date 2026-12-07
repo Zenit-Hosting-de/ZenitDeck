@@ -4,6 +4,14 @@
 # Usage:
 #   curl -fsSL {{ .PanelURL }}/install.sh | sudo bash -s -- --token zdt_... --ca sha256:... [--version X.Y.Z] [--force]
 #
+# Verified installation (docs/RELEASES.md, "Geprüfte Installation"): download
+# this script to a file (or take it from the release), print the fingerprint of
+# the release key it verifies the agent with, compare it with the published
+# fingerprint, then run it with the token in the environment:
+#   curl -fsSL -o install.sh {{ .PanelURL }}/install.sh
+#   bash install.sh --show-key
+#   sudo env ZENITDECK_ENROLL_TOKEN=zdt_... bash install.sh --ca sha256:...
+#
 # On a host that is already enrolled the script stops before touching the
 # running agent unless --force is given (re-enrollment, e.g. after the server
 # was deleted in the panel). If the enrollment fails, the previous agent binary
@@ -36,10 +44,21 @@ info() {
 
 usage() {
 	echo "usage: install.sh --token <zdt_...> --ca <sha256:...> [--version <version>] [--force]" >&2
+	echo "       install.sh --show-key" >&2
+	echo "the token may also be passed in \$ZENITDECK_ENROLL_TOKEN" >&2
 	exit 2
 }
 
-TOKEN=""
+# release_key_fingerprint prints "sha256:<hex>" of the DER encoded release
+# public key embedded above, i.e. of the key the agent is verified with.
+release_key_fingerprint() {
+	local fp
+	fp="$(printf '%s\n' "$RELEASE_PUBLIC_KEY" | openssl pkey -pubin -outform DER | sha256sum | awk '{ print $1 }')" ||
+		die "cannot compute the release key fingerprint (openssl and sha256sum are required)"
+	echo "sha256:$fp"
+}
+
+TOKEN="${ZENITDECK_ENROLL_TOKEN:-}"
 CA=""
 VERSION="$DEFAULT_VERSION"
 FORCE=0
@@ -63,6 +82,10 @@ while [ $# -gt 0 ]; do
 	--force)
 		FORCE=1
 		shift
+		;;
+	--show-key)
+		release_key_fingerprint
+		exit 0
 		;;
 	-h | --help)
 		usage
@@ -112,6 +135,7 @@ download SHA256SUMS
 download SHA256SUMS.sig
 
 printf '%s\n' "$RELEASE_PUBLIC_KEY" >"$TMP/release.pub"
+info "verifying with release key $(release_key_fingerprint)"
 openssl pkeyutl -verify -pubin -inkey "$TMP/release.pub" -rawin \
 	-in "$TMP/SHA256SUMS" -sigfile "$TMP/SHA256SUMS.sig" >/dev/null 2>&1 ||
 	die "signature verification of SHA256SUMS failed - refusing to install"
