@@ -1,0 +1,597 @@
+# ZenitDeck – Architektur
+
+> Status: **Entwurf zur Freigabe**. Offene Entscheidungen sind in [Abschnitt 13](#13-offene-entscheidungen) gesammelt.
+
+ZenitDeck ist ein internes, selbst gehostetes Werkzeug für ein kleines Admin-Team zur Verwaltung von Linux-Servern und Kubernetes-Clustern. Es ersetzt Rancher. Es gibt **keine** Mandantenfähigkeit und kein White-Label.
+
+---
+
+## 1. Überblick
+
+```
+                         ┌──────────────────────────────────────────────┐
+  Browser (Angular,      │                zenitdeck-panel               │
+  zenit-ui)  ──HTTPS────►│  :443  UI · Connect-RPC API · WebSocket      │
+                         │        Enrollment · install.sh · Import-YAML │
+  kubectl (User-         │        kubeconfig-Proxy  /k8s/<cluster>/…    │
+  kubeconfig) ──HTTPS───►│                                              │
+                         │  :8443 Agent-Gateway (gRPC, mTLS Pflicht)    │
+                         │                                              │
+                         │  Job-/Workflow-Engine · Alerting · Audit     │
+                         └───────┬──────────────────────▲───────────────┘
+                                 │ pgx                  │ ausgehend, gRPC/mTLS
+                         ┌───────▼────────┐             │ (kein offener Port am Ziel)
+                         │ PostgreSQL     │   ┌─────────┴─────────┐  ┌─────────────────────────┐
+                         │ + TimescaleDB  │   │ zenitdeck-agent   │  │ zenitdeck-cluster-agent │
+                         └────────────────┘   │ (systemd, je      │  │ (Deployment im Cluster, │
+                                              │  Linux-Server)    │  │  ns zenitdeck-system)   │
+                                              └───────────────────┘  └────────────┬────────────┘
+                                                                                  │ in-cluster
+                                                                         kube-apiserver
+```
+
+Grundprinzipien:
+
+1. **Alle Verbindungen werden von außen nach innen aufgebaut**: Agents verbinden sich zum Panel, nie umgekehrt. Verwaltete Server und Kubernetes-API-Server brauchen keine eingehenden Ports und funktionieren hinter NAT.
+2. **Typisierte Aktionen statt Shell**: Der Node-Agent führt nur in Protobuf definierte Aktionen aus. Freie Befehle gibt es nur im expliziten, protokollierten Terminal-Modus.
+3. **Ein Binary pro Komponente**, Konfiguration als JSON, nichts hart verdrahtet.
+4. **Nur Postgres** als Zustandsspeicher (inkl. Metriken über TimescaleDB, Jobs über eine Job-Tabelle, Events über LISTEN/NOTIFY). Redis nur, wenn sich ein konkreter Bedarf ergibt.
+5. **Das Panel hängt nicht vom verwalteten Kubernetes ab**: Es läuft wahlweise als systemd-Dienst auf einer eigenen VM oder per Helm-Chart.
+
+---
+
+## 2. Komponenten
+
+### 2.1 Gemeinsames Protokoll-Modul (`/proto`)
+
+- Protobuf-Definitionen, verwaltet mit **buf** (`buf.yaml`, `buf.gen.yaml`, `buf lint`, `buf breaking`).
+- Erzeugt:
+  - Go-Code (`protoc-gen-go`, `protoc-gen-go-grpc`, `protoc-gen-connect-go`) im Go-Modul `github.com/zenit-hosting-de/zenitdeck/proto`.
+  - TypeScript-Code (`@bufbuild/protoc-gen-es`) für das Frontend.
+- Pakete:
+  - `zenitdeck.agent.v1` – Node-Agent ↔ Panel (Steuer-Stream, Aktionen, Daten-Streams).
+  - `zenitdeck.clusteragent.v1` – Cluster-Agent ↔ Panel (Steuer-Stream, Tunnel).
+  - `zenitdeck.common.v1` – gemeinsame Typen (Envelope, Signatur, Fehler, Metriken).
+  - `zenitdeck.api.v1` – Frontend-/CLI-API (Connect-RPC).
+
+### 2.2 Node-Agent (`/agent`)
+
+- Go, statisches Binary (`CGO_ENABLED=0`), amd64 + arm64, läuft als systemd-Dienst `zenitdeck-agent.service`.
+- Lokale Konfiguration: `/etc/zenitdeck/agent.json`; Zustand (Schlüssel, Zertifikat, Nonce-Cache, Metrik-Puffer, Update-Status): `/var/lib/zenitdeck/`.
+- Interne Module (jeweils hinter einem Interface, pro Distribution austauschbar):
+
+| Modul | Aufgabe | Abstraktion |
+|---|---|---|
+| `conn` | Verbindung, Reconnect mit Backoff + Jitter, Heartbeat | – |
+| `metrics` | CPU, RAM, Disk, Netz, Load, Uptime (aus `/proc`, `/sys`) | – |
+| `sysinfo` | OS, Kernel, Hardware, IPs, offene Ports | – |
+| `services` | systemd-Units, journald-Logs | D-Bus (`go-systemd`) |
+| `pkg` | Updates, Sicherheitsupdates, Neustart-Bedarf | `apt` / `dnf` / `pacman` |
+| `users` | Benutzer, Gruppen, `authorized_keys` | – |
+| `firewall` | Regeln lesen/schreiben, Auto-Rollback | `nftables` / `ufw` / `firewalld` |
+| `files` | Dateimanager (list, stat, read, write, upload, download) | – |
+| `terminal` | PTY-Sitzungen | – |
+| `k8s` | k3s/RKE2 installieren, joinen, entfernen, Snapshots | Provider-Plugins |
+| `update` | Selbst-Update, Rollback | – |
+
+- **Lokale Policy** (`agent.json` → `policy`): Der Administrator des Servers kann Fähigkeiten lokal abschalten (z. B. `terminal`, `files`, `firewall`, erlaubte Pfade im Dateimanager). Das Panel kann diese Policy **nicht** ändern. Siehe SECURITY.md.
+
+Beispiel `agent.json`:
+
+```json
+{
+  "panel": {
+    "enroll_url": "https://deck.example.org",
+    "agent_endpoint": "deck.example.org:8443",
+    "ca_fingerprint": "sha256:3f1c…"
+  },
+  "metrics": { "interval_seconds": 10, "buffer_max_minutes": 60 },
+  "policy": {
+    "terminal": true,
+    "files": { "enabled": true, "allowed_roots": ["/etc", "/srv", "/var/log", "/home"] },
+    "firewall": true,
+    "packages": true,
+    "users": true,
+    "kubernetes": true
+  },
+  "log": { "level": "info" }
+}
+```
+
+### 2.3 Cluster-Agent (`/cluster-agent`)
+
+- Go, Container-Image (distroless, non-root, read-only Root-FS), Deployment mit 1 Replica im Namespace `zenitdeck-system`, eigener ServiceAccount `zenitdeck-cluster-agent`.
+- Baut wie der Node-Agent ausgehend eine gRPC/mTLS-Verbindung zum Panel auf.
+- Aufgabe: **authentifizierender Reverse-Proxy zur Kubernetes-API** (Details in [Abschnitt 5](#5-tunnel-zur-kubernetes-api)). Er enthält bewusst keine Geschäftslogik; Watches, Helm, Apply usw. laufen im Panel mit client-go über den Tunnel.
+- Zusätzlich: Health-Report (API-Server erreichbar, Version, Node-Anzahl) im Heartbeat.
+- Zwei Betriebsmodi (bei Import wählbar): `full` und `readonly` (siehe SECURITY.md, Abschnitt RBAC).
+- Konfiguration über ein Secret `zenitdeck-cluster-agent` (JSON: Panel-Endpoint, CA-Fingerprint, Einmal-Token bzw. danach Zertifikat).
+
+### 2.4 Panel (`/panel`)
+
+Ein Go-Binary mit folgenden internen Paketen:
+
+| Paket | Aufgabe |
+|---|---|
+| `cmd/zenitdeck-panel` | Einstieg, Subcommands `serve`, `migrate`, `admin create`, `keys rotate` |
+| `internal/config` | JSON-Konfiguration + Env-Overrides |
+| `internal/db` | pgx-Pool, sqlc-Queries, goose-Migrationen (eingebettet) |
+| `internal/auth` | Passwörter (argon2id), TOTP, WebAuthn, OIDC, Sessions, Rollen |
+| `internal/api` | Connect-RPC-Handler für Frontend/CLI |
+| `internal/gateway` | Agent-Gateway (gRPC/mTLS), Verbindungsregister |
+| `internal/enroll` | Registrierung, Einmal-Tokens, interne CA |
+| `internal/signer` | Signieren von Aktionen (Ed25519) |
+| `internal/jobs` | Job-Queue + Workflow-Engine (gestaffelte Rollouts) |
+| `internal/metrics` | Ingestion, Aggregation, Abfragen (TimescaleDB) |
+| `internal/alerts` | Regeln, Auswertung, Kanäle (Mail, Discord, Telegram) |
+| `internal/audit` | Audit-Log (append-only, Hash-Kette) |
+| `internal/k8s` | Tunnel-Transport, client-go, Informer-Cache, Helm-SDK, kubeconfig-Proxy, RBAC-Mapping |
+| `internal/clustertypes` | Plugin-Registry für Cluster-Typen (logisch, k3s, RKE2, …) |
+| `internal/crypto` | Envelope-Verschlüsselung (KEK/DEK), KMS-Provider |
+| `internal/web` | eingebettetes Angular-Build (`embed.FS`), Sicherheitsheader, SPA-Fallback |
+
+Listener:
+
+| Listener | Default | Zweck | TLS |
+|---|---|---|---|
+| `http` | `:443` | UI, Connect-RPC, WebSocket, Enrollment, `install.sh`, Import-YAML, kubeconfig-Proxy, Release-Downloads | Server-TLS (eigenes Zertifikat oder ACME) |
+| `agent` | `:8443` | Agent-Gateway | mTLS, Client-Zertifikat **Pflicht**, interne CA |
+| `metrics` | `127.0.0.1:9100` | Prometheus-Metriken des Panels selbst | – |
+
+Der Agent-Listener darf **nicht** hinter einem TLS-terminierenden Reverse-Proxy liegen (nur TCP-/SNI-Passthrough), sonst funktioniert mTLS nicht.
+
+### 2.5 Frontend (`/panel-frontend`)
+
+- Angular (aktuelle Version, Standalone-Komponenten, Signals) mit **zenit-ui**, installiert exakt per
+  `npm install zenit-ui@npm:@zenit-hosting/zenit-ui` und `ng generate zenit-ui:ng-add --themes`.
+- Vor dem Bau werden README, `docs/components/`, `docs/theming.md`, Layout-, Forms- und Signals-Doku sowie `spec/` von zenit-ui gelesen; deren Konventionen (u. a. `provideZenitTheme`, Signal Forms, Labels, Layout) sind verbindlich.
+- Ausschließlich zenit-ui-Komponenten. Fehlende Komponenten (voraussichtlich Terminal, Live-Chart, YAML-/Code-Editor mit Diff, Log-Viewer, Topologie-Ansicht) werden in `src/app/placeholders/` als gekapselte Platzhalter mit stabiler Schnittstelle angelegt und in `docs/zenit-ui-requests.md` als Vorschlag für zenit-ui gesammelt.
+- API-Zugriff ausschließlich über die generierten Connect-Clients (`@connectrpc/connect-web`); bidirektionale Streams (Terminal, Exec) über WebSocket.
+- Build-Ergebnis wird beim Panel-Build nach `panel/internal/web/dist` kopiert und per `embed` eingebunden.
+
+### 2.6 CLI (`zenitdeck`, Phase 3)
+
+Nutzt dieselbe Connect-API mit API-Tokens. Liegt im Panel-Modul unter `cmd/zenitdeck`.
+
+---
+
+## 3. Protokoll Agent ↔ Panel
+
+### 3.1 Transport
+
+- gRPC über HTTP/2 mit TLS 1.3 und mTLS (Client-Zertifikat aus der internen ZenitDeck-CA).
+- Der Agent prüft das Panel-Zertifikat gegen die bei der Registrierung gespeicherte CA (Pinning, kein System-Truststore).
+- gRPC-Keepalive (30 s) erkennt tote Verbindungen auch hinter NAT.
+
+### 3.2 Dienste
+
+```proto
+service AgentGateway {
+  // Genau ein Steuer-Stream pro Agent. Wird vom Agent geöffnet und offen gehalten.
+  rpc Control(stream AgentMessage) returns (stream PanelMessage);
+
+  // Daten-Streams, vom Agent auf Anforderung des Panels geöffnet
+  // (Terminal, Log-Follow, Datei-Transfer, Kubernetes-Tunnel).
+  rpc Stream(stream StreamFrame) returns (stream StreamFrame);
+}
+
+service Enrollment {           // auf dem :443-Listener, ohne Client-Zertifikat
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+}
+```
+
+Warum zwei RPC-Arten: Daten-Streams als eigene HTTP/2-Streams erhalten eigene Flusskontrolle. Ein großer Datei-Download blockiert so weder Heartbeats noch Aktionen.
+
+### 3.3 Nachrichten auf dem Steuer-Stream
+
+Agent → Panel (`AgentMessage`, `oneof`):
+
+| Nachricht | Inhalt |
+|---|---|
+| `Hello` | Agent-Version, Fähigkeiten (aus lokaler Policy), Distribution, Paketmanager, Firewall-Backend, Uhrzeit |
+| `Heartbeat` | alle 15 s, Sequenznummer |
+| `MetricsBatch` | Messpunkte (auch gepufferte nach Verbindungsabbruch) |
+| `Inventory` | Systeminfo, bei Änderung oder auf Anfrage |
+| `Event` | Dienst gestorben, Neustart nötig, Firewall-Rollback ausgelöst, … |
+| `ActionAck` | Aktion angenommen / abgelehnt (Signatur, Policy, Replay) |
+| `ActionProgress` | Fortschritt langlaufender Aktionen (z. B. Update-Ausgabe) |
+| `ActionResult` | Endergebnis mit Status, Exit-Code, strukturierter Antwort |
+
+Panel → Agent (`PanelMessage`, `oneof`):
+
+| Nachricht | Inhalt |
+|---|---|
+| `Welcome` | Agent-ID, Serverzeit, Konfiguration (Intervalle), aktueller Signatur-Public-Key |
+| `SignedAction` | signierte, typisierte Aktion (siehe 3.4) |
+| `OpenStream` | Aufforderung, einen Daten-Stream mit `stream_id` zu öffnen; selbst eine `SignedAction` |
+| `Cancel` | Abbruch einer laufenden Aktion |
+| `CertRenewal` | neues Client-Zertifikat (Antwort auf CSR aus `Heartbeat`) |
+
+### 3.4 Signierte Aktionen
+
+```proto
+message SignedAction {
+  bytes payload   = 1;  // serialisierte ActionEnvelope (kanonisch: deterministic marshal)
+  bytes signature = 2;  // Ed25519 über payload
+  string key_id   = 3;
+}
+
+message ActionEnvelope {
+  string action_id      = 1;  // UUIDv7
+  string agent_id       = 2;  // Zielagent; muss zum eigenen Zertifikat passen
+  google.protobuf.Timestamp issued_at  = 3;
+  google.protobuf.Timestamp expires_at = 4;  // Standard: issued_at + 60 s
+  bytes  nonce          = 5;  // 16 Byte Zufall
+  string requested_by   = 6;  // ZenitDeck-Benutzer (nur informativ, für lokales Log)
+  string audit_id       = 7;
+  oneof action {
+    ServiceAction    service   = 10;  // start, stop, restart, enable, disable, status
+    JournalQuery     journal   = 11;
+    PackageAction    packages  = 12;  // refresh, list_upgrades, upgrade(set|all|security), reboot
+    UserAction       users     = 13;
+    SSHKeyAction     ssh_keys  = 14;
+    FirewallAction   firewall  = 15;  // apply(ruleset, rollback_after) / confirm / rollback
+    FileAction       files     = 16;
+    TerminalOpen     terminal  = 17;
+    SysctlAction     sysctl    = 18;
+    KubernetesAction k8s       = 19;  // install, join, remove, upgrade, snapshot, restore, drain-hilfen
+    AgentUpdate      update    = 20;
+    InventoryRequest inventory = 21;
+    // Phase 3: Container, Gameserver, Proxmox, Ceph, Backup … jeweils eigene Messages
+  }
+}
+```
+
+Prüfung im Agent (in dieser Reihenfolge, Ablehnung → `ActionAck{rejected, reason}`):
+
+1. Signatur gültig mit bekanntem `key_id`.
+2. `agent_id` = eigene ID.
+3. `issued_at - skew ≤ now ≤ expires_at + skew` (Skew 30 s; der Agent korrigiert seine Zeitbasis um den aus `Welcome` bekannten Offset und meldet große Abweichungen als Event).
+4. `nonce` noch nicht gesehen (Nonce-Cache bis `expires_at`, persistent über Neustarts).
+5. Aktion durch lokale Policy erlaubt.
+6. Parameter validiert (z. B. Pfad innerhalb `allowed_roots`, Unit-Name syntaktisch gültig).
+
+### 3.5 Daten-Streams
+
+Ablauf (Beispiel Terminal):
+
+1. Benutzer öffnet Terminal → Panel prüft Rolle, schreibt Audit-Eintrag, sendet `OpenStream{stream_id, purpose: TERMINAL, SignedAction(TerminalOpen{cols, rows, user})}`.
+2. Agent prüft die Aktion und öffnet `Stream()`; erster Frame: `StreamHello{stream_id}`.
+3. Panel verbindet diesen Stream mit dem WebSocket des Browsers. Frames: `Data`, `Resize`, `Close{exit_code}`.
+4. Panel zeichnet Ein-/Ausgabe als asciicast v2 auf (komprimiert, verschlüsselt gespeichert).
+
+Dasselbe Muster gilt für `LOG_FOLLOW`, `FILE_DOWNLOAD`, `FILE_UPLOAD` und `K8S_TUNNEL`.
+
+### 3.6 Offline-Verhalten
+
+- Metriken werden lokal bis `buffer_max_minutes` gepuffert und nach Reconnect nachgeliefert.
+- Laufende Aktionen laufen weiter; das Ergebnis wird nach Reconnect gemeldet (Ergebnis-Outbox in `/var/lib/zenitdeck`).
+- Das Panel markiert einen Server nach 3 verpassten Heartbeats als `offline` (Alarmquelle).
+
+---
+
+## 4. Registrierungs- und Import-Abläufe
+
+### 4.1 Node-Agent registrieren
+
+```
+Admin (UI)            Panel                         Zielserver
+   │ "Server hinzufügen"  │                              │
+   │─────────────────────►│ Token erzeugen (32 B random,  │
+   │                      │ gespeichert als SHA-256-Hash, │
+   │                      │ TTL 1 h, single-use, optional │
+   │                      │ Tags/Cluster vorbelegt)       │
+   │◄─────────────────────│ Einzeiler inkl. CA-Fingerprint│
+   │                                                      │
+   │  curl -fsSL https://deck/install.sh | sudo bash -s -- --token zdt_… --ca sha256:…
+   │                                                      │
+   │                      │◄──── install.sh, agent-Binary + .sig + SHA256SUMS
+   │                      │       Script prüft Signatur (Release-Key im Script)
+   │                      │       und Checksumme, installiert Binary + Unit
+   │                      │                              │ Agent erzeugt Ed25519-
+   │                      │                              │ Schlüssel (bleibt lokal),
+   │                      │◄── Register(token, CSR, ─────│ CSR
+   │                      │    Hostinfo)                 │
+   │                      │ in EINER Transaktion: Token   │
+   │                      │ prüfen + verbrauchen, Server  │
+   │                      │ anlegen, Zertifikat ausstellen│
+   │                      │──── RegisterResponse ───────►│ cert (90 Tage), CA-Chain,
+   │                      │     agent_id, Signatur-Keys   │ Signatur-Public-Keys
+   │                      │                              │ speichern, Dienst starten
+   │                      │◄═══ Control-Stream (mTLS) ═══│
+```
+
+- Das Token wird beim ersten erfolgreichen `Register` invalidiert, auch wenn danach etwas fehlschlägt (Neuversuch erfordert ein neues Token).
+- Fehlversuche mit ungültigen Tokens sind rate-limitiert (pro IP) und landen im Audit-Log.
+- Zertifikatserneuerung: ab 2/3 der Laufzeit sendet der Agent im Heartbeat eine neue CSR; das Panel liefert `CertRenewal`.
+
+### 4.2 Bestehenden Kubernetes-Cluster importieren
+
+1. Admin wählt „Cluster importieren“, Name und Modus (`full` / `readonly`).
+2. Panel erzeugt ein Import-Token (single-use, TTL 1 h) und zeigt:
+   `kubectl apply -f https://deck.example.org/import/<token>.yaml`
+3. Das YAML enthält: Namespace `zenitdeck-system`, ServiceAccount, ClusterRole(s) + Bindings je nach Modus, Secret mit Bootstrap-Konfiguration (Panel-Endpoint, CA-Fingerprint, Import-Token), Deployment (Image per Digest gepinnt), NetworkPolicy (nur Egress zu Panel und API-Server).
+   Der Abruf des YAML verbraucht das Token **nicht**; das tut erst die Registrierung. So kann das YAML vorab geprüft werden (`curl … | less`).
+4. Cluster-Agent startet, erzeugt Schlüssel, registriert sich per `Register` (Typ `CLUSTER_AGENT`), erhält Zertifikat, speichert es im eigenen Secret (Recht `update` nur auf genau dieses Secret), entfernt das Token aus dem Secret.
+5. Panel baut über den Tunnel Informer auf, liest Version und Nodes und verknüpft Nodes mit ZenitDeck-Servern (siehe 6.4).
+
+### 4.3 Neu aufgesetzter Cluster
+
+Bei von ZenitDeck erstellten Clustern installiert der Workflow den Cluster-Agent im letzten Schritt über den Node-Agent des ersten Control-Plane-Servers (`KubernetesAction.ApplyBootstrapManifest`, lokal mit dem Admin-kubeconfig des Nodes). Das Panel braucht dafür das Admin-kubeconfig **nicht** zu speichern.
+
+---
+
+## 5. Tunnel zur Kubernetes-API
+
+### 5.1 Prinzip
+
+```
+client-go / Helm-SDK (Panel)
+   │  rest.Config{Host: "https://cluster-<id>.tunnel", Transport: tunnelTransport}
+   ▼
+tunnelTransport ── öffnet K8S_TUNNEL-Stream zum Cluster-Agent ── HTTP/1.1-Request (inkl. Upgrade)
+                                                                       │
+Cluster-Agent: httputil.ReverseProxy
+   - entfernt eingehende Authorization- und Impersonate-*-Header
+   - setzt Impersonate-User/-Group aus dem signierten Tunnel-Header
+   - setzt eigenen ServiceAccount-Token (projected, auto-rotiert)
+   - TLS zu https://kubernetes.default.svc mit der in-cluster CA
+   ▼
+kube-apiserver  (RBAC + Audit sehen den echten ZenitDeck-Benutzer)
+```
+
+- Jeder HTTP-Request (inkl. Watch, Logs, Exec/Attach/Port-Forward per SPDY- bzw. WebSocket-Upgrade) läuft als eigener `K8S_TUNNEL`-Stream. Die HTTP/2-Multiplexing-Eigenschaften der gRPC-Verbindung tragen die Parallelität.
+- Pro Tunnel-Stream schickt das Panel einen signierten Header `{cluster_id, impersonate_user, impersonate_groups, expires_at, nonce}`. Der Cluster-Agent nimmt keine Impersonation-Angaben aus dem eigentlichen HTTP-Request.
+- **Panel-interne Hintergrundzugriffe** (Informer für Live-Ansichten, Health-Checks) laufen als `system:serviceaccount:zenitdeck-system:zenitdeck-cluster-agent` ohne Impersonation, aber nur lesend. Schreibende Aktionen erfolgen **immer** impersoniert als handelnder Benutzer.
+
+### 5.2 Informer und Live-Ansichten
+
+- Pro Cluster ein `dynamicinformer`-Cache, der **nur** für Ressourcentypen gestartet wird, die gerade jemand ansieht (Referenzzählung, Abbau nach 5 min Inaktivität). Ausnahmen, die immer laufen: Nodes, Namespaces, Events (für Health und Alarme), Pods (für Fehlerzustände).
+- Das Frontend abonniert per Connect-Server-Streaming `WatchResources(cluster, gvr, namespace, labelSelector)` und erhält `ADDED/MODIFIED/DELETED`-Events. Berechtigungen werden vor dem Abonnieren per `SelfSubjectAccessReview` (impersoniert) geprüft, damit der gemeinsame Cache keine Daten an Unberechtigte liefert.
+- Secrets werden im Panel nie gecacht, sondern auf Anfrage impersoniert gelesen und im Frontend maskiert (Klartext nur nach expliziter Aktion, auditiert).
+
+### 5.3 kubeconfig-Proxy für Benutzer
+
+- Benutzer lädt pro Cluster ein kubeconfig herunter:
+  `server: https://deck.example.org/k8s/clusters/<cluster-id>`, `token: zdk_…`.
+- Token: zufällig, als Hash gespeichert, gebunden an Benutzer + Cluster, Standard-TTL 8 h (konfigurierbar), jederzeit widerrufbar; beim Sperren oder Löschen eines Benutzers automatisch ungültig. Optional `exec`-Credential-Plugin über die CLI (`zenitdeck kube-credential`), das kurzlebige Tokens automatisch holt.
+- Panel authentifiziert, ermittelt die Rollen (global + pro Cluster) und leitet über den Tunnel mit Impersonation `zenitdeck:user:<username>` / Gruppen `zenitdeck:role:<rolle>` weiter. Jeder schreibende Request (Methode ≠ GET/LIST/WATCH) wird auditiert.
+
+### 5.4 RBAC-Abbildung
+
+| ZenitDeck-Rolle | Kubernetes-Gruppe | Standard-Binding |
+|---|---|---|
+| Admin | `zenitdeck:role:admin` | ClusterRoleBinding → `cluster-admin` |
+| Operator | `zenitdeck:role:operator` | ClusterRoleBinding → `zenitdeck-operator` (wie `edit` + Nodes cordon/drain, ohne RBAC-Änderung) |
+| Read-only | `zenitdeck:role:readonly` | ClusterRoleBinding → `view` |
+
+- Pro Cluster und optional pro Namespace überschreibbar (dann RoleBinding im Namespace statt ClusterRoleBinding).
+- Die Bindings werden vom Panel verwaltet (Label `zenitdeck.io/managed=true`) und bei Drift angeglichen.
+- Vorhandene RBAC-Regeln (alle Roles, ClusterRoles, Bindings) werden read-only angezeigt, inkl. „Wer darf was?“-Ansicht für ein Subjekt.
+
+---
+
+## 6. Datenmodell
+
+PostgreSQL ≥ 16 mit TimescaleDB-Extension. Alle IDs als UUIDv7. Verschlüsselte Spalten tragen das Suffix `_enc` (Envelope-Verschlüsselung, siehe SECURITY.md).
+
+### 6.1 Kern
+
+```
+users(id, username, display_name, email, password_hash, disabled, global_role,
+      oidc_subject, created_at, last_login_at)
+user_totp(user_id, secret_enc, confirmed_at)
+user_webauthn(id, user_id, credential_id, public_key, sign_count, name, created_at)
+sessions(id_hash, user_id, created_at, expires_at, ip, user_agent, mfa_at)
+api_tokens(id, user_id, name, token_hash, scopes, expires_at, revoked_at)
+
+servers(id, name, hostname, agent_id, status, os, kernel, arch, agent_version,
+        last_seen_at, maintenance_until, created_at)
+server_labels(server_id, key, value)                       -- Tags/Labels
+agent_certs(serial, server_id|cluster_agent_id, not_after, revoked_at)
+enroll_tokens(id, token_hash, kind[node|cluster], expires_at, used_at,
+              preset jsonb, created_by)
+
+logical_clusters(id, name, type, description, config jsonb, created_at)
+              -- type = 'generic' | später 'proxmox' | 'ceph' | 'ha-…'
+logical_cluster_members(cluster_id, server_id, roles text[])  -- frei definierbare Rollen
+cluster_config_items(id, cluster_id, kind[ssh_keys|firewall|packages|sysctl|ntp],
+                     desired jsonb, version)
+drift_reports(id, cluster_id, server_id, item_id, observed jsonb, in_sync, checked_at)
+```
+
+### 6.2 Kubernetes
+
+```
+k8s_clusters(id, name, origin[provisioned|imported], distribution[k3s|rke2|kubeadm|other],
+             version, agent_mode[full|readonly], status, api_health jsonb,
+             config jsonb,              -- CNI, CIDRs, Ingress, StorageClass (bei provisioned)
+             secrets_enc,               -- Join-Token, S3-Zugang für Snapshots
+             created_at)
+cluster_agents(id, k8s_cluster_id, agent_version, last_seen_at)
+
+k8s_memberships(server_id UNIQUE, k8s_cluster_id, role[control-plane|worker|etcd],
+                node_name, joined_at)  -- höchstens eine pro Server
+
+k8s_role_bindings(id, k8s_cluster_id, namespace NULL, subject_kind[user|role],
+                  subject, k8s_cluster_role)
+kubeconfig_tokens(id, user_id, k8s_cluster_id, token_hash, expires_at, revoked_at)
+
+helm_repositories(id, name, url, credentials_enc, oci bool)
+etcd_snapshots(id, k8s_cluster_id, name, location, size, created_at, kind[manual|scheduled])
+```
+
+### 6.3 Betrieb
+
+```
+jobs(id, kind, payload jsonb, status, run_at, attempts, locked_by, locked_until,
+     created_by, audit_id)                     -- Queue mit FOR UPDATE SKIP LOCKED
+workflows(id, kind, target jsonb, plan jsonb, status, current_step,
+          strategy jsonb, created_by, confirmed_by, created_at, finished_at)
+workflow_steps(id, workflow_id, idx, batch, target_server_id, action jsonb,
+               status, started_at, finished_at, result jsonb)
+
+metrics (Hypertable): (time, server_id, metric, labels jsonb, value)
+   + Continuous Aggregates 1 min / 1 h, Retention: roh 7 d, 1 min 30 d, 1 h 400 d (konfigurierbar)
+
+alert_rules(id, scope jsonb, condition jsonb, for_seconds, severity, channels uuid[], enabled)
+alert_channels(id, kind[mail|discord|telegram], config_enc)
+alert_events(id, rule_id, target, state[firing|resolved], started_at, resolved_at, notified_at)
+
+audit_log(id, ts, actor_user_id, actor_ip, action, target_kind, target_id,
+          request jsonb, result[ok|error|denied], error, prev_hash, hash)
+terminal_sessions(id, user_id, target, started_at, ended_at, recording_enc_ref)
+encryption_keys(id, wrapped_dek, kek_id, created_at, retired_at)
+```
+
+### 6.4 Server ↔ Kubernetes-Node-Verknüpfung
+
+- Bei **provisionierten** Clustern ist die Zuordnung durch `k8s_memberships` gesetzt.
+- Bei **importierten** Clustern versucht das Panel, Nodes zuzuordnen: zuerst über `node.status.nodeInfo.machineID` = `/etc/machine-id` des Agents, ersatzweise über InternalIP + Hostname. Vorschläge werden angezeigt und müssen bestätigt werden; danach entsteht ein `k8s_memberships`-Eintrag.
+- Nodes ohne ZenitDeck-Server (z. B. Managed-Cluster) existieren nur in der Kubernetes-Sicht.
+- Ein Server ohne Membership ist „eigenständig“; Rollenwechsel (eigenständig → Node → eigenständig) laufen nur über Join-/Remove-Workflows, damit Zustand und Realität übereinstimmen.
+
+---
+
+## 7. Job- und Workflow-Engine
+
+- **Jobs**: einfache, einzelne Aufgaben (Alarm senden, Metrik-Aggregation anstoßen, geplante Updates). Worker im Panel holen Jobs per `SELECT … FOR UPDATE SKIP LOCKED`; `LISTEN/NOTIFY` weckt Worker sofort.
+- **Workflows**: mehrstufige, idempotente Abläufe mit Plan → Bestätigung → Ausführung:
+  - Gestaffelter Rollout: `strategy = {batch_size, max_failures, health_check, pause_between_seconds}`.
+  - Jeder Schritt ist eine typisierte Agent-Aktion oder eine Kubernetes-Operation (cordon, drain, uncordon, wait-node-ready).
+  - Nach jedem Batch Health-Check (Agent online, definierte Units aktiv, bei Nodes: `Ready` und keine neuen Pods in Fehlerzuständen). Fehlschlag → Abbruch, Status `paused_on_failure`, manuelles Fortsetzen oder Abbrechen.
+  - Zustand vollständig in `workflows`/`workflow_steps`; ein Panel-Neustart setzt Workflows fort.
+- Typische Workflows: Paket-Updates mit Neustart (inkl. automatischem drain/uncordon bei Nodes), Konfigurationsangleich eines logischen Clusters, Kubernetes-Cluster erstellen, Node joinen/entfernen, Kubernetes-Upgrade, etcd-Restore.
+- Fortschritt live ins Frontend über Server-Streaming (`WatchWorkflow`).
+
+---
+
+## 8. Plugin-Interface für Cluster-Typen
+
+Cluster-Typen werden zur Build-Zeit eingebunden (Go-Interfaces + Registry, **keine** Go-`plugin`-.so-Dateien). Jeder Typ hat ein Panel-Teil (Planung) und – falls nötig – Agent-Aktionen (Ausführung) im Proto.
+
+```go
+package clustertypes
+
+type Provider interface {
+    Type() string                                   // "generic", "k3s", "rke2", "proxmox", "ceph", …
+    Capabilities() Capabilities                     // welche Operationen unterstützt werden
+    ConfigSchema() []byte                           // JSON-Schema der Typ-Konfiguration (für den UI-Assistenten)
+
+    Preflight(ctx context.Context, spec Spec, members []Member) (PreflightReport, error)
+    PlanCreate(ctx context.Context, spec Spec, members []Member) (Plan, error)
+    PlanJoin(ctx context.Context, c Cluster, add []Member) (Plan, error)
+    PlanRemove(ctx context.Context, c Cluster, remove []Member) (Plan, error)
+    PlanUpgrade(ctx context.Context, c Cluster, target string, s RolloutStrategy) (Plan, error)
+    PlanBackup(ctx context.Context, c Cluster, target BackupTarget) (Plan, error)
+    PlanRestore(ctx context.Context, c Cluster, backup BackupRef) (Plan, error)
+
+    Status(ctx context.Context, c Cluster) (Status, error)
+}
+
+type Member struct {
+    ServerID string
+    Role     string          // typ-spezifisch, z. B. "control-plane", "worker", "etcd", "osd"
+    Facts    ServerFacts     // OS, Ressourcen, Ports, Zeit-Sync, Swap … (aus dem Agent-Inventar)
+}
+
+type Plan struct {
+    Summary string
+    Steps   []Step           // werden von der Workflow-Engine ausgeführt
+    Warnings []string
+    Destructive bool         // erzwingt Namens-Bestätigung
+}
+
+type Step struct {
+    Name     string
+    Batch    int             // gleiche Batch-Nummer = parallel
+    Target   StepTarget      // Server, Kubernetes-Cluster oder Panel-intern
+    Action   *agentv1.ActionEnvelope // oder K8sOp
+    K8sOp    *K8sOperation
+    HealthCheck *HealthCheck
+}
+```
+
+- `generic` (logische Cluster) implementiert nur Status/Drift; Join/Remove sind reine DB-Operationen.
+- `k3s` und `rke2` implementieren alle Operationen; `kubeadm` optional später.
+- Phase 3: `proxmox` (pvecm), `ceph` (Status, OSDs), `ha-keepalived`, `ha-patroni`, `ha-redis-sentinel`.
+- Ein Kubernetes-Cluster ist technisch ein Cluster-Typ mit zusätzlicher Tunnel-Anbindung; importierte Cluster haben einen Provider `imported` mit nur `Status`.
+
+### 8.1 Ablauf „Cluster aufsetzen“ (k3s)
+
+1. Server auswählen, Rollen zuweisen.
+2. `Preflight`: OS unterstützt, Ports frei (6443, 10250, 2379–2380, 8472/UDP …), Zeit-Sync aktiv, Swap aus, Ressourcen ausreichend, Firewall erlaubt Cluster-Ports, Server nicht bereits Node.
+3. Konfiguration nach JSON-Schema (Version, CNI, Pod-/Service-CIDR, Ingress, Storage-Klasse).
+4. `PlanCreate` → Plan wird angezeigt → Bestätigung.
+5. Ausführung: erster Server `k3s server --cluster-init` → Join-Token (verschlüsselt gespeichert) → weitere Server → Worker → Cluster-Agent installieren → Membership-Einträge.
+
+---
+
+## 9. Frontend-API
+
+- **Connect-RPC** (empfohlen): dieselbe Proto-Toolchain wie die Agents, generierte TypeScript-Clients, Unary + Server-Streaming über HTTP/1.1 und HTTP/2, im Browser per `fetch`.
+- WebSocket nur für bidirektionale Streams: Terminal, Container-Exec. Authentifizierung per Session-Cookie + kurzlebigem, einmaligem Ticket aus einem Connect-Call.
+- Dienste (Auszug): `AuthService`, `ServerService`, `MetricsService`, `ServiceUnitService`, `PackageService`, `FirewallService`, `UserMgmtService`, `FileService`, `LogicalClusterService`, `WorkflowService`, `AlertService`, `AuditService`, `K8sClusterService`, `K8sResourceService`, `HelmService`, `KubeAccessService`.
+- Jede schreibende RPC: Rollenprüfung → Audit-Eintrag (`pending`) → Ausführung → Audit-Ergebnis.
+
+---
+
+## 10. Repository-Struktur
+
+```
+/
+├── go.work                     # proto, agent, cluster-agent, panel
+├── buf.yaml / buf.gen.yaml
+├── proto/                      # Go-Modul …/zenitdeck/proto (generierter Code eingecheckt)
+├── agent/                      # Go-Modul …/zenitdeck/agent
+├── cluster-agent/              # Go-Modul …/zenitdeck/cluster-agent
+├── panel/                      # Go-Modul …/zenitdeck/panel
+│   ├── cmd/zenitdeck-panel
+│   ├── cmd/zenitdeck           # CLI (Phase 3)
+│   ├── internal/…
+│   └── db/{migrations,queries} # goose + sqlc
+├── panel-frontend/             # Angular + zenit-ui
+├── deploy/
+│   ├── helm/zenitdeck/         # Panel-Chart
+│   ├── systemd/                # Panel- und Agent-Units
+│   ├── docker/                 # Dockerfiles
+│   └── install/install.sh      # Vorlage, vom Panel ausgeliefert
+├── test/                       # Integrations-/E2E-Setups (testcontainers, kind/k3d, Playwright)
+├── docs/
+├── .golangci.yml
+└── Makefile                    # gen, lint, test, build, release
+```
+
+---
+
+## 11. Betrieb und Auslieferung
+
+- **Panel**: einzelnes Binary (Frontend eingebettet) und Docker-Image. Betrieb per systemd auf eigener VM (empfohlen, unabhängig von verwalteten Clustern) oder per Helm-Chart.
+- **Konfiguration**: `/etc/zenitdeck/panel.json`, jeder Wert per Env-Variable überschreibbar (`ZENITDECK_…`). Geheimnisse (Master-Key, DB-Passwort) nur per Env/Datei-Referenz/KMS, nie in der JSON-Datei selbst.
+- **Releases**: GitHub Actions bauen Agent (amd64/arm64), Cluster-Agent-Image und Panel; Signatur der Binaries mit einem **Release-Signaturschlüssel** (minisign/Ed25519) und der Images mit cosign. Das Panel spiegelt Agent-Releases und liefert sie samt Signatur an Agents und `install.sh` aus.
+- **Selbst-Update des Agents**: Panel sendet `AgentUpdate{version, url, sha256}` → Agent lädt, prüft die Release-Signatur gegen den **im Binary eingebetteten** Release-Public-Key → legt neue Version neben die alte (`/usr/lib/zenitdeck/agent-<ver>`), setzt Symlink, startet neu → neue Version muss innerhalb von 120 s den Control-Stream aufbauen und `Hello` bestätigt bekommen, sonst setzt sie beim nächsten Start (Zähler in `update-state.json`, systemd `Restart=always`) den Symlink zurück. Zusätzlich `ExecStartPre`-Prüfung der Startversuche.
+- **Skalierung**: MVP = eine Panel-Instanz (internes Werkzeug, Agents reconnecten automatisch). Die Architektur hält HA offen (Verbindungsregister in Postgres, Weiterleitung zwischen Instanzen), wird aber nicht im MVP umgesetzt.
+
+## 12. Tests und Qualität
+
+- Go-Unit-Tests table-driven; Paketmanager- und Firewall-Backends gegen aufgezeichnete Ausgaben.
+- Integrationstests mit testcontainers-go: Postgres/TimescaleDB, Node-Agent in Containern (Debian, Ubuntu, Rocky, Alma, Arch) mit systemd.
+- Kubernetes-Tests gegen k3s in Docker (testcontainers k3s-Modul) bzw. kind: Import, Tunnel, Impersonation, Watches, Exec, Helm.
+- E2E fürs Panel mit Playwright.
+- Linting: golangci-lint, `buf lint`/`buf breaking`, ESLint fürs Frontend.
+
+---
+
+## 13. Offene Entscheidungen
+
+Bitte bestätigen oder korrigieren:
+
+1. **Metriken**: TimescaleDB-Extension in derselben Postgres-Instanz (empfohlen) statt separatem Prometheus/VictoriaMetrics. Optional später Prometheus-Remote-Read/-Export.
+2. **Frontend-API**: Connect-RPC (empfohlen) statt REST/chi/OpenAPI.
+3. **Agent-Port**: separater mTLS-Listener `:8443` (empfohlen) statt alles auf `:443`.
+4. **Panel-HA**: Für das MVP reicht eine Instanz?
+5. **Node-Agent läuft als root** (für Pakete, Firewall, Benutzer nötig), begrenzt durch typisierte Aktionen, lokale Policy und systemd-Härtung – statt Aufteilung in unprivilegierten Agent + privilegierten Helper (mehr Komplexität). Siehe SECURITY.md.
+6. **Cluster-Agent `full`-Modus** ist faktisch cluster-admin-äquivalent (nötig für Helm/CRDs/RBAC-Verwaltung); Benutzeraktionen laufen impersoniert. Einverstanden?
+7. **Go-Modulpfad**: `github.com/zenit-hosting-de/zenitdeck/{proto,agent,cluster-agent,panel}`?
+8. **Release-Signatur**: minisign-Schlüssel als GitHub-Actions-Secret (oder lieber offline signieren / cosign keyless)?
+9. **Mail-Versand für Alarme**: SMTP mit eigener Konfiguration ausreichend?

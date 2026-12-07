@@ -1,0 +1,227 @@
+# ZenitDeck – Sicherheitskonzept und Bedrohungsmodell
+
+> Status: **Entwurf zur Freigabe**. Ergänzt [ARCHITECTURE.md](ARCHITECTURE.md).
+
+ZenitDeck hat per Design weitreichende Rechte auf allen verwalteten Servern und Clustern. Das Panel ist damit das wertvollste Angriffsziel der Infrastruktur. Dieses Dokument beschreibt, was geschützt wird, gegen wen, mit welchen Maßnahmen, und was bei einer Kompromittierung einzelner Komponenten passiert.
+
+---
+
+## 1. Schützenswerte Güter
+
+| Gut | Wo | Schutz |
+|---|---|---|
+| Interne CA (Schlüssel) | Postgres, verschlüsselt | Envelope-Verschlüsselung, KEK außerhalb der DB |
+| Aktions-Signaturschlüssel (Ed25519) | Postgres, verschlüsselt | wie oben, rotierbar, `key_id` |
+| Release-Signaturschlüssel | **nicht** im Panel (CI-Secret bzw. offline) | Trennung vom Panel |
+| Agent-Privatschlüssel | `/var/lib/zenitdeck/agent.key` (0600, root) | verlässt den Server nie |
+| Cluster-Agent-Privatschlüssel | Kubernetes-Secret in `zenitdeck-system` | nur der Cluster-Agent-SA darf es lesen |
+| Join-Tokens, S3-Zugänge, Helm-Values mit Secrets, Kanal-Zugänge (Telegram-Bot-Token, Discord-Webhook, SMTP) | Postgres, `_enc`-Spalten | Envelope-Verschlüsselung |
+| Benutzer-Passwörter | Postgres | argon2id |
+| TOTP-Secrets | Postgres | verschlüsselt |
+| Session-, API-, kubeconfig-, Enroll-Tokens | Postgres | nur SHA-256-Hash gespeichert |
+| Terminal-Aufzeichnungen | Postgres/S3 | verschlüsselt, Zugriff nur Admin, auditiert |
+| Audit-Log | Postgres | append-only, Hash-Kette |
+
+## 2. Akteure und Annahmen
+
+- **Berechtigte Benutzer**: wenige Admins/Operatoren. Fehlbedienung ist realistischer als Böswilligkeit; daher Bestätigungen, Pläne vor Ausführung, Audit.
+- **Externe Angreifer** im Internet: erreichen Panel-`:443` und `:8443`, nicht aber die Agents (keine offenen Ports).
+- **Angreifer mit Zugriff auf einen einzelnen verwalteten Server** (z. B. kompromittierter Gameserver-Prozess, der root erlangt).
+- **Angreifer mit Zugriff auf einen Kubernetes-Cluster** (z. B. kompromittierter Pod mit weitreichenden Rechten).
+- **Netzwerk-Angreifer** zwischen Agent und Panel (MITM).
+
+Annahmen: Die Panel-VM und ihr Betriebssystem werden vom Admin-Team sicher betrieben; Postgres ist nicht öffentlich erreichbar; der Master-Key liegt nicht in derselben Datensicherung wie die Datenbank.
+
+## 3. Vertrauensgrenzen
+
+```
+ Internet ──┬─► :443  (Browser, kubectl, install.sh, Enroll, Import)   Grenze A
+            └─► :8443 (Agents, nur mit gültigem Client-Zertifikat)     Grenze B
+ Panel ────────► Postgres                                              Grenze C
+ Panel ═══════► Node-Agent (root auf Server)                           Grenze D
+ Panel ═══════► Cluster-Agent ──► kube-apiserver                       Grenze E
+```
+
+---
+
+## 4. Maßnahmen
+
+### 4.1 Transport und Identität der Agents
+
+- **mTLS** für alle Agent-Verbindungen; TLS 1.3, nur moderne Cipher-Suites.
+- Agents pinnen die ZenitDeck-CA (Fingerprint aus dem Installationsbefehl), kein System-Truststore → MITM auch mit öffentlich gültigem Zertifikat nicht möglich.
+- Client-Zertifikate: 90 Tage, automatische Erneuerung, Schlüssel bleibt auf dem Gerät (CSR-Verfahren).
+- **Widerruf**: Das Panel ist einziger Prüfer und prüft bei jedem Verbindungsaufbau die Seriennummer gegen `agent_certs.revoked_at` → Widerruf wirkt sofort, bestehende Verbindungen werden getrennt. Keine CRL-/OCSP-Verteilung nötig.
+- **CA-Rotation**: neue CA wird parallel ausgerollt (beide im Trust-Bundle der Agents), Agents erhalten neue Zertifikate, alte CA wird entfernt.
+
+### 4.2 Signierte Aktionen und Replay-Schutz
+
+- Jede Aktion an einen Agent ist mit Ed25519 signiert und enthält `agent_id`, `issued_at`, `expires_at` (≤ 60 s, bei Terminal-Öffnung ebenso), `nonce`.
+- Agent prüft Signatur, Ziel, Zeitfenster, Nonce-Eindeutigkeit (persistenter Cache) und lokale Policy, bevor er handelt.
+- Der Signaturschlüssel ist vom TLS-Schlüssel getrennt: Wer nur die TLS-Verbindung übernimmt (z. B. durch einen Fehler im TLS-Stack), kann trotzdem keine Aktionen ausführen.
+- Schlüsselrotation über `key_id`; Agents erhalten neue Public-Keys über den bestehenden, signierten Kanal (signiert mit dem alten Schlüssel).
+- Dasselbe gilt für Tunnel-Header an den Cluster-Agent (Impersonation-Angaben sind signiert).
+
+### 4.3 Begrenzung des Node-Agents
+
+- Nur typisierte Aktionen mit strikter Parametervalidierung (Unit-Namen per Regex, Paketnamen, Pfade kanonisiert und gegen `allowed_roots` geprüft, keine Shell-Interpolation – Prozesse werden mit Argument-Arrays gestartet).
+- Freie Befehle nur im **Terminal-Modus**: explizite, signierte Aktion; nur Rolle Admin (konfigurierbar Operator); Sitzung vollständig aufgezeichnet; lokal per Policy abschaltbar.
+- **Lokale Policy** in `/etc/zenitdeck/agent.json`: Fähigkeiten (Terminal, Dateimanager, Firewall, Pakete, Benutzer, Kubernetes) und erlaubte Pfade. Das Panel kann sie **nicht** ändern. Damit kann z. B. ein besonders sensibler Server ohne Terminal und Dateimanager betrieben werden, auch wenn das Panel kompromittiert ist.
+- Der Agent läuft als root (nötig für Pakete, Firewall, Benutzer), wird aber per systemd gehärtet, soweit es die Funktionen zulassen: `NoNewPrivileges` (für den Agent-Prozess selbst; Terminal-/Update-Kindprozesse laufen über einen eigenen Unit-Pfad), `ProtectKernelModules`, `ProtectKernelTunables` (Ausnahme Sysctl-Aktion), `ProtectClock`, `RestrictNamespaces`, `LockPersonality`, `MemoryDenyWriteExecute`, `SystemCallArchitectures=native`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`. Die genaue Liste wird pro Funktion getestet und in `deploy/systemd/` dokumentiert.
+- **Firewall-Schutz vor Selbstaussperrung**: Änderungen werden mit `rollback_after` (Standard 60 s) angewendet; ohne Bestätigung über eine *neue* Verbindung zum Panel rollt der Agent automatisch zurück. Regeln, die Agent-Ausgang zum Panel, SSH oder (bei Nodes) Kubernetes-Ports blockieren würden, erzeugen eine Warnung bzw. Blockade im Plan.
+
+### 4.4 Cluster-Agent: minimale Rechte
+
+Der Cluster-Agent hält nur seinen eigenen ServiceAccount-Token und hat keine Geschäftslogik. Benutzeraktionen laufen impersoniert, Kubernetes setzt die RBAC des jeweiligen Benutzers durch und protokolliert ihn im Kubernetes-Audit-Log.
+
+**Modus `readonly`:**
+
+| Ressource | Verben | Zweck |
+|---|---|---|
+| `*` (alle API-Gruppen außer `secrets`) | `get`, `list`, `watch` | Explorer, Informer, Health |
+| `users`, `groups` (impersonate) | `impersonate`, `resourceNames` auf `zenitdeck:*` | RBAC des Benutzers durchsetzen |
+| `secrets` in `zenitdeck-system`, `resourceNames: [zenitdeck-cluster-agent]` | `get`, `update` | eigenes Zertifikat speichern |
+| `selfsubjectaccessreviews` | `create` | Berechtigungsprüfung vor Live-Ansichten |
+
+In diesem Modus erhalten auch Admin-Benutzer nur `view`-Bindings; Schreibaktionen sind im UI deaktiviert.
+
+**Modus `full`:**
+
+- Wie `readonly`, plus Bindung des SA an eine ClusterRole `zenitdeck-cluster-agent-full`, die `bind`/`escalate` auf ClusterRoles und Verwaltung von (Cluster)RoleBindings mit Label `zenitdeck.io/managed=true` erlaubt, damit die RBAC-Abbildung (ARCHITECTURE 5.4) eingerichtet werden kann.
+- **Ehrliche Einordnung**: Wer RoleBindings auf `cluster-admin` anlegen darf, ist effektiv cluster-admin-äquivalent. Der `full`-Modus ist also so mächtig wie Rancher's `cattle-cluster-agent`. Abgemildert wird das dadurch, dass der SA selbst nur liest und Bindings verwaltet; alle anderen Schreibvorgänge (Apply, Delete, Helm, Exec) laufen impersoniert und unterliegen damit der RBAC des Benutzers.
+- Netzwerk: NetworkPolicy erlaubt nur Egress zum Panel und zum API-Server; Pod läuft non-root, read-only Root-FS, ohne Capabilities, `seccompProfile: RuntimeDefault`.
+
+Die konkreten Manifeste werden im Repo unter `deploy/cluster-agent/` gepflegt und sind beim Import vor dem Anwenden einsehbar.
+
+### 4.5 Authentifizierung und Autorisierung im Panel
+
+- Passwörter mit argon2id (Parameter konfigurierbar), Mindestlänge 12, Prüfung gegen eine lokale Liste häufiger Passwörter.
+- **2FA Pflicht** für alle lokalen Konten: TOTP oder WebAuthn (Passkeys/Security-Keys). OIDC optional (Gruppen-Claim → Rolle); bei OIDC kann 2FA beim IdP liegen, konfigurierbar „zusätzlich lokal erzwingen“.
+- Sessions serverseitig, Cookie `__Host-zd_session`, `HttpOnly`, `Secure`, `SameSite=Strict`; Idle-Timeout 30 min, absolute Laufzeit 12 h. Sensible Aktionen (gefährliche Aktionen, Terminal, Secret-Klartext, Benutzerverwaltung) erfordern eine **frische 2FA** (≤ 10 min).
+- CSRF: `SameSite=Strict` + Prüfung von `Origin` + Connect-Protokoll-Header; WebSocket-Upgrades nur mit einmaligem Ticket.
+- Rollen: Admin / Operator / Read-only, global und optional pro Kubernetes-Cluster bzw. logischem Cluster überschreibbar (die spezifischere Zuordnung gewinnt, kann aber die globale Rolle nur einschränken oder – explizit – erweitern). Prüfung zentral in einer Middleware je RPC, deklarativ in einer Berechtigungstabelle, mit Tests für jede RPC.
+- API- und kubeconfig-Tokens: zufällig (≥ 256 bit), nur Hash gespeichert, Ablaufdatum Pflicht, widerrufbar, bei Benutzersperre sofort ungültig.
+
+### 4.6 Gefährliche Aktionen
+
+Erfordern zweite Bestätigung mit **Eingabe des Namens** des Zielobjekts plus frische 2FA:
+
+- Node aus Kubernetes-Cluster entfernen, Server aus ZenitDeck entfernen
+- Kubernetes-Cluster zerstören (doppelte Bestätigung: Name + Wiederholung), abkoppeln
+- Namespace löschen
+- etcd-Restore
+- Ceph-OSD löschen (Phase 3)
+- Firewall-Regeln, die als potenziell aussperrend erkannt wurden
+- CA- oder Signaturschlüssel-Rotation, Widerruf aller Agent-Zertifikate
+
+Das Backend prüft die Bestätigung (Name im Request), nicht nur das Frontend.
+
+### 4.7 Verschlüsselung gespeicherter Geheimnisse
+
+- **Envelope-Verschlüsselung**: Jeder Datensatz wird mit einem Data-Encryption-Key (AES-256-GCM, Zufalls-Nonce, Datensatz-ID als Associated Data) verschlüsselt. DEKs werden mit dem Key-Encryption-Key (KEK) verpackt.
+- KEK-Quellen (Provider-Interface): Env-Variable `ZENITDECK_MASTER_KEY` bzw. Datei-Referenz (Standard), HashiCorp Vault Transit, später AWS-/GCP-KMS.
+- Rotation: neuer KEK → DEKs neu verpacken (Daten nicht neu verschlüsseln); DEK-Rotation über Hintergrund-Job.
+- Ohne KEK startet das Panel nicht (fail closed).
+
+### 4.8 Missbrauchsschutz und Härtung des Panels
+
+- Rate-Limits (Token-Bucket, in-memory, pro IP und pro Benutzer): Login, 2FA, Enrollment, Import-YAML, kubeconfig-Proxy-Authentifizierung.
+- Konto-Sperre nach 5 Fehlversuchen (exponentiell wachsend), Benachrichtigung der Admins über die Alarm-Kanäle.
+- Sicherheitsheader: `Strict-Transport-Security`, `Content-Security-Policy` (`default-src 'self'`, keine Inline-Skripte, `frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`.
+- Eingabelimits (Request-Größe, Stream-Dauer, Anzahl gleichzeitiger Terminal-/Tunnel-Streams pro Benutzer).
+- Panel läuft als unprivilegierter Benutzer mit systemd-Härtung bzw. non-root-Container.
+- Abhängigkeiten: `govulncheck`, `npm audit`, Renovate/Dependabot, reproduzierbare Builds, SBOM pro Release.
+
+### 4.9 Audit
+
+- Jede Aktion (UI, API, CLI, kubeconfig-Proxy-Schreibzugriffe, Workflows, Logins, fehlgeschlagene Logins, Berechtigungsverweigerungen) erzeugt einen Eintrag mit Akteur, IP, Ziel, Parametern (Secrets geschwärzt) und **Ergebnis**.
+- Append-only: Die DB-Rolle des Panels hat auf `audit_log` nur `INSERT`/`SELECT`; jeder Eintrag enthält den Hash des vorherigen (Manipulation erkennbar). Optionaler Export an Syslog/externes System.
+- Der Agent führt ein lokales Aktionslog (journald), damit auch bei kompromittiertem Panel nachvollziehbar bleibt, was auf dem Server ausgeführt wurde.
+
+### 4.10 Lieferkette und Installation
+
+- Agent-Binaries und `install.sh` werden mit dem **Release-Schlüssel** signiert, der nicht im Panel liegt. Der Agent prüft Updates gegen den im Binary eingebetteten Release-Public-Key. → Ein kompromittiertes Panel kann **keine** manipulierten Agent-Binaries per Selbst-Update verteilen.
+- `install.sh` enthält den Release-Public-Key und prüft Binary + `SHA256SUMS`-Signatur vor der Installation. Einschränkung: Das Script selbst kommt vom Panel. Für maximale Sicherheit kann es vorab aus dem Repo/Release bezogen und lokal geprüft werden (dokumentierte Alternative zum Einzeiler).
+- Enroll-Tokens: single-use, TTL (Standard 1 h), gehasht, Rate-Limit, Audit.
+- Cluster-Agent-Image wird per Digest referenziert und mit cosign signiert.
+
+---
+
+## 5. Kompromittierungsszenarien
+
+### 5.1 Kompromittierung des Panels
+
+**Annahme**: Angreifer hat Codeausführung im Panel-Prozess, DB-Zugriff und den KEK.
+
+Folgen:
+- Kann über signierte Aktionen auf **allen** verbundenen Servern alles tun, was die jeweilige lokale Agent-Policy erlaubt – mit aktiviertem Terminal effektiv root auf diesen Servern.
+- Kann über den Tunnel alles tun, was der Cluster-Agent-SA darf: im `full`-Modus faktisch cluster-admin (über Impersonation beliebiger `zenitdeck:*`-Identitäten und Bindings), im `readonly`-Modus alle Nicht-Secret-Ressourcen lesen.
+- Kann gespeicherte Geheimnisse entschlüsseln (Join-Tokens, S3-Zugänge, Kanal-Tokens, Helm-Values).
+- Kann Audit-Einträge zwar nicht unbemerkt ändern, aber neue Aktionen ohne Audit ausführen.
+
+Begrenzungen:
+- **Keine manipulierten Agent-Binaries** (Release-Schlüssel liegt nicht im Panel).
+- Lokale Agent-Policy kann nicht aufgeweicht werden; Server ohne Terminal/Dateimanager bleiben auf typisierte Aktionen beschränkt.
+- Agent-Privatschlüssel liegen nicht im Panel.
+- `readonly`-Cluster bleiben schreibgeschützt; Secrets dort nicht lesbar.
+- Lokale Aktionslogs auf den Servern und das Kubernetes-Audit-Log bleiben als unabhängige Spur.
+
+Wiederherstellung: Panel neu aufsetzen, KEK, CA und Signaturschlüssel rotieren, alle Agent-Zertifikate widerrufen und Agents neu registrieren, alle Benutzer-, API- und kubeconfig-Tokens widerrufen, Kanal-/S3-/Join-Zugänge rotieren, impersonierte Aktionen im Kubernetes-Audit prüfen.
+
+Vorbeugung: Panel auf eigener, gehärteter VM; `:443` optional nur über VPN/IP-Allowlist erreichbar (konfigurierbar), `:8443` öffentlich, aber nur mit Client-Zertifikat; Postgres nicht öffentlich; KEK getrennt von DB-Backups.
+
+### 5.2 Kompromittierung eines Node-Agents / Servers
+
+**Annahme**: Angreifer hat root auf einem verwalteten Server und damit Agent-Schlüssel und -Zertifikat.
+
+Folgen:
+- Kann sich gegenüber dem Panel als **dieser** Server ausgeben: falsche Metriken, falsches Inventar, gefälschte Aktionsergebnisse.
+- Sieht alle Aktionen, die an diesen Server gehen (inkl. Parameter wie SSH-Public-Keys, Firewall-Regeln, Dateiinhalte bei Uploads an diesen Server).
+- Bei Kubernetes-Nodes: Zugriff auf lokale Kubernetes-Daten des Nodes (wie bei jeder Node-Kompromittierung, unabhängig von ZenitDeck); auf Control-Plane-Nodes faktisch Cluster-Kompromittierung.
+
+Begrenzungen:
+- **Keine** Aktionen auf anderen Servern: Aktionen sind an `agent_id` gebunden und vom Panel signiert; der Agent besitzt keinen Signaturschlüssel.
+- Kein Zugriff auf andere Agents, die Panel-API oder Benutzerdaten: Die Agent-Schnittstelle bietet nur Agent-RPCs; Antworten werden serverseitig validiert (Größenlimits, Schema), damit z. B. ein Inventar-Eintrag keine Injektion ins Frontend ermöglicht (Ausgaben werden im Frontend nie als HTML gerendert).
+- Join-Tokens werden nur an Server geschickt, die gerade joinen, und nach dem Join (bei k3s/RKE2 wo möglich) rotiert.
+
+Wiederherstellung: Zertifikat im Panel widerrufen (sofort wirksam), Server neu aufsetzen und neu registrieren; bei Kubernetes-Nodes Node entfernen und Join-Token rotieren.
+
+### 5.3 Kompromittierung eines Cluster-Agents
+
+**Annahme**: Angreifer kontrolliert den Cluster-Agent-Pod (Token des SA, Agent-Zertifikat).
+
+Folgen:
+- Hat die Kubernetes-Rechte des SA: im `full`-Modus faktisch cluster-admin **dieses** Clusters (über Impersonation bzw. Bindings), im `readonly`-Modus Lesezugriff ohne Secrets.
+- Kann sich gegenüber dem Panel als dieser Cluster ausgeben: gefälschte Ressourcen-Daten und Watch-Events, die in der UI angezeigt werden.
+- Sieht alle Kubernetes-Requests, die das Panel an diesen Cluster schickt (inkl. Helm-Values mit Secrets für diesen Cluster und Inhalte von Exec-Sitzungen).
+
+Begrenzungen:
+- Kein Zugriff auf andere Cluster oder Server (Bindung an `cluster_id`, keine Signaturschlüssel).
+- Die vom Cluster-Agent gelieferten Daten werden vom Panel als **nicht vertrauenswürdig** behandelt: Größenlimits, kein HTML-Rendering, Antworten nur an den anfragenden Stream.
+- kubeconfig-Tokens der Benutzer werden **nicht** an den Cluster-Agent weitergereicht (Panel authentifiziert, Agent sieht nur Impersonation-Angaben).
+
+Wiederherstellung: Cluster-Agent-Zertifikat widerrufen, Deployment und Secret löschen, SA-Token-Secrets rotieren, Cluster neu importieren; Kubernetes-Audit-Log auf Aktionen des SA prüfen. Wenn der Pod kompromittiert wurde, ist meist ein tieferes Problem im Cluster zu untersuchen.
+
+### 5.4 Weitere Szenarien (Kurzfassung)
+
+| Szenario | Folge | Gegenmaßnahme |
+|---|---|---|
+| Diebstahl eines Admin-Passworts | ohne 2FA kein Login | 2FA Pflicht, Sperre, Alarm bei Login von neuer IP |
+| Diebstahl eines kubeconfig-Tokens | Zugriff mit Rechten des Benutzers bis Ablauf | kurze TTL, Widerruf, Audit |
+| Abgefangenes Enroll-Token | Angreifer registriert fremden Rechner als Server | TTL 1 h, single-use, neuer Server erscheint im UI + Audit; Admin kann Zertifikat widerrufen |
+| DB-Backup gestohlen (ohne KEK) | Metadaten, Hashes lesbar; Geheimnisse nicht | KEK getrennt sichern |
+| MITM zwischen Agent und Panel | keine Wirkung | CA-Pinning, mTLS, signierte Aktionen |
+| Replay einer abgefangenen Aktion | abgelehnt | Nonce + Zeitfenster + Ziel-Bindung |
+| Böswilliger/fehlerhafter Helm-Chart | Workloads im Cluster | Plan/Diff vor Anwendung, impersoniert mit Benutzerrechten |
+
+---
+
+## 6. Restrisiken (bewusst akzeptiert)
+
+- Das Panel ist ein zentraler Punkt mit sehr weitreichenden Rechten („Schlüssel zum Königreich“). Das ist für ein Verwaltungswerkzeug inhärent und wird durch lokale Agent-Policy, Release-Signatur-Trennung, `readonly`-Modus und Netzwerkabschottung des Panels begrenzt, nicht beseitigt.
+- Der Node-Agent läuft als root. Eine Schwachstelle im Agent selbst (z. B. Parser) ist eine Root-Schwachstelle; Mitigation: kleine Angriffsfläche (keine eingehenden Ports, nur signierte Nachrichten werden ausgewertet), Fuzzing der Aktions-Parser, Go statt C.
+- `install.sh` per `curl | bash` vertraut dem TLS-Zertifikat des Panels. Alternative mit vorab geprüftem Script ist dokumentiert.
+
+## 7. Meldung von Sicherheitsproblemen
+
+Internes Projekt: Sicherheitsprobleme direkt an das Admin-Team melden, nicht als öffentliches Issue.
