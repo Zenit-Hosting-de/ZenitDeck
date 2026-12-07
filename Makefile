@@ -38,7 +38,7 @@ ifeq ($(origin COMMIT),undefined)
 COMMIT := $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
 endif
 
-# Go modules: every top-level directory with a go.mod (proto, agent, panel, later cluster-agent).
+# Go modules: every top-level directory with a go.mod (proto, agent, cluster-agent, panel).
 MODULES ?= $(patsubst %/go.mod,%,$(wildcard */go.mod))
 
 DIST_DIR     ?= dist
@@ -86,6 +86,8 @@ HAVE_FRONTEND := $(wildcard $(FRONTEND_DIR)/package.json)
 
 IMAGE        ?= ghcr.io/zenit-hosting-de/zenitdeck-panel
 DOCKERFILE   ?= deploy/docker/panel.Dockerfile
+CLUSTER_AGENT_IMAGE      ?= zenitdeck-cluster-agent
+CLUSTER_AGENT_DOCKERFILE ?= deploy/docker/cluster-agent.Dockerfile
 CHART_DIR    := deploy/helm/zenitdeck
 
 # Pinned tool versions installed by `make tools` (generated code depends on them).
@@ -295,15 +297,22 @@ release-dir: build-release-sign $(RELEASE_KEY) ## Build a signed local releases 
 
 ## ------------------------------------------------------------------ docker
 
-.PHONY: docker docker-check
+.PHONY: docker docker-check docker-cluster-agent
 docker: ## Build the panel container image.
 	$(DOCKER) build -f $(DOCKERFILE) \
 		--build-arg VERSION=$(VERSION) \
 		--label org.opencontainers.image.revision=$(COMMIT) \
 		-t $(IMAGE):$(VERSION) .
 
-docker-check: ## Validate the Dockerfile (BuildKit build checks, no build).
+docker-check: ## Validate the Dockerfiles (BuildKit build checks, no build).
 	$(DOCKER) build --check -f $(DOCKERFILE) .
+	$(DOCKER) build --check -f $(CLUSTER_AGENT_DOCKERFILE) .
+
+docker-cluster-agent: ## Build the cluster agent container image (deploy by digest).
+	$(DOCKER) build -f $(CLUSTER_AGENT_DOCKERFILE) \
+		--build-arg VERSION=$(VERSION) \
+		--label org.opencontainers.image.revision=$(COMMIT) \
+		-t $(CLUSTER_AGENT_IMAGE):$(VERSION) .
 
 ## ------------------------------------------------------------------- clean
 
