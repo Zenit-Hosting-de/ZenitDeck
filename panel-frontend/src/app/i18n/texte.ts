@@ -288,6 +288,17 @@ export const TEXTE = {
     einmaligTitel: 'Der Befehl wird nur jetzt angezeigt.',
     einmaligText: 'Er enthält ein Einmal-Token. Schließt du den Dialog, erzeugst du für einen weiteren Server einen neuen Befehl.',
     fehler: 'Das Token konnte nicht erzeugt werden.',
+    registrierungRegion: 'Status der Registrierung',
+    wartet: 'Warte auf Registrierung',
+    wartetText: (relativ: string) =>
+      `Noch keine Anmeldung des Agents. Das Token läuft ${relativ} ab. Diese Anzeige aktualisiert sich von selbst.`,
+    abfrageFehler: 'Der Status konnte gerade nicht abgefragt werden; der nächste Versuch folgt automatisch.',
+    registriertTitel: (name: string) => `Server „${name}“ hat sich registriert.`,
+    registriertText: 'Der Agent ist verbunden und meldet ab jetzt Inventar und Messwerte.',
+    zumServer: 'Zum Server',
+    abgelaufenTitel: 'Das Token ist abgelaufen, ohne dass sich ein Server registriert hat.',
+    abgelaufenText:
+      'Erzeuge einen neuen Installationsbefehl. Lief der Befehl bereits, prüfe auf dem Server das Agent-Log (journalctl -u zenitdeck-agent): häufige Ursachen sind ein falscher CA-Fingerprint oder eine Firewall vor dem Agent-Port des Panels.',
     ttl: (sekunden: number) => {
       if (sekunden % 86400 === 0) {
         const tage = sekunden / 86400;
@@ -300,6 +311,17 @@ export const TEXTE = {
       const minuten = Math.round(sekunden / 60);
       return `${minuten} ${minuten === 1 ? 'Minute' : 'Minuten'}`;
     },
+  },
+  stepUp: {
+    titel: 'Zweiten Faktor bestätigen',
+    text: 'Diese Aktion verlangt eine frische Bestätigung. Gib den aktuellen Code aus deiner Authenticator-App ein; danach wird die Aktion ausgeführt.',
+    feld: 'Einmalcode',
+    hinweis: 'Sechs Ziffern aus deiner Authenticator-App',
+    fehlt: 'Gib den Code ein.',
+    format: 'Der Code besteht aus genau sechs Ziffern.',
+    falsch: 'Der Code ist falsch oder abgelaufen. Gib den aktuellen Code ein.',
+    bestaetigen: 'Bestätigen',
+    abbrechen: 'Abbrechen',
   },
   bald: {
     text: 'Dieser Bereich kommt in einer späteren Version von ZenitDeck.',

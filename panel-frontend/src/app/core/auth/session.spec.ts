@@ -59,15 +59,23 @@ describe('Session', () => {
   });
 });
 
-describe('SessionStore.canWrite', () => {
+describe('SessionStore role signals', () => {
   it.each([
-    { role: Role.UNSPECIFIED, want: false },
-    { role: Role.READONLY, want: false },
-    { role: Role.OPERATOR, want: true },
-    { role: Role.ADMIN, want: true },
-  ])('is $want for role $role', ({ role, want }) => {
+    { role: Role.UNSPECIFIED, operate: false, admin: false },
+    { role: Role.READONLY, operate: false, admin: false },
+    { role: Role.OPERATOR, operate: true, admin: false },
+    { role: Role.ADMIN, operate: true, admin: true },
+  ])('role $role: canOperate $operate, isAdmin $admin', ({ role, operate, admin }) => {
     const store = TestBed.inject(SessionStore);
     store.set(testUser(role));
-    expect(store.canWrite()).toBe(want);
+    expect(store.canOperate()).toBe(operate);
+    expect(store.canWrite()).toBe(operate);
+    expect(store.isAdmin()).toBe(admin);
+  });
+
+  it('is false for everything without a user', () => {
+    const store = TestBed.inject(SessionStore);
+    expect(store.canOperate()).toBe(false);
+    expect(store.isAdmin()).toBe(false);
   });
 });

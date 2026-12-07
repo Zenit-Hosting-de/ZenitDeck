@@ -52,3 +52,20 @@ export function errorDetail(err: unknown): string {
   }
   return ConnectError.from(err).rawMessage;
 }
+
+/** Start of the panel message that asks for a fresh second factor (SECURITY 4.5/4.6). */
+const FRESH_MFA_MARKER = 'fresh second factor required';
+
+/**
+ * True if the panel refused a call because the second factor of the session
+ * is older than `auth.fresh_mfa_window` (`PermissionDenied` "fresh second
+ * factor required"). Verifying the TOTP code again (AuthService.VerifyTotp on
+ * the full session) and repeating the call resolves it.
+ */
+export function isFreshMfaRequired(err: unknown): boolean {
+  return (
+    !isNetworkError(err) &&
+    errorCode(err) === Code.PermissionDenied &&
+    errorDetail(err).toLowerCase().includes(FRESH_MFA_MARKER)
+  );
+}

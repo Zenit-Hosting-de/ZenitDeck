@@ -15,8 +15,20 @@ export class SessionStore {
   /** True while a user is signed in. */
   readonly signedIn = computed(() => this.current() !== undefined);
 
-  /** True if the role of the user may change servers (operator and admin). */
-  readonly canWrite = computed(() => (this.current()?.role ?? Role.UNSPECIFIED) >= Role.OPERATOR);
+  /** Role of the signed-in user; `UNSPECIFIED` while nobody is signed in. */
+  private readonly role = computed(() => this.current()?.role ?? Role.UNSPECIFIED);
+
+  /**
+   * True if the role may run operator actions (operator and admin): ping,
+   * labels, enrollment tokens. Mirrors the minimum roles of the panel policy.
+   */
+  readonly canOperate = computed(() => this.role() >= Role.OPERATOR);
+
+  /** Same as {@link canOperate}; kept for pages that ask whether the user may change servers. */
+  readonly canWrite = this.canOperate;
+
+  /** True if the role may run admin-only actions such as deleting a server. */
+  readonly isAdmin = computed(() => this.role() >= Role.ADMIN);
 
   /** Stores the signed-in user. */
   set(user: User | undefined): void {

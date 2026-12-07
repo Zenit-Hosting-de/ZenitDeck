@@ -50,6 +50,7 @@ import { TEXTE } from '../../i18n/texte';
 import { PhTimeseriesChart } from '../../placeholders/timeseries-chart/timeseries-chart';
 import { PhUsageMeter } from '../../placeholders/usage-meter/usage-meter';
 import { LabelEditor } from '../../shared/label-editor/label-editor';
+import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { labelRowsSchema } from '../../shared/label-editor/label-schema';
 import {
   formatLabel,
@@ -71,8 +72,10 @@ import {
 /**
  * Detail page of one server: live metric values and filesystems, history
  * charts over a selectable range, agent facts, inventory, network interfaces,
- * capabilities, the label editor, a ping with round trip time and deletion
- * behind a confirmation that requires typing the server name.
+ * capabilities, the label editor, a ping with round trip time (operators and
+ * admins) and deletion (admins) behind a confirmation that requires typing the
+ * server name. When the panel asks for a fresh second factor, the shared
+ * step-up dialog verifies the TOTP code and the deletion is repeated once.
  */
 @Component({
   selector: 'app-server-detail',
@@ -111,6 +114,7 @@ export class ServerDetail {
   private readonly router = inject(Router);
   private readonly settings = inject(APP_SETTINGS);
   private readonly session = inject(Session);
+  private readonly stepUp = inject(StepUp);
 
   /** Server id from the route. */
   readonly id = input.required<string>();
@@ -118,7 +122,12 @@ export class ServerDetail {
   protected readonly T = TEXTE.detail;
   protected readonly TEXT_RELOAD = TEXTE.server.erneutLaden;
   protected readonly TL = TEXTE.live;
+  /** Labels may be edited from the operator role on (UpdateServerLabels). */
   protected readonly canWrite = this.session.canWrite;
+  /** Ping needs the operator role (PingServer). */
+  protected readonly canOperate = this.session.canOperate;
+  /** Deleting needs the admin role (DeleteServer). */
+  protected readonly isAdmin = this.session.isAdmin;
 
   protected readonly metricSettings = this.settings.metrics;
 
@@ -318,7 +327,11 @@ export class ServerDetail {
     }
   }
 
-  /** Asks for the server name and deletes the server. */
+  /**
+   * Asks for the server name and deletes the server. A stale second factor
+   * opens the step-up dialog; after verification the deletion is repeated
+   * once without asking for the name again, cancelling keeps the server.
+   */
   protected async delete(): Promise<void> {
     const view = this.view();
     if (!view) {
@@ -341,11 +354,14 @@ export class ServerDetail {
     }
     this.deleting.set(true);
     try {
-      await this.api.deleteServer(view.server.id, name);
+      const id = view.server.id;
+      await this.stepUp.run(() => this.api.deleteServer(id, name));
       this.toast.success(TEXTE.detail.geloescht(name));
       await this.router.navigateByUrl('/servers');
     } catch (err) {
-      this.toast.error(errorMessage(err));
+      if (!(err instanceof StepUpCanceledError)) {
+        this.toast.error(errorMessage(err));
+      }
     } finally {
       this.deleting.set(false);
     }

@@ -7,10 +7,12 @@
     86400
   ],
   "enrollTokenDefaultTtlSeconds": 3600,
+  "enrollRegistrationPollMs": 3000,
   "labelKeyMaxLength": 63,
   "labelValueMaxLength": 63,
   "locale": "de-DE",
   "serverNameMaxLength": 253,
+  "totpPattern": "^\\d{6}$",
   "metrics": {
     "watchBackoffInitialMs": 1000,
     "watchBackoffMaxMs": 30000,

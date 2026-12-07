@@ -12,6 +12,50 @@
       />
       <p class="body-sm">{{ expiry() }}</p>
       <z-alert status="info" icon="info" [title]="T.einmaligTitel">{{ T.einmaligText }}</z-alert>
+      <div
+        class="z-stack"
+        aria-live="polite"
+        role="status"
+        [attr.aria-label]="T.registrierungRegion"
+        data-testid="enroll-registration"
+      >
+        @switch (state()) {
+          @case ('registered') {
+            @if (registered(); as server) {
+              <z-alert status="success" icon="check_circle" [title]="T.registriertTitel(server.name)">
+                <span class="z-cluster">
+                  @if (registeredStatus(); as status) {
+                    <z-badge [status]="status.badge" dot>{{ status.text }}</z-badge>
+                  }
+                  <span>{{ T.registriertText }}</span>
+                </span>
+                <a
+                  zAlertAction
+                  zBtn="secondary"
+                  size="sm"
+                  [routerLink]="['/servers', server.id]"
+                  (click)="close()"
+                  >{{ T.zumServer }}</a
+                >
+              </z-alert>
+            }
+          }
+          @case ('expired') {
+            <z-alert status="warning" icon="timer_off" [title]="T.abgelaufenTitel">
+              {{ T.abgelaufenText }}
+            </z-alert>
+          }
+          @default {
+            <div class="z-cluster">
+              <z-badge status="info" dot>{{ T.wartet }}</z-badge>
+              <span class="body-sm">{{ remaining() }}</span>
+            </div>
+            @if (poll.error()) {
+              <p class="body-sm z-muted">{{ T.abfrageFehler }}</p>
+            }
+          }
+        }
+      </div>
     </div>
   } @else {
     <form id="enroll-form" class="z-stack" novalidate (submit)="create($event)">

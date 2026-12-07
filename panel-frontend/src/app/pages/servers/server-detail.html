@@ -1,10 +1,12 @@
 <div class="z-stack">
   @if (view(); as v) {
     <z-page-header [title]="v.server.name" [sub]="v.subtitle">
-      <button zBtn="secondary" type="button" [loading]="pinging()" (click)="ping()">
-        <z-icon name="network_check" />{{ T.ping }}
-      </button>
-      @if (canWrite()) {
+      @if (canOperate()) {
+        <button zBtn="secondary" type="button" [loading]="pinging()" (click)="ping()">
+          <z-icon name="network_check" />{{ T.ping }}
+        </button>
+      }
+      @if (isAdmin()) {
         <button
           zBtn="ghost"
           iconOnly

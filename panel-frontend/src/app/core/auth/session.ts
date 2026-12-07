@@ -13,8 +13,12 @@ export class Session {
 
   /** The signed-in user. */
   readonly user = this.store.user;
-  /** True if the user may change servers. */
+  /** True if the user may change servers (operator or higher). */
   readonly canWrite = this.store.canWrite;
+  /** True if the user may run operator actions (operator or higher). */
+  readonly canOperate = this.store.canOperate;
+  /** True if the user has the admin role. */
+  readonly isAdmin = this.store.isAdmin;
 
   /**
    * Resolves whether a session exists. The first call asks the panel (`Me`),
@@ -48,7 +52,11 @@ export class Session {
     return this.api.login(username, password);
   }
 
-  /** Second login step; stores the user on success. */
+  /**
+   * Second login step; stores the user on success. On a full session it
+   * refreshes the time of the last second factor (step-up for actions that
+   * need a fresh one).
+   */
   async verifyTotp(code: string): Promise<void> {
     const res = await this.api.verifyTotp(code);
     this.store.set(res.user);

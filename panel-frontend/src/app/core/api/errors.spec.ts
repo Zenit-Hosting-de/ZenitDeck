@@ -1,6 +1,13 @@
 import { Code, ConnectError } from '@connectrpc/connect';
 import { TEXTE } from '../../i18n/texte';
-import { errorCode, errorDetail, errorMessage, isNetworkError, isUnauthenticated } from './errors';
+import {
+  errorCode,
+  errorDetail,
+  errorMessage,
+  isFreshMfaRequired,
+  isNetworkError,
+  isUnauthenticated,
+} from './errors';
 
 describe('errors', () => {
   it.each([
@@ -33,5 +40,22 @@ describe('errors', () => {
     expect(errorDetail(err)).toBe('server gone');
     expect(errorDetail(new TypeError('x'))).toBe('');
     expect(isNetworkError(err)).toBe(false);
+  });
+
+  it.each([
+    {
+      name: 'fresh second factor',
+      err: new ConnectError('fresh second factor required: verify your TOTP code again', Code.PermissionDenied),
+      want: true,
+    },
+    { name: 'missing role', err: new ConnectError('requires the admin role', Code.PermissionDenied), want: false },
+    {
+      name: 'same text with another code',
+      err: new ConnectError('fresh second factor required', Code.FailedPrecondition),
+      want: false,
+    },
+    { name: 'network failure', err: new TypeError('Failed to fetch'), want: false },
+  ])('isFreshMfaRequired for $name is $want', ({ err, want }) => {
+    expect(isFreshMfaRequired(err)).toBe(want);
   });
 });

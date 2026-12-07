@@ -1,8 +1,11 @@
 import { DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
 import { apply, form, FormField, maxLength, submit } from '@angular/forms/signals';
+import { RouterLink } from '@angular/router';
 import {
   ZAlert,
+  ZAlertAction,
+  ZBadge,
   ZButton,
   ZDialogActions,
   ZDialogLayout,
@@ -11,10 +14,11 @@ import {
   ZSelect,
   ZToast,
 } from 'zenit-ui';
-import type { CreateEnrollTokenResponse } from '../../../gen/zenitdeck/api/v1/server_pb';
+import type { CreateEnrollTokenResponse, Server } from '../../../gen/zenitdeck/api/v1/server_pb';
 import { errorMessage } from '../../core/api/errors';
 import { ServerApi } from '../../core/api/server-api';
 import { formatDateTime, formatRelative, toDate } from '../../core/format';
+import { statusView } from '../../core/server-status';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { TEXTE } from '../../i18n/texte';
 import { PhCodeBlock } from '../../placeholders/code-block/code-block';
@@ -30,10 +34,37 @@ export interface EnrollModel {
   ttlSeconds: string;
 }
 
+/** What the dialog knows about the registration once the token exists. */
+export type RegistrationState = 'waiting' | 'registered' | 'expired';
+
+/**
+ * Picks the server that registered with the new token: a server whose id was
+ * not in `known` (the list at token creation). A server with exactly the
+ * requested name wins; the panel may add a suffix to a taken name, so
+ * otherwise the most recently created new server is taken.
+ */
+export function findRegistered(
+  servers: readonly Server[],
+  known: ReadonlySet<string>,
+  requestedName: string,
+): Server | undefined {
+  const fresh = servers.filter((s) => !known.has(s.id));
+  const named = requestedName ? fresh.find((s) => s.name === requestedName) : undefined;
+  if (named) {
+    return named;
+  }
+  const created = (s: Server) => toDate(s.createdAt)?.getTime() ?? 0;
+  return [...fresh].sort((a, b) => created(b) - created(a))[0];
+}
+
 /**
  * "Add server" dialog: name (optional), labels and token lifetime; after
  * creation it shows the one-time install command with a copy action and the
- * expiry. Closes with `true` once a token was created.
+ * expiry. While the token is valid it polls ListServers in the interval of
+ * `enrollRegistrationPollMs` and reports in a polite live region whether the
+ * new server has registered (with its status and a link to it) or whether
+ * the token expired unused. Polling stops when the token expires or the
+ * dialog closes. Closes with `true` once a token was created.
  */
 @Component({
   selector: 'app-enroll-dialog',
@@ -47,6 +78,9 @@ export interface EnrollModel {
     ZDialogLayout,
     ZField,
     ZInput,
+    RouterLink,
+    ZAlertAction,
+    ZBadge,
     ZSelect,
   ],
   templateUrl: './enroll-dialog.html',
@@ -81,19 +115,73 @@ export class EnrollDialog {
   protected readonly busy = signal(false);
   protected readonly error = signal('');
   protected readonly token = signal<CreateEnrollTokenResponse | undefined>(undefined);
+  private readonly expiresAt = computed(() => toDate(this.token()?.expiresAt));
+
+  /** Current time, advanced with every poll so the remaining validity follows. */
+  private readonly now = signal(new Date());
+  /** Counter of the poll timer; every step loads the server list again. */
+  private readonly tick = signal(0);
+  private timer: ReturnType<typeof setInterval> | undefined;
+  /** Server ids that existed when the token was created; `undefined` until a list was loaded. */
+  private known: ReadonlySet<string> | undefined;
+  /** Name requested for the new server, trimmed; empty means the hostname. */
+  private requestedName = '';
+
+  /** The server that registered with the token, refreshed by every poll. */
+  protected readonly registered = signal<Server | undefined>(undefined);
+
+  private readonly expired = computed(() => {
+    const expiresAt = this.expiresAt();
+    return expiresAt !== undefined && this.now().getTime() >= expiresAt.getTime();
+  });
+
+  /** Asks the panel for the server list while the token is valid. */
+  protected readonly poll = resource({
+    params: () => (this.token() && !this.expired() ? { tick: this.tick() } : undefined),
+    loader: async ({ abortSignal }) => {
+      const servers = await this.api.listServers({}, abortSignal);
+      this.track(servers);
+      return servers.length;
+    },
+  });
+
+  protected readonly state = computed<RegistrationState>(() => {
+    if (this.registered()) {
+      return 'registered';
+    }
+    return this.expired() ? 'expired' : 'waiting';
+  });
+
+  /** Status badge of the registered server. */
+  protected readonly registeredStatus = computed(() => {
+    const server = this.registered();
+    return server ? statusView(server.status) : undefined;
+  });
+
+  /** "Das Token läuft in 59 Minuten ab." while waiting. */
+  protected readonly remaining = computed(() => {
+    const expiresAt = this.expiresAt();
+    return expiresAt
+      ? TEXTE.enroll.wartetText(formatRelative(expiresAt, this.now(), this.settings.locale))
+      : '';
+  });
 
   /** "Gültig bis 07.12.2026, 15:55 (in 1 Stunde)." */
   protected readonly expiry = computed(() => {
-    const expiresAt = toDate(this.token()?.expiresAt);
+    const expiresAt = this.expiresAt();
     if (!expiresAt) {
       return '';
     }
     const locale = this.settings.locale;
     return TEXTE.enroll.gueltigBis(
       formatDateTime(expiresAt, locale),
-      formatRelative(expiresAt, new Date(), locale),
+      formatRelative(expiresAt, this.now(), locale),
     );
   });
+
+  constructor() {
+    inject(DestroyRef).onDestroy(() => this.stopPolling());
+  }
 
   /** Validates the form and requests the token. */
   protected create(event: Event): void {
@@ -103,19 +191,65 @@ export class EnrollDialog {
       this.error.set('');
       try {
         const { name, labels, ttlSeconds } = this.model();
-        this.token.set(
-          await this.api.createEnrollToken({
-            name: name.trim(),
+        this.requestedName = name.trim();
+        // The snapshot is optional: without it the first poll becomes the baseline.
+        const [snapshot, token] = await Promise.all([
+          this.api.listServers({}).catch(() => undefined),
+          this.api.createEnrollToken({
+            name: this.requestedName,
             labels: rowsToLabels(labels),
             ttlSeconds: Number(ttlSeconds),
           }),
-        );
+        ]);
+        this.known = snapshot ? new Set(snapshot.map((s) => s.id)) : undefined;
+        this.now.set(new Date());
+        this.token.set(token);
+        this.startPolling();
       } catch (err) {
         this.error.set(errorMessage(err));
       } finally {
         this.busy.set(false);
       }
     });
+  }
+
+  /** Updates the registered server from a fresh server list. */
+  private track(servers: readonly Server[]): void {
+    const current = this.registered();
+    if (current) {
+      const fresh = servers.find((s) => s.id === current.id);
+      if (fresh) {
+        this.registered.set(fresh);
+      }
+      return;
+    }
+    if (!this.known) {
+      this.known = new Set(servers.map((s) => s.id));
+      return;
+    }
+    const found = findRegistered(servers, this.known, this.requestedName);
+    if (found) {
+      this.registered.set(found);
+    }
+  }
+
+  private startPolling(): void {
+    this.stopPolling();
+    this.timer = setInterval(() => {
+      this.now.set(new Date());
+      if (this.expired()) {
+        this.stopPolling();
+        return;
+      }
+      this.tick.update((n) => n + 1);
+    }, this.settings.enrollRegistrationPollMs);
+  }
+
+  private stopPolling(): void {
+    if (this.timer !== undefined) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
   }
 
   protected copied(): void {
@@ -127,6 +261,7 @@ export class EnrollDialog {
   }
 
   protected close(): void {
+    this.stopPolling();
     this.ref.close(this.token() !== undefined);
   }
 }

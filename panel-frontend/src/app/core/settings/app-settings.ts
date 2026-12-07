@@ -39,12 +39,20 @@ export interface AppSettings {
   readonly enrollTokenTtlOptionsSeconds: readonly number[];
   /** Lifetime preselected in the "add server" dialog, in seconds. */
   readonly enrollTokenDefaultTtlSeconds: number;
+  /**
+   * Interval in which the "add server" dialog asks ListServers whether the
+   * new server has registered, in milliseconds; polling ends when the token
+   * expires or the dialog closes.
+   */
+  readonly enrollRegistrationPollMs: number;
   /** Maximum length of a server name. */
   readonly serverNameMaxLength: number;
   /** Maximum length of a label key. */
   readonly labelKeyMaxLength: number;
   /** Maximum length of a label value. */
   readonly labelValueMaxLength: number;
+  /** Pattern a TOTP code has to match before it is sent (regular expression source). */
+  readonly totpPattern: string;
   /** BCP 47 locale used for dates and numbers. */
   readonly locale: string;
   /** Live metrics and history charts. */

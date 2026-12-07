@@ -172,3 +172,91 @@ test('falls back to polling when streaming is not available', async ({ page }) =
   await expect(web.getByRole('meter', { name: 'CPU von web-01' })).toHaveAttribute('aria-valuenow', '42.5');
   await expect(page.getByTestId('live-status')).toContainText('Abfrage alle 15 s');
 });
+
+test('enroll waits for the new server and links to it', async ({ page }) => {
+  const created: number[] = [];
+  const names: string[] = [];
+  const fresh = { ...server('srv-3', 'cache-01', { env: 'prod' }), status: 'SERVER_STATUS_ONLINE' };
+  const base = baseHandlers([]);
+  await mockConnect(page, {
+    ...base,
+    'MetricsService/WatchLatest': () => new ConnectStream(Object.entries(LATEST).map(([serverId, s]) => ({ serverId, sample: s }))),
+    'ServerService/CreateEnrollToken': (body) => {
+      created.push(Date.now());
+      names.push((body as { name?: string }).name ?? '');
+      return {
+        token: 'tok-1',
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        installCommand: 'curl -fsSL https://deck.example/install.sh | sh -s -- --token tok-1',
+      };
+    },
+    // The agent registers about a second after the token was handed out.
+    'ServerService/ListServers': () => ({
+      servers: created.length > 0 && Date.now() - created[0] > 1000 ? [...SERVERS, fresh] : SERVERS,
+    }),
+    'ServerService/GetServer': (body) => ({
+      server: [...SERVERS, fresh].find((s) => s.id === (body as { id: string }).id),
+    }),
+  });
+  await login(page);
+
+  await page.getByRole('button', { name: 'Server hinzufügen' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Name (optional)').fill('cache-01');
+  await dialog.getByRole('button', { name: 'Installationsbefehl erzeugen' }).click();
+
+  const status = dialog.getByTestId('enroll-registration');
+  await expect(status).toHaveAttribute('aria-live', 'polite');
+  await expect(status).toContainText('Warte auf Registrierung');
+  await expect(status).toContainText('Server „cache-01“ hat sich registriert.', { timeout: 15_000 });
+  await expect(status).toContainText('Online');
+
+  expect(names).toEqual(['cache-01']);
+
+  await status.getByRole('link', { name: 'Zum Server' }).click();
+  await expect(page).toHaveURL(/\/servers\/srv-3$/);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('heading', { level: 1, name: 'cache-01' })).toBeVisible();
+});
+
+test('delete asks for a fresh second factor and repeats once', async ({ page }) => {
+  const deletes: unknown[] = [];
+  const verified: unknown[] = [];
+  await mockConnect(page, {
+    ...baseHandlers([]),
+    'MetricsService/WatchLatest': () => new ConnectStream([]),
+    'AuthService/VerifyTotp': (body) => {
+      verified.push(body);
+      return verified.length === 2 && (body as { code: string }).code !== '222222'
+        ? new ConnectFailure('unauthenticated', 'invalid code', 401)
+        : { user };
+    },
+    'ServerService/DeleteServer': (body) => {
+      deletes.push(body);
+      return deletes.length === 1
+        ? new ConnectFailure('permission_denied', 'fresh second factor required: verify your TOTP code again', 403)
+        : {};
+    },
+  });
+  await login(page);
+  await page.getByRole('link', { name: 'web-01' }).click();
+  await expect(page).toHaveURL(/\/servers\/srv-1$/);
+  await page.getByRole('button', { name: 'Weitere Aktionen' }).click();
+  await page.getByRole('menuitem', { name: 'Server löschen' }).click();
+  const confirm = page.getByRole('alertdialog').or(page.getByRole('dialog'));
+  await confirm.getByLabel('Tippe den Servernamen zur Bestätigung').fill('web-01');
+  await confirm.getByRole('button', { name: 'Server löschen' }).click();
+
+  const stepUp = page.getByRole('dialog', { name: 'Zweiten Faktor bestätigen' });
+  await stepUp.getByLabel('Einmalcode').fill('111111');
+  await stepUp.getByRole('button', { name: 'Bestätigen' }).click();
+  await expect(stepUp).toContainText('Der Code ist falsch oder abgelaufen.');
+  await stepUp.getByLabel('Einmalcode').fill('222222');
+  await stepUp.getByRole('button', { name: 'Bestätigen' }).click();
+
+  await expect(page).toHaveURL(/\/servers$/);
+  expect(deletes).toEqual([
+    { id: 'srv-1', confirmName: 'web-01' },
+    { id: 'srv-1', confirmName: 'web-01' },
+  ]);
+});
