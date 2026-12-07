@@ -4,6 +4,7 @@ import {
   RolloutService,
   type Rollout,
   type RolloutStatus,
+  type StartRolloutRequest,
   type WatchRolloutResponse,
 } from '../../../gen/zenitdeck/api/v1/clusters_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
@@ -27,6 +28,17 @@ export interface RolloutWatchOptions {
 @Injectable({ providedIn: 'root' })
 export class RolloutsApi {
   private readonly client = createClient(RolloutService, inject(CONNECT_TRANSPORT));
+
+  /**
+   * Starts a staged rollout, or with `dryRun` only returns its plan (batches,
+   * skipped servers) without storing anything. Rollouts that may reboot
+   * servers need the admin role and a fresh second factor (wrap the call in
+   * `StepUp.run`).
+   */
+  async startRollout(request: StartRolloutRequest): Promise<Rollout> {
+    const res = await this.client.startRollout(request);
+    return required(res.rollout, request.name || 'new rollout');
+  }
 
   /** Rollouts, newest first. */
   async listRollouts(

@@ -8,7 +8,7 @@ import {
   signal,
 } from '@angular/core';
 import { FormField, debounce, form, validate } from '@angular/forms/signals';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
@@ -37,12 +37,15 @@ import {
   type ZSegmentOption,
   type ZSort,
 } from 'zenit-ui';
+import type { Rollout } from '../../../gen/zenitdeck/api/v1/clusters_pb';
 import type { Labels } from '../../core/api/server-api';
 import { Session } from '../../core/auth/session';
 import { formatNumber } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { fieldError } from '../../shared/forms';
 import { parseLabelFilter, sameLabels } from '../../shared/label-editor/labels';
+import { rolloutName } from '../rollouts/rollout-view';
+import { StartRolloutDialog, type StartRolloutDialogData } from '../rollouts/start-rollout-dialog';
 import {
   filterFleetRows,
   fleetSummary,
@@ -62,8 +65,8 @@ import { TEXTE } from '../../i18n/texte';
  * number of security and total updates, pending reboot, agent connection and
  * the time of the last refresh; filterable by labels (sent to the panel) and
  * by view, sortable, with a bulk "refresh package lists" for the selected or
- * all visible servers (operator). Installing stays per server for now; the
- * staged rollouts of step 5 build on the same job engine.
+ * all visible servers (operator), and "Rollout starten" to install updates,
+ * restart a unit or reboot the selected (or visible) servers in batches.
  */
 @Component({
   selector: 'app-fleet-updates',
@@ -100,7 +103,10 @@ export class FleetUpdates {
   private readonly toast = inject(ZToast);
   private readonly settings = inject(UPDATES_SETTINGS);
   private readonly locale = inject(APP_SETTINGS).locale;
-  protected readonly canWrite = inject(Session).canWrite;
+  private readonly router = inject(Router);
+  private readonly session = inject(Session);
+  protected readonly canWrite = this.session.canWrite;
+  protected readonly startRolloutLabel = TEXTE.rollouts.start.button;
 
   protected readonly T = TEXTE.updates.flotte;
   protected readonly fieldError = fieldError;
@@ -225,6 +231,27 @@ export class FleetUpdates {
 
   protected toggleAll(checked: boolean): void {
     this.selected.set(checked ? new Set(this.rows().map((r) => r.id)) : new Set());
+  }
+
+  /** Opens "Rollout starten" for the visible servers (the selection preselected) and opens the rollout. */
+  async startRollout(): Promise<void> {
+    const rows = this.rows();
+    if (rows.length === 0) {
+      return;
+    }
+    const ref = this.dialog.open<Rollout, StartRolloutDialogData>(StartRolloutDialog, {
+      data: {
+        servers: rows.map((r) => ({ id: r.id, name: r.name })),
+        selectedServerIds:
+          this.selection().size > 0 ? [...this.selection()] : rows.map((r) => r.id),
+        canReboot: this.session.isAdmin(),
+      },
+    });
+    const rollout = await firstValueFrom(ref.closed, { defaultValue: undefined });
+    if (rollout) {
+      this.toast.success(TEXTE.rollouts.start.gestartet(rolloutName(rollout)));
+      void this.router.navigate(['/rollouts', rollout.id]);
+    }
   }
 
   /** Refreshes the package lists of the selected servers, or of all visible ones without a selection. */

@@ -286,6 +286,13 @@
     </z-tab-panel>
 
     <z-tab-panel value="rollouts" [label]="T.tab.rollouts">
+      @if (canWrite() && info()) {
+        <div class="z-cluster" style="margin-block-end: var(--space-3)">
+          <button zBtn="primary" type="button" data-testid="start-rollout" (click)="startRollout()">
+            <z-icon name="play_arrow" />{{ startRolloutLabel }}
+          </button>
+        </div>
+      }
       @if (openedTabs().has('rollouts')) {
         <app-rollout-list [clusterId]="id()" [title]="T.tab.rollouts" />
       }

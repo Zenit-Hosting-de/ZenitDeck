@@ -10,8 +10,9 @@ import {
 
 /**
  * Logical clusters and rollouts: list, detail (members, server picker,
- * configuration items, drift check, reconcile) and the rollout detail with
- * live batches, pause and abort.
+ * configuration items, drift check, reconcile, starting a rollout with plan
+ * preview and step-up) and the rollout detail with live batches, pause and
+ * abort.
  *
  * The tests open `/clusters`, `/clusters/:id` and `/rollouts/:id`.
  */
@@ -147,4 +148,56 @@ test('pauses and aborts a running rollout after confirmation', async ({ page }) 
   await confirm.getByRole('button', { name: 'Rollout abbrechen' }).click();
   await expect.poll(() => calls.abort).toEqual(['ro-1']);
   await expect(page.getByTestId('rollout-status')).toHaveText('Abgebrochen');
+});
+
+test('previews and starts a reboot rollout with a fresh TOTP code', async ({ page }) => {
+  const calls = await setup(page);
+  await open(page, '/clusters/c1');
+  await page.getByRole('tab', { name: 'Rollouts' }).click();
+
+  await page.getByTestId('start-rollout').click();
+  const dialog = page.getByRole('dialog', { name: 'Rollout für web starten' });
+  await dialog.getByLabel('Name (optional)').fill('Kernel-Neustart');
+  await dialog.getByText('Server neu starten', { exact: true }).click();
+  await dialog.getByLabel('Verzögerung (Sekunden)').fill('30');
+  await dialog.getByText('web', { exact: true }).click();
+  await dialog.getByLabel('Server pro Batch').fill('1');
+
+  await dialog.getByRole('button', { name: 'Plan anzeigen' }).click();
+  await expect(dialog.getByTestId('start-rollout-plan-summary')).toHaveText(
+    '1 Server in 1 Batch, 1 übersprungen',
+  );
+  await expect(dialog.getByTestId('start-rollout-plan-batch')).toHaveText('Batch 1: web-01');
+  await expect(dialog.getByTestId('start-rollout-plan-skipped')).toContainText(
+    'server is in maintenance',
+  );
+  expect(calls.start).toHaveLength(1);
+  expect(calls.start[0]).toMatchObject({
+    name: 'Kernel-Neustart',
+    dryRun: true,
+    target: { cluster: { clusterId: 'c1', roles: ['web'] } },
+    action: { reboot: { delaySeconds: 30 } },
+    strategy: { batchSize: 1 },
+  });
+
+  await dialog.getByRole('button', { name: 'Starten', exact: true }).click();
+  const totp = page.getByRole('dialog', { name: 'Zweiten Faktor bestätigen' });
+  await totp.getByLabel('Einmalcode').fill('654321');
+  await totp.getByRole('button', { name: 'Bestätigen' }).click();
+  await expect(totp).toBeHidden();
+  await expect(dialog).toBeHidden();
+
+  // The rejected and the repeated start carry the request of the preview without dry run.
+  expect(calls.start).toHaveLength(3);
+  expect(calls.totp).toBe(1);
+  const planned = { ...calls.start[0] };
+  delete planned['dryRun'];
+  for (const real of calls.start.slice(1)) {
+    expect(real['dryRun']).toBeUndefined();
+    expect(real).toEqual(planned);
+  }
+
+  await expect(page).toHaveURL(/\/rollouts\/ro-2$/);
+  await expect(page.getByTestId('rollout-batch')).toHaveCount(2);
+  await expect(page.getByTestId('rollout-status')).toHaveText('Erfolgreich');
 });

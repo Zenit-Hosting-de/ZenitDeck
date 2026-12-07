@@ -48,6 +48,19 @@ describe('errors', () => {
       err: new ConnectError('fresh second factor required: verify your TOTP code again', Code.PermissionDenied),
       want: true,
     },
+    {
+      name: 'fresh second factor for a reboot rollout',
+      err: new ConnectError(
+        'rollouts that may reboot servers require a fresh second factor',
+        Code.PermissionDenied,
+      ),
+      want: true,
+    },
+    {
+      name: 'admin role for a reboot rollout',
+      err: new ConnectError('rollouts that may reboot servers require the admin role', Code.PermissionDenied),
+      want: false,
+    },
     { name: 'missing role', err: new ConnectError('requires the admin role', Code.PermissionDenied), want: false },
     {
       name: 'same text with another code',

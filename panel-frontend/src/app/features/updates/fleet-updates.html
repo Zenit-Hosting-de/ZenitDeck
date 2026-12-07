@@ -2,6 +2,15 @@
   <z-page-header [title]="T.titel" [sub]="subtitle()">
     @if (canWrite()) {
       <button
+        zBtn="primary"
+        type="button"
+        data-testid="start-rollout"
+        [disabled]="rows().length === 0"
+        (click)="startRollout()"
+      >
+        <z-icon name="play_arrow" />{{ startRolloutLabel }}
+      </button>
+      <button
         zBtn="secondary"
         type="button"
         [loading]="bulkBusy()"

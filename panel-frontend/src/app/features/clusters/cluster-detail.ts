@@ -31,6 +31,7 @@ import type {
   ConfigItem,
   LogicalCluster,
   MetricAggregate,
+  Rollout,
 } from '../../../gen/zenitdeck/api/v1/clusters_pb';
 import { Session } from '../../core/auth/session';
 import { formatDateTime, formatNumber, formatPercent, formatRelative, toDate } from '../../core/format';
@@ -38,6 +39,11 @@ import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { apiError, apiErrorText } from '../rollouts/api-errors';
 import { RolloutList } from '../rollouts/rollout-list';
+import { rolloutName } from '../rollouts/rollout-view';
+import {
+  StartRolloutDialog,
+  type StartRolloutDialogData,
+} from '../rollouts/start-rollout-dialog';
 import { AddMembersDialog, type AddMembersDialogData } from './add-members-dialog';
 import { ClusterDialog, type ClusterDialogData } from './cluster-dialog';
 import { healthView, toMemberRows, typeLabel, type MemberRow } from './cluster-rows';
@@ -63,7 +69,8 @@ interface MetricView {
  * through `withComponentInputBinding`): health with aggregated metrics, then
  * tabs for members (roles, add, remove), the shared configuration items per
  * kind, the drift report with "Drift prüfen" and "Angleichen", and the
- * rollouts of the cluster. Writes need the operator role, deleting the
+ * rollouts of the cluster with "Rollout starten" (plan preview, then start).
+ * Writes need the operator role, deleting the
  * cluster the admin role.
  */
 @Component({
@@ -114,6 +121,7 @@ export class ClusterDetail {
   protected readonly K = TEXTE.cluster.konfiguration;
   protected readonly canWrite = this.session.canWrite;
   protected readonly isAdmin = this.session.isAdmin;
+  protected readonly startRolloutLabel = TEXTE.rollouts.start.button;
   protected readonly tab = signal('members');
   /**
    * Tabs opened at least once. zenit-ui creates the components of hidden tab
@@ -318,6 +326,28 @@ export class ClusterDetail {
       this.toast.success(TEXTE.cluster.hinzufuegenDialog.hinzugefuegt(added));
       this.cluster.reload();
       this.health.reload();
+    }
+  }
+
+  /** Opens "Rollout starten" for the members of this cluster and opens the started rollout. */
+  protected async startRollout(): Promise<void> {
+    const cluster = this.info();
+    if (!cluster) {
+      return;
+    }
+    const members = [...this.members()].sort((a, b) => a.serverName.localeCompare(b.serverName));
+    const roles = [...new Set(members.flatMap((m) => m.roles))].sort((a, b) => a.localeCompare(b));
+    const ref = this.dialog.open<Rollout, StartRolloutDialogData>(StartRolloutDialog, {
+      data: {
+        cluster: { id: cluster.id, name: cluster.name, roles },
+        servers: members.map((m) => ({ id: m.serverId, name: m.serverName || m.serverId })),
+        canReboot: this.isAdmin(),
+      },
+    });
+    const rollout = await firstValueFrom(ref.closed, { defaultValue: undefined });
+    if (rollout) {
+      this.toast.success(TEXTE.rollouts.start.gestartet(rolloutName(rollout)));
+      void this.router.navigate(['/rollouts', rollout.id]);
     }
   }
 

@@ -114,10 +114,12 @@ export interface ClustersCalls {
   pause: string[];
   abort: string[];
   setMaintenance: Record<string, unknown>[];
+  start: Record<string, unknown>[];
+  totp: number;
 }
 
 export function newCalls(): ClustersCalls {
-  return { create: [], add: [], putItem: [], checkDrift: [], reconcile: [], pause: [], abort: [], setMaintenance: [] };
+  return { create: [], add: [], putItem: [], checkDrift: [], reconcile: [], pause: [], abort: [], setMaintenance: [], start: [], totp: 0 };
 }
 
 /** Handlers for auth, servers, metrics (empty), clusters, rollouts, maintenance and jobs. */
@@ -128,6 +130,8 @@ export function clustersHandlers(calls: ClustersCalls): Record<string, ConnectHa
   let items = [ITEM];
   let driftChecked = false;
   let current = rollout('RUNNING', ['SUCCEEDED', 'RUNNING']);
+  // Rollouts that reboot need a fresh second factor (VerifyTotp after the login).
+  let freshMfa = false;
 
   const health = () => ({
     clusterId: 'c1',
@@ -158,6 +162,10 @@ export function clustersHandlers(calls: ClustersCalls): Record<string, ConnectHa
       signedIn ? { user: USER } : new ConnectFailure('unauthenticated', 'no session', 401),
     'AuthService/Login': () => ({ mfaRequired: true }),
     'AuthService/VerifyTotp': () => {
+      if (signedIn) {
+        calls.totp++;
+        freshMfa = true;
+      }
       signedIn = true;
       return { user: USER };
     },
@@ -235,6 +243,51 @@ export function clustersHandlers(calls: ClustersCalls): Record<string, ConnectHa
       return { rollout: current };
     },
 
+    'RolloutService/StartRollout': (body) => {
+      const req = body as {
+        name?: string;
+        dryRun?: boolean;
+        action?: Record<string, unknown>;
+        target?: Record<string, unknown>;
+      };
+      calls.start.push(req as Record<string, unknown>);
+      const step = (i: number, id: string, name: string, status: string, message = '') => ({
+        id: `p-${i}`, index: i, batch: i, serverId: id, serverName: name, status, message,
+      });
+      if (req.dryRun) {
+        return {
+          rollout: {
+            name: req.name ?? '',
+            kind: 'rollout',
+            status: 'ROLLOUT_STATUS_PENDING',
+            target: req.target,
+            action: req.action,
+            strategy: STRATEGY,
+            totalBatches: 2,
+            stepsTotal: 2,
+            batches: [
+              { index: 0, steps: [step(0, 'srv-1', 'web-01', 'ROLLOUT_STEP_STATUS_PENDING')] },
+              { index: 1, steps: [step(1, 'srv-2', 'web-02', 'ROLLOUT_STEP_STATUS_SKIPPED', 'server is in maintenance')] },
+            ],
+          },
+        };
+      }
+      if (req.action && 'reboot' in req.action && !freshMfa) {
+        return new ConnectFailure(
+          'permission_denied',
+          'rollouts that may reboot servers require a fresh second factor',
+          403,
+        );
+      }
+      current = {
+        ...rollout('RUNNING', ['SUCCEEDED', 'RUNNING']),
+        id: 'ro-2',
+        name: req.name ?? '',
+        kind: 'rollout',
+        action: req.action as never,
+      };
+      return { rollout: current };
+    },
     'RolloutService/ListRollouts': () => ({ rollouts: [{ ...current, batches: [] }] }),
     'RolloutService/GetRollout': () => ({ rollout: current }),
     // The stream sends the running state, then the finished rollout and ends.
@@ -243,7 +296,13 @@ export function clustersHandlers(calls: ClustersCalls): Record<string, ConnectHa
         return new ConnectStream([{ rollout: current }]);
       }
       const running = current;
-      current = rollout('SUCCEEDED', ['SUCCEEDED', 'SUCCEEDED']);
+      current = {
+        ...rollout('SUCCEEDED', ['SUCCEEDED', 'SUCCEEDED']),
+        id: running.id,
+        name: running.name,
+        kind: running.kind,
+        action: running.action,
+      };
       return new ConnectStream([{ rollout: running }, { rollout: current }]);
     },
     'RolloutService/PauseRollout': (body) => {

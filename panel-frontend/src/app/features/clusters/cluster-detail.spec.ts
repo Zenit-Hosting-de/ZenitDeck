@@ -13,6 +13,7 @@ import { ServerStatus } from '../../../gen/zenitdeck/api/v1/server_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
 import { SessionStore } from '../../core/auth/session-store';
 import { DEFAULT_ROLLOUTS_SETTINGS, ROLLOUTS_SETTINGS } from '../rollouts/rollouts-settings';
+import { StartRolloutDialog } from '../rollouts/start-rollout-dialog';
 import { ClusterDetail } from './cluster-detail';
 import { CLUSTERS_SETTINGS, DEFAULT_CLUSTERS_SETTINGS } from './clusters-settings';
 import { label, settle } from './spec-helpers';
@@ -80,7 +81,7 @@ async function setup(role = Role.OPERATOR) {
     });
     router.service(RolloutService, { listRollouts: () => ({ rollouts: [] }) });
   });
-  const dialog = { confirm: vi.fn(() => of(true)), open: vi.fn() };
+  const dialog = { confirm: vi.fn(() => of(true)), open: vi.fn(() => ({ closed: of(undefined) })) };
   const toast = { success: vi.fn(), error: vi.fn(), info: vi.fn() };
   TestBed.configureTestingModule({
     providers: [
@@ -176,6 +177,28 @@ describe('ClusterDetail', () => {
     expect(el.querySelector(`[aria-label="${T.weitereAktionen}"]`)).toBeNull();
     await openTab(T.tab.drift);
     expect(buttons()).not.toContain(T.drift.pruefen);
+  });
+
+  it('opens "Rollout starten" with members and roles in the rollouts tab', async () => {
+    const { el, dialog, openTab } = await setup();
+    await openTab(T.tab.rollouts);
+    el.querySelector<HTMLButtonElement>('[data-testid="start-rollout"]')!.click();
+    expect(dialog.open).toHaveBeenCalledWith(StartRolloutDialog, {
+      data: {
+        cluster: { id: 'c1', name: testCluster().name, roles: ['web'] },
+        servers: [
+          { id: 'srv-1', name: 'web-01' },
+          { id: 'srv-2', name: 'web-02' },
+        ],
+        canReboot: false,
+      },
+    });
+  });
+
+  it('hides "Rollout starten" for viewers', async () => {
+    const { el, openTab } = await setup(Role.READONLY);
+    await openTab(T.tab.rollouts);
+    expect(el.querySelector('[data-testid="start-rollout"]')).toBeNull();
   });
 
   it('offers deletion to admins only', async () => {

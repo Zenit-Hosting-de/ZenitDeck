@@ -22,5 +22,10 @@
       "unitsMax": 20,
       "unitMaxLength": 256
     }
+  },
+  "start": {
+    "nameMaxLength": 100,
+    "rebootDelayMaxSeconds": 3600,
+    "serversMax": 500
   }
 }

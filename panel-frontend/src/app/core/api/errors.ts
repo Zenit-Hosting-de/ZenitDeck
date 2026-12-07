@@ -53,8 +53,12 @@ export function errorDetail(err: unknown): string {
   return ConnectError.from(err).rawMessage;
 }
 
-/** Start of the panel message that asks for a fresh second factor (SECURITY 4.5/4.6). */
-const FRESH_MFA_MARKER = 'fresh second factor required';
+/**
+ * Panel messages that ask for a fresh second factor (SECURITY 4.5/4.6): most
+ * services answer "fresh second factor required: …", RolloutService answers
+ * "rollouts that may reboot servers require a fresh second factor".
+ */
+const FRESH_MFA_MARKERS = ['fresh second factor required', 'require a fresh second factor'];
 
 /**
  * True if the panel refused a call because the second factor of the session
@@ -66,6 +70,6 @@ export function isFreshMfaRequired(err: unknown): boolean {
   return (
     !isNetworkError(err) &&
     errorCode(err) === Code.PermissionDenied &&
-    errorDetail(err).toLowerCase().includes(FRESH_MFA_MARKER)
+    FRESH_MFA_MARKERS.some((marker) => errorDetail(err).toLowerCase().includes(marker))
   );
 }

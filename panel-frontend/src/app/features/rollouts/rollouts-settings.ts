@@ -21,6 +21,16 @@ export interface StrategyLimits {
   readonly unitMaxLength: number;
 }
 
+/** Bounds of the "Rollout starten" dialog (the panel checks again). */
+export interface StartRolloutLimits {
+  /** Maximum length of the optional display name. */
+  readonly nameMaxLength: number;
+  /** Upper bound of the reboot delay; 0 or 5..max seconds are accepted. */
+  readonly rebootDelayMaxSeconds: number;
+  /** Maximum number of explicitly selected servers. */
+  readonly serversMax: number;
+}
+
 /** Reconnect behaviour of the WatchRollout stream. */
 export interface RolloutWatchSettings {
   /** First reconnect delay after the stream broke, in milliseconds. */
@@ -47,6 +57,7 @@ export interface RolloutsSettings {
     readonly defaults: StrategyDefaults;
     readonly limits: StrategyLimits;
   };
+  readonly start: StartRolloutLimits;
 }
 
 /** The settings shipped with the build. */

@@ -1,5 +1,5 @@
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { Router, provideRouter } from '@angular/router';
 import { create } from '@bufbuild/protobuf';
 import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { of } from 'rxjs';
@@ -8,6 +8,8 @@ import { Role, UserSchema } from '../../../gen/zenitdeck/api/v1/auth_pb';
 import { UpdateService } from '../../../gen/zenitdeck/api/v1/updates_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
 import { SessionStore } from '../../core/auth/session-store';
+import { StartRolloutDialog } from '../rollouts/start-rollout-dialog';
+import { testRollout } from '../rollouts/testing';
 import { FleetUpdates } from './fleet-updates';
 import { DEFAULT_UPDATES_SETTINGS, UPDATES_SETTINGS } from './updates-settings';
 import { testServerUpdates } from './testing';
@@ -43,7 +45,10 @@ const SERVERS = [
 async function setup(options: { role?: Role; failRefresh?: string[] } = {}) {
   const calls: Record<string, unknown>[] = [];
   const toast = { success: vi.fn(), error: vi.fn() };
-  const dialog = { confirm: vi.fn(() => of(true)) };
+  const dialog = {
+    confirm: vi.fn(() => of(true)),
+    open: vi.fn(() => ({ closed: of(testRollout({ id: 'ro-7', name: 'Patchday' })) })),
+  };
   const transport = createRouterTransport((router) =>
     router.service(UpdateService, {
       listUpdates: (req) => {
@@ -71,9 +76,10 @@ async function setup(options: { role?: Role; failRefresh?: string[] } = {}) {
   TestBed.inject(SessionStore).set(
     create(UserSchema, { username: 'ada', role: options.role ?? Role.OPERATOR }),
   );
+  const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
   const fixture = TestBed.createComponent(FleetUpdates);
   await settle(fixture);
-  return { fixture, el: fixture.nativeElement as HTMLElement, calls, toast, dialog };
+  return { fixture, el: fixture.nativeElement as HTMLElement, calls, toast, dialog, navigate };
 }
 
 async function settle(fixture: ComponentFixture<unknown>): Promise<void> {
@@ -140,6 +146,39 @@ describe('FleetUpdates', () => {
     expect(toast.error).toHaveBeenCalledWith(
       `${F.aktualisierenErgebnis(2, 1)} ${TEXTE.updates.fehler.offline}`,
       { title: F.aktualisierenFehlerTitel },
+    );
+  });
+
+  it('starts a rollout for the selected servers and opens it', async () => {
+    const { fixture, el, dialog, toast, navigate } = await setup({ role: Role.ADMIN });
+    el.querySelector<HTMLInputElement>('input[aria-label="db-01 auswählen"]')!.click();
+    await settle(fixture);
+    el.querySelector<HTMLButtonElement>('[data-testid="start-rollout"]')!.click();
+    await settle(fixture);
+    expect(dialog.open).toHaveBeenCalledWith(StartRolloutDialog, {
+      data: {
+        servers: [
+          { id: 'a', name: 'web-01' },
+          { id: 'b', name: 'db-01' },
+          { id: 'c', name: 'mail-01' },
+        ],
+        selectedServerIds: ['b'],
+        canReboot: true,
+      },
+    });
+    expect(toast.success).toHaveBeenCalledWith(TEXTE.rollouts.start.gestartet('Patchday'));
+    expect(navigate).toHaveBeenCalledWith(['/rollouts', 'ro-7']);
+  });
+
+  it('preselects all visible servers without a selection; operators cannot reboot', async () => {
+    const { fixture, dialog, navigate } = await setup();
+    await (fixture.componentInstance as FleetUpdates).startRollout();
+    expect(navigate).toHaveBeenCalledWith(['/rollouts', 'ro-7']);
+    expect(dialog.open).toHaveBeenCalledWith(
+      StartRolloutDialog,
+      expect.objectContaining({
+        data: expect.objectContaining({ selectedServerIds: ['a', 'b', 'c'], canReboot: false }),
+      }),
     );
   });
 
