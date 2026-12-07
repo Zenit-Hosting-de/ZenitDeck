@@ -34,6 +34,7 @@ WORKDIR /src
 COPY go.work go.work.sum ./
 COPY proto/ proto/
 COPY agent/ agent/
+COPY cluster-agent/ cluster-agent/
 COPY panel/ panel/
 RUN --mount=type=cache,target=/go/pkg/mod \
     cd panel && go mod download

@@ -1,0 +1,199 @@
+syntax = "proto3";
+
+package zenitdeck.clusteragent.v1;
+
+import "google/protobuf/timestamp.proto";
+import "zenitdeck/agent/v1/agent.proto";
+
+// ---------------------------------------------------------------------------
+// Cluster-Agent <-> Panel (docs/ARCHITECTURE.md 2.3, 4.2, 5; docs/cluster-agent.md)
+//
+// The cluster agent registers with EnrollmentService.Register
+// (zenitdeck.agent.v1, kind AGENT_KIND_CLUSTER) and then connects to the
+// panel's mTLS agent listener, like the node agent. It never accepts inbound
+// connections.
+//
+// Kubernetes tunnel (K8S_TUNNEL): for every HTTP request of client-go in the
+// panel, the panel sends TunnelOpen on the control stream. The agent verifies
+// the signed TunnelHeader (signature with the action signing keys, cluster and
+// agent binding, stream binding, time window, nonce) and answers by opening
+// Tunnel with TunnelHello as first frame, or with TunnelAck{accepted: false}
+// on the control stream. The tunnel then carries one raw HTTP/1.1 request
+// (panel -> agent) and its raw response (agent -> panel) as TunnelData
+// frames. After "101 Switching Protocols" (SPDY or WebSocket: exec, attach,
+// port-forward) the same frames carry the upgraded byte stream in both
+// directions. TunnelHalfClose ends one direction (like TCP FIN / CloseWrite),
+// TunnelClose ends the tunnel.
+// ---------------------------------------------------------------------------
+
+// ClusterAgentGatewayService is served by the panel on the agent mTLS listener.
+// Every call requires a client certificate issued by the ZenitDeck CA for a
+// cluster agent.
+service ClusterAgentGatewayService {
+  // Control is the single long-lived control stream of a cluster agent.
+  // The first message must be Hello; the panel answers with Welcome.
+  rpc Control(stream ClusterAgentMessage) returns (stream ClusterPanelMessage);
+
+  // Tunnel is one Kubernetes API tunnel, opened by the agent after it accepted
+  // a TunnelOpen. The first frame sent by the agent is TunnelHello.
+  rpc Tunnel(stream TunnelFrame) returns (stream TunnelFrame);
+}
+
+// AgentMode is chosen at import time (SECURITY.md 4.4).
+enum AgentMode {
+  AGENT_MODE_UNSPECIFIED = 0;
+  // Impersonated requests are forwarded with any verb (Kubernetes RBAC of the
+  // impersonated user decides).
+  AGENT_MODE_FULL = 1;
+  // The agent refuses every request that is not a read (GET/HEAD without upgrade).
+  AGENT_MODE_READONLY = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Control stream
+// ---------------------------------------------------------------------------
+
+message ClusterAgentMessage {
+  oneof msg {
+    Hello hello = 1;
+    Heartbeat heartbeat = 2;
+    TunnelAck tunnel_ack = 3;
+    zenitdeck.agent.v1.CertificateRequest certificate_request = 4;
+    zenitdeck.agent.v1.Event event = 5;
+  }
+}
+
+message ClusterPanelMessage {
+  oneof msg {
+    Welcome welcome = 1;
+    TunnelOpen tunnel_open = 2;
+    zenitdeck.agent.v1.CertificateRenewal certificate_renewal = 3;
+    zenitdeck.agent.v1.SigningKeysUpdate signing_keys_update = 4;
+  }
+}
+
+message Hello {
+  string agent_version = 1;
+  // Kubernetes version reported by the API server (gitVersion), empty if unreachable.
+  string kubernetes_version = 2;
+  uint32 node_count = 3;
+  AgentMode mode = 4;
+  google.protobuf.Timestamp agent_time = 5;
+  // cluster_id from the bootstrap configuration.
+  string cluster_id = 6;
+  // Upper bound for the clock correction the agent applies from Welcome.panel_time.
+  uint32 clock_max_correction_seconds = 7;
+  Health health = 8;
+}
+
+// Health is the cluster health as seen by the agent with its own ServiceAccount.
+message Health {
+  bool api_server_reachable = 1;
+  string kubernetes_version = 2;
+  uint32 node_count = 3;
+  uint32 ready_node_count = 4;
+  // Short error text when a check failed (untrusted, size limited by the agent).
+  string error = 5;
+  google.protobuf.Timestamp checked_at = 6;
+}
+
+message Heartbeat {
+  uint64 seq = 1;
+  google.protobuf.Timestamp agent_time = 2;
+  Health health = 3;
+}
+
+message Welcome {
+  // Must equal the agent id of the client certificate.
+  string agent_id = 1;
+  google.protobuf.Timestamp panel_time = 2;
+  uint32 heartbeat_interval_seconds = 3;
+  // Current action/tunnel signing keys, signed with a key the agent already trusts.
+  zenitdeck.agent.v1.SignedKeySet signed_signing_keys = 4;
+}
+
+// TunnelOpen asks the agent to open a tunnel (ClusterAgentGatewayService.Tunnel).
+message TunnelOpen {
+  string stream_id = 1;
+  SignedTunnelHeader header = 2;
+}
+
+// TunnelAck is only sent for a rejected TunnelOpen (accepted tunnels answer with
+// TunnelHello on the new stream).
+message TunnelAck {
+  string stream_id = 1;
+  bool accepted = 2;
+  string reason = 3;
+}
+
+// SignedTunnelHeader carries a deterministically serialized TunnelHeader and an
+// Ed25519 signature made with one of the action signing keys. The signature
+// covers the domain separation prefix "\x00zenitdeck.clusteragent.v1.TunnelHeader\x00"
+// followed by payload (proto/security.SignTunnelHeader), so that a tunnel
+// header signature can never be used as an action signature and vice versa.
+message SignedTunnelHeader {
+  bytes payload = 1;
+  bytes signature = 2;
+  string key_id = 3;
+}
+
+// TunnelHeader authorizes exactly one tunnel (docs/ARCHITECTURE.md 5.1).
+// The agent takes impersonation only from here, never from the HTTP request.
+message TunnelHeader {
+  // Kubernetes cluster id; must equal the agent's configured cluster_id.
+  string cluster_id = 1;
+  // Cluster agent id; must equal the agent's own id (certificate CN).
+  string agent_id = 2;
+  // Must equal TunnelOpen.stream_id.
+  string stream_id = 3;
+  // Kubernetes user to impersonate ("zenitdeck:user:<name>"). Empty only with
+  // read_only_background.
+  string impersonate_user = 4;
+  // Kubernetes groups to impersonate ("zenitdeck:role:<role>", ...).
+  repeated string impersonate_groups = 5;
+  google.protobuf.Timestamp issued_at = 6;
+  // At most 60 s after issued_at.
+  google.protobuf.Timestamp expires_at = 7;
+  // 16 random bytes, single use.
+  bytes nonce = 8;
+  // Panel internal background access (informers, health): no impersonation,
+  // the agent's ServiceAccount is used, only reads are allowed.
+  bool read_only_background = 9;
+  // Informational (agent log only).
+  string requested_by = 10;
+  string audit_id = 11;
+}
+
+// ---------------------------------------------------------------------------
+// Tunnel stream
+// ---------------------------------------------------------------------------
+
+message TunnelFrame {
+  string stream_id = 1;
+  oneof frame {
+    TunnelHello hello = 2;
+    TunnelData data = 3;
+    TunnelHalfClose half_close = 4;
+    TunnelClose close = 5;
+  }
+}
+
+// TunnelHello is the first frame the agent sends on a new tunnel.
+message TunnelHello {
+  string stream_id = 1;
+}
+
+// TunnelData carries raw HTTP/1.1 bytes (request, response, or the upgraded
+// stream after 101 Switching Protocols). At most 32 KiB per frame.
+message TunnelData {
+  bytes data = 1;
+}
+
+// TunnelHalfClose: the sender will send no more data (CloseWrite).
+message TunnelHalfClose {}
+
+// TunnelClose ends the tunnel in both directions.
+message TunnelClose {
+  // Empty on a regular end.
+  string error = 1;
+}

@@ -1,0 +1,13 @@
+# Build context filter for deploy/docker/cluster-agent.Dockerfile.
+**/.git
+**/node_modules
+**/*.test
+**/coverage.*
+.dev/
+dist/
+bin/
+panel-frontend/
+panel/
+agent/
+.env
+**/*.local.json
