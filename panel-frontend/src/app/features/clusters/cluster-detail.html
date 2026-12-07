@@ -1,0 +1,294 @@
+<div class="z-stack">
+  <z-page-header [title]="title()" [sub]="subtitle()">
+    <a zBtn="ghost" routerLink="/clusters"><z-icon name="arrow_back" />{{ T.zurueck }}</a>
+    @if (canWrite() && info()) {
+      <button zBtn="secondary" type="button" (click)="edit()">
+        <z-icon name="edit" />{{ T.bearbeiten }}
+      </button>
+    }
+    @if (isAdmin() && info()) {
+      <button
+        zBtn="ghost"
+        iconOnly
+        type="button"
+        [attr.aria-label]="T.weitereAktionen"
+        [cdkMenuTriggerFor]="moreMenu"
+      >
+        <z-icon name="more_vert" />
+      </button>
+    }
+  </z-page-header>
+
+  <ng-template #moreMenu>
+    <z-menu>
+      <button zMenuItem icon="delete" danger (triggered)="remove()">{{ T.loeschen }}</button>
+    </z-menu>
+  </ng-template>
+
+  @if (loadError(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehlerDetail">
+      {{ error.message }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reloadAll()">
+        {{ T.erneutLaden }}
+      </button>
+    </z-alert>
+  } @else if (reasons().length > 0) {
+    <z-alert status="warning" icon="warning" [title]="T.gruende" data-testid="health-reasons">
+      @for (reason of reasons(); track $index) {
+        <div>{{ reason }}</div>
+      }
+    </z-alert>
+  }
+
+  <div class="z-cluster">
+    <z-badge [status]="state().badge" dot data-testid="cluster-health">{{ state().text }}</z-badge>
+    @if (info(); as c) {
+      <z-badge>{{ c.type || 'generic' }}</z-badge>
+    }
+  </div>
+
+  <z-panel flush [busy]="health.isLoading()">
+    @if (metrics().length > 0) {
+      <z-metrics data-testid="cluster-metrics">
+        @for (m of metrics(); track m.label) {
+          <z-metric
+            [label]="m.label"
+            [value]="m.value"
+            [unit]="m.unit"
+            [percent]="m.percent"
+            [sub]="m.sub"
+          />
+        }
+      </z-metrics>
+    } @else {
+      <z-metrics>
+        <z-metric [label]="T.metriken.mitglieder" value="–" />
+        <z-metric [label]="T.metriken.cpu" value="–" />
+        <z-metric [label]="T.metriken.speicher" value="–" />
+      </z-metrics>
+    }
+  </z-panel>
+
+  <z-tab-group [ariaLabel]="T.ansichten" [(value)]="tab">
+    <z-tab-panel value="members" [label]="T.tab.mitglieder">
+      <z-panel [title]="M.titel" headingLevel="2" flush [busy]="cluster.isLoading()">
+        @if (canWrite()) {
+          <button zPanelActions zBtn="secondary" size="sm" type="button" (click)="addMembers()">
+            <z-icon name="add" />{{ M.hinzufuegen }}
+          </button>
+        }
+        @if (cluster.isLoading() && !cluster.hasValue()) {
+          <div class="z-stack" style="padding: var(--space-4)">
+            <z-skeleton width="60%" />
+            <z-skeleton width="40%" />
+          </div>
+        } @else if (memberRows().length === 0) {
+          <z-empty-state [title]="M.leerTitel">
+            {{ M.leerText }}
+            @if (canWrite()) {
+              <button zEmptyAction zBtn="secondary" type="button" (click)="addMembers()">
+                {{ M.hinzufuegen }}
+              </button>
+            }
+          </z-empty-state>
+        } @else {
+          <z-table-container [ariaLabel]="M.region">
+            <table zTable>
+              <thead>
+                <tr>
+                  <th>{{ M.spalten.server }}</th>
+                  <th>{{ M.spalten.rollen }}</th>
+                  <th>{{ M.spalten.status }}</th>
+                  <th zNum>{{ M.spalten.cpu }}</th>
+                  <th zNum>{{ M.spalten.speicher }}</th>
+                  <th zNum>{{ M.spalten.disk }}</th>
+                  <th zNum>{{ M.spalten.alarme }}</th>
+                  <th zNum>{{ M.spalten.drift }}</th>
+                  @if (canWrite()) {
+                    <th><span class="z-visually-hidden">{{ M.spalten.aktionen }}</span></th>
+                  }
+                </tr>
+              </thead>
+              <tbody>
+                @for (row of memberRows(); track row.serverId) {
+                  <tr data-testid="member-row">
+                    <td>
+                      <a [routerLink]="['/servers', row.serverId]">{{ row.name }}</a>
+                    </td>
+                    <td class="mono-sm" data-testid="member-roles">
+                      @if (row.roles.length > 0) {
+                        {{ row.roles.join(', ') }}
+                      } @else {
+                        <span class="z-muted">{{ M.keineRollen }}</span>
+                      }
+                    </td>
+                    <td>
+                      <z-badge [status]="row.status.badge" dot>{{ row.status.text }}</z-badge>
+                      @if (row.inMaintenance) {
+                        <span
+                          tabindex="0"
+                          role="note"
+                          [zTooltip]="maintenanceTitle(row)"
+                          [attr.aria-label]="maintenanceTitle(row)"
+                        >
+                          <z-badge status="info">{{ M.inWartung }}</z-badge>
+                        </span>
+                      }
+                    </td>
+                    <td zNum>{{ row.cpu }}</td>
+                    <td zNum>{{ row.memory }}</td>
+                    <td zNum>{{ row.disk }}</td>
+                    <td zNum>
+                      @if (row.alerts > 0) {
+                        <z-badge status="danger">{{ row.alerts }}</z-badge>
+                      } @else {
+                        0
+                      }
+                    </td>
+                    <td zNum>
+                      @if (row.drifted > 0) {
+                        <z-badge status="warning">{{ row.drifted }}</z-badge>
+                      } @else {
+                        0
+                      }
+                    </td>
+                    @if (canWrite()) {
+                      <td>
+                        <div class="z-cluster">
+                          <button
+                            zBtn="ghost"
+                            iconOnly
+                            size="sm"
+                            type="button"
+                            [attr.aria-label]="M.rollenBearbeiten(row.name)"
+                            [zTooltip]="M.rollenBearbeiten(row.name)"
+                            (click)="editRoles(row)"
+                          >
+                            <z-icon name="sell" />
+                          </button>
+                          <button
+                            zBtn="ghost"
+                            iconOnly
+                            size="sm"
+                            type="button"
+                            [attr.aria-label]="M.entfernen(row.name)"
+                            [zTooltip]="M.entfernen(row.name)"
+                            (click)="removeMember(row)"
+                          >
+                            <z-icon name="remove_circle_outline" />
+                          </button>
+                        </div>
+                      </td>
+                    }
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+        }
+      </z-panel>
+    </z-tab-panel>
+
+    <z-tab-panel value="config" [label]="T.tab.konfiguration">
+      @if (configError(); as error) {
+        <z-alert status="danger" icon="error" [title]="K.ladeFehler">
+          {{ error.message }}
+          <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="config.reload()">
+            {{ T.erneutLaden }}
+          </button>
+        </z-alert>
+      }
+      <z-panel [title]="K.titel" headingLevel="2" flush [busy]="config.isLoading()">
+        @if (canWrite()) {
+          <button zPanelActions zBtn="secondary" size="sm" type="button" (click)="editItem()">
+            <z-icon name="add" />{{ K.hinzufuegen }}
+          </button>
+        }
+        @if (config.hasValue() && itemRows().length === 0) {
+          <z-empty-state [title]="K.leerTitel">
+            {{ K.leerText }}
+            @if (canWrite()) {
+              <button zEmptyAction zBtn="secondary" type="button" (click)="editItem()">
+                {{ K.hinzufuegen }}
+              </button>
+            }
+          </z-empty-state>
+        } @else if (itemRows().length > 0) {
+          <z-table-container [ariaLabel]="K.region">
+            <table zTable>
+              <thead>
+                <tr>
+                  <th>{{ K.spalten.name }}</th>
+                  <th>{{ K.spalten.art }}</th>
+                  <th>{{ K.spalten.rollen }}</th>
+                  <th>{{ K.spalten.inhalt }}</th>
+                  <th>{{ K.spalten.version }}</th>
+                  @if (canWrite()) {
+                    <th><span class="z-visually-hidden">{{ K.spalten.aktionen }}</span></th>
+                  }
+                </tr>
+              </thead>
+              <tbody>
+                @for (row of itemRows(); track row.item.id) {
+                  <tr data-testid="item-row">
+                    <td class="mono-sm">{{ row.item.name }}</td>
+                    <td>{{ row.kind }}</td>
+                    <td class="body-sm">{{ row.roles }}</td>
+                    <td class="body-sm">{{ row.summary }}</td>
+                    <td class="caption z-muted">{{ row.version }}</td>
+                    @if (canWrite()) {
+                      <td>
+                        <div class="z-cluster">
+                          <button
+                            zBtn="ghost"
+                            iconOnly
+                            size="sm"
+                            type="button"
+                            [attr.aria-label]="K.bearbeiten(row.item.name)"
+                            [zTooltip]="K.bearbeiten(row.item.name)"
+                            (click)="editItem(row.item)"
+                          >
+                            <z-icon name="edit" />
+                          </button>
+                          <button
+                            zBtn="ghost"
+                            iconOnly
+                            size="sm"
+                            type="button"
+                            [attr.aria-label]="K.loeschen(row.item.name)"
+                            [zTooltip]="K.loeschen(row.item.name)"
+                            (click)="deleteItem(row.item)"
+                          >
+                            <z-icon name="delete" />
+                          </button>
+                        </div>
+                      </td>
+                    }
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+        }
+      </z-panel>
+    </z-tab-panel>
+
+    <z-tab-panel value="drift" [label]="T.tab.drift">
+      @if (openedTabs().has('drift')) {
+        <app-drift-panel
+          [clusterId]="id()"
+          [clusterName]="title()"
+          [items]="items()"
+          [canWrite]="canWrite()"
+          (changed)="refreshHealth()"
+        />
+      }
+    </z-tab-panel>
+
+    <z-tab-panel value="rollouts" [label]="T.tab.rollouts">
+      @if (openedTabs().has('rollouts')) {
+        <app-rollout-list [clusterId]="id()" [title]="T.tab.rollouts" />
+      }
+    </z-tab-panel>
+  </z-tab-group>
+</div>

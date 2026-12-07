@@ -1,0 +1,256 @@
+<div class="z-stack">
+  @if (loadError(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.liste.ladeFehlerTitel">
+      {{ error.message }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reload()">
+        {{ T.liste.erneutLaden }}
+      </button>
+    </z-alert>
+  }
+
+  <z-panel
+    [title]="T.liste.aktivTitel"
+    headingLevel="2"
+    flush
+    [busy]="!feed.loaded()"
+    [attr.aria-label]="feed.loaded() ? null : T.liste.laedt"
+    data-testid="alerts-open"
+  >
+    <button
+      zPanelActions
+      zBtn="ghost"
+      iconOnly
+      size="sm"
+      type="button"
+      [attr.aria-label]="T.liste.aktualisieren"
+      [zTooltip]="T.liste.aktualisieren"
+      (click)="reload()"
+    >
+      <z-icon name="refresh" />
+    </button>
+
+    @if (!feed.loaded()) {
+      @if (!loadError()) {
+        <z-table-container [ariaLabel]="T.liste.tabelleRegion(T.liste.aktivTitel)">
+          <table zTable>
+            <tbody>
+              @for (row of skeletonRows; track row) {
+                <tr>
+                  <td><z-skeleton width="72px" /></td>
+                  <td><z-skeleton width="120px" /></td>
+                  <td><z-skeleton width="180px" /></td>
+                  <td><z-skeleton width="56px" /></td>
+                  <td><z-skeleton width="80px" /></td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      }
+    } @else if (openRows().length === 0) {
+      <z-empty-state [title]="T.liste.leerAktivTitel">{{ T.liste.leerAktivText }}</z-empty-state>
+    } @else {
+      <z-table-container [ariaLabel]="T.liste.tabelleRegion(T.liste.aktivTitel)">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.liste.spalten.schwere }}</th>
+              <th>{{ T.liste.spalten.server }}</th>
+              <th>{{ T.liste.spalten.regel }}</th>
+              <th zNum>{{ T.liste.spalten.wert }}</th>
+              <th zNum>{{ T.liste.spalten.seit }}</th>
+              <th>{{ T.liste.spalten.status }}</th>
+              @if (permissions().operate) {
+                <th>
+                  <span class="z-visually-hidden">{{ T.liste.spalten.aktionen }}</span>
+                </th>
+              }
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of openRows(); track row.id) {
+              <tr data-testid="alert-row">
+                <td>
+                  <z-badge dot [status]="row.severity.badge">{{ row.severity.text }}</z-badge>
+                </td>
+                <td>
+                  <a class="z-mono" [routerLink]="['/servers', row.serverId]">{{
+                    row.serverName
+                  }}</a>
+                </td>
+                <td>
+                  <span>{{ row.ruleName }}</span>
+                  @if (row.details) {
+                    <br /><span class="caption z-subtle z-mono">{{ row.details }}</span>
+                  }
+                </td>
+                <td zNum>{{ row.value }}</td>
+                <td zNum>
+                  <span [title]="row.sinceTitle">{{ row.since }}</span>
+                </td>
+                <td>
+                  <span class="z-cluster">
+                    @if (row.acknowledged) {
+                      <z-badge status="info" [zTooltip]="row.acknowledgeComment">
+                        {{ row.acknowledged }}
+                      </z-badge>
+                    }
+                    @if (row.silencedUntil) {
+                      <z-badge>{{ row.silencedUntil }}</z-badge>
+                    } @else if (row.maintenance) {
+                      <z-badge [zTooltip]="T.liste.wartungHinweis">{{ T.liste.wartung }}</z-badge>
+                    }
+                  </span>
+                </td>
+                @if (permissions().operate) {
+                  <td>
+                    <span class="z-cluster">
+                      @if (!row.alert.acknowledgedBy) {
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          [attr.aria-label]="
+                            T.liste.bestaetigen + ': ' + row.ruleName + ', ' + row.serverName
+                          "
+                          (click)="acknowledge(row)"
+                        >
+                          <z-icon name="check" size="sm" />{{ T.liste.bestaetigen }}
+                        </button>
+                      }
+                      @if (row.silence; as silence) {
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          [loading]="isBusy(silence.id)"
+                          [attr.aria-label]="
+                            T.liste.stummAufheben + ': ' + row.ruleName + ', ' + row.serverName
+                          "
+                          (click)="endSilence(silence.id)"
+                        >
+                          <z-icon name="notifications_active" size="sm" />{{
+                            T.liste.stummAufheben
+                          }}
+                        </button>
+                      } @else {
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          [attr.aria-label]="
+                            T.liste.stummschalten + ': ' + row.ruleName + ', ' + row.serverName
+                          "
+                          (click)="silence(row)"
+                        >
+                          <z-icon name="notifications_off" size="sm" />{{ T.liste.stummschalten }}
+                        </button>
+                      }
+                    </span>
+                  </td>
+                }
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    }
+  </z-panel>
+
+  @if (silenceRows().length > 0) {
+    <z-panel
+      [title]="T.stummschaltungen.titel"
+      headingLevel="2"
+      flush
+      data-testid="alerts-silences"
+    >
+      <z-table-container [ariaLabel]="T.stummschaltungen.tabelleRegion">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.stummschaltungen.spalten.gilt }}</th>
+              <th zNum>{{ T.stummschaltungen.spalten.bis }}</th>
+              <th>{{ T.stummschaltungen.spalten.kommentar }}</th>
+              <th>{{ T.stummschaltungen.spalten.von }}</th>
+              @if (permissions().operate) {
+                <th>
+                  <span class="z-visually-hidden">{{ T.stummschaltungen.spalten.aktionen }}</span>
+                </th>
+              }
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of silenceRows(); track row.id) {
+              <tr>
+                <td>{{ row.target }}</td>
+                <td zNum>{{ row.until }}</td>
+                <td>{{ row.comment || T.liste.unbekannt }}</td>
+                <td>{{ row.createdBy || T.liste.unbekannt }}</td>
+                @if (permissions().operate) {
+                  <td>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [loading]="isBusy(row.id)"
+                      [attr.aria-label]="T.stummschaltungen.beendenFuer(row.target)"
+                      (click)="endSilence(row.id)"
+                    >
+                      {{ T.stummschaltungen.beenden }}
+                    </button>
+                  </td>
+                }
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    </z-panel>
+  }
+
+  <z-panel [title]="T.liste.behobenTitel" headingLevel="2" flush data-testid="alerts-resolved">
+    @if (feed.loaded() && resolvedRows().length === 0) {
+      <z-empty-state [title]="T.liste.leerBehobenTitel">{{
+        T.liste.leerBehobenText
+      }}</z-empty-state>
+    } @else if (resolvedRows().length > 0) {
+      <z-table-container [ariaLabel]="T.liste.tabelleRegion(T.liste.behobenTitel)">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.liste.spalten.schwere }}</th>
+              <th>{{ T.liste.spalten.server }}</th>
+              <th>{{ T.liste.spalten.regel }}</th>
+              <th zNum>{{ T.liste.spalten.wert }}</th>
+              <th zNum>{{ T.liste.spalten.behoben }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of resolvedRows(); track row.id) {
+              <tr data-testid="resolved-row">
+                <td>
+                  <z-badge [status]="row.severity.badge">{{ row.severity.text }}</z-badge>
+                </td>
+                <td>
+                  <a class="z-mono" [routerLink]="['/servers', row.serverId]">{{
+                    row.serverName
+                  }}</a>
+                </td>
+                <td>
+                  <span>{{ row.ruleName }}</span>
+                  @if (row.details) {
+                    <br /><span class="caption z-subtle z-mono">{{ row.details }}</span>
+                  }
+                </td>
+                <td zNum>{{ row.value }}</td>
+                <td zNum>
+                  <span [title]="row.sinceTitle">{{ row.since }}</span>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    }
+  </z-panel>
+</div>

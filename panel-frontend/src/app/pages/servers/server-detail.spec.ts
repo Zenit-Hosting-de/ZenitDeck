@@ -6,6 +6,7 @@ import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { Role } from '../../../gen/zenitdeck/api/v1/auth_pb';
+import { MaintenanceService } from '../../../gen/zenitdeck/api/v1/clusters_pb';
 import { MetricsService } from '../../../gen/zenitdeck/api/v1/metrics_pb';
 import { ServerCertificateSchema, ServerService } from '../../../gen/zenitdeck/api/v1/server_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
@@ -47,6 +48,9 @@ async function setup(options: Setup = {}) {
         return {};
       },
       pingServer: () => ({ roundTripMs: 12 }),
+    });
+    router.service(MaintenanceService, {
+      listMaintenance: () => ({ windows: [] }),
     });
     router.service(MetricsService, {
       getLatest: () => ({ latest: {} }),

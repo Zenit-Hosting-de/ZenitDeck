@@ -1,0 +1,160 @@
+<div class="z-stack">
+  <z-page-header [title]="name()" [sub]="subtitle()">
+    <a zBtn="ghost" routerLink="/rollouts"><z-icon name="arrow_back" />{{ T.zurueck }}</a>
+    @if (clusterId()) {
+      <a zBtn="secondary" [routerLink]="['/clusters', clusterId()]">{{ T.zumCluster }}</a>
+    }
+  </z-page-header>
+
+  <div class="z-cluster">
+    <z-badge [status]="status().badge" dot data-testid="rollout-status">{{ status().text }}</z-badge>
+    <span class="caption z-subtle" role="status" data-testid="rollout-live">{{ liveText() }}</span>
+    @if (controls().pause) {
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="busy() === 'pause'"
+        (click)="run('pause')"
+      >
+        <z-icon name="pause" />{{ T.pausieren }}
+      </button>
+    }
+    @if (controls().resume) {
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [loading]="busy() === 'resume'"
+        (click)="run('resume')"
+      >
+        <z-icon name="play_arrow" />{{ T.fortsetzen }}
+      </button>
+    }
+    @if (controls().abort) {
+      <button
+        zBtn="danger"
+        size="sm"
+        type="button"
+        [loading]="busy() === 'abort'"
+        (click)="run('abort')"
+      >
+        <z-icon name="stop" />{{ T.abbrechen }}
+      </button>
+    }
+  </div>
+
+  @if (watch.error() && !rollout()) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehlerDetail">
+      {{ watch.error()?.message }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="retry()">
+        {{ T.erneutLaden }}
+      </button>
+    </z-alert>
+  } @else if (rollout()?.error) {
+    <z-alert status="danger" icon="error" [title]="T.fehlerTitel">
+      <span class="mono-sm">{{ rollout()?.error }}</span>
+    </z-alert>
+  } @else if (pausedOnFailure()) {
+    <z-alert status="warning" icon="warning" [title]="T.angehaltenTitel">
+      {{ T.angehaltenText }}
+    </z-alert>
+  } @else if ((rollout()?.warnings ?? []).length > 0) {
+    <z-alert status="info" icon="info" [title]="T.warnungenTitel">
+      @for (warning of rollout()?.warnings; track $index) {
+        <div>{{ warning }}</div>
+      }
+    </z-alert>
+  }
+
+  @if (rollout(); as r) {
+    <z-panel flush>
+      <z-metrics>
+        <z-metric
+          [label]="T.spalten.fortschritt"
+          [value]="progress()?.text ?? ''"
+          [percent]="progress()?.percent ?? null"
+          [sub]="progress()?.label ?? ''"
+        />
+        <z-metric [label]="T.zaehler.erfolgreich" [value]="number(r.stepsSucceeded)" />
+        <z-metric [label]="T.zaehler.fehlgeschlagen" [value]="number(r.stepsFailed)" />
+        <z-metric [label]="T.zaehler.uebersprungen" [value]="number(r.stepsSkipped)" />
+      </z-metrics>
+    </z-panel>
+
+    <z-panel [title]="T.details" headingLevel="2">
+      <z-spec-list [items]="specs()" />
+    </z-panel>
+
+    @for (batch of batches(); track batch.index) {
+      <z-panel [title]="batch.title" headingLevel="2" flush data-testid="rollout-batch">
+        @if (batch.current) {
+          <z-badge zPanelActions status="info" dot>{{ T.status.laeuft }}</z-badge>
+        }
+        @if (batch.steps.length === 0) {
+          <z-empty-state [title]="T.keineSchritte" />
+        } @else {
+          <z-table-container [ariaLabel]="T.batchRegion(batch.index + 1)">
+            <table zTable>
+              <thead>
+                <tr>
+                  <th>{{ T.stepSpalten.server }}</th>
+                  <th>{{ T.stepSpalten.status }}</th>
+                  <th>{{ T.stepSpalten.meldung }}</th>
+                  <th>{{ T.stepSpalten.gesundheit }}</th>
+                  <th>{{ T.stepSpalten.dauer }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (step of batch.steps; track step.id) {
+                  <tr data-testid="rollout-step">
+                    <td>
+                      <a [routerLink]="['/servers', step.serverId]">{{ step.serverName }}</a>
+                    </td>
+                    <td>
+                      <z-badge [status]="step.status.badge" dot>{{ step.status.text }}</z-badge>
+                    </td>
+                    <td [class.z-muted]="!step.failed" class="mono-sm">
+                      {{ step.message || '–' }}
+                      @if (step.childJobId) {
+                        <div class="caption z-subtle">{{ T.auftrag(step.childJobId) }}</div>
+                      }
+                    </td>
+                    <td>
+                      @if (step.healthy === undefined) {
+                        <span class="z-muted body-sm">{{ T.nichtGeprueft }}</span>
+                      } @else if (step.healthy) {
+                        <z-badge status="success" dot>{{ T.gesund }}</z-badge>
+                      } @else {
+                        <span
+                          tabindex="0"
+                          role="note"
+                          [zTooltip]="step.healthReasons"
+                          [attr.aria-label]="T.ungesund + ': ' + step.healthReasons"
+                        >
+                          <z-badge status="danger" dot>{{ T.ungesund }}</z-badge>
+                        </span>
+                      }
+                    </td>
+                    <td class="mono-sm">{{ step.timeText || '–' }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+        }
+      </z-panel>
+    } @empty {
+      <z-panel flush>
+        <z-empty-state [title]="T.keineBatches" />
+      </z-panel>
+    }
+  } @else if (!watch.error()) {
+    <z-panel flush [busy]="true" [attr.aria-label]="T.laedt">
+      <div class="z-stack" style="padding: var(--space-4)">
+        <z-skeleton width="60%" />
+        <z-skeleton width="40%" />
+      </div>
+    </z-panel>
+  }
+</div>

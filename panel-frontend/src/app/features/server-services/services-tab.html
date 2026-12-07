@@ -1,0 +1,193 @@
+<div class="z-stack">
+  @if (loadError(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehlerTitel">
+      {{ error.message }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="refresh()">
+        {{ T.erneutLaden }}
+      </button>
+    </z-alert>
+  }
+
+  <div class="z-cluster">
+    <z-field
+      [label]="T.suche"
+      for="services-search"
+      [hint]="T.sucheHinweis"
+      [error]="fieldError(searchForm.search())"
+    >
+      <z-input-group icon="search">
+        <input
+          zInput
+          mono
+          id="services-search"
+          type="search"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="nginx"
+          [formField]="searchForm.search"
+        />
+      </z-input-group>
+    </z-field>
+    <z-segment [options]="stateOptions" [(value)]="stateFilter" [ariaLabel]="T.zustandFilter" />
+    <span class="caption z-subtle" data-testid="units-count">{{ countText() }}</span>
+  </div>
+
+  <z-panel
+    [title]="T.tabelle"
+    headingLevel="3"
+    flush
+    [busy]="units.isLoading()"
+    [attr.aria-label]="units.isLoading() ? T.laedt : null"
+  >
+    <button
+      zPanelActions
+      zBtn="ghost"
+      iconOnly
+      size="sm"
+      type="button"
+      [attr.aria-label]="T.aktualisieren"
+      [zTooltip]="T.automatisch(refreshSeconds)"
+      (click)="refresh()"
+    >
+      <z-icon name="refresh" />
+    </button>
+
+    @if (units.isLoading() && !units.hasValue()) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.spalten.name }}</th>
+              <th>{{ T.spalten.beschreibung }}</th>
+              <th>{{ T.spalten.zustand }}</th>
+              <th>{{ T.spalten.autostart }}</th>
+              <th zNum>{{ T.spalten.speicher }}</th>
+              <th zNum>{{ T.spalten.neustarts }}</th>
+              <th zNum>{{ T.spalten.seit }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of skeletonRows; track row) {
+              <tr>
+                <td><z-skeleton width="140px" /></td>
+                <td><z-skeleton width="200px" /></td>
+                <td><z-skeleton width="80px" /></td>
+                <td><z-skeleton width="72px" /></td>
+                <td><z-skeleton width="56px" /></td>
+                <td><z-skeleton width="32px" /></td>
+                <td><z-skeleton width="72px" /></td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    } @else if (units.hasValue() && rows().length === 0) {
+      @if (filterActive()) {
+        <z-empty-state [title]="T.keinTrefferTitel">
+          {{ T.keinTrefferText }}
+          <button zEmptyAction zBtn="secondary" type="button" (click)="resetFilter()">
+            {{ T.filterZuruecksetzen }}
+          </button>
+        </z-empty-state>
+      } @else {
+        <z-empty-state [title]="T.leerTitel">{{ T.leerText }}</z-empty-state>
+      }
+    } @else if (rows().length > 0) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable [(sort)]="sort">
+          <thead>
+            <tr>
+              <th zSortHeader="name">{{ T.spalten.name }}</th>
+              <th zSortHeader="description">{{ T.spalten.beschreibung }}</th>
+              <th zSortHeader="state">{{ T.spalten.zustand }}</th>
+              <th zSortHeader="enabled">{{ T.spalten.autostart }}</th>
+              <th zNum zSortHeader="memory" sortStart="desc">{{ T.spalten.speicher }}</th>
+              <th zNum zSortHeader="restarts" sortStart="desc">{{ T.spalten.neustarts }}</th>
+              <th zNum zSortHeader="since" sortStart="desc">{{ T.spalten.seit }}</th>
+              @if (canWrite()) {
+                <th><span class="z-visually-hidden">{{ T.spalten.aktionen }}</span></th>
+              }
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of rows(); track row.name) {
+              <tr [attr.aria-current]="selected() === row.name ? 'true' : null">
+                <td>
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    class="z-mono"
+                    [attr.aria-label]="T.detailsOeffnen(row.name)"
+                    [attr.aria-expanded]="selected() === row.name"
+                    (click)="select(row)"
+                  >
+                    {{ row.name }}
+                  </button>
+                </td>
+                <td class="z-muted">{{ row.description }}</td>
+                <td>
+                  <z-badge [status]="row.state.badge" dot>{{ row.state.text }}</z-badge>
+                </td>
+                <td>{{ row.enabledText }}</td>
+                <td zNum>{{ row.memoryText }}</td>
+                <td zNum>{{ row.restartsText }}</td>
+                <td zNum>
+                  @if (row.since) {
+                    <time [attr.datetime]="row.since.toISOString()" [title]="row.sinceTitle">
+                      {{ row.sinceText }}
+                    </time>
+                  } @else {
+                    {{ row.sinceText }}
+                  }
+                </td>
+                @if (canWrite()) {
+                  <td>
+                    @if (row.ops.length > 0) {
+                      <button
+                        zBtn="ghost"
+                        iconOnly
+                        size="sm"
+                        type="button"
+                        [attr.aria-label]="T.aktionenFuer(row.name)"
+                        [loading]="isBusy(row.name)"
+                        [cdkMenuTriggerFor]="menu"
+                        [cdkMenuTriggerData]="{ row }"
+                      >
+                        <z-icon name="more_vert" />
+                      </button>
+                    }
+                  </td>
+                }
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    }
+  </z-panel>
+
+  <ng-template #menu let-row="row">
+    <z-menu>
+      @for (op of safeOps(row); track op) {
+        <button zMenuItem [icon]="opIcon(op)" (triggered)="run(row, op)">{{ opLabel(op) }}</button>
+      }
+      @if (destructiveOps(row).length > 0) {
+        <z-menu-separator />
+      }
+      @for (op of destructiveOps(row); track op) {
+        <button zMenuItem danger [icon]="opIcon(op)" (triggered)="run(row, op)">{{ opLabel(op) }}</button>
+      }
+    </z-menu>
+  </ng-template>
+
+  @if (selected(); as unit) {
+    <app-unit-detail
+      [serverId]="serverId()"
+      [unit]="unit"
+      [revision]="detailRevision()"
+      (closed)="selected.set(undefined)"
+      (loaded)="detailLoaded($event)"
+    />
+  }
+</div>

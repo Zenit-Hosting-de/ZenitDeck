@@ -1,0 +1,16 @@
+{
+  "websocketPath": "/ws/terminal",
+  "defaultCols": 80,
+  "defaultRows": 24,
+  "maxSize": 1000,
+  "resizeDebounceMs": 150,
+  "scrollbackLines": 5000,
+  "loginUsers": ["root"],
+  "loginUserPattern": "^[a-z_][a-z0-9_.-]{0,31}$",
+  "pingIntervalMs": 0,
+  "durationTickMs": 1000,
+  "sessionsPageSize": 50,
+  "replaySpeeds": [1, 2, 4, 8],
+  "replayMaxIdleSeconds": 2,
+  "replayMaxBytes": 67108864
+}

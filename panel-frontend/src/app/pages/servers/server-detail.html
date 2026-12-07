@@ -20,6 +20,8 @@
       }
     </z-page-header>
 
+    <app-server-nav [serverId]="v.server.id" active="uebersicht" />
+
     @for (alert of v.alerts; track alert.title) {
       <z-alert [status]="alert.status" [icon]="alert.icon" [title]="alert.title">{{ alert.text }}</z-alert>
     }
@@ -141,6 +143,8 @@
       </div>
       <z-spec-list [items]="v.agent" />
     </z-panel>
+
+    <app-maintenance-toggle [serverId]="v.server.id" [serverName]="v.server.name" />
 
     <z-panel [title]="TZ.panelZertifikat" headingLevel="2">
       @if (v.certificate.items.length > 0) {

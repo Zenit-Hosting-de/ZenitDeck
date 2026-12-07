@@ -1,0 +1,114 @@
+<div class="z-stack">
+  @if (loadError(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehlerTitel">
+      {{ error.message }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reload()">
+        {{ T.erneutLaden }}
+      </button>
+    </z-alert>
+  }
+
+  <z-panel
+    [title]="title()"
+    headingLevel="2"
+    flush
+    [busy]="page.isLoading()"
+    [attr.aria-label]="page.isLoading() ? T.laedt : null"
+  >
+    <ng-container zPanelActions>
+      <z-segment [options]="filterOptions" [(value)]="filter" [ariaLabel]="T.filterLabel" />
+      <button
+        zBtn="ghost"
+        iconOnly
+        size="sm"
+        type="button"
+        [attr.aria-label]="T.neuLaden"
+        [zTooltip]="T.neuLaden"
+        (click)="reload()"
+      >
+        <z-icon name="refresh" />
+      </button>
+    </ng-container>
+
+    @if (page.isLoading() && !page.hasValue()) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable>
+          <tbody>
+            @for (row of skeletonRows; track row) {
+              <tr>
+                <td><z-skeleton width="160px" /></td>
+                <td><z-skeleton width="80px" /></td>
+                <td><z-skeleton width="200px" /></td>
+                <td><z-skeleton width="96px" /></td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    } @else if (page.hasValue() && rows().length === 0) {
+      @if (filter() !== 'all') {
+        <z-empty-state [title]="T.keinTrefferTitel">
+          {{ T.keinTrefferText }}
+          <button zEmptyAction zBtn="secondary" type="button" (click)="filter.set('all')">
+            {{ T.filterZuruecksetzen }}
+          </button>
+        </z-empty-state>
+      } @else {
+        <z-empty-state [title]="T.leerTitel">{{ T.leerText }}</z-empty-state>
+      }
+    } @else if (rows().length > 0) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.spalten.name }}</th>
+              <th>{{ T.spalten.status }}</th>
+              <th>{{ T.spalten.aktion }}</th>
+              <th>{{ T.spalten.fortschritt }}</th>
+              <th zNum>{{ T.spalten.gestartet }}</th>
+              <th>{{ T.spalten.von }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of rows(); track row.id) {
+              <tr data-testid="rollout-row">
+                <td>
+                  <a [routerLink]="['/rollouts', row.id]">{{ row.name }}</a>
+                  <div class="caption z-muted">{{ row.kind }}</div>
+                </td>
+                <td>
+                  <z-badge [status]="row.status.badge" dot>{{ row.status.text }}</z-badge>
+                </td>
+                <td class="body-sm">{{ row.action }}</td>
+                <td>
+                  <span class="mono-sm" [attr.aria-label]="row.progress.label">{{
+                    row.progress.text
+                  }}</span>
+                  @if (row.progress.failed > 0) {
+                    <z-badge status="danger">{{ T.fehlerAnzahl(row.progress.failed) }}</z-badge>
+                  }
+                </td>
+                <td zNum>
+                  @if (row.createdIso) {
+                    <time [attr.datetime]="row.createdIso">{{ row.createdText }}</time>
+                  } @else {
+                    –
+                  }
+                </td>
+                <td class="body-sm">{{ row.createdBy }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    }
+  </z-panel>
+
+  @if (nextToken()) {
+    <div class="z-cluster">
+      <button zBtn="secondary" type="button" [loading]="loadingMore()" (click)="loadMore()">
+        {{ T.mehrLaden }}
+      </button>
+    </div>
+  }
+</div>

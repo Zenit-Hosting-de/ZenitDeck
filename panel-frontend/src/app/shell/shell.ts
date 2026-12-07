@@ -15,6 +15,7 @@ import {
 } from 'zenit-ui';
 import { Role } from '../../gen/zenitdeck/api/v1/auth_pb';
 import { Session } from '../core/auth/session';
+import { AlertBadge } from '../features/alerts/alert-badge';
 import { TEXTE } from '../i18n/texte';
 import { NAV_AREAS } from './navigation';
 
@@ -25,6 +26,7 @@ import { NAV_AREAS } from './navigation';
 @Component({
   selector: 'app-shell',
   imports: [
+    AlertBadge,
     RouterLink,
     RouterOutlet,
     ZAppHeader,

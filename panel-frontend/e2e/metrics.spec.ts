@@ -81,6 +81,8 @@ function baseHandlers(ranges: { from: string; to: string }[]): Record<string, Co
     },
     'ServerService/GetServer': (body) => ({ server: SERVERS.find((s) => s.id === (body as { id: string }).id) }),
     'ServerService/ListEnrollTokens': () => ({ tokens: [] }),
+    'MaintenanceService/ListMaintenance': () => ({ windows: [] }),
+    'LogicalClusterService/ListClusters': () => ({ clusters: [] }),
     'MetricsService/GetLatest': () => ({ latest: LATEST }),
     'MetricsService/QueryRange': (body) => {
       const req = body as { from: string; to: string };

@@ -47,9 +47,11 @@ import { toSampleView } from '../../core/metrics/sample-view';
 import { statusView } from '../../core/server-status';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { TEXTE } from '../../i18n/texte';
+import { MaintenanceToggle } from '../../features/clusters/maintenance-toggle';
 import { PhTimeseriesChart } from '../../placeholders/timeseries-chart/timeseries-chart';
 import { PhUsageMeter } from '../../placeholders/usage-meter/usage-meter';
 import { LabelEditor } from '../../shared/label-editor/label-editor';
+import { ServerNav } from '../../shared/server-nav/server-nav';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { labelRowsSchema } from '../../shared/label-editor/label-schema';
 import {
@@ -84,9 +86,11 @@ import {
     CdkMenuTrigger,
     FormField,
     LabelEditor,
+    MaintenanceToggle,
     PhTimeseriesChart,
     PhUsageMeter,
     RouterLink,
+    ServerNav,
     ZAlert,
     ZAlertAction,
     ZBadge,

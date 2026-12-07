@@ -13,8 +13,10 @@ export interface NavArea {
 /** The areas of ZenitDeck in navigation order. */
 export const NAV_AREAS: readonly NavArea[] = [
   { path: 'servers', label: TEXTE.navigation.server, planned: false },
-  { path: 'clusters', label: TEXTE.navigation.cluster, planned: true },
+  { path: 'updates', label: TEXTE.navigation.updates, planned: false },
+  { path: 'clusters', label: TEXTE.navigation.cluster, planned: false },
+  { path: 'rollouts', label: TEXTE.navigation.rollouts, planned: false },
+  { path: 'alerts', label: TEXTE.navigation.alarme, planned: false },
   { path: 'kubernetes', label: TEXTE.navigation.kubernetes, planned: true },
-  { path: 'alerts', label: TEXTE.navigation.alarme, planned: true },
   { path: 'audit', label: TEXTE.navigation.audit, planned: true },
 ];

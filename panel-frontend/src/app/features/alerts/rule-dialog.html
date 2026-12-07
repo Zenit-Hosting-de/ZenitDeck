@@ -1,0 +1,256 @@
+<z-dialog [title]="title">
+  <form id="rule-form" class="z-stack" novalidate (submit)="save($event)">
+    @if (error(); as e) {
+      <z-alert status="danger" icon="error" [title]="T.fehler">
+        {{ e.message }}
+        @if (e.detail) {
+          <span class="z-mono">{{ e.detail }}</span>
+        }
+      </z-alert>
+    }
+
+    <z-field
+      [label]="T.name"
+      for="rule-name"
+      [hint]="T.nameHinweis"
+      [error]="fieldError(ruleForm.name())"
+    >
+      <input zInput id="rule-name" autocomplete="off" [formField]="ruleForm.name" />
+    </z-field>
+    <z-field
+      [label]="T.beschreibung"
+      for="rule-description"
+      [hint]="T.beschreibungHinweis"
+      [error]="fieldError(ruleForm.description())"
+    >
+      <textarea zInput id="rule-description" rows="2" [formField]="ruleForm.description"></textarea>
+    </z-field>
+    <z-checkbox [formField]="ruleForm.enabled">{{ T.aktiv }}</z-checkbox>
+
+    <fieldset class="z-stack">
+      <legend class="title-sm">{{ T.bereichTitel }}</legend>
+      <z-field [label]="T.bereichArt" for="rule-scope">
+        <z-select>
+          <select id="rule-scope" [formField]="ruleForm.scopeKind">
+            <option value="all">{{ T.bereichArten.all }}</option>
+            <option value="servers">{{ T.bereichArten.servers }}</option>
+            <option value="labels">{{ T.bereichArten.labels }}</option>
+          </select>
+        </z-select>
+      </z-field>
+      @if (model().scopeKind === 'servers') {
+        <fieldset class="z-stack" aria-describedby="rule-servers-error">
+          <legend class="body-sm">{{ T.serverLegende }}</legend>
+          @if (data.servers === undefined) {
+            <p class="body-sm z-muted">{{ T.serverLaedt }}</p>
+          } @else if (servers.length === 0) {
+            <p class="body-sm z-muted">{{ T.serverLeer }}</p>
+          }
+          @for (server of servers; track server.id) {
+            <z-checkbox
+              [checked]="hasServer(server.id)"
+              (checkedChange)="toggleServer(server.id, $event)"
+              >{{ server.name }}</z-checkbox
+            >
+          }
+          @if (fieldError(ruleForm.serverIds()); as message) {
+            <span class="z-field__error" id="rule-servers-error" role="alert">{{ message }}</span>
+          }
+        </fieldset>
+      }
+      @if (model().scopeKind === 'labels') {
+        <p class="body-sm z-muted">{{ T.labelsHinweis }}</p>
+        <app-label-editor [rows]="ruleForm.labels" />
+        @if (fieldError(ruleForm.labels()); as message) {
+          <span class="z-field__error" role="alert">{{ message }}</span>
+        }
+      }
+    </fieldset>
+
+    <fieldset class="z-stack">
+      <legend class="title-sm">{{ T.bedingungTitel }}</legend>
+      <z-field [label]="T.typ" for="rule-type">
+        <z-select>
+          <select id="rule-type" [formField]="ruleForm.type" (change)="typeChanged()">
+            @for (type of types; track type) {
+              <option [value]="type">{{ B.typen[type] }}</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+
+      @if (isMetric()) {
+        <z-field [label]="T.vergleich" for="rule-operator">
+          <z-select>
+            <select id="rule-operator" [formField]="ruleForm.operator">
+              @for (op of operators; track op) {
+                <option [value]="op">{{ T.vergleiche[op] }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+        <z-field
+          [label]="T.schwelle[thresholdKind()]"
+          for="rule-threshold"
+          [hint]="T.schwelleHinweis[thresholdKind()]"
+          [error]="fieldError(ruleForm.threshold())"
+        >
+          <input
+            zInput
+            mono
+            id="rule-threshold"
+            inputmode="decimal"
+            autocomplete="off"
+            [formField]="ruleForm.threshold"
+          />
+        </z-field>
+        @if (model().type === 'disk') {
+          <z-field
+            [label]="T.mount"
+            for="rule-mount"
+            [hint]="T.mountHinweis"
+            [error]="fieldError(ruleForm.mountpoint())"
+          >
+            <input
+              zInput
+              mono
+              id="rule-mount"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="/var"
+              [formField]="ruleForm.mountpoint"
+            />
+          </z-field>
+        }
+      }
+
+      @if (model().type === 'unitFailed') {
+        <z-field
+          [label]="T.unit"
+          for="rule-units"
+          [hint]="T.unitHinweis"
+          [error]="fieldError(ruleForm.unitPatterns())"
+        >
+          <input
+            zInput
+            mono
+            id="rule-units"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="nginx.service, *.timer"
+            [formField]="ruleForm.unitPatterns"
+          />
+        </z-field>
+      }
+
+      @if (model().type === 'agentEvent') {
+        <z-field
+          [label]="T.ereignis"
+          for="rule-event"
+          [hint]="T.ereignisHinweis"
+          [error]="fieldError(ruleForm.eventKind())"
+        >
+          <input
+            zInput
+            mono
+            id="rule-event"
+            autocomplete="off"
+            spellcheck="false"
+            [formField]="ruleForm.eventKind"
+          />
+        </z-field>
+      }
+
+      @if (usesFor()) {
+        <z-field
+          [label]="T.dauer"
+          for="rule-for"
+          [hint]="
+            hintWithDuration(
+              model().type === 'offline' ? T.dauerOfflineHinweis : T.dauerHinweis,
+              model().forSeconds
+            )
+          "
+          [error]="fieldError(ruleForm.forSeconds())"
+        >
+          <input
+            zInput
+            mono
+            id="rule-for"
+            inputmode="numeric"
+            autocomplete="off"
+            [formField]="ruleForm.forSeconds"
+          />
+        </z-field>
+      }
+
+      @if (usesAutoResolve()) {
+        <z-field
+          [label]="T.aufloesen"
+          for="rule-resolve"
+          [hint]="hintWithDuration(T.aufloesenHinweis, model().autoResolveSeconds)"
+          [error]="fieldError(ruleForm.autoResolveSeconds())"
+        >
+          <input
+            zInput
+            mono
+            id="rule-resolve"
+            inputmode="numeric"
+            autocomplete="off"
+            [formField]="ruleForm.autoResolveSeconds"
+          />
+        </z-field>
+      }
+
+      <z-field [label]="T.schwere" for="rule-severity">
+        <z-select>
+          <select id="rule-severity" [formField]="ruleForm.severity">
+            @for (severity of severities; track severity) {
+              <option [value]="severity">{{ S[severity] }}</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+    </fieldset>
+
+    <fieldset class="z-stack">
+      <legend class="title-sm">{{ T.benachrichtigungTitel }}</legend>
+      <fieldset class="z-stack">
+        <legend class="body-sm">{{ T.kanaeleLegende }}</legend>
+        @for (channel of channels; track channel.id) {
+          <z-checkbox
+            [checked]="hasChannel(channel.id)"
+            (checkedChange)="toggleChannel(channel.id, $event)"
+            >{{ channel.label }}</z-checkbox
+          >
+        } @empty {
+          <p class="body-sm z-muted">{{ T.kanaeleLeer }}</p>
+        }
+        <span class="z-field__hint">{{ T.kanaeleHinweis }}</span>
+      </fieldset>
+      <z-field
+        [label]="T.wiederholen"
+        for="rule-repeat"
+        [hint]="hintWithDuration(T.wiederholenHinweis, model().repeatSeconds)"
+        [error]="fieldError(ruleForm.repeatSeconds())"
+      >
+        <input
+          zInput
+          mono
+          id="rule-repeat"
+          inputmode="numeric"
+          autocomplete="off"
+          [formField]="ruleForm.repeatSeconds"
+        />
+      </z-field>
+      <z-checkbox [formField]="ruleForm.sendResolved">{{ T.behobenSenden }}</z-checkbox>
+    </fieldset>
+  </form>
+
+  <ng-container zDialogActions>
+    <button zBtn="ghost" type="button" (click)="ref.close()">{{ T.abbrechen }}</button>
+    <button zBtn="primary" type="submit" form="rule-form" [loading]="busy()">
+      {{ editing ? T.speichern : T.anlegen }}
+    </button>
+  </ng-container>
+</z-dialog>

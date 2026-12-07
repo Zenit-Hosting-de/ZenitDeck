@@ -1,0 +1,14 @@
+{
+  "unitListRefreshMs": 15000,
+  "searchMaxLength": 256,
+  "journal": {
+    "queryLimit": 500,
+    "maxLines": 2000,
+    "followBacklog": 100,
+    "followBackoffInitialMs": 1000,
+    "followBackoffMaxMs": 30000,
+    "grepMaxLength": 256,
+    "rangesSeconds": [900, 3600, 21600, 86400, 604800, 0],
+    "defaultRangeSeconds": 3600
+  }
+}

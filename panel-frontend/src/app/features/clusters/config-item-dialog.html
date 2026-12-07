@@ -1,0 +1,244 @@
+<z-dialog [title]="title">
+  <form id="config-item-form" class="z-stack" novalidate (submit)="save($event)">
+    @if (error(); as e) {
+      <z-alert status="danger" icon="error" [title]="fehlerTitel">
+        {{ e.message }}
+        @if (e.detail) {
+          <div class="mono-sm">{{ e.detail }}</div>
+        }
+      </z-alert>
+    }
+
+    <z-field
+      [label]="T.name"
+      for="item-name"
+      [hint]="T.nameHinweis"
+      [error]="fieldError(itemForm.name())"
+    >
+      <input
+        zInput
+        mono
+        id="item-name"
+        autocomplete="off"
+        spellcheck="false"
+        [formField]="itemForm.name"
+      />
+    </z-field>
+
+    <z-field
+      [label]="T.art"
+      for="item-kind"
+      [hint]="editing ? T.artHinweisFest : kindDescription()"
+    >
+      <z-select>
+        <select id="item-kind" [formField]="itemForm.kind" (change)="kindChanged()">
+          @if (editing) {
+            <option [value]="kind()">{{ kind() }}</option>
+          } @else {
+            @for (k of kindOptions; track k.value) {
+              <option [value]="k.value">{{ k.label }}</option>
+            }
+          }
+        </select>
+      </z-select>
+    </z-field>
+
+    <z-field
+      [label]="T.rollen"
+      for="item-roles"
+      [hint]="T.rollenHinweis"
+      [error]="fieldError(itemForm.roles())"
+    >
+      <input
+        zInput
+        mono
+        id="item-roles"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="web, db-primary"
+        [formField]="itemForm.roles"
+      />
+    </z-field>
+
+    @switch (kind()) {
+      @case ('sysctl') {
+        <fieldset data-testid="sysctl-editor">
+          <legend class="title-sm">{{ T.sysctlLegende }}</legend>
+          @for (row of itemForm.sysctl; track $index; let i = $index) {
+            <div class="kv-row">
+              <z-field
+                [label]="i === 0 ? T.schluessel : ''"
+                [for]="'sysctl-key-' + i"
+                [error]="fieldError(row.key())"
+              >
+                <input
+                  zInput
+                  mono
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="net.ipv4.ip_forward"
+                  [id]="'sysctl-key-' + i"
+                  [attr.aria-label]="i === 0 ? null : T.schluessel"
+                  [formField]="row.key"
+                />
+              </z-field>
+              <z-field
+                [label]="i === 0 ? T.wert : ''"
+                [for]="'sysctl-value-' + i"
+                [error]="fieldError(row.value())"
+              >
+                <input
+                  zInput
+                  mono
+                  autocomplete="off"
+                  spellcheck="false"
+                  [id]="'sysctl-value-' + i"
+                  [attr.aria-label]="i === 0 ? null : T.wert"
+                  [formField]="row.value"
+                />
+              </z-field>
+              <button
+                zBtn="ghost"
+                iconOnly
+                type="button"
+                [style.margin-block-start]="i === 0 ? 'calc(var(--space-5) + var(--space-1))' : null"
+                [attr.aria-label]="T.parameterEntfernen(row.key().value())"
+                (click)="removeSysctl(i)"
+              >
+                <z-icon name="close" />
+              </button>
+            </div>
+          } @empty {
+            <p class="body-sm z-muted">{{ T.keineParameter }}</p>
+          }
+          @if (fieldError(itemForm.sysctl()); as listError) {
+            <span class="z-field__error" role="alert">{{ listError }}</span>
+          }
+          <div class="z-cluster">
+            <button zBtn="secondary" size="sm" type="button" (click)="addSysctl()">
+              <z-icon name="add" />{{ T.parameterHinzufuegen }}
+            </button>
+          </div>
+        </fieldset>
+      }
+      @case ('ntp') {
+        <fieldset data-testid="ntp-editor">
+          <legend class="title-sm">{{ T.ntpLegende }}</legend>
+          @for (row of itemForm.ntpServers; track $index; let i = $index) {
+            <div class="list-row">
+              <z-field
+                [label]="i === 0 ? T.server : ''"
+                [for]="'ntp-host-' + i"
+                [error]="fieldError(row.host())"
+              >
+                <input
+                  zInput
+                  mono
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="0.pool.ntp.org"
+                  [id]="'ntp-host-' + i"
+                  [attr.aria-label]="i === 0 ? null : T.server"
+                  [formField]="row.host"
+                />
+              </z-field>
+              <button
+                zBtn="ghost"
+                iconOnly
+                type="button"
+                [style.margin-block-start]="i === 0 ? 'calc(var(--space-5) + var(--space-1))' : null"
+                [attr.aria-label]="T.serverEntfernen(row.host().value())"
+                (click)="removeNtp(i)"
+              >
+                <z-icon name="close" />
+              </button>
+            </div>
+          } @empty {
+            <p class="body-sm z-muted">{{ T.keineServer }}</p>
+          }
+          <div class="z-cluster">
+            <button zBtn="secondary" size="sm" type="button" (click)="addNtp()">
+              <z-icon name="add" />{{ T.serverHinzufuegen }}
+            </button>
+          </div>
+          <z-checkbox [formField]="itemForm.ntpRequireSync" ariaDescribedby="ntp-error">
+            {{ T.synchron }}
+          </z-checkbox>
+          @if (fieldError(itemForm.ntpRequireSync()); as ntpError) {
+            <span class="z-field__error" id="ntp-error" role="alert">{{ ntpError }}</span>
+          }
+          <z-field
+            [label]="T.maxAbweichung"
+            for="ntp-offset"
+            [hint]="T.maxAbweichungHinweis"
+            [error]="fieldError(itemForm.ntpMaxOffset())"
+          >
+            <input
+              zInput
+              mono
+              inputmode="decimal"
+              autocomplete="off"
+              id="ntp-offset"
+              [formField]="itemForm.ntpMaxOffset"
+            />
+          </z-field>
+        </fieldset>
+      }
+      @case ('packages') {
+        <fieldset data-testid="packages-editor">
+          <legend class="title-sm">{{ T.paketeLegende }}</legend>
+          <z-field
+            [label]="T.installiert"
+            for="packages-installed"
+            [hint]="T.paketeHinweis"
+            [error]="fieldError(itemForm.installed())"
+          >
+            <textarea
+              zInput
+              mono
+              spellcheck="false"
+              id="packages-installed"
+              [formField]="itemForm.installed"
+            ></textarea>
+          </z-field>
+          <z-field
+            [label]="T.entfernt"
+            for="packages-absent"
+            [hint]="T.paketeHinweis"
+            [error]="fieldError(itemForm.absent())"
+          >
+            <textarea
+              zInput
+              mono
+              spellcheck="false"
+              id="packages-absent"
+              [formField]="itemForm.absent"
+            ></textarea>
+          </z-field>
+        </fieldset>
+      }
+      @default {
+        <z-field
+          [label]="T.spezifikation"
+          for="item-raw"
+          [hint]="T.spezifikationHinweis"
+          [error]="fieldError(itemForm.rawJson())"
+        >
+          <textarea
+            zInput
+            mono
+            spellcheck="false"
+            id="item-raw"
+            [formField]="itemForm.rawJson"
+          ></textarea>
+        </z-field>
+      }
+    }
+  </form>
+  <ng-container zDialogActions>
+    <button zBtn="ghost" type="button" (click)="ref.close()">{{ T.abbrechen }}</button>
+    <button zBtn="primary" type="submit" form="config-item-form" [loading]="saving()">
+      {{ T.speichern }}
+    </button>
+  </ng-container>
+</z-dialog>

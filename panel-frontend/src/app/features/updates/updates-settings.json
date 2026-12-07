@@ -1,0 +1,22 @@
+{
+  "tabRefreshMs": 60000,
+  "fleetRefreshMs": 60000,
+  "bulkRefreshConcurrency": 4,
+  "searchMaxLength": 128,
+  "jobs": {
+    "maxLines": 2000,
+    "watchBackoffInitialMs": 1000,
+    "watchBackoffMaxMs": 30000,
+    "recentJobs": 5,
+    "activeJobPollMs": 15000
+  },
+  "install": {
+    "maxNames": 500,
+    "scheduleMinLeadMinutes": 1,
+    "scheduleMaxAheadDays": 90,
+    "defaultScheduleLeadMinutes": 60
+  },
+  "reboot": {
+    "delaySeconds": 0
+  }
+}

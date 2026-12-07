@@ -1,0 +1,133 @@
+<div class="z-stack">
+  @if (loadError(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehler">
+      {{ error.message }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reload()">
+        {{ retryLabel }}
+      </button>
+    </z-alert>
+  }
+
+  <div class="z-cluster">
+    @if (canWrite()) {
+      <button
+        zBtn="secondary"
+        type="button"
+        data-testid="drift-check"
+        [loading]="starting() || checking()"
+        [disabled]="items().length === 0"
+        (click)="check()"
+      >
+        <z-icon name="fact_check" />{{ T.pruefen }}
+      </button>
+      <button
+        zBtn="primary"
+        type="button"
+        data-testid="drift-reconcile"
+        [disabled]="items().length === 0"
+        (click)="reconcile()"
+      >
+        <z-icon name="sync" />{{ T.angleichen }}
+      </button>
+    }
+    <z-segment [options]="filterOptions" [(value)]="filter" [ariaLabel]="T.filter" />
+    <span class="caption z-subtle" data-testid="drift-summary">{{ summary() }}</span>
+  </div>
+  <span class="caption" role="status" data-testid="drift-progress">{{ progress() }}</span>
+  @if (canWrite() && items().length === 0) {
+    <span class="caption z-muted">{{ T.keineElemente }}</span>
+  }
+
+  <z-panel [title]="T.titel" headingLevel="2" flush [busy]="report.isLoading()">
+    <button
+      zPanelActions
+      zBtn="ghost"
+      iconOnly
+      size="sm"
+      type="button"
+      [attr.aria-label]="T.titel"
+      [zTooltip]="T.titel"
+      (click)="reload()"
+    >
+      <z-icon name="refresh" />
+    </button>
+    @if (report.hasValue() && rows().length === 0) {
+      @if (filter() !== 'all') {
+        <z-empty-state [title]="T.keinTrefferTitel">
+          {{ T.keinTrefferText }}
+          <button zEmptyAction zBtn="secondary" type="button" (click)="filter.set('all')">
+            {{ T.alleZeigen }}
+          </button>
+        </z-empty-state>
+      } @else {
+        <z-empty-state [title]="T.leerTitel">{{ T.leerText }}</z-empty-state>
+      }
+    } @else if (rows().length > 0) {
+      <z-table-container [ariaLabel]="T.region">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.spalten.server }}</th>
+              <th>{{ T.spalten.element }}</th>
+              <th>{{ T.spalten.status }}</th>
+              <th>{{ T.spalten.unterschiede }}</th>
+              <th zNum>{{ T.spalten.geprueft }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of rows(); track row.key) {
+              <tr data-testid="drift-row">
+                <td>
+                  <a [routerLink]="['/servers', row.serverId]">{{ row.serverName }}</a>
+                </td>
+                <td>
+                  {{ row.itemName }}
+                  <div class="caption z-muted">{{ kind(row.kind) }}</div>
+                </td>
+                <td>
+                  <z-badge [status]="row.badge.badge" dot>{{ row.badge.text }}</z-badge>
+                  @if (row.stale) {
+                    <span
+                      tabindex="0"
+                      role="note"
+                      [zTooltip]="T.veraltetHinweis"
+                      [attr.aria-label]="T.veraltet + ': ' + T.veraltetHinweis"
+                    >
+                      <z-badge>{{ T.veraltet }}</z-badge>
+                    </span>
+                  }
+                </td>
+                <td class="mono-sm">
+                  @if (row.error) {
+                    <span>{{ row.error }}</span>
+                  } @else if (row.diffs.length === 0) {
+                    <span class="z-muted">–</span>
+                  } @else {
+                    <ul class="diffs">
+                      @for (diff of row.diffs; track diff.path) {
+                        <li [attr.aria-label]="diff.label" data-testid="drift-diff">
+                          <span>{{ diff.path }}</span>:
+                          <span class="z-muted">{{ T.soll }}</span>
+                          {{ diff.expected || T.leer }}
+                          <span class="z-muted">{{ T.ist }}</span>
+                          {{ diff.actual || T.leer }}
+                        </li>
+                      }
+                    </ul>
+                  }
+                </td>
+                <td zNum>
+                  @if (row.checkedIso) {
+                    <time [attr.datetime]="row.checkedIso">{{ row.checkedText }}</time>
+                  } @else {
+                    –
+                  }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    }
+  </z-panel>
+</div>

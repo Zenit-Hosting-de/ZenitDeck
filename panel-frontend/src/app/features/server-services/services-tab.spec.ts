@@ -1,0 +1,222 @@
+import { TestBed, type ComponentFixture } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
+import { of } from 'rxjs';
+import { ZDialog, ZToast } from 'zenit-ui';
+import { UnitOperation } from '../../../gen/zenitdeck/agent/v1/services_pb';
+import { ServiceUnitService } from '../../../gen/zenitdeck/api/v1/services_pb';
+import { CONNECT_TRANSPORT } from '../../core/api/transport';
+import { DEFAULT_SERVICES_SETTINGS, SERVICES_SETTINGS } from './services-settings';
+import { ServicesTab } from './services-tab';
+import { testEntry, testUnit } from './testing';
+import type { UnitRow } from './unit-rows';
+import { TEXTE } from '../../i18n/texte';
+
+const UNITS = [
+  testUnit({ name: 'nginx.service', description: 'Web server' }),
+  testUnit({ name: 'cron.service', description: 'Jobs', activeState: 'failed', subState: 'failed' }),
+  testUnit({ name: 'apt-daily.timer', description: 'Daily apt', activeState: 'inactive', subState: 'dead', unitFileState: 'disabled' }),
+];
+
+interface Setup {
+  canWrite?: boolean;
+  confirm?: boolean;
+  controlError?: ConnectError;
+}
+
+async function setup(options: Setup = {}) {
+  const calls: unknown[] = [];
+  const toast = { success: vi.fn(), error: vi.fn() };
+  const dialog = { confirm: vi.fn(() => of(options.confirm ?? true)) };
+  const transport = createRouterTransport((router) =>
+    router.service(ServiceUnitService, {
+      listUnits: (req) => {
+        calls.push({ list: req.serverId });
+        return { units: UNITS };
+      },
+      getUnit: (req) => {
+        calls.push({ get: req.unit });
+        return { unit: testUnit({ name: req.unit, memoryBytes: 4096n, restarts: 2 }) };
+      },
+      controlUnit: (req) => {
+        calls.push({ control: req.unit, op: req.op });
+        if (options.controlError) {
+          throw options.controlError;
+        }
+        return { unit: testUnit({ name: req.unit, activeState: 'inactive', subState: 'dead' }) };
+      },
+      queryJournal: (req) => {
+        calls.push({ journal: req.unit });
+        return { entries: [testEntry(1)], nextCursor: 'c1', truncated: false };
+      },
+      // eslint-disable-next-line require-yield
+      async *followJournal(req) {
+        calls.push({ follow: req.unit });
+        throw new ConnectError('no streams in tests', Code.Unimplemented);
+      },
+    }),
+  );
+  TestBed.configureTestingModule({
+    providers: [
+      provideRouter([]),
+      { provide: CONNECT_TRANSPORT, useValue: transport },
+      { provide: ZToast, useValue: toast },
+      { provide: ZDialog, useValue: dialog },
+      { provide: SERVICES_SETTINGS, useValue: { ...DEFAULT_SERVICES_SETTINGS, unitListRefreshMs: 0 } },
+    ],
+  });
+  const fixture = TestBed.createComponent(ServicesTab);
+  fixture.componentRef.setInput('serverId', 'srv-1');
+  fixture.componentRef.setInput('canWrite', options.canWrite ?? true);
+  await settle(fixture);
+  return { fixture, el: fixture.nativeElement as HTMLElement, calls, toast, dialog };
+}
+
+async function settle(fixture: ComponentFixture<unknown>): Promise<void> {
+  await fixture.whenStable();
+  fixture.detectChanges();
+}
+
+const rowNames = (el: HTMLElement) =>
+  [...el.querySelectorAll('tbody tr td:first-child')].map((td) => td.textContent?.trim());
+
+function row(fixture: ComponentFixture<ServicesTab>, name: string): UnitRow {
+  const tab = fixture.componentInstance as unknown as { rows: () => UnitRow[] };
+  const found = tab.rows().find((r) => r.name === name);
+  if (!found) {
+    throw new Error(`no row ${name}`);
+  }
+  return found;
+}
+
+describe('ServicesTab', () => {
+  it('lists the units sorted by name with state and autostart', async () => {
+    const { el, calls } = await setup();
+    expect(calls).toEqual([{ list: 'srv-1' }]);
+    expect(rowNames(el)).toEqual(['apt-daily.timer', 'cron.service', 'nginx.service']);
+    expect(el.textContent).toContain('Fehlgeschlagen');
+    expect(el.textContent).toContain('Aktiv (running)');
+    expect(el.textContent).toContain('Deaktiviert');
+    expect(el.querySelector('[data-testid="units-count"]')?.textContent).toContain('3 Units');
+  });
+
+  it('filters by state and offers a reset when nothing matches', async () => {
+    const { el, fixture } = await setup();
+    const segment = [...el.querySelectorAll<HTMLButtonElement>('z-segment button')];
+    segment.find((b) => b.textContent?.trim() === TEXTE.dienste.filter.fehlgeschlagen)?.click();
+    fixture.detectChanges();
+    expect(rowNames(el)).toEqual(['cron.service']);
+    expect(el.querySelector('[data-testid="units-count"]')?.textContent).toContain('1 von 3 Units');
+
+    const input = el.querySelector<HTMLInputElement>('#services-search');
+    if (!input) {
+      throw new Error('no search');
+    }
+    input.value = 'nginx';
+    input.dispatchEvent(new Event('input'));
+    await new Promise((r) => setTimeout(r, 250));
+    await settle(fixture);
+    expect(rowNames(el)).toEqual([]);
+    expect(el.textContent).toContain(TEXTE.dienste.keinTrefferTitel);
+    [...el.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === TEXTE.dienste.filterZuruecksetzen)
+      ?.click();
+    fixture.detectChanges();
+    expect(rowNames(el)).toHaveLength(3);
+  });
+
+  it('hides the row actions without write permission', async () => {
+    const { el } = await setup({ canWrite: false });
+    expect(el.querySelector(`[aria-label="${TEXTE.dienste.aktionenFuer('nginx.service')}"]`)).toBeNull();
+  });
+
+  it('opens the row menu with the operations of the unit', async () => {
+    const { el, fixture } = await setup();
+    el.querySelector<HTMLButtonElement>(`[aria-label="${TEXTE.dienste.aktionenFuer('nginx.service')}"]`)?.click();
+    fixture.detectChanges();
+    const items = [...document.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent?.trim());
+    expect(items).toEqual(['restart_altNeu starten', 'syncNeu laden', 'stopStoppen', 'toggle_offAutostart deaktivieren']);
+  });
+
+  it('confirms a stop, runs it and reports success', async () => {
+    const { fixture, calls, toast, dialog } = await setup();
+    await fixture.componentInstance.run(row(fixture, 'nginx.service'), 'stop');
+    await settle(fixture);
+    expect(dialog.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ title: TEXTE.dienste.bestaetigen.stopTitel('nginx.service'), danger: true }),
+    );
+    expect(calls).toContainEqual({ control: 'nginx.service', op: UnitOperation.STOP });
+    expect(toast.success).toHaveBeenCalledWith(TEXTE.dienste.erfolg.stop('nginx.service'));
+    expect(row(fixture, 'nginx.service').activeState).toBe('inactive');
+  });
+
+  it.each([
+    { op: 'stop' as const },
+    { op: 'disable' as const },
+  ])('does nothing when $op is not confirmed', async ({ op }) => {
+    const { fixture, calls, toast } = await setup({ confirm: false });
+    await fixture.componentInstance.run(row(fixture, 'nginx.service'), op);
+    expect(calls).toEqual([{ list: 'srv-1' }]);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('starts without confirmation', async () => {
+    const { fixture, calls, dialog } = await setup();
+    await fixture.componentInstance.run(row(fixture, 'apt-daily.timer'), 'start');
+    expect(dialog.confirm).not.toHaveBeenCalled();
+    expect(calls).toContainEqual({ control: 'apt-daily.timer', op: UnitOperation.START });
+  });
+
+  it.each([
+    { code: Code.Unavailable, message: TEXTE.dienste.fehler.offline },
+    { code: Code.FailedPrecondition, message: TEXTE.dienste.fehler.abgelehnt },
+    { code: Code.PermissionDenied, message: TEXTE.dienste.fehler.keineBerechtigung },
+  ])('maps a failed operation ($code) to an error toast', async ({ code, message }) => {
+    const { fixture, toast } = await setup({ controlError: new ConnectError('x', code) });
+    await fixture.componentInstance.run(row(fixture, 'nginx.service'), 'restart');
+    expect(toast.error).toHaveBeenCalledWith(message, {
+      title: TEXTE.dienste.fehlerTitel.restart('nginx.service'),
+    });
+  });
+
+  it('opens the unit details with status and journal and takes over the details', async () => {
+    const { el, fixture, calls } = await setup();
+    el.querySelector<HTMLButtonElement>(`[aria-label="${TEXTE.dienste.detailsOeffnen('nginx.service')}"]`)?.click();
+    await settle(fixture);
+    await settle(fixture);
+    expect(calls).toContainEqual({ get: 'nginx.service' });
+    expect(calls).toContainEqual({ journal: 'nginx.service' });
+    const detail = el.querySelector('[data-testid="unit-detail"]');
+    expect(detail?.textContent).toContain(TEXTE.dienste.detail.statusTitel('nginx.service'));
+    expect(detail?.textContent).toContain('line 1');
+    expect(row(fixture, 'nginx.service').restartsText).toBe('2');
+
+    el.querySelector<HTMLButtonElement>(`[aria-label="${TEXTE.dienste.detail.schliessen}"]`)?.click();
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="unit-detail"]')).toBeNull();
+  });
+
+  it('shows a load error with the offline text', async () => {
+    TestBed.resetTestingModule();
+    const transport = createRouterTransport((router) =>
+      router.service(ServiceUnitService, {
+        listUnits: () => {
+          throw new ConnectError('not connected', Code.Unavailable);
+        },
+      }),
+    );
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: CONNECT_TRANSPORT, useValue: transport },
+        { provide: SERVICES_SETTINGS, useValue: { ...DEFAULT_SERVICES_SETTINGS, unitListRefreshMs: 0 } },
+      ],
+    });
+    const fixture = TestBed.createComponent(ServicesTab);
+    fixture.componentRef.setInput('serverId', 'srv-1');
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain(TEXTE.dienste.ladeFehlerTitel);
+    expect(el.textContent).toContain(TEXTE.dienste.fehler.offline);
+  });
+});

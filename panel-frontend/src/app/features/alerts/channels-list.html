@@ -1,0 +1,121 @@
+<div class="z-stack">
+  @if (loadError(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehlerTitel">
+      {{ error.message }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reload()">
+        {{ L.erneutLaden }}
+      </button>
+    </z-alert>
+  }
+
+  <z-panel
+    [title]="T.titel"
+    headingLevel="2"
+    flush
+    [busy]="channels.isLoading()"
+    [attr.aria-label]="channels.isLoading() ? T.laedt : null"
+  >
+    @if (permissions().administer) {
+      <button zPanelActions zBtn="primary" size="sm" type="button" (click)="edit()">
+        <z-icon name="add" size="sm" />{{ T.neu }}
+      </button>
+    }
+
+    @if (channels.isLoading() && !channels.hasValue()) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable>
+          <tbody>
+            @for (row of skeletonRows; track row) {
+              <tr>
+                <td><z-skeleton width="140px" /></td>
+                <td><z-skeleton width="100px" /></td>
+                <td><z-skeleton width="180px" /></td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    } @else if (channels.hasValue() && rows().length === 0) {
+      <z-empty-state [title]="T.leerTitel">
+        {{ permissions().administer ? T.leerText : T.leerTextLesend }}
+        @if (permissions().administer) {
+          <button zEmptyAction zBtn="secondary" type="button" (click)="edit()">{{ T.neu }}</button>
+        }
+      </z-empty-state>
+    } @else if (rows().length > 0) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.spalten.name }}</th>
+              <th>{{ T.spalten.art }}</th>
+              <th>{{ T.spalten.ziel }}</th>
+              <th>{{ T.spalten.status }}</th>
+              @if (permissions().operate) {
+                <th>
+                  <span class="z-visually-hidden">{{ T.spalten.aktionen }}</span>
+                </th>
+              }
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of rows(); track row.id) {
+              <tr data-testid="channel-row">
+                <td>{{ row.name }}</td>
+                <td>{{ row.kind }}</td>
+                <td class="z-mono">{{ row.target }}</td>
+                <td>
+                  @if (row.enabled) {
+                    <z-badge status="success">{{ T.aktiv }}</z-badge>
+                  } @else {
+                    <z-badge>{{ T.inaktiv }}</z-badge>
+                  }
+                </td>
+                @if (permissions().operate) {
+                  <td>
+                    <span class="z-cluster">
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        [loading]="isBusy(row.id)"
+                        [attr.aria-label]="T.testen + ': ' + row.name"
+                        [zTooltip]="T.testen"
+                        (click)="test(row)"
+                      >
+                        <z-icon name="send" size="sm" />{{ T.testenKurz }}
+                      </button>
+                      @if (permissions().administer) {
+                        <button
+                          zBtn="ghost"
+                          iconOnly
+                          size="sm"
+                          type="button"
+                          [attr.aria-label]="T.aktionenFuer(row.name)"
+                          [cdkMenuTriggerFor]="menu"
+                          [cdkMenuTriggerData]="{ row }"
+                        >
+                          <z-icon name="more_vert" />
+                        </button>
+                      }
+                    </span>
+                  </td>
+                }
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    }
+  </z-panel>
+
+  <ng-template #menu let-row="row">
+    <z-menu>
+      <button zMenuItem icon="edit" (triggered)="edit(row.channel)">{{ T.bearbeiten }}</button>
+      <z-menu-separator />
+      <button zMenuItem danger icon="delete" (triggered)="remove(row.channel)">
+        {{ T.loeschen }}
+      </button>
+    </z-menu>
+  </ng-template>
+</div>

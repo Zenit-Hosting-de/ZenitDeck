@@ -1,0 +1,118 @@
+<div class="z-stack">
+  <div class="journal-filters">
+    <z-field [label]="T.zeitraum" [for]="ids.range">
+      <z-select size="sm">
+        <select [id]="ids.range" [formField]="filterForm.range">
+          @for (option of rangeOptions; track option.value) {
+            <option [value]="option.value">{{ option.label }}</option>
+          }
+        </select>
+      </z-select>
+    </z-field>
+    <z-field [label]="T.prioritaet" [for]="ids.priority">
+      <z-select size="sm">
+        <select [id]="ids.priority" [formField]="filterForm.priority">
+          @for (option of priorityOptions; track option.value) {
+            <option [value]="option.value">{{ option.label }}</option>
+          }
+        </select>
+      </z-select>
+    </z-field>
+    <z-field
+      [label]="T.suche"
+      [for]="ids.grep"
+      [hint]="T.sucheHinweis"
+      [error]="fieldError(filterForm.grep())"
+    >
+      <z-input-group icon="search">
+        <input
+          zInput
+          mono
+          type="search"
+          autocomplete="off"
+          spellcheck="false"
+          [id]="ids.grep"
+          [formField]="filterForm.grep"
+        />
+      </z-input-group>
+    </z-field>
+  </div>
+
+  <div class="z-cluster">
+    <z-checkbox [formField]="filterForm.bootCurrent">{{ T.aktuellerBoot }}</z-checkbox>
+    <span class="z-cluster">
+      <z-toggle [checked]="live()" (checkedChange)="setLive($event)" [ariaLabelledby]="ids.live" />
+      <span class="body-sm" [id]="ids.live">{{ T.live }}</span>
+    </span>
+    <span data-testid="journal-status">
+      <z-badge [status]="status().badge" dot>{{ status().text }}</z-badge>
+    </span>
+    @if (live() && session.mode() === 'live') {
+      <button zBtn="ghost" size="sm" type="button" (click)="togglePause()">
+        <z-icon [name]="session.paused() ? 'play_arrow' : 'pause'" size="sm" />
+        {{ session.paused() ? T.fortsetzen : T.pausieren }}
+      </button>
+    }
+    @if (session.paused() && session.pending() > 0) {
+      <span class="caption z-muted" data-testid="journal-pending">{{ T.neueWartend(session.pending()) }}</span>
+    }
+    <button zBtn="ghost" size="sm" type="button" [loading]="session.loading()" (click)="reload()">
+      <z-icon name="refresh" size="sm" />{{ T.neuLaden }}
+    </button>
+    <span class="caption z-subtle">{{ countText() }}</span>
+  </div>
+
+  @if (session.error(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehlerTitel">
+      {{ error.message }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reload()">
+        {{ T.neuLaden }}
+      </button>
+    </z-alert>
+  }
+  @if (!session.error() && session.mode() === 'failed' && session.followError()) {
+    <z-alert status="danger" icon="error" [title]="T.folgenFehlerTitel">
+      {{ session.followError()?.message }}
+    </z-alert>
+  }
+
+  <div class="z-cluster">
+    @if (session.hasOlder()) {
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="session.loadingOlder()"
+        (click)="session.loadOlder()"
+      >
+        <z-icon name="history" size="sm" />{{ T.aeltereLaden }}
+      </button>
+    } @else if (session.entries().length > 0 && !session.loading()) {
+      <span class="caption z-subtle">{{ T.keineAelteren }}</span>
+    }
+    @if (session.newerTrimmed()) {
+      <button zBtn="secondary" size="sm" type="button" (click)="reload()">
+        <z-icon name="vertical_align_bottom" size="sm" />{{ T.zuDenNeuesten }}
+      </button>
+    }
+    @if (session.capped()) {
+      <span class="caption z-subtle">{{ cappedText }}</span>
+    }
+    @if (droppedText()) {
+      <span class="caption z-muted" data-testid="journal-dropped">{{ droppedText() }}</span>
+    }
+  </div>
+
+  <app-ph-log-viewer
+    [entries]="session.entries()"
+    [label]="T.viewerLabel(title())"
+    [endLabel]="T.nachUnten"
+    [emptyText]="session.loading() ? '' : T.leer"
+    [maxLines]="maxLines"
+    [locale]="locale"
+    [priorityNames]="T.prioritaetKurz"
+    [showUnit]="!unit()"
+    [follow]="!session.paused()"
+    (followChange)="viewerFollow($event)"
+  />
+</div>

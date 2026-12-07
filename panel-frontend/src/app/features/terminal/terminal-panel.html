@@ -1,0 +1,113 @@
+<div class="z-stack">
+  @if (error(); as e) {
+    <z-alert status="danger" icon="error" [title]="T.fehler.titel" data-testid="terminal-error">
+      {{ e.message }}
+      @if (e.detail) {
+        <span class="z-mono z-muted">{{ e.detail }}</span>
+      }
+    </z-alert>
+  } @else if (canceled()) {
+    <z-alert status="info" icon="info">{{ T.ende.abgebrochen }}</z-alert>
+  } @else if (endView(); as ev) {
+    <z-alert
+      [status]="ev.regular ? 'info' : 'warning'"
+      [icon]="ev.regular ? 'info' : 'warning'"
+      [title]="T.ende.titel"
+      data-testid="terminal-ended"
+    >
+      {{ ev.message }}
+      @if (ev.detail && !ev.regular) {
+        <span class="z-mono z-muted">{{ ev.detail }}</span>
+      }
+    </z-alert>
+  }
+  @for (notice of notices(); track $index) {
+    <z-alert status="warning" icon="warning">
+      {{ notice === 'recording truncated' ? T.ende.hinweisGekappt : notice }}
+    </z-alert>
+  }
+
+  <z-panel [title]="T.panelTitel" headingLevel="2">
+    <ng-container zPanelActions>
+      @if (status() === 'open' || status() === 'connecting') {
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [disabled]="status() !== 'open'"
+          (click)="disconnect()"
+        >
+          <z-icon name="link_off" />{{ T.aktionen.trennen }}
+        </button>
+      }
+    </ng-container>
+
+    <div class="z-stack">
+      @if (status() !== 'open' && !(status() === 'connecting' && !requesting())) {
+        <form class="terminal-connect" novalidate (submit)="$event.preventDefault(); connect()">
+          <z-field
+            [label]="T.anmeldung.benutzer"
+            for="terminal-login-user"
+            [hint]="T.anmeldung.benutzerHinweis"
+            [error]="loginInvalid() ? T.anmeldung.benutzerUngueltig : ''"
+          >
+            <z-combobox
+              inputId="terminal-login-user"
+              allowCustom
+              [options]="loginOptions"
+              [placeholder]="T.anmeldung.benutzerPlatzhalter"
+              [emptyText]="T.anmeldung.benutzerKeinTreffer"
+              [(value)]="loginUser"
+            />
+          </z-field>
+          <button zBtn="primary" type="submit" [loading]="requesting()" [disabled]="loginInvalid()">
+            <z-icon [name]="connection() || error() ? 'refresh' : 'terminal'" />{{
+              connection() || error() ? T.aktionen.erneutVerbinden : T.anmeldung.verbinden
+            }}
+          </button>
+        </form>
+        <p class="body-sm z-muted">{{ T.anmeldung.hinweis }}</p>
+      }
+
+      <div
+        class="terminal-statusbar caption"
+        role="group"
+        [attr.aria-label]="T.status.statusLeiste"
+        data-testid="terminal-status"
+      >
+        <span role="status">
+          <z-badge [status]="statusView().badge" dot>{{ statusView().text }}</z-badge>
+        </span>
+        @if (duration()) {
+          <span class="z-mono" data-testid="terminal-duration">{{
+            T.status.dauer(duration())
+          }}</span>
+        }
+        @if (size(); as s) {
+          <span class="z-mono z-subtle">{{ T.status.groesse(s.cols, s.rows) }}</span>
+        }
+        @if (status() === 'open' || status() === 'connecting') {
+          <span data-testid="terminal-recording"
+            ><z-icon name="videocam" size="sm" /> {{ T.status.aufzeichnung }}</span
+          >
+        }
+        @if (sessionId()) {
+          <span class="z-mono z-subtle">{{ T.status.sitzung(sessionId()) }}</span>
+        }
+      </div>
+
+      <app-ph-terminal
+        [label]="T.terminal.label(serverLabel())"
+        [inputLabel]="T.terminal.eingabe"
+        [sendLabel]="T.terminal.senden"
+        [keyboardHint]="T.terminal.tastaturHinweis"
+        [disabled]="status() !== 'open'"
+        [scrollback]="scrollback"
+        [resizeDebounceMs]="resizeDebounceMs"
+        [maxSize]="maxSize"
+        (typed)="onTyped($event)"
+        (resized)="onResized($event)"
+      />
+    </div>
+  </z-panel>
+</div>

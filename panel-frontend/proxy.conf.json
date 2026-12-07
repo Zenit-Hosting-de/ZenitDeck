@@ -11,5 +11,11 @@
   "/releases": {
     "target": "http://localhost:8080",
     "secure": false
+  },
+  "/ws": {
+    "target": "http://localhost:8080",
+    "ws": true,
+    "secure": false,
+    "changeOrigin": false
   }
 }

@@ -1,0 +1,26 @@
+{
+  "listPageSize": 50,
+  "listRefreshMs": 15000,
+  "watch": {
+    "backoffInitialMs": 1000,
+    "backoffMaxMs": 30000,
+    "pollMs": 5000
+  },
+  "strategy": {
+    "defaults": {
+      "batchSize": 1,
+      "maxFailures": 0,
+      "pauseBetweenSeconds": 0,
+      "requireOnline": true,
+      "waitSeconds": 60
+    },
+    "limits": {
+      "batchSizeMax": 100,
+      "maxFailuresMax": 1000,
+      "pauseMaxSeconds": 3600,
+      "waitMaxSeconds": 3600,
+      "unitsMax": 20,
+      "unitMaxLength": 256
+    }
+  }
+}

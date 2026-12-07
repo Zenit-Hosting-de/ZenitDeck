@@ -1,0 +1,200 @@
+<div class="z-stack">
+  <z-page-header [title]="T.titel" [sub]="subtitle()">
+    @if (canWrite()) {
+      <button
+        zBtn="secondary"
+        type="button"
+        [loading]="bulkBusy()"
+        [disabled]="rows().length === 0"
+        (click)="bulkRefresh()"
+      >
+        <z-icon name="sync" />{{ selection().size > 0 ? T.aktualisieren : T.aktualisierenAlle }}
+      </button>
+    }
+  </z-page-header>
+
+  @if (loadError(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehlerTitel">
+      {{ error.message }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reload()">
+        {{ T.neuLaden }}
+      </button>
+    </z-alert>
+  }
+
+  <div class="z-cluster">
+    <z-field
+      [label]="T.filterLabel"
+      for="fleet-updates-filter"
+      [hint]="T.filterHinweis"
+      [error]="fieldError(filterForm.filter())"
+    >
+      <z-input-group icon="filter_list">
+        <input
+          zInput
+          mono
+          id="fleet-updates-filter"
+          type="search"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="env=prod"
+          [formField]="filterForm.filter"
+        />
+      </z-input-group>
+    </z-field>
+    <z-segment [options]="viewOptions" [(value)]="viewFilter" [ariaLabel]="T.ansichtFilter" />
+    <span class="caption z-subtle" data-testid="fleet-count">{{ countText() }}</span>
+    @if (canWrite() && selection().size > 0) {
+      <span class="caption" data-testid="fleet-selected">{{
+        T.ausgewaehlt(selection().size)
+      }}</span>
+    }
+  </div>
+
+  <z-panel
+    [title]="T.tabelle"
+    headingLevel="2"
+    flush
+    [busy]="servers.isLoading()"
+    [attr.aria-label]="servers.isLoading() ? T.laedt : null"
+  >
+    <button
+      zPanelActions
+      zBtn="ghost"
+      iconOnly
+      size="sm"
+      type="button"
+      [attr.aria-label]="T.neuLaden"
+      [zTooltip]="T.neuLaden"
+      (click)="reload()"
+    >
+      <z-icon name="refresh" />
+    </button>
+
+    @if (servers.isLoading() && !servers.hasValue()) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.spalten.server }}</th>
+              <th>{{ T.spalten.verbindung }}</th>
+              <th zNum>{{ T.spalten.sicherheit }}</th>
+              <th zNum>{{ T.spalten.gesamt }}</th>
+              <th>{{ T.spalten.neustart }}</th>
+              <th>{{ T.spalten.stand }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of skeletonRows; track row) {
+              <tr>
+                <td><z-skeleton width="120px" /></td>
+                <td><z-skeleton width="80px" /></td>
+                <td><z-skeleton width="32px" /></td>
+                <td><z-skeleton width="32px" /></td>
+                <td><z-skeleton width="80px" /></td>
+                <td><z-skeleton width="96px" /></td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    } @else if (servers.hasValue() && rows().length === 0) {
+      @if (filterActive()) {
+        <z-empty-state [title]="T.keinTrefferTitel">
+          {{ T.keinTrefferText }}
+          <button zEmptyAction zBtn="secondary" type="button" (click)="resetFilter()">
+            {{ T.filterZuruecksetzen }}
+          </button>
+        </z-empty-state>
+      } @else {
+        <z-empty-state [title]="T.leerTitel">{{ T.leerText }}</z-empty-state>
+      }
+    } @else if (rows().length > 0) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable [(sort)]="sort">
+          <thead>
+            <tr>
+              @if (canWrite()) {
+                <th>
+                  <z-checkbox
+                    [ariaLabel]="T.alleAuswaehlen"
+                    [checked]="selectAll().checked"
+                    [indeterminate]="selectAll().indeterminate"
+                    (checkedChange)="toggleAll($event)"
+                  />
+                </th>
+              }
+              <th zSortHeader="name">{{ T.spalten.server }}</th>
+              <th zSortHeader="connected">{{ T.spalten.verbindung }}</th>
+              <th zNum zSortHeader="security" sortStart="desc">{{ T.spalten.sicherheit }}</th>
+              <th zNum zSortHeader="total" sortStart="desc">{{ T.spalten.gesamt }}</th>
+              <th zSortHeader="reboot" sortStart="desc">{{ T.spalten.neustart }}</th>
+              <th zSortHeader="refreshed">{{ T.spalten.stand }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of rows(); track row.id) {
+              <tr data-testid="fleet-row">
+                @if (canWrite()) {
+                  <td>
+                    <z-checkbox
+                      [ariaLabel]="T.serverAuswaehlen(row.name)"
+                      [checked]="isSelected(row)"
+                      (checkedChange)="toggle(row, $event)"
+                    />
+                  </td>
+                }
+                <td>
+                  <a [routerLink]="['/servers', row.id]">{{ row.name }}</a>
+                </td>
+                <td>
+                  <z-badge [status]="row.connected ? 'success' : 'neutral'" dot>
+                    {{ row.connected ? T.verbunden : T.getrennt }}
+                  </z-badge>
+                </td>
+                <td zNum>
+                  @if (!row.securityInfoAvailable) {
+                    –
+                  } @else if (row.security > 0) {
+                    <z-badge status="danger">{{ number(row.security) }}</z-badge>
+                  } @else {
+                    {{ number(row.security) }}
+                  }
+                </td>
+                <td zNum>{{ number(row.total) }}</td>
+                <td>
+                  @if (row.rebootRequired) {
+                    <z-badge status="warning" dot>{{ T.neustartNoetig }}</z-badge>
+                  } @else {
+                    <span class="z-muted">{{ T.neustartNein }}</span>
+                  }
+                </td>
+                <td>
+                  @if (row.refreshError) {
+                    <span
+                      tabindex="0"
+                      role="note"
+                      [zTooltip]="row.refreshError"
+                      [attr.aria-label]="T.abfrageFehler + ': ' + row.refreshError"
+                    >
+                      <z-badge status="danger" dot>{{ T.abfrageFehler }}</z-badge>
+                    </span>
+                  } @else if (row.refreshedAt) {
+                    <time
+                      [attr.datetime]="row.refreshedAt.toISOString()"
+                      [title]="row.refreshedTitle"
+                    >
+                      {{ row.refreshedText }}
+                    </time>
+                  } @else {
+                    <span class="z-muted">{{ row.refreshedText }}</span>
+                  }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    }
+  </z-panel>
+</div>

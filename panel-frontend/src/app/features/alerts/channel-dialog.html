@@ -1,0 +1,260 @@
+<z-dialog [title]="title">
+  <form id="channel-form" class="z-stack" novalidate (submit)="save($event)">
+    @if (error(); as e) {
+      <z-alert status="danger" icon="error" [title]="T.fehler">
+        {{ e.message }}
+        @if (e.detail) {
+          <span class="z-mono">{{ e.detail }}</span>
+        }
+      </z-alert>
+    }
+
+    @if (!editing) {
+      <z-field [label]="T.art" for="channel-kind">
+        <z-select>
+          <select id="channel-kind" [formField]="channelForm.kind">
+            @for (kind of kinds; track kind) {
+              <option [value]="kind">{{ arten[kind] }}</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+    }
+    <z-field [label]="T.name" for="channel-name" [error]="fieldError(channelForm.name())">
+      <input zInput id="channel-name" autocomplete="off" [formField]="channelForm.name" />
+    </z-field>
+    <z-checkbox [formField]="channelForm.enabled">{{ T.aktiv }}</z-checkbox>
+
+    @switch (model().kind) {
+      @case ('smtp') {
+        <z-field
+          [label]="T.smtp.host"
+          for="channel-smtp-host"
+          [hint]="T.smtp.hostHinweis"
+          [error]="fieldError(channelForm.smtpHost())"
+        >
+          <input
+            zInput
+            mono
+            id="channel-smtp-host"
+            autocomplete="off"
+            spellcheck="false"
+            [formField]="channelForm.smtpHost"
+          />
+        </z-field>
+        <z-field
+          [label]="T.smtp.port"
+          for="channel-smtp-port"
+          [error]="fieldError(channelForm.smtpPort())"
+        >
+          <input
+            zInput
+            mono
+            id="channel-smtp-port"
+            inputmode="numeric"
+            autocomplete="off"
+            [formField]="channelForm.smtpPort"
+          />
+        </z-field>
+        <z-field [label]="T.smtp.tls" for="channel-smtp-tls" [hint]="T.smtp.tlsHinweis">
+          <z-select>
+            <select id="channel-smtp-tls" [formField]="channelForm.smtpSecurity">
+              @for (security of securities; track security) {
+                <option [value]="security">{{ T.smtp.tlsArten[security] }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+        <z-field
+          [label]="T.smtp.benutzer"
+          for="channel-smtp-user"
+          [hint]="T.smtp.benutzerHinweis"
+          [error]="fieldError(channelForm.smtpUsername())"
+        >
+          <input
+            zInput
+            id="channel-smtp-user"
+            autocomplete="off"
+            spellcheck="false"
+            [formField]="channelForm.smtpUsername"
+          />
+        </z-field>
+        @if (model().replacePassword) {
+          <z-field
+            [label]="T.smtp.passwort"
+            for="channel-smtp-password"
+            [hint]="T.smtp.passwortHinweis"
+            [error]="fieldError(channelForm.smtpPassword())"
+          >
+            <input
+              zInput
+              id="channel-smtp-password"
+              type="password"
+              autocomplete="new-password"
+              [formField]="channelForm.smtpPassword"
+            />
+          </z-field>
+          @if (model().hasPassword) {
+            <button zBtn="ghost" size="sm" type="button" (click)="replaceSecret('password', false)">
+              {{ T.geheimnis.behalten }}
+            </button>
+          }
+        } @else {
+          <div class="z-stack" data-testid="secret-password">
+            <span class="body-sm">{{ T.smtp.passwort }}</span>
+            <span class="z-cluster">
+              <z-badge status="success" dot>{{ T.geheimnis.gesetzt }}</z-badge>
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [attr.aria-label]="T.geheimnis.ersetzen + ': ' + T.smtp.passwort"
+                (click)="replaceSecret('password', true)"
+              >
+                {{ T.geheimnis.ersetzen }}
+              </button>
+            </span>
+            <span class="z-field__hint">{{ T.geheimnis.gesetztHinweis }}</span>
+          </div>
+        }
+        <z-field
+          [label]="T.smtp.von"
+          for="channel-smtp-from"
+          [hint]="T.smtp.vonHinweis"
+          [error]="fieldError(channelForm.smtpFrom())"
+        >
+          <input
+            zInput
+            mono
+            id="channel-smtp-from"
+            type="email"
+            autocomplete="off"
+            spellcheck="false"
+            [formField]="channelForm.smtpFrom"
+          />
+        </z-field>
+        <z-field
+          [label]="T.smtp.an"
+          for="channel-smtp-to"
+          [hint]="T.smtp.anHinweis"
+          [error]="fieldError(channelForm.smtpTo())"
+        >
+          <textarea
+            zInput
+            mono
+            id="channel-smtp-to"
+            rows="3"
+            spellcheck="false"
+            [formField]="channelForm.smtpTo"
+          ></textarea>
+        </z-field>
+      }
+      @case ('discord') {
+        @if (model().replaceWebhook) {
+          <z-field
+            [label]="T.discord.webhook"
+            for="channel-discord-webhook"
+            [hint]="T.discord.webhookHinweis"
+            [error]="fieldError(channelForm.discordWebhook())"
+          >
+            <input
+              zInput
+              mono
+              id="channel-discord-webhook"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              [formField]="channelForm.discordWebhook"
+            />
+          </z-field>
+          @if (model().hasWebhook) {
+            <button zBtn="ghost" size="sm" type="button" (click)="replaceSecret('webhook', false)">
+              {{ T.geheimnis.behalten }}
+            </button>
+          }
+        } @else {
+          <div class="z-stack" data-testid="secret-webhook">
+            <span class="body-sm">{{ T.discord.webhook }}</span>
+            <span class="z-cluster">
+              <z-badge status="success" dot>{{ T.geheimnis.gesetzt }}</z-badge>
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [attr.aria-label]="T.geheimnis.ersetzen + ': ' + T.discord.webhook"
+                (click)="replaceSecret('webhook', true)"
+              >
+                {{ T.geheimnis.ersetzen }}
+              </button>
+            </span>
+            <span class="z-field__hint">{{ T.geheimnis.gesetztHinweis }}</span>
+          </div>
+        }
+      }
+      @case ('telegram') {
+        @if (model().replaceToken) {
+          <z-field
+            [label]="T.telegram.token"
+            for="channel-telegram-token"
+            [hint]="T.telegram.tokenHinweis"
+            [error]="fieldError(channelForm.telegramToken())"
+          >
+            <input
+              zInput
+              mono
+              id="channel-telegram-token"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              [formField]="channelForm.telegramToken"
+            />
+          </z-field>
+          @if (model().hasToken) {
+            <button zBtn="ghost" size="sm" type="button" (click)="replaceSecret('token', false)">
+              {{ T.geheimnis.behalten }}
+            </button>
+          }
+        } @else {
+          <div class="z-stack" data-testid="secret-token">
+            <span class="body-sm">{{ T.telegram.token }}</span>
+            <span class="z-cluster">
+              <z-badge status="success" dot>{{ T.geheimnis.gesetzt }}</z-badge>
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [attr.aria-label]="T.geheimnis.ersetzen + ': ' + T.telegram.token"
+                (click)="replaceSecret('token', true)"
+              >
+                {{ T.geheimnis.ersetzen }}
+              </button>
+            </span>
+            <span class="z-field__hint">{{ T.geheimnis.gesetztHinweis }}</span>
+          </div>
+        }
+        <z-field
+          [label]="T.telegram.chatId"
+          for="channel-telegram-chat"
+          [hint]="T.telegram.chatIdHinweis"
+          [error]="fieldError(channelForm.telegramChatId())"
+        >
+          <input
+            zInput
+            mono
+            id="channel-telegram-chat"
+            autocomplete="off"
+            spellcheck="false"
+            [formField]="channelForm.telegramChatId"
+          />
+        </z-field>
+      }
+    }
+  </form>
+
+  <ng-container zDialogActions>
+    <button zBtn="ghost" type="button" (click)="ref.close()">{{ T.abbrechen }}</button>
+    <button zBtn="primary" type="submit" form="channel-form" [loading]="busy()">
+      {{ editing ? T.speichern : T.anlegen }}
+    </button>
+  </ng-container>
+</z-dialog>

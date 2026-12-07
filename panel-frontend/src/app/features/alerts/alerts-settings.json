@@ -1,0 +1,44 @@
+{
+  "watchBackoffInitialMs": 1000,
+  "watchBackoffMaxMs": 30000,
+  "watchFailuresBeforePolling": 3,
+  "pollIntervalMs": 15000,
+  "streamRetryMs": 60000,
+  "openLimit": 200,
+  "resolvedLimit": 50,
+  "commentMaxLength": 500,
+  "silenceDurationsSeconds": [3600, 14400, 28800, 86400, 604800],
+  "silenceDefaultSeconds": 3600,
+  "silenceMaxDays": 30,
+  "rules": {
+    "nameMaxLength": 128,
+    "descriptionMaxLength": 1024,
+    "forSecondsMax": 86400,
+    "forSecondsDefault": 300,
+    "repeatSecondsMax": 604800,
+    "repeatSecondsDefault": 3600,
+    "loadMax": 1000,
+    "rateMax": 100000000000,
+    "unitPatternMaxLength": 256,
+    "unitPatternsMax": 32,
+    "mountMaxLength": 256,
+    "eventKindMaxLength": 64,
+    "defaults": {
+      "cpu": 90,
+      "mem": 90,
+      "disk": 90,
+      "load": 2,
+      "swap": 80,
+      "netRx": 100000000,
+      "netTx": 100000000
+    }
+  },
+  "channels": {
+    "nameMaxLength": 128,
+    "smtpDefaultPort": 587,
+    "smtpMaxRecipients": 20,
+    "secretMaxLength": 4096,
+    "hostMaxLength": 253,
+    "addressMaxLength": 254
+  }
+}

@@ -17,7 +17,7 @@ and was wired with `ng generate zenit-ui:ng-add --themes`.
 
 | Command | What it does |
 | --- | --- |
-| `npm start` | `ng serve` on :4200; `proxy.conf.json` forwards `/zenitdeck.*`, `/install.sh` and `/releases` to the panel on `http://localhost:8080` |
+| `npm start` | `ng serve` on :4200; `proxy.conf.json` forwards `/zenitdeck.*`, `/install.sh`, `/releases` and the terminal WebSocket `/ws` to the panel on `http://localhost:8080` (the panel checks the `Origin` of `/ws/terminal`, so set its `public_url` to `http://localhost:4200` for this setup) |
 | `npm run build` | production build into `dist/panel-frontend` |
 | `npm test` | unit tests (Vitest, jsdom, headless) |
 | `npm run lint` | angular-eslint plus a check that `public/theme-init.js` is current |
@@ -32,7 +32,14 @@ and was wired with `ng generate zenit-ui:ng-add --themes`.
   formatting, settings (`core/settings/app-settings.json`).
 - `src/app/i18n/texte.ts`: every German UI text in one place.
 - `src/app/pages`: login (password, then TOTP), server list, server detail, "coming later" pages.
-- `src/app/shared`: label editor and form helpers built from zenit-ui building blocks.
+- `src/app/features`: one folder per feature with its API wrapper, error mapping, settings
+  (`*-settings.json` behind an injection token), components and `*.routes.ts`:
+  `server-services` (units and journal), `updates` (updates, job progress, fleet overview),
+  `clusters` (logical clusters, drift, maintenance mode, cluster filter), `rollouts`,
+  `alerts` (alerts, rules, channels, header badge) and `terminal` (web terminal, session
+  audit and replay). Their texts live in `i18n/texte.ts` like all others.
+- `src/app/shared`: label editor, form helpers, the fresh-second-factor flow (`step-up`) and the
+  tab bar of the server pages (`server-nav`), built from zenit-ui building blocks.
 - `src/app/placeholders`: stand-ins for components zenit-ui does not have yet, see
   `docs/zenit-ui-requests.md` in the repository root.
 

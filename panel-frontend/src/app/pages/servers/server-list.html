@@ -17,25 +17,28 @@
   }
 
   @if (filterActive() || rows().length > 0) {
-    <z-field
-      [label]="T.filterLabel"
-      for="server-filter"
-      [hint]="T.filterHinweis"
-      [error]="fieldError(filterForm.filter())"
-    >
-      <z-input-group icon="filter_list">
-        <input
-          zInput
-          mono
-          id="server-filter"
-          type="search"
-          autocomplete="off"
-          spellcheck="false"
-          placeholder="env=prod"
-          [formField]="filterForm.filter"
-        />
-      </z-input-group>
-    </z-field>
+    <div class="z-cluster">
+      <z-field
+        [label]="T.filterLabel"
+        for="server-filter"
+        [hint]="T.filterHinweis"
+        [error]="fieldError(filterForm.filter())"
+      >
+        <z-input-group icon="filter_list">
+          <input
+            zInput
+            mono
+            id="server-filter"
+            type="search"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="env=prod"
+            [formField]="filterForm.filter"
+          />
+        </z-input-group>
+      </z-field>
+      <app-cluster-filter [(clusterId)]="cluster" (membersChange)="clusterMembers.set($event)" />
+    </div>
   }
 
   <div class="z-cluster" data-testid="live-status">

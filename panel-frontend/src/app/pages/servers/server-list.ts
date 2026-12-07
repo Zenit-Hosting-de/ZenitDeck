@@ -42,6 +42,7 @@ import { Session } from '../../core/auth/session';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { TEXTE } from '../../i18n/texte';
 import { fieldError } from '../../shared/forms';
+import { ClusterFilter, filterByMembers } from '../../features/clusters/cluster-filter';
 import { parseLabelFilter, sameLabels } from '../../shared/label-editor/labels';
 import { PhUsageMeter } from '../../placeholders/usage-meter/usage-meter';
 import { EnrollDialog } from './enroll-dialog';
@@ -61,6 +62,7 @@ const SKELETON_DELAY_MS = 300;
 @Component({
   selector: 'app-server-list',
   imports: [
+    ClusterFilter,
     EnrollTokens,
     FormField,
     PhUsageMeter,
@@ -132,7 +134,14 @@ export class ServerList {
     equal: sameLabels,
   });
 
-  protected readonly filterActive = computed(() => Object.keys(this.selector()).length > 0);
+  /** Chosen logical cluster; empty shows the servers of all clusters. */
+  protected readonly cluster = signal('');
+  /** Server ids of the chosen cluster, `null` while no cluster is chosen. */
+  protected readonly clusterMembers = signal<ReadonlySet<string> | null>(null);
+
+  protected readonly filterActive = computed(
+    () => Object.keys(this.selector()).length > 0 || this.cluster() !== '',
+  );
 
   protected readonly servers = resource({
     params: () => ({ labels: this.selector() }),
@@ -156,7 +165,7 @@ export class ServerList {
     if (!this.servers.hasValue()) {
       return [];
     }
-    const rows = toServerRows(this.servers.value(), {
+    const rows = toServerRows(filterByMembers(this.servers.value(), this.clusterMembers()), {
       now: this.now(),
       locale: this.settings.locale,
       samples: this.feed.samples(),
@@ -198,6 +207,7 @@ export class ServerList {
   protected resetFilter(): void {
     this.filterForm().reset({ filter: '' });
     this.filterModel.set({ filter: '' });
+    this.cluster.set('');
   }
 
   /** Opens the "add server" dialog and refreshes the list once it closes. */

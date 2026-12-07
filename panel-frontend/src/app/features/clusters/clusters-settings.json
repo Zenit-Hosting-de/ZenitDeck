@@ -1,0 +1,22 @@
+{
+  "listRefreshMs": 30000,
+  "detailRefreshMs": 30000,
+  "healthConcurrency": 4,
+  "limits": {
+    "nameMaxLength": 63,
+    "descriptionMaxLength": 1000,
+    "rolesPerMember": 16,
+    "itemNameMaxLength": 63,
+    "sysctlKeysMax": 200,
+    "sysctlValueMaxLength": 4096,
+    "ntpServersMax": 10,
+    "ntpMaxOffsetSeconds": 3600,
+    "packagesMax": 200,
+    "specMaxBytes": 65536
+  },
+  "maintenance": {
+    "maxDurationDays": 30,
+    "reasonMaxLength": 500,
+    "defaultDurationHours": 2
+  }
+}
