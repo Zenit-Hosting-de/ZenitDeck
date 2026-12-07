@@ -34,6 +34,7 @@ type Config struct {
 	Panel   Panel   `json:"panel"`
 	Metrics Metrics `json:"metrics"`
 	Clock   Clock   `json:"clock"`
+	Outbox  Outbox  `json:"outbox"`
 	Policy  Policy  `json:"policy"`
 	Log     Log     `json:"log"`
 }
@@ -48,6 +49,24 @@ type Clock struct {
 	// 0 never corrects. Metric timestamps always use the corrected time.
 	MaxCorrectionSeconds int `json:"max_correction_seconds"`
 }
+
+// Outbox bounds the result outbox in the state directory: results of actions
+// that finish while the panel is unreachable are stored there and sent after
+// the next Welcome (ARCHITECTURE.md 3.6). When a limit is exceeded the oldest
+// results are dropped and reported with a results_dropped event.
+type Outbox struct {
+	MaxEntries int `json:"max_entries"`
+	MaxBytes   int `json:"max_bytes"`
+}
+
+// Defaults and limits for the outbox section.
+const (
+	DefaultOutboxMaxEntries = 256
+	DefaultOutboxMaxBytes   = 16 << 20
+	MaxOutboxEntries        = 100000
+	MinOutboxBytes          = 64 << 10
+	MaxOutboxBytes          = 1 << 30
+)
 
 // Defaults and limits for the clock section.
 const (
@@ -123,7 +142,8 @@ func Default() Config {
 			BufferMaxMinutes: DefaultMetricsBufferMaxMinutes,
 			BatchMaxSamples:  DefaultMetricsBatchMaxSamples,
 		},
-		Clock: Clock{MaxCorrectionSeconds: DefaultClockMaxCorrectionSeconds},
+		Clock:  Clock{MaxCorrectionSeconds: DefaultClockMaxCorrectionSeconds},
+		Outbox: Outbox{MaxEntries: DefaultOutboxMaxEntries, MaxBytes: DefaultOutboxMaxBytes},
 		Policy: Policy{
 			Terminal:   true,
 			Files:      FilesPolicy{Enabled: true, AllowedRoots: []string{"/etc", "/srv", "/var/log", "/home"}},
@@ -282,6 +302,12 @@ func (c Config) Validate() error {
 	}
 	if c.Clock.MaxCorrectionSeconds < 0 || c.Clock.MaxCorrectionSeconds > MaxClockMaxCorrectionSeconds {
 		add("clock.max_correction_seconds", fmt.Errorf("must be between 0 and %d", MaxClockMaxCorrectionSeconds))
+	}
+	if c.Outbox.MaxEntries < 1 || c.Outbox.MaxEntries > MaxOutboxEntries {
+		add("outbox.max_entries", fmt.Errorf("must be between 1 and %d", MaxOutboxEntries))
+	}
+	if c.Outbox.MaxBytes < MinOutboxBytes || c.Outbox.MaxBytes > MaxOutboxBytes {
+		add("outbox.max_bytes", fmt.Errorf("must be between %d and %d", MinOutboxBytes, MaxOutboxBytes))
 	}
 	for i, r := range c.Policy.Files.AllowedRoots {
 		if !filepath.IsAbs(r) || filepath.Clean(r) != r {

@@ -209,6 +209,14 @@ func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	metricsBuf := metrics.NewBuffer(metrics.CapacityFor(metricsInterval, cfg.Metrics.BufferMaxMinutes))
 
+	// Results of actions that finish while the panel is unreachable survive
+	// reconnects and restarts in the outbox (ARCHITECTURE.md 3.6).
+	outbox, err := conn.OpenOutbox(filepath.Join(*stateDir, conn.OutboxDir),
+		cfg.Outbox.MaxEntries, int64(cfg.Outbox.MaxBytes), log.With("component", "outbox"))
+	if err != nil {
+		return err
+	}
+
 	client, err := conn.New(conn.Options{
 		Config:          cfg,
 		Store:           store,
@@ -221,6 +229,7 @@ func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
 		Metrics:         metricsBuf,
 		MetricsInterval: metricsInterval,
 		MetricsBatchMax: cfg.Metrics.BatchMaxSamples,
+		Outbox:          outbox,
 	})
 	if err != nil {
 		return err

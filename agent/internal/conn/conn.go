@@ -5,6 +5,10 @@
 // Welcome, then runs heartbeats, certificate renewal and signed action
 // handling until the stream breaks. Run reconnects forever with exponential
 // backoff and jitter.
+//
+// Accepted actions run for the lifetime of Run, not of the connection: a
+// result that finishes while the panel is unreachable is stored in the
+// Outbox and sent right after the next Welcome (ARCHITECTURE.md 3.6).
 package conn
 
 import (
@@ -76,6 +80,10 @@ type Options struct {
 	// MetricsBatchMax caps the number of samples per MetricsBatch message.
 	MetricsBatchMax int
 
+	// Outbox stores results that could not be delivered because the control
+	// stream was down. Nil drops (and logs) such results.
+	Outbox *Outbox
+
 	// Backoff overrides the reconnect backoff (tests).
 	Backoff *Backoff
 	// WelcomeTimeout overrides DefaultWelcomeTimeout (tests).
@@ -99,6 +107,17 @@ type Client struct {
 	heartbeatSq uint64
 	// reportedDrops is the buffer drop count last reported to the panel.
 	reportedDrops uint64
+
+	// runCtx is the context of Run; accepted actions derive from it so they
+	// survive a reconnect. actions tracks their goroutines.
+	runCtx  context.Context
+	actions sync.WaitGroup
+	// deliverMu guards cur, the session results and progress are sent to
+	// (nil while disconnected). Senders hold the read lock while queueing,
+	// so once the session end has taken the write lock no message can slip
+	// into the session's queue after it was drained.
+	deliverMu sync.RWMutex
+	cur       *session
 }
 
 // New creates a client for an enrolled agent.
@@ -129,6 +148,7 @@ func New(opts Options) (*Client, error) {
 		keys:     keys,
 		identity: id,
 		running:  map[string]context.CancelFunc{},
+		runCtx:   context.Background(),
 	}
 	c.verifier = &actions.Verifier{
 		AgentID:    id.AgentID,
@@ -164,8 +184,12 @@ func CapabilitiesFromPolicy(p config.Policy) *agentv1.Capabilities {
 	return caps
 }
 
-// Run keeps the control stream connected until ctx is canceled.
+// Run keeps the control stream connected until ctx is canceled. Before it
+// returns, it waits for running actions (canceled with ctx) so that their
+// results end up in the outbox.
 func (c *Client) Run(ctx context.Context) error {
+	c.runCtx = ctx
+	defer c.actions.Wait()
 	b := DefaultBackoff()
 	if c.opts.Backoff != nil {
 		b = *c.opts.Backoff
@@ -275,6 +299,20 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 	}
 	interval := s.applyWelcome(welcome)
 
+	c.deliverMu.Lock()
+	c.cur = s
+	c.deliverMu.Unlock()
+	// Results stored while disconnected go out first, before the writer
+	// starts (the stream is not used concurrently yet).
+	if err := s.flushOutbox(); err != nil {
+		cancel(err)
+		c.deliverMu.Lock()
+		c.cur = nil
+		c.deliverMu.Unlock()
+		s.requeueUnsent()
+		return true, err
+	}
+
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); s.writeLoop() }()
@@ -286,10 +324,42 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 
 	err = s.readLoop()
 	cancel(err)
-	s.actions.Wait()
+	// From here on, results go to the outbox instead of this session.
+	c.deliverMu.Lock()
+	c.cur = nil
+	c.deliverMu.Unlock()
 	wg.Wait()
 	s.requeueUnsent()
 	return true, err
+}
+
+// deliver sends a message of an action (progress or result) over the current
+// session. A result that cannot be queued because no session is up is stored
+// in the outbox; progress is dropped.
+func (c *Client) deliver(m *agentv1.AgentMessage) {
+	c.deliverMu.RLock()
+	s := c.cur
+	ok := s != nil && s.send(m)
+	c.deliverMu.RUnlock()
+	if !ok {
+		c.storeResult(m.GetActionResult())
+	}
+}
+
+// storeResult puts an undeliverable result into the outbox.
+func (c *Client) storeResult(res *agentv1.ActionResult) {
+	if res == nil {
+		return
+	}
+	if c.opts.Outbox == nil {
+		c.log.Warn("action result lost: panel unreachable and no outbox configured", "action_id", res.GetActionId())
+		return
+	}
+	if err := c.opts.Outbox.Put(res); err != nil {
+		c.log.Error("store action result in outbox", "action_id", res.GetActionId(), "err", err)
+		return
+	}
+	c.log.Info("panel unreachable, action result stored in outbox", "action_id", res.GetActionId())
 }
 
 // describeStreamError logs a hint when the panel refuses the agent identity:
@@ -406,14 +476,51 @@ func signingKeysEqual(a, b []*agentv1.SigningKey) bool {
 
 // session holds the per-connection state.
 type session struct {
-	client  *Client
-	stream  agentv1.AgentGatewayService_ControlClient
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
-	out     chan *agentv1.AgentMessage
-	actions sync.WaitGroup
+	client *Client
+	stream agentv1.AgentGatewayService_ControlClient
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	out    chan *agentv1.AgentMessage
 	// failed is the message whose Send failed (written by writeLoop only).
 	failed *agentv1.AgentMessage
+}
+
+// flushOutbox sends the stored results directly on the stream and removes
+// each one after it was handed to the transport, then reports results that
+// were dropped because the outbox was full. It must run before writeLoop.
+func (s *session) flushOutbox() error {
+	c := s.client
+	ob := c.opts.Outbox
+	if ob == nil {
+		return nil
+	}
+	entries, err := ob.Entries()
+	if err != nil {
+		c.log.Error("read outbox", "err", err)
+		return nil
+	}
+	for _, e := range entries {
+		if err := s.stream.Send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionResult{ActionResult: e.Result}}); err != nil {
+			return fmt.Errorf("send stored result: %w", err)
+		}
+		if err := ob.Remove(e.Name); err != nil {
+			c.log.Error("remove delivered result from outbox", "file", e.Name, "err", err)
+		}
+	}
+	if len(entries) > 0 {
+		c.log.Info("delivered stored action results", "count", len(entries))
+	}
+	if n := ob.TakeDropped(); n > 0 {
+		if !s.send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_Event{Event: &agentv1.Event{
+			Kind:       "results_dropped",
+			Message:    fmt.Sprintf("%d action results dropped while the panel was unreachable (outbox full)", n),
+			Attributes: map[string]string{"count": fmt.Sprint(n)},
+			Time:       timestamppb.New(c.clock.Now()),
+		}}}) {
+			ob.restoreDropped(n)
+		}
+	}
+	return nil
 }
 
 // send queues a message for the writer; it gives up when the session ends.
@@ -496,26 +603,29 @@ func (s *session) flushMetrics() bool {
 }
 
 // requeueUnsent returns metric samples that were queued but never handed to
-// the transport back to the buffer, so they are sent on the next connection.
-// It must only be called after all producers and the writer have stopped.
+// the transport back to the buffer and stores such action results in the
+// outbox, so both are sent on the next connection. It must only be called
+// after all producers and the writer have stopped (or switched to the
+// outbox).
 func (s *session) requeueUnsent() {
-	if s.client.opts.Metrics == nil {
-		return
-	}
 	var samples []*agentv1.MetricSample
+	take := func(m *agentv1.AgentMessage) {
+		samples = append(samples, m.GetMetrics().GetSamples()...)
+		s.client.storeResult(m.GetActionResult())
+	}
 	if s.failed != nil {
-		samples = append(samples, s.failed.GetMetrics().GetSamples()...)
+		take(s.failed)
 	}
 drain:
 	for {
 		select {
 		case m := <-s.out:
-			samples = append(samples, m.GetMetrics().GetSamples()...)
+			take(m)
 		default:
 			break drain
 		}
 	}
-	if len(samples) > 0 {
+	if len(samples) > 0 && s.client.opts.Metrics != nil {
 		s.client.opts.Metrics.Requeue(samples)
 	}
 }
@@ -662,7 +772,9 @@ func (s *session) handleAction(sa *agentv1.SignedAction) {
 	e := acc.Envelope
 	log := c.log.With("action_id", e.GetActionId(), "kind", acc.Kind, "requested_by", e.GetRequestedBy(), "audit_id", e.GetAuditId())
 
-	actx, acancel := context.WithCancel(s.ctx)
+	// The action outlives the connection; its result is delivered over the
+	// session that is up when it finishes, or stored in the outbox.
+	actx, acancel := context.WithCancel(c.runCtx)
 	c.mu.Lock()
 	c.running[e.GetActionId()] = acancel
 	c.mu.Unlock()
@@ -672,9 +784,9 @@ func (s *session) handleAction(sa *agentv1.SignedAction) {
 		ActionId: e.GetActionId(), Status: agentv1.AckStatus_ACK_STATUS_ACCEPTED,
 	}}})
 
-	s.actions.Add(1)
+	c.actions.Add(1)
 	go func() {
-		defer s.actions.Done()
+		defer c.actions.Done()
 		defer func() {
 			acancel()
 			c.mu.Lock()
@@ -683,7 +795,7 @@ func (s *session) handleAction(sa *agentv1.SignedAction) {
 		}()
 		start := time.Now()
 		progress := func(msg string, pct uint32) {
-			s.send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionProgress{ActionProgress: &agentv1.ActionProgress{
+			c.deliver(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionProgress{ActionProgress: &agentv1.ActionProgress{
 				ActionId: e.GetActionId(), Message: msg, Percent: pct,
 			}}})
 		}
@@ -697,7 +809,7 @@ func (s *session) handleAction(sa *agentv1.SignedAction) {
 		} else {
 			log.Warn("action finished", attrs...)
 		}
-		s.send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionResult{ActionResult: res}})
+		c.deliver(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionResult{ActionResult: res}})
 	}()
 }
 

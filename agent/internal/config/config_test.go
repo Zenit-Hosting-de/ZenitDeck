@@ -76,6 +76,20 @@ func TestParse(t *testing.T) {
 			}},
 		{name: "negative clock correction", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "clock": {"max_correction_seconds": -1}}`, wantErr: "clock.max_correction_seconds"},
 		{name: "too large clock correction", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "clock": {"max_correction_seconds": 86401}}`, wantErr: "clock.max_correction_seconds"},
+		{name: "outbox default", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}}`,
+			check: func(t *testing.T, c Config) {
+				if c.Outbox.MaxEntries != DefaultOutboxMaxEntries || c.Outbox.MaxBytes != DefaultOutboxMaxBytes {
+					t.Fatalf("outbox %+v", c.Outbox)
+				}
+			}},
+		{name: "outbox overrides", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "outbox": {"max_entries": 10, "max_bytes": 1048576}}`,
+			check: func(t *testing.T, c Config) {
+				if c.Outbox.MaxEntries != 10 || c.Outbox.MaxBytes != 1<<20 {
+					t.Fatalf("outbox %+v", c.Outbox)
+				}
+			}},
+		{name: "outbox without entries", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "outbox": {"max_entries": 0}}`, wantErr: "outbox.max_entries"},
+		{name: "outbox too small", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "outbox": {"max_bytes": 1024}}`, wantErr: "outbox.max_bytes"},
 		{name: "bad level", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "log": {"level": "loud"}}`, wantErr: "log.level"},
 		{name: "trailing data", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}} {}`, wantErr: "trailing"},
 		{name: "not json", json: `nope`, wantErr: "parse config"},

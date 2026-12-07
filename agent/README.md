@@ -103,6 +103,14 @@ All files are written atomically (temporary file, fsync, rename, directory fsync
   pinned CA. Each action is answered with `ActionAck` ACCEPTED/REJECTED
   (with a reason) and, when accepted, `ActionResult`. `Cancel` cancels the
   action's context.
+- Accepted actions keep running when the connection drops. A result that
+  cannot be sent is stored in `<state-dir>/outbox` (one file per result,
+  mode 0600) and sent right after the next `Welcome`, also after an agent
+  restart (stopping the agent cancels running actions and stores their
+  `canceled` results). The outbox is bounded by `outbox.max_entries`
+  (default 256) and `outbox.max_bytes` (default 16 MiB); the oldest results
+  are dropped first and reported in a `results_dropped` event. Undecodable
+  files are moved to `outbox/quarantine`.
 - Certificate renewal starts at 2/3 of the certificate lifetime. The agent
   sends a `CertificateRequest` with a CSR from the same key. On
   `CertificateRenewal` it checks the certificate (same key, pinned CA, same
