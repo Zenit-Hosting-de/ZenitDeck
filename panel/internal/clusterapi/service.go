@@ -353,6 +353,9 @@ func (s *Service) rolloutErr(what string, err error) error {
 		return connect.NewError(connect.CodeNotFound, err)
 	case errors.Is(err, rollout.ErrConflict):
 		return connect.NewError(connect.CodeFailedPrecondition, err)
+	case errors.Is(err, rollout.ErrInvalidDefinition):
+		s.d.Log.Error(what, "err", err)
+		return connect.NewError(connect.CodeFailedPrecondition, rollout.ErrInvalidDefinition)
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return connect.NewError(connect.CodeCanceled, err)
 	}

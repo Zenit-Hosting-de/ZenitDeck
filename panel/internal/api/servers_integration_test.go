@@ -26,6 +26,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/migrations"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
@@ -292,5 +293,114 @@ func TestRevokeAgentCertificatesHandler(t *testing.T) {
 	}
 	if _, err := q.ActiveAgentCert(context.Background(), id); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("active certificate left: %v", err)
+	}
+}
+
+// TestDeleteServerCancelsQueuedJobs deletes a server with a scheduled
+// install, a queued refresh and a running job: the queued ones are canceled
+// in the delete transaction (audited count), never claimed afterwards, and
+// the running one is left to the disconnect path.
+func TestDeleteServerCancelsQueuedJobs(t *testing.T) {
+	pool := startDB(t)
+	ctx := context.Background()
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	jcfg := jobs.DefaultConfig()
+	jcfg.PollInterval.Duration = 100 * time.Millisecond
+	jcfg.InstanceID = "delete-test"
+	eng, err := jobs.New(pool, jcfg, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	claimed := map[uuid.UUID]bool{}
+	for _, kind := range []string{"updates.install", "updates.refresh"} {
+		if err := eng.Register(kind, func(_ context.Context, j *jobs.Job) (any, error) {
+			mu.Lock()
+			claimed[j.ID] = true
+			mu.Unlock()
+			return nil, nil
+		}, jobs.KindOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := NewServerHandler(pool, nil, &fakeGateway{}, audit.New(pool, quiet), quiet, ServerOptions{
+		PingTimeout: 300 * time.Millisecond, FreshMFAWindow: 5 * time.Minute, Jobs: eng,
+	})
+	srv := createServer(t, pool, "doomed")
+	other := createServer(t, pool, "survivor")
+	enqueue := func(kind string, target uuid.UUID, runAt time.Time) uuid.UUID {
+		rec, err := eng.Enqueue(ctx, pool, kind, map[string]string{}, jobs.EnqueueOptions{
+			RunAt: runAt, TargetKind: "server", TargetID: target.String(), CreatedBy: "op"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec.ID
+	}
+	scheduled := enqueue("updates.install", srv, time.Now().Add(2*time.Second))
+	queued := enqueue("updates.refresh", srv, time.Time{})
+	running := enqueue("updates.refresh", srv, time.Now().Add(time.Hour))
+	if _, err := pool.Exec(ctx, `UPDATE jobs SET state = 'running', locked_by = 'elsewhere', locked_until = now() + interval '1 hour' WHERE id = $1`, running); err != nil {
+		t.Fatal(err)
+	}
+	keep := enqueue("updates.refresh", other, time.Now().Add(time.Hour))
+
+	admin := auth.WithPrincipal(ctx, auth.Principal{UserID: uuid.New(), Username: "admin", Role: auth.RoleAdmin, MFA: true, MFAAt: time.Now()})
+	if _, err := h.DeleteServer(admin, connect.NewRequest(&apiv1.DeleteServerRequest{Id: srv.String(), ConfirmName: "doomed"})); err != nil {
+		t.Fatal(err)
+	}
+	state := func(id uuid.UUID) jobs.Record {
+		rec, err := eng.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	tests := []struct {
+		name  string
+		id    uuid.UUID
+		state jobs.State
+	}{
+		{"scheduled install canceled", scheduled, jobs.StateCanceled},
+		{"queued refresh canceled", queued, jobs.StateCanceled},
+		{"running job left alone", running, jobs.StateRunning},
+		{"other server untouched", keep, jobs.StateQueued},
+	}
+	for _, tt := range tests {
+		rec := state(tt.id)
+		if jobs.State(rec.State) != tt.state {
+			t.Errorf("%s: state = %s", tt.name, rec.State)
+		}
+		if tt.state == jobs.StateCanceled && (rec.Error != "server deleted" || rec.CanceledBy != "admin" || rec.FinishedAt == nil) {
+			t.Errorf("%s: record = %+v", tt.name, rec)
+		}
+	}
+	var raw []byte
+	if err := pool.QueryRow(ctx, "SELECT details FROM audit_log WHERE action = 'server.delete' AND target_id = $1 AND result = 'ok'",
+		srv.String()).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var d map[string]any
+	if err := json.Unmarshal(raw, &d); err != nil || d["canceled_jobs"] != float64(2) {
+		t.Fatalf("audit details %s (%v)", raw, err)
+	}
+	evs, err := eng.Events(ctx, scheduled, 0, 10)
+	if err != nil || len(evs) == 0 || evs[len(evs)-1].State != jobs.StateCanceled {
+		t.Fatalf("events = %+v, %v", evs, err)
+	}
+
+	// Past the scheduled time the engine claims nothing of the deleted server.
+	rctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { _ = eng.Run(rctx); close(done) }()
+	time.Sleep(3 * time.Second)
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if claimed[scheduled] || claimed[queued] {
+		t.Fatalf("a canceled job was claimed: %v", claimed)
+	}
+	if rec := state(scheduled); jobs.State(rec.State) != jobs.StateCanceled {
+		t.Fatalf("scheduled install = %s", rec.State)
 	}
 }

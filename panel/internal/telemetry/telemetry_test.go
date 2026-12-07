@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -108,5 +109,60 @@ zenitdeck_certificate_not_after_timestamp_seconds{cert="agent_gateway"} 1.9e+09
 `
 	if err := testutil.GatherAndCompare(m.Registry(), strings.NewReader(want), "zenitdeck_certificate_not_after_timestamp_seconds"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDomainMetricsRegistered(t *testing.T) {
+	m := New()
+	tests := []struct {
+		metric string
+		series int
+	}{
+		{"zenitdeck_rollouts_finished_total", len(RolloutFinalStatuses)},
+		{"zenitdeck_drift_checks_total", 3},
+		{"zenitdeck_update_refreshes_total", 2},
+		{"zenitdeck_update_installs_total", len(InstallResults)},
+		{"zenitdeck_service_control_total", 2 * len(ServiceOps)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.metric, func(t *testing.T) {
+			if n := testutil.CollectAndCount(m.Registry(), tt.metric); n != tt.series {
+				t.Fatalf("%d series, want %d", n, tt.series)
+			}
+		})
+	}
+}
+
+func TestCountCollectors(t *testing.T) {
+	tests := []struct {
+		name    string
+		active  map[string]int64
+		pending int64
+		err     error
+		want    string
+	}{
+		{name: "counts", active: map[string]int64{RolloutRunning: 2, RolloutPausedOnFailure: 1, "bogus": 9}, pending: 3, want: `
+# HELP zenitdeck_rollouts_active Rollouts that are not final (all panel instances) by status, read once per scrape.
+# TYPE zenitdeck_rollouts_active gauge
+zenitdeck_rollouts_active{status="paused"} 0
+zenitdeck_rollouts_active{status="paused_on_failure"} 1
+zenitdeck_rollouts_active{status="pending"} 0
+zenitdeck_rollouts_active{status="running"} 2
+# HELP zenitdeck_servers_security_updates_pending Servers with at least one pending security update (last refresh), read once per scrape.
+# TYPE zenitdeck_servers_security_updates_pending gauge
+zenitdeck_servers_security_updates_pending 3
+`},
+		{name: "query error exports nothing", err: errors.New("db down"), want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := New()
+			m.RegisterRolloutsActive(time.Second, func(context.Context) (map[string]int64, error) { return tt.active, tt.err })
+			m.RegisterSecurityUpdatesPending(time.Second, func(context.Context) (int64, error) { return tt.pending, tt.err })
+			if err := testutil.GatherAndCompare(m.Registry(), strings.NewReader(tt.want),
+				"zenitdeck_rollouts_active", "zenitdeck_servers_security_updates_pending"); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

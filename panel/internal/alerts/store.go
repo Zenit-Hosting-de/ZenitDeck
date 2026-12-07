@@ -22,6 +22,7 @@ type EvalStore interface {
 	ListAlertRuleChannels(ctx context.Context) ([]sqlc.AlertRuleChannel, error)
 	ListAlertServers(ctx context.Context) ([]sqlc.ListAlertServersRow, error)
 	ListServerLabels(ctx context.Context) ([]sqlc.ServerLabel, error)
+	ListAlertClusterMembers(ctx context.Context) ([]sqlc.ListAlertClusterMembersRow, error)
 	AlertLatestMetrics(ctx context.Context, since time.Time) ([]sqlc.AlertLatestMetricsRow, error)
 	AlertLatestDiskUsage(ctx context.Context, since time.Time) ([]sqlc.AlertLatestDiskUsageRow, error)
 	ListActiveAlertSilences(ctx context.Context, now time.Time) ([]sqlc.AlertSilence, error)
@@ -39,6 +40,13 @@ var _ EvalStore = (*sqlc.Queries)(nil)
 // end of the window. Only entries in the future matter.
 type MaintenanceSource interface {
 	MaintenanceUntil(ctx context.Context) (map[uuid.UUID]time.Time, error)
+}
+
+// PlannedRebootSource reports servers with a planned reboot in progress:
+// server id -> end of the server_offline suppression (implemented by
+// *updates.PlannedReboots).
+type PlannedRebootSource interface {
+	PlannedReboots() map[uuid.UUID]time.Time
 }
 
 // NoMaintenance is a MaintenanceSource without maintenance windows.

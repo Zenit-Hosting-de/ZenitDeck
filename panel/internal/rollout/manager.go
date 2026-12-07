@@ -19,7 +19,19 @@
 // as child jobs whose id is stored on the step, so the runner waits for the
 // same job again; anything else is marked failed ("outcome unknown").
 // Manager.Run additionally re-enqueues runners of active workflows that lost
-// theirs (e.g. attempts exhausted by repeated crashes).
+// theirs (job row missing, or a runner that ended without finishing the
+// workflow). A runner job that ended failed (attempts exhausted, permanent
+// error) fails the workflow (audit rollout.fail); a canceled runner job
+// aborts it (audit rollout.abort). Runner jobs cannot be canceled through
+// the job API (UpdateService.CancelJob): AbortRollout is the way to stop a
+// rollout.
+//
+// # Stored definition
+//
+// Target, action, strategy and plan are stored as JSON. A row that does not
+// decode (corrupt, or written by an incompatible version) is never executed:
+// Get returns ErrInvalidDefinition and the runner fails the workflow with
+// "stored rollout definition is invalid".
 //
 // # Maintenance
 //
@@ -34,6 +46,7 @@
 package rollout
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,6 +65,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/drift"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 )
 
 // KindRun is the job kind of the rollout runner.
@@ -82,6 +96,8 @@ type Deps struct {
 	Health   HealthProber
 	Audit    Auditor
 	Log      *slog.Logger
+	// Metrics records zenitdeck_rollouts_finished_total (nil: not exported).
+	Metrics *telemetry.Metrics
 }
 
 // Manager plans, starts, controls and executes rollouts.
@@ -102,6 +118,7 @@ func New(d Deps, cfg Config) (*Manager, error) {
 		return nil, errors.New("rollout: missing dependency")
 	}
 	d.Log = d.Log.With("component", "rollout")
+	d.Metrics = telemetry.Discard(d.Metrics)
 	return &Manager{Deps: d, cfg: cfg, q: sqlc.New(d.Pool), hub: newHub(), now: time.Now}, nil
 }
 
@@ -113,6 +130,10 @@ var (
 	// ErrConflict: another active rollout targets one of the servers, or the
 	// state transition is not allowed in the current status.
 	ErrConflict = errors.New("conflict")
+	// ErrInvalidDefinition: the stored target, action, strategy, plan or a
+	// step action of a workflow does not decode. Such a workflow is never
+	// executed.
+	ErrInvalidDefinition = errors.New("stored rollout definition is invalid")
 )
 
 // Actor is who performs an action (for the audit log and created_by).
@@ -429,12 +450,26 @@ func (m *Manager) Get(ctx context.Context, id uuid.UUID) (Rollout, error) {
 	if err != nil {
 		return Rollout{}, err
 	}
-	ro := fromRow(wf)
+	ro, derr := fromRow(wf)
+	errs := []error{derr}
 	ro.Steps = make([]Step, 0, len(steps))
 	for _, s := range steps {
-		ro.Steps = append(ro.Steps, stepFromRow(s))
+		st, err := stepFromRow(s)
+		errs = append(errs, err)
+		ro.Steps = append(ro.Steps, st)
 	}
-	return ro, nil
+	// On ErrInvalidDefinition the partially decoded rollout is returned as
+	// well, so that it can still be shown and aborted.
+	return ro, errors.Join(errs...)
+}
+
+// tolerateInvalid turns ErrInvalidDefinition into success for callers that
+// only display a rollout.
+func tolerateInvalid(ro Rollout, err error) (Rollout, error) {
+	if errors.Is(err, ErrInvalidDefinition) {
+		return ro, nil
+	}
+	return ro, err
 }
 
 // ListFilter filters List.
@@ -464,7 +499,15 @@ func (m *Manager) List(ctx context.Context, f ListFilter) ([]Rollout, error) {
 	}
 	out := make([]Rollout, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, fromRow(r))
+		ro, err := fromRow(r)
+		if err != nil {
+			// Listed anyway (so it can be found and aborted); never executed.
+			m.Log.Error("rollout with invalid stored definition", "workflow_id", r.ID, "err", err)
+			if ro.Error == "" {
+				ro.Error = ErrInvalidDefinition.Error()
+			}
+		}
+		out = append(out, ro)
 	}
 	return out, nil
 }
@@ -523,7 +566,7 @@ func (m *Manager) transition(ctx context.Context, a Actor, action string, id uui
 		return Rollout{}, err
 	}
 	m.hub.publish(id)
-	return m.Get(ctx, id)
+	return tolerateInvalid(m.Get(ctx, id))
 }
 
 // Pause lets the running batch finish and starts no further batch.
@@ -553,10 +596,14 @@ func (m *Manager) Resume(ctx context.Context, a Actor, id uuid.UUID, retryFailed
 // Abort stops the rollout: open steps become aborted, the runner job and
 // running child jobs are canceled (agent actions best effort).
 func (m *Manager) Abort(ctx context.Context, a Actor, id uuid.UUID) (Rollout, error) {
+	return m.abort(ctx, a, id, nil)
+}
+
+func (m *Manager) abort(ctx context.Context, a Actor, id uuid.UUID, details map[string]any) (Rollout, error) {
 	var jobID uuid.NullUUID
 	var children []uuid.UUID
 	ro, err := m.transition(ctx, a, "rollout.abort", id, StatusAborted,
-		[]Status{StatusPending, StatusRunning, StatusPaused, StatusPausedOnFailure}, nil,
+		[]Status{StatusPending, StatusRunning, StatusPaused, StatusPausedOnFailure}, details,
 		func(tx pgx.Tx, wf sqlc.Workflow) error {
 			q := m.q.WithTx(tx)
 			jobID = wf.JobID
@@ -575,19 +622,91 @@ func (m *Manager) Abort(ctx context.Context, a Actor, id uuid.UUID) (Rollout, er
 	if err != nil {
 		return Rollout{}, err
 	}
+	m.Metrics.RolloutsFinished.WithLabelValues(telemetry.RolloutAborted).Inc()
+	if jobID.Valid {
+		children = append([]uuid.UUID{jobID.UUID}, children...)
+	}
+	m.cancelJobs(ctx, id, children, a.Name)
+	return ro, nil
+}
+
+// ActiveCounts returns the number of non-final workflows per status (metric
+// zenitdeck_rollouts_active).
+func (m *Manager) ActiveCounts(ctx context.Context) (map[string]int64, error) {
+	rows, err := m.q.CountActiveWorkflowsByStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int64, len(rows))
+	for _, r := range rows {
+		out[r.Status] = r.Count
+	}
+	return out, nil
+}
+
+// cancelJobs cancels the runner and child jobs of a stopped workflow (best
+// effort; jobs that already ended are ignored).
+func (m *Manager) cancelJobs(ctx context.Context, id uuid.UUID, ids []uuid.UUID, by string) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if jobID.Valid {
-		if _, err := m.Jobs.Cancel(cctx, jobID.UUID, a.Name); err != nil && !errors.Is(err, jobs.ErrNotCancelable) && !errors.Is(err, jobs.ErrNotFound) {
-			m.Log.Warn("cancel rollout runner", "workflow_id", id, "err", err)
+	for _, j := range ids {
+		if _, err := m.Jobs.Cancel(cctx, j, by); err != nil && !errors.Is(err, jobs.ErrNotCancelable) && !errors.Is(err, jobs.ErrNotFound) {
+			m.Log.Warn("cancel rollout job", "workflow_id", id, "job_id", j, "err", err)
 		}
 	}
-	for _, c := range children {
-		if _, err := m.Jobs.Cancel(cctx, c, a.Name); err != nil && !errors.Is(err, jobs.ErrNotCancelable) && !errors.Is(err, jobs.ErrNotFound) {
-			m.Log.Warn("cancel rollout child job", "workflow_id", id, "job_id", c, "err", err)
-		}
+}
+
+// failWorkflow ends an active workflow as failed with msg (open steps are
+// aborted, running child jobs canceled) and writes the audit entry
+// rollout.fail (actor system) in the same transaction. It reports false when
+// the workflow was no longer active.
+func (m *Manager) failWorkflow(ctx context.Context, id uuid.UUID, msg string, details map[string]any) (bool, error) {
+	e := Actor{Name: "system"}.entry("rollout.fail", id)
+	for k, v := range details {
+		e.Details[k] = v
 	}
-	return ro, nil
+	e.Result, e.Error = audit.ResultError, truncate(msg, 500)
+	var children []uuid.UUID
+	changed := false
+	err := pgx.BeginFunc(ctx, m.Pool, func(tx pgx.Tx) error {
+		q := m.q.WithTx(tx)
+		cur, err := q.GetWorkflowForUpdate(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		e.Details["from"] = cur.Status
+		if _, err := q.SetWorkflowStatus(ctx, sqlc.SetWorkflowStatusParams{ID: id, Status: string(StatusFailed), Error: truncate(msg, 1000),
+			FromStatuses: []string{string(StatusPending), string(StatusRunning), string(StatusPaused), string(StatusPausedOnFailure)}}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil // already final
+			}
+			return err
+		}
+		steps, err := q.ListWorkflowSteps(ctx, id)
+		if err != nil {
+			return err
+		}
+		for _, s := range steps {
+			if s.Status == string(StepRunning) && s.ChildJobID.Valid {
+				children = append(children, s.ChildJobID.UUID)
+			}
+		}
+		if _, err := q.AbortOpenWorkflowSteps(ctx, sqlc.AbortOpenWorkflowStepsParams{WorkflowID: id, Message: "rollout failed: " + truncate(msg, 200)}); err != nil {
+			return err
+		}
+		changed = true
+		return m.Audit.WriteTx(ctx, tx, e)
+	})
+	if err != nil || !changed {
+		return false, err
+	}
+	m.Metrics.RolloutsFinished.WithLabelValues(telemetry.RolloutFailed).Inc()
+	m.hub.publish(id)
+	m.cancelJobs(ctx, id, children, "system")
+	return true, nil
 }
 
 // Watch sends the rollout now and after every change until it is final or
@@ -599,7 +718,7 @@ func (m *Manager) Watch(ctx context.Context, id uuid.UUID, send func(Rollout) er
 	defer t.Stop()
 	last := int64(-1)
 	for {
-		ro, err := m.Get(ctx, id)
+		ro, err := tolerateInvalid(m.Get(ctx, id))
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -697,8 +816,20 @@ func (m *Manager) CleanupFinished(ctx context.Context) (int64, error) {
 	return total, err
 }
 
-// RecoverOrphans enqueues a runner for every pending/running workflow whose
-// runner job is missing or finished.
+// RecoverOrphans checks the runner job of every pending/running workflow:
+//
+//   - job queued or running: nothing to do;
+//   - job row missing, or succeeded although the workflow is still active
+//     (e.g. a resume raced with the end of the previous runner): a new runner
+//     is enqueued. Interruptions by shutdown or lease expiry never end a
+//     runner job (it is released or requeued), so they need no recovery here;
+//   - job failed (attempts exhausted, permanent error): the workflow fails
+//     with the job error (audit rollout.fail, actor system) and is not
+//     retried;
+//   - job canceled: the workflow is aborted (audit rollout.abort, actor
+//     system). A canceled rollout never runs again.
+//
+// It returns the number of re-enqueued runners.
 func (m *Manager) RecoverOrphans(ctx context.Context) (int, error) {
 	wfs, err := m.q.ListActiveWorkflows(ctx)
 	if err != nil {
@@ -708,11 +839,35 @@ func (m *Manager) RecoverOrphans(ctx context.Context) (int, error) {
 	for _, wf := range wfs {
 		if wf.JobID.Valid {
 			rec, err := m.Jobs.Get(ctx, wf.JobID.UUID)
-			if err == nil && !jobs.State(rec.State).Final() {
-				continue
-			}
-			if err != nil && !errors.Is(err, jobs.ErrNotFound) {
+			switch {
+			case errors.Is(err, jobs.ErrNotFound):
+				// re-enqueue below
+			case err != nil:
 				return n, err
+			case !jobs.State(rec.State).Final():
+				continue
+			case jobs.State(rec.State) == jobs.StateFailed:
+				msg := "rollout runner failed: " + rec.Error
+				if rec.Error == "" {
+					msg = "rollout runner failed"
+				}
+				if _, err := m.failWorkflow(ctx, wf.ID, msg, map[string]any{"job_id": rec.ID.String(), "attempts": rec.Attempts}); err != nil {
+					return n, err
+				}
+				m.Log.Error("rollout failed: runner job failed", "workflow_id", wf.ID, "job_id", rec.ID, "err", rec.Error)
+				continue
+			case jobs.State(rec.State) == jobs.StateCanceled:
+				by := rec.CanceledBy
+				if by == "" {
+					by = "unknown"
+				}
+				_, err := m.abort(ctx, Actor{Name: "system"}, wf.ID, map[string]any{
+					"reason": "runner job canceled", "job_id": rec.ID.String(), "canceled_by": by})
+				if err != nil && !errors.Is(err, ErrConflict) && !errors.Is(err, ErrNotFound) {
+					return n, err
+				}
+				m.Log.Warn("rollout aborted: runner job was canceled", "workflow_id", wf.ID, "job_id", rec.ID, "canceled_by", by)
+				continue
 			}
 		}
 		err := pgx.BeginFunc(ctx, m.Pool, func(tx pgx.Tx) error {
@@ -730,34 +885,62 @@ func (m *Manager) RecoverOrphans(ctx context.Context) (int, error) {
 
 // ---------------------------------------------------------------------------
 
-func fromRow(w sqlc.Workflow) Rollout {
+// fromRow converts a workflow row. Every field that does not decode is
+// reported (wrapping ErrInvalidDefinition); the returned rollout is then
+// only partially filled and must not be executed.
+func fromRow(w sqlc.Workflow) (Rollout, error) {
 	ro := Rollout{
 		ID: w.ID, Kind: w.Kind, Name: w.Name, Status: Status(w.Status), ClusterID: w.ClusterID,
 		IncludeMaintenance: w.IncludeMaintenance, CurrentBatch: int(w.CurrentBatch), TotalBatches: int(w.TotalBatches),
 		Failures: int(w.Failures), JobID: w.JobID, Error: w.Error, CreatedBy: w.CreatedBy, CreatedAt: w.CreatedAt,
 		StartedAt: w.StartedAt, FinishedAt: w.FinishedAt, Rev: w.Rev,
 	}
-	_ = json.Unmarshal(w.Target, &ro.Target)
-	_ = json.Unmarshal(w.Action, &ro.Action)
-	_ = json.Unmarshal(w.Strategy, &ro.Strategy)
-	_ = json.Unmarshal(w.Plan, &ro.Plan)
-	return ro
+	err := errors.Join(
+		decodeField("target", w.Target, &ro.Target),
+		decodeField("action", w.Action, &ro.Action),
+		decodeField("strategy", w.Strategy, &ro.Strategy),
+		decodeField("plan", w.Plan, &ro.Plan),
+	)
+	if err != nil {
+		return ro, fmt.Errorf("rollout %s: %w", w.ID, err)
+	}
+	return ro, nil
 }
 
-func stepFromRow(s sqlc.WorkflowStep) Step {
+// stepFromRow converts a step row; decode failures wrap ErrInvalidDefinition.
+func stepFromRow(s sqlc.WorkflowStep) (Step, error) {
 	st := Step{
 		ID: s.ID, Index: int(s.Idx), Batch: int(s.Batch), ServerID: s.TargetServerID, ServerName: s.ServerName,
 		Status: StepStatus(s.Status), Message: s.Message, Error: s.Error, ChildJobID: s.ChildJobID,
 		Result: s.Result, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
 	}
-	_ = json.Unmarshal(s.Action, &st.Action)
+	errs := []error{decodeField("step action", s.Action, &st.Action)}
 	if len(s.Health) > 0 {
 		var h HealthResult
-		if json.Unmarshal(s.Health, &h) == nil {
+		if err := decodeField("step health", s.Health, &h); err != nil {
+			errs = append(errs, err)
+		} else {
 			st.Health = &h
 		}
 	}
-	return st
+	if err := errors.Join(errs...); err != nil {
+		return st, fmt.Errorf("step %d: %w", s.Idx, err)
+	}
+	return st, nil
+}
+
+// decodeField decodes a stored JSON column strictly: unknown fields (an
+// incompatible schema) are errors, too.
+func decodeField(name string, raw []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrInvalidDefinition, name, err)
+	}
+	if dec.More() {
+		return fmt.Errorf("%w: %s: trailing data", ErrInvalidDefinition, name)
+	}
+	return nil
 }
 
 func mustJSON(v any) []byte {

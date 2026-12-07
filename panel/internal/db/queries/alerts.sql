@@ -163,6 +163,10 @@ SELECT id, name, status, last_seen_at, created_at,
 FROM servers
 ORDER BY name;
 
+-- name: ListAlertClusterMembers :many
+-- Logical cluster memberships for rules scoped to a cluster.
+SELECT cluster_id, server_id, roles FROM logical_cluster_members ORDER BY cluster_id, server_id;
+
 -- name: AlertLatestMetrics :many
 -- Newest 1 minute aggregate per server not older than @since.
 SELECT DISTINCT ON (server_id)

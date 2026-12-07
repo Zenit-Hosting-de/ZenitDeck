@@ -10,9 +10,11 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -145,6 +147,8 @@ func TestCheck(t *testing.T) {
 		pkgs: map[uuid.UUID]map[string]string{db: {}},
 	}
 	c := newChecker(t, st, host)
+	met := telemetry.New()
+	c.SetMetrics(met)
 	out := &nopOut{}
 	res, err := c.Check(context.Background(), CheckPayload{ClusterID: cluster}, "alice", "job:x", out)
 	if err != nil {
@@ -154,6 +158,11 @@ func TestCheck(t *testing.T) {
 	want := CheckResult{Checked: 5, InSync: 2, OutOfSync: 2, Errors: 1}
 	if res != want {
 		t.Fatalf("result = %+v, want %+v", res, want)
+	}
+	for result, n := range map[string]float64{telemetry.DriftClean: 2, telemetry.DriftDrift: 2, telemetry.DriftError: 1} {
+		if got := testutil.ToFloat64(met.DriftChecks.WithLabelValues(result)); got != n {
+			t.Fatalf("drift_checks_total{result=%q} = %v, want %v", result, got, n)
+		}
 	}
 	tests := []struct {
 		item, server uuid.UUID

@@ -75,6 +75,38 @@ func (q *Queries) BumpWorkflowRev(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const countActiveWorkflowsByStatus = `-- name: CountActiveWorkflowsByStatus :many
+SELECT status, count(*)::bigint AS count FROM workflows
+WHERE status IN ('pending', 'running', 'paused', 'paused_on_failure')
+GROUP BY status
+`
+
+type CountActiveWorkflowsByStatusRow struct {
+	Status string
+	Count  int64
+}
+
+// Workflows that are not final, per status (metric zenitdeck_rollouts_active).
+func (q *Queries) CountActiveWorkflowsByStatus(ctx context.Context) ([]CountActiveWorkflowsByStatusRow, error) {
+	rows, err := q.db.Query(ctx, countActiveWorkflowsByStatus)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountActiveWorkflowsByStatusRow
+	for rows.Next() {
+		var i CountActiveWorkflowsByStatusRow
+		if err := rows.Scan(&i.Status, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createWorkflow = `-- name: CreateWorkflow :one
 
 INSERT INTO workflows (id, kind, name, target, action, plan, strategy, status, cluster_id,

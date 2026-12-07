@@ -19,30 +19,34 @@ import (
 
 // env is the world of one evaluator test case.
 type env struct {
-	t      *testing.T
-	f      *fakeStore
-	clock  *fakeClock
-	disp   *fakeDispatcher
-	maint  fakeMaintenance
-	hub    *Hub
-	sub    *Subscription
-	ev     *Evaluator
-	server uuid.UUID
-	other  uuid.UUID
-	rule   uuid.UUID
-	ch     uuid.UUID
+	t       *testing.T
+	f       *fakeStore
+	clock   *fakeClock
+	disp    *fakeDispatcher
+	maint   fakeMaintenance
+	reboots fakeReboots
+	hub     *Hub
+	sub     *Subscription
+	ev      *Evaluator
+	server  uuid.UUID
+	other   uuid.UUID
+	rule    uuid.UUID
+	ch      uuid.UUID
+	// clusterID is the logical cluster of cluster-scoped test rules.
+	clusterID uuid.UUID
 }
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	e := &env{t: t, f: newFakeStore(), clock: newClock(), disp: &fakeDispatcher{}, maint: fakeMaintenance{}, hub: NewHub(100), ch: uuid.New()}
+	e := &env{t: t, f: newFakeStore(), clock: newClock(), disp: &fakeDispatcher{}, maint: fakeMaintenance{}, reboots: fakeReboots{},
+		hub: NewHub(100), ch: uuid.New()}
 	e.server = e.f.addServer(t, "web-1", "online", e.clock.Now(), 4, map[string]string{"env": "prod"})
 	e.other = e.f.addServer(t, "db-1", "online", e.clock.Now(), 2, map[string]string{"env": "dev"})
 	e.sub = e.hub.Subscribe()
 	cfg := DefaultConfig()
 	cfg.StartupGrace.Duration = time.Minute
 	cfg.EventAutoResolve.Duration = time.Hour
-	ev, err := NewEvaluator(cfg, EvaluatorDeps{Store: e.f, Maintenance: e.maint, Notify: e.disp, Hub: e.hub,
+	ev, err := NewEvaluator(cfg, EvaluatorDeps{Store: e.f, Maintenance: e.maint, Reboots: e.reboots, Notify: e.disp, Hub: e.hub,
 		Log: quietLog(), PublicURL: "https://deck.example.org", Now: e.clock.Now})
 	if err != nil {
 		t.Fatal(err)
@@ -252,6 +256,69 @@ func TestEvaluator(t *testing.T) {
 			},
 		},
 		{
+			name: "planned reboot in progress suppresses server_offline only",
+			setup: func(e *env) {
+				off := Rule{Name: "offline", Scope: Scope{ServerIDs: []uuid.UUID{e.server}}, Enabled: true, SendResolved: true,
+					ChannelIDs: []uuid.UUID{e.ch}, Condition: Condition{Offline: &OfflineCondition{ForSeconds: 0}}}
+				e.rule = e.f.addRule(e.t, off)
+				// An event rule of the same server is not suppressed by the reboot.
+				ev := Rule{Name: "failed unit", Scope: Scope{ServerIDs: []uuid.UUID{e.server}}, Enabled: true,
+					ChannelIDs: []uuid.UUID{e.ch}, Condition: Condition{UnitFailed: &UnitFailedCondition{Patterns: []string{"nginx.service"}}}}
+				e.f.addRule(e.t, ev)
+				e.f.setStatus(e.server, "offline", e.clock.Now())
+				e.reboots[e.server] = e.clock.Now().Add(10 * time.Minute)
+			},
+			steps: []step{
+				{name: "offline during the reboot: suppressed", advance: 61 * time.Second, states: []string{StateFiring},
+					check: func(t *testing.T, e *env) {
+						if a := e.f.alertsList()[0]; !a.Suppressed {
+							t.Error("server_offline not suppressed during a planned reboot")
+						}
+					}},
+				{name: "other rules still notify", do: func(e *env) {
+					e.event(e.server, EventUnitFailed, map[string]string{EventAttrUnit: "nginx.service"})
+				}, states: []string{StateFiring, StateFiring}, notes: []string{MsgFiring}},
+				{name: "back online: resolved silently", advance: 30 * time.Second, do: func(e *env) {
+					e.f.setStatus(e.server, "online", e.clock.Now())
+					delete(e.reboots, e.server)
+				}, states: []string{StateResolved, StateFiring}, notes: []string{MsgFiring}},
+			},
+		},
+		{
+			name: "planned reboot past its deadline fires",
+			setup: func(e *env) {
+				r := Rule{Name: "offline", Scope: Scope{ServerIDs: []uuid.UUID{e.server}}, Enabled: true, SendResolved: true,
+					ChannelIDs: []uuid.UUID{e.ch}, Condition: Condition{Offline: &OfflineCondition{ForSeconds: 30}}}
+				e.rule = e.f.addRule(e.t, r)
+				e.f.setStatus(e.server, "offline", e.clock.Now())
+				// scheduled time + reconnect timeout
+				e.reboots[e.server] = e.clock.Now().Add(90 * time.Second)
+			},
+			steps: []step{
+				{name: "within the reboot window", advance: 61 * time.Second, states: []string{StateFiring}},
+				{name: "deadline passed, still offline: notified", advance: 30 * time.Second, states: []string{StateFiring},
+					notes: []string{MsgFiring},
+					check: func(t *testing.T, e *env) {
+						if a := e.f.alertsList()[0]; a.Suppressed {
+							t.Error("alert still suppressed after the reboot deadline")
+						}
+					}},
+			},
+		},
+		{
+			name: "server offline without planned reboot fires",
+			setup: func(e *env) {
+				r := Rule{Name: "offline", Scope: Scope{ServerIDs: []uuid.UUID{e.server}}, Enabled: true,
+					ChannelIDs: []uuid.UUID{e.ch}, Condition: Condition{Offline: &OfflineCondition{ForSeconds: 0}}}
+				e.rule = e.f.addRule(e.t, r)
+				e.f.setStatus(e.server, "offline", e.clock.Now())
+				e.reboots[e.other] = e.clock.Now().Add(time.Hour) // another server reboots
+			},
+			steps: []step{
+				{name: "fires", advance: 61 * time.Second, states: []string{StateFiring}, notes: []string{MsgFiring}},
+			},
+		},
+		{
 			name: "server offline honors startup grace and for duration",
 			setup: func(e *env) {
 				r := Rule{Name: "offline", Scope: Scope{ServerIDs: []uuid.UUID{e.server}}, Enabled: true, SendResolved: true,
@@ -416,6 +483,47 @@ func TestEvaluator(t *testing.T) {
 			},
 		},
 		{
+			name: "cluster scope follows membership and roles",
+			setup: func(e *env) {
+				cl := uuid.New()
+				r := metricRule(MetricCPU, OpGT, 90, 0)
+				r.Scope = Scope{Cluster: &ClusterScope{ID: cl, Roles: []string{"web"}}}
+				e.rule = e.f.addRule(e.t, r)
+				e.f.members = []sqlc.ListAlertClusterMembersRow{{ClusterID: uuid.New(), ServerID: e.server, Roles: []string{"web"}}}
+				e.clusterID = cl
+			},
+			steps: []step{
+				{name: "member of another cluster only", do: func(e *env) {
+					e.f.setCPU(e.server, e.clock.Now(), 99)
+					e.f.setCPU(e.other, e.clock.Now(), 99)
+				}},
+				{name: "server added with role web", advance: 30 * time.Second, do: func(e *env) {
+					e.f.setCPU(e.server, e.clock.Now(), 99)
+					e.f.setCPU(e.other, e.clock.Now(), 99)
+					e.f.members = append(e.f.members, sqlc.ListAlertClusterMembersRow{ClusterID: e.clusterID, ServerID: e.server, Roles: []string{"web"}})
+				}, states: []string{StateFiring}, check: func(t *testing.T, e *env) {
+					if e.f.alertsList()[0].ServerID != e.server {
+						t.Error("alert for a server outside the cluster")
+					}
+				}},
+				{name: "other added without the role", advance: 30 * time.Second, do: func(e *env) {
+					e.f.setCPU(e.server, e.clock.Now(), 99)
+					e.f.setCPU(e.other, e.clock.Now(), 99)
+					e.f.members = append(e.f.members, sqlc.ListAlertClusterMembersRow{ClusterID: e.clusterID, ServerID: e.other, Roles: []string{"db"}})
+				}, states: []string{StateFiring}},
+				{name: "server removed from the cluster", advance: 30 * time.Second, do: func(e *env) {
+					e.f.setCPU(e.server, e.clock.Now(), 99)
+					e.f.setCPU(e.other, e.clock.Now(), 99)
+					e.f.members = e.f.members[2:]
+				}, states: []string{StateResolved}},
+				{name: "cluster deleted matches nothing", advance: 30 * time.Second, do: func(e *env) {
+					e.f.setCPU(e.server, e.clock.Now(), 99)
+					e.f.setCPU(e.other, e.clock.Now(), 99)
+					e.f.members = nil
+				}, states: []string{StateResolved}},
+			},
+		},
+		{
 			name: "unit failed events fire, count, recover",
 			setup: func(e *env) {
 				r := Rule{Name: "units", Scope: Scope{All: true}, Enabled: true, SendResolved: true, ChannelIDs: []uuid.UUID{e.ch},
@@ -471,6 +579,35 @@ func TestEvaluator(t *testing.T) {
 				}, states: []string{StateFiring}, notes: []string{MsgFiring}},
 				{advance: 4 * time.Minute, states: []string{StateFiring}, notes: []string{MsgFiring}},
 				{advance: time.Minute, states: []string{StateResolved}, notes: []string{MsgFiring}},
+			},
+		},
+		{
+			name: "reboot required fires and reboot not required resolves",
+			setup: func(e *env) {
+				r := Rule{Name: "reboot", Scope: Scope{All: true}, Enabled: true, SendResolved: true, ChannelIDs: []uuid.UUID{e.ch},
+					Condition: Condition{AgentEvent: &AgentEventCondition{Kind: EventRebootRequired}}}
+				e.rule = e.f.addRule(e.t, r)
+				e.f.addRule(e.t, Rule{Name: "other", Scope: Scope{All: true}, Enabled: true,
+					Condition: Condition{AgentEvent: &AgentEventCondition{Kind: "metrics_dropped"}}})
+				e.tick()
+			},
+			steps: []step{
+				{name: "not required without alert is a no-op", do: func(e *env) { e.event(e.server, EventRebootNotRequired, nil) }},
+				{name: "required fires", do: func(e *env) {
+					e.event(e.server, EventRebootRequired, map[string]string{"reasons": "kernel", "truncated": "false"})
+					e.event(e.other, EventRebootRequired, nil)
+					e.event(e.server, "metrics_dropped", nil)
+				}, states: []string{StateFiring, StateFiring, StateFiring}, notes: []string{MsgFiring, MsgFiring}},
+				{name: "not required resolves only that server's reboot alert", do: func(e *env) {
+					e.event(e.server, EventRebootNotRequired, nil)
+				}, states: []string{StateResolved, StateFiring, StateFiring}, notes: []string{MsgFiring, MsgFiring, MsgResolved},
+					check: func(t *testing.T, e *env) {
+						for _, a := range e.f.alertsList() {
+							if a.State == StateResolved && (a.ServerID != e.server || a.RuleID != e.rule) {
+								t.Errorf("wrong alert resolved: %+v", a)
+							}
+						}
+					}},
 			},
 		},
 		{

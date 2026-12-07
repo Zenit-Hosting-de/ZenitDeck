@@ -16,6 +16,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/keystore"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/streams"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
@@ -168,6 +170,7 @@ type env struct {
 	gw     *fakeGateway
 	opener *fakeOpener
 	audit  *fakeAuditor
+	h      *Handler
 	client apiv1connect.ServiceUnitServiceClient
 }
 
@@ -204,6 +207,7 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.h = h
 	mux := http.NewServeMux()
 	path, handler := apiv1connect.NewServiceUnitServiceHandler(h, connect.WithInterceptors(principalInterceptor{}))
 	mux.Handle(path, handler)
@@ -373,6 +377,8 @@ func TestControlUnit(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newEnv(t)
 			e.gw.result, e.gw.err, e.audit.err = tt.result, tt.gwErr, tt.auditErr
+			met := telemetry.New()
+			e.h.SetMetrics(met)
 			resp, err := e.client.ControlUnit(context.Background(), connect.NewRequest(&apiv1.ControlUnitRequest{
 				ServerId: tt.server.String(), Unit: tt.unit, Op: tt.op,
 			}))
@@ -406,6 +412,14 @@ func TestControlUnit(t *testing.T) {
 					t.Fatalf("audit id not passed to the agent: %q vs %v", e.gw.requests[0].AuditID, a.Details["audit_id"])
 				}
 			}
+			// Only validated operations are counted (op label bounded).
+			if tt.wantAudit != "" {
+				ok, failed := testutil.ToFloat64(met.ServiceControl.WithLabelValues(opName(tt.op), telemetry.ResultOK)),
+					testutil.ToFloat64(met.ServiceControl.WithLabelValues(opName(tt.op), telemetry.ResultError))
+				if (err == nil && (ok != 1 || failed != 0)) || (err != nil && (ok != 0 || failed != 1)) {
+					t.Fatalf("service_control_total ok=%v error=%v (err %v)", ok, failed, err)
+				}
+			}
 			if err == nil {
 				if resp.Msg.GetUnit().GetActiveState() != "active" {
 					t.Fatalf("resp %v", resp.Msg)
@@ -424,15 +438,21 @@ func TestQueryJournal(t *testing.T) {
 	entries := &agentv1.JournalEntries{Entries: []*agentv1.JournalEntry{{Message: "hello", Cursor: "s=1"}}, NextCursor: "s=1", Truncated: true}
 	tests := []struct {
 		name      string
+		server    uuid.UUID
 		req       *apiv1.QueryJournalRequest
 		result    *agentv1.ActionResult
+		gwErr     error
+		auditErr  error
 		wantCode  connect.Code
 		wantLimit uint32
+		wantAudit string // "" = no audit entry (request rejected before)
+		wantCalls int
 	}{
-		{name: "defaults", req: &apiv1.QueryJournalRequest{}, result: ok(entries), wantLimit: 500},
+		{name: "defaults", req: &apiv1.QueryJournalRequest{}, result: ok(entries), wantLimit: 500, wantAudit: audit.ResultOK, wantCalls: 1},
 		{name: "all filters", req: &apiv1.QueryJournalRequest{Unit: "nginx.service", Since: timestamppb.New(now.Add(-time.Hour)), Until: timestamppb.New(now),
-			Limit: 100, MaxPriority: u32(3), Grep: "error 500", Cursor: "s=abc;i=1f;b=x_y", BootCurrent: true}, result: ok(entries), wantLimit: 100},
-		{name: "max limit", req: &apiv1.QueryJournalRequest{Limit: 5000}, result: ok(entries), wantLimit: 5000},
+			Limit: 100, MaxPriority: u32(3), Grep: "error 500", Cursor: "s=abc;i=1f;b=x_y", BootCurrent: true}, result: ok(entries), wantLimit: 100,
+			wantAudit: audit.ResultOK, wantCalls: 1},
+		{name: "max limit", req: &apiv1.QueryJournalRequest{Limit: 5000}, result: ok(entries), wantLimit: 5000, wantAudit: audit.ResultOK, wantCalls: 1},
 		{name: "limit too high", req: &apiv1.QueryJournalRequest{Limit: 5001}, wantCode: connect.CodeInvalidArgument},
 		{name: "bad unit", req: &apiv1.QueryJournalRequest{Unit: "-x.service"}, wantCode: connect.CodeInvalidArgument},
 		{name: "priority out of range", req: &apiv1.QueryJournalRequest{MaxPriority: u32(8)}, wantCode: connect.CodeInvalidArgument},
@@ -441,16 +461,65 @@ func TestQueryJournal(t *testing.T) {
 		{name: "bad cursor", req: &apiv1.QueryJournalRequest{Cursor: "s=1 --since"}, wantCode: connect.CodeInvalidArgument},
 		{name: "until before since", req: &apiv1.QueryJournalRequest{Since: timestamppb.New(now), Until: timestamppb.New(now.Add(-time.Second))}, wantCode: connect.CodeInvalidArgument},
 		{name: "invalid timestamp", req: &apiv1.QueryJournalRequest{Since: &timestamppb.Timestamp{Seconds: 1, Nanos: -1}}, wantCode: connect.CodeInvalidArgument},
-		{name: "wrong result type", req: &apiv1.QueryJournalRequest{}, result: ok(&agentv1.Unit{}), wantCode: connect.CodeInternal},
+		{name: "wrong result type", req: &apiv1.QueryJournalRequest{}, result: ok(&agentv1.Unit{}), wantCode: connect.CodeInternal,
+			wantAudit: audit.ResultError, wantCalls: 1},
+		{name: "agent error audited", req: &apiv1.QueryJournalRequest{Grep: "password"}, result: failed("journalctl: invalid argument"),
+			wantCode: connect.CodeInvalidArgument, wantAudit: audit.ResultError, wantCalls: 1},
+		{name: "gateway error audited", req: &apiv1.QueryJournalRequest{}, gwErr: gateway.ErrDisconnected,
+			wantCode: connect.CodeUnavailable, wantAudit: audit.ResultError, wantCalls: 1},
+		{name: "capability denied audited", server: serverNoCap, req: &apiv1.QueryJournalRequest{Unit: "nginx.service"},
+			wantCode: connect.CodeFailedPrecondition, wantAudit: audit.ResultError},
+		{name: "offline audited", server: serverOffline, req: &apiv1.QueryJournalRequest{}, wantCode: connect.CodeUnavailable, wantAudit: audit.ResultError},
+		{name: "no entries without audit record", req: &apiv1.QueryJournalRequest{}, result: ok(entries), auditErr: errors.New("db down"),
+			wantCode: connect.CodeInternal, wantAudit: audit.ResultOK, wantCalls: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newEnv(t)
-			e.gw.result = tt.result
-			tt.req.ServerId = serverOnline.String()
+			e.gw.result, e.gw.err, e.audit.err = tt.result, tt.gwErr, tt.auditErr
+			server := tt.server
+			if server == uuid.Nil {
+				server = serverOnline
+			}
+			tt.req.ServerId = server.String()
 			resp, err := e.client.QueryJournal(context.Background(), connect.NewRequest(tt.req))
 			if codeOf(err) != tt.wantCode {
 				t.Fatalf("err = %v, want %v", err, tt.wantCode)
+			}
+			if e.gw.calls() != tt.wantCalls {
+				t.Fatalf("calls = %d, want %d", e.gw.calls(), tt.wantCalls)
+			}
+			entries := e.audit.all()
+			if tt.wantAudit == "" {
+				if len(entries) != 0 {
+					t.Fatalf("unexpected audit entries %v", entries)
+				}
+			} else {
+				if len(entries) != 1 {
+					t.Fatalf("audit entries = %d", len(entries))
+				}
+				a := entries[0]
+				if a.Action != ActionQuery || a.Result != tt.wantAudit || a.Actor != "alice" || a.TargetKind != "server" ||
+					a.TargetID != server.String() || a.Details["unit"] != tt.req.GetUnit() || a.Details["audit_id"] == "" {
+					t.Fatalf("audit entry %+v", a)
+				}
+				if tt.wantAudit == audit.ResultError && a.Error == "" {
+					t.Fatal("audit error message missing")
+				}
+				if g := tt.req.GetGrep(); g != "" && a.Details["grep"] != g {
+					t.Fatalf("grep not audited: %v", a.Details)
+				}
+				if tt.req.MaxPriority != nil && a.Details["max_priority"] != tt.req.GetMaxPriority() {
+					t.Fatalf("max_priority not audited: %v", a.Details)
+				}
+				if tt.req.Since != nil && (a.Details["since"] == nil || a.Details["until"] == nil) {
+					t.Fatalf("range not audited: %v", a.Details)
+				}
+				if tt.wantCalls > 0 {
+					if e.gw.requests[0].AuditID != a.Details["audit_id"] || e.gw.envelopes[0].GetAuditId() != a.Details["audit_id"] {
+						t.Fatalf("audit id not passed to the agent: %q vs %v", e.gw.requests[0].AuditID, a.Details["audit_id"])
+					}
+				}
 			}
 			if err != nil {
 				return
@@ -468,6 +537,58 @@ func TestQueryJournal(t *testing.T) {
 				t.Fatalf("resp = %v", resp.Msg)
 			}
 		})
+	}
+}
+
+func TestProtectedFlagPassedThrough(t *testing.T) {
+	tests := []struct {
+		name   string
+		result *agentv1.ActionResult
+		call   func(apiv1connect.ServiceUnitServiceClient) ([]*agentv1.Unit, error)
+		want   map[string]bool
+	}{
+		{name: "list", result: ok(&agentv1.UnitList{Units: []*agentv1.Unit{
+			{Name: "zenitdeck-agent.service", Protected: true}, {Name: "nginx.service"}}}),
+			call: func(c apiv1connect.ServiceUnitServiceClient) ([]*agentv1.Unit, error) {
+				r, err := c.ListUnits(context.Background(), connect.NewRequest(&apiv1.ListUnitsRequest{ServerId: serverOnline.String()}))
+				if err != nil {
+					return nil, err
+				}
+				return r.Msg.GetUnits(), nil
+			}, want: map[string]bool{"zenitdeck-agent.service": true, "nginx.service": false}},
+		{name: "status", result: ok(&agentv1.Unit{Name: "ssh.service", Protected: true}),
+			call: func(c apiv1connect.ServiceUnitServiceClient) ([]*agentv1.Unit, error) {
+				r, err := c.GetUnit(context.Background(), connect.NewRequest(&apiv1.GetUnitRequest{ServerId: serverOnline.String(), Unit: "sshd.service"}))
+				if err != nil {
+					return nil, err
+				}
+				return []*agentv1.Unit{r.Msg.GetUnit()}, nil
+			}, want: map[string]bool{"ssh.service": true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.gw.result = tt.result
+			units, err := tt.call(e.client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(units) != len(tt.want) {
+				t.Fatalf("units = %v", units)
+			}
+			for _, u := range units {
+				if w, ok := tt.want[u.GetName()]; !ok || u.GetProtected() != w {
+					t.Fatalf("unit %s protected = %v, want %v", u.GetName(), u.GetProtected(), w)
+				}
+			}
+		})
+	}
+}
+
+func TestUnresolvedAliasMapped(t *testing.T) {
+	err := mapResult(failed("stop sshd.service: unit names could not be resolved for the protected unit check: timeout"))
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("code = %v", connect.CodeOf(err))
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clustertypes"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/enroll"
 
@@ -84,6 +85,11 @@ const (
 const (
 	EventUnitFailed    = "unit_failed"
 	EventUnitRecovered = "unit_recovered"
+	// EventRebootRequired / EventRebootNotRequired report a change of the
+	// reboot-required state (policy.packages); reboot_not_required resolves
+	// open agent_event alerts of kind reboot_required on the same server.
+	EventRebootRequired    = "reboot_required"
+	EventRebootNotRequired = "reboot_not_required"
 	// EventAttrUnit is the attribute carrying the systemd unit name.
 	EventAttrUnit = "unit"
 )
@@ -111,13 +117,35 @@ type Scope struct {
 	All       bool              `json:"all,omitempty"`
 	Labels    map[string]string `json:"labels,omitempty"`
 	ServerIDs []uuid.UUID       `json:"server_ids,omitempty"`
+	Cluster   *ClusterScope     `json:"cluster,omitempty"`
 }
 
-// Matches reports whether a server with the given labels is in scope.
-func (s Scope) Matches(id uuid.UUID, labels map[string]string) bool {
+// ClusterScope selects the members of a logical cluster, optionally only
+// those carrying at least one of Roles. Membership is resolved on every
+// evaluation.
+type ClusterScope struct {
+	ID    uuid.UUID `json:"id"`
+	Roles []string  `json:"roles,omitempty"`
+}
+
+// Memberships maps a cluster id to the roles a server has in it.
+type Memberships map[uuid.UUID][]string
+
+// Matches reports whether a server with the given labels and cluster
+// memberships is in scope.
+func (s Scope) Matches(id uuid.UUID, labels map[string]string, clusters Memberships) bool {
 	switch {
 	case s.All:
 		return true
+	case s.Cluster != nil:
+		roles, ok := clusters[s.Cluster.ID]
+		if !ok {
+			return false
+		}
+		if len(s.Cluster.Roles) == 0 {
+			return true
+		}
+		return slices.ContainsFunc(s.Cluster.Roles, func(r string) bool { return slices.Contains(roles, r) })
 	case len(s.Labels) > 0:
 		for k, v := range s.Labels {
 			if got, ok := labels[k]; !ok || got != v {
@@ -395,6 +423,20 @@ func scopeFromProto(pb *apiv1.AlertScope, cfg Config) (Scope, error) {
 			return Scope{}, err
 		}
 		return Scope{ServerIDs: ids}, nil
+	case *apiv1.AlertScope_Cluster:
+		id, err := uuid.Parse(sel.Cluster.GetClusterId())
+		if err != nil {
+			return Scope{}, errors.New("scope.cluster.cluster_id must be a UUID")
+		}
+		roles, err := clustertypes.NormalizeRoles(sel.Cluster.GetRoles())
+		if err != nil {
+			return Scope{}, fmt.Errorf("scope.cluster.roles: %w", err)
+		}
+		cs := &ClusterScope{ID: id}
+		if len(roles) > 0 {
+			cs.Roles = roles
+		}
+		return Scope{Cluster: cs}, nil
 	}
 	return Scope{}, errors.New("scope is required")
 }
@@ -498,6 +540,9 @@ func (r Rule) Proto() *apiv1.AlertRule {
 			ids[i] = id.String()
 		}
 		pb.Scope.Selector = &apiv1.AlertScope_ServerIds{ServerIds: &apiv1.AlertServerIDs{Ids: ids}}
+	case r.Scope.Cluster != nil:
+		pb.Scope.Selector = &apiv1.AlertScope_Cluster{Cluster: &apiv1.AlertClusterSelector{
+			ClusterId: r.Scope.Cluster.ID.String(), Roles: slices.Clone(r.Scope.Cluster.Roles)}}
 	}
 	c := r.Condition
 	switch {

@@ -87,6 +87,9 @@ func (r *Runner) rebootSequence(ctx context.Context, t *task, serverID uuid.UUID
 	if st := res.GetRebootInfo().GetRebootScheduledAt(); st != nil && st.IsValid() {
 		scheduled = st.AsTime()
 	}
+	// From now until the agent is back (at most until the reconnect deadline)
+	// the server is offline as planned: server_offline alerts are suppressed.
+	defer r.Reboots.begin(serverID, scheduled.Add(r.cfg.ReconnectTimeout.Duration))()
 	t.out.Progress(fmt.Sprintf("reboot scheduled at %s; waiting for the agent", scheduled.UTC().Format(time.RFC3339)), 86)
 
 	if err := r.waitReconnect(ctx, serverID, boot0, scheduled, events); err != nil {

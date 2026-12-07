@@ -190,6 +190,9 @@ func (s *Service) CreateRule(ctx context.Context, req *connect.Request[apiv1.Cre
 		if err := s.checkChannels(ctx, q, r.ChannelIDs); err != nil {
 			return err
 		}
+		if err := checkScope(ctx, q, r.Scope); err != nil {
+			return err
+		}
 		if _, err := q.CreateAlertRule(ctx, s.ruleParams(id, r, p.Username)); err != nil {
 			return err
 		}
@@ -231,6 +234,21 @@ func (s *Service) checkChannels(ctx context.Context, q *sqlc.Queries, ids []uuid
 	return nil
 }
 
+// checkScope rejects a cluster scope naming an unknown logical cluster. A
+// cluster deleted later leaves the rule in place; it then matches no server.
+func checkScope(ctx context.Context, q *sqlc.Queries, sc Scope) error {
+	if sc.Cluster == nil {
+		return nil
+	}
+	if _, err := q.GetLogicalCluster(ctx, sc.Cluster.ID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return invalid(errors.New("scope.cluster.cluster_id: unknown cluster"))
+		}
+		return err
+	}
+	return nil
+}
+
 // UpdateRule implements AlertServiceHandler.
 func (s *Service) UpdateRule(ctx context.Context, req *connect.Request[apiv1.UpdateAlertRuleRequest]) (*connect.Response[apiv1.UpdateAlertRuleResponse], error) {
 	p := principal(ctx)
@@ -248,6 +266,9 @@ func (s *Service) UpdateRule(ctx context.Context, req *connect.Request[apiv1.Upd
 	var out Rule
 	err = s.inTx(ctx, func(q *sqlc.Queries, tx pgx.Tx) error {
 		if err := s.checkChannels(ctx, q, r.ChannelIDs); err != nil {
+			return err
+		}
+		if err := checkScope(ctx, q, r.Scope); err != nil {
 			return err
 		}
 		cp := s.ruleParams(id, r, "")

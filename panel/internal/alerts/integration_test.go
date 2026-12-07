@@ -205,6 +205,29 @@ func TestIntegrationAlerts(t *testing.T) {
 	_, err = svc.CreateRule(uctx, connect.NewRequest(&apiv1.CreateAlertRuleRequest{Rule: bad}))
 	wantCode(t, err, connect.CodeInvalidArgument)
 
+	// Cluster scope: the cluster must exist when the rule is saved.
+	clusterRule := validRuleProto()
+	clusterRule.Name = "cluster web"
+	clusterRule.Scope = &apiv1.AlertScope{Selector: &apiv1.AlertScope_Cluster{Cluster: &apiv1.AlertClusterSelector{
+		ClusterId: uuid.NewString(), Roles: []string{"web"}}}}
+	_, err = svc.CreateRule(uctx, connect.NewRequest(&apiv1.CreateAlertRuleRequest{Rule: clusterRule}))
+	wantCode(t, err, connect.CodeInvalidArgument)
+	clusterID := uuid.New()
+	if _, err := q.CreateLogicalCluster(ctx, sqlc.CreateLogicalClusterParams{ID: clusterID, Name: "web", Type: "generic", Config: []byte("{}")}); err != nil {
+		t.Fatal(err)
+	}
+	clusterRule.Scope.GetCluster().ClusterId = clusterID.String()
+	clr, err := svc.CreateRule(uctx, connect.NewRequest(&apiv1.CreateAlertRuleRequest{Rule: clusterRule}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := clr.Msg.GetRule().GetScope().GetCluster(); got.GetClusterId() != clusterID.String() || !slices.Equal(got.GetRoles(), []string{"web"}) {
+		t.Fatalf("cluster scope = %v", got)
+	}
+	if _, err := svc.DeleteRule(uctx, connect.NewRequest(&apiv1.DeleteAlertRuleRequest{Id: clr.Msg.GetRule().GetId()})); err != nil {
+		t.Fatal(err)
+	}
+
 	disk := validRuleProto() // disk > 90 % on any mount, all servers
 	dr, err := svc.CreateRule(uctx, connect.NewRequest(&apiv1.CreateAlertRuleRequest{Rule: disk}))
 	if err != nil {

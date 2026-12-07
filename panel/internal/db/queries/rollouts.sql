@@ -118,3 +118,9 @@ WHERE id IN (
     ORDER BY w.finished_at
     LIMIT sqlc.arg(max_rows)
 );
+
+-- name: CountActiveWorkflowsByStatus :many
+-- Workflows that are not final, per status (metric zenitdeck_rollouts_active).
+SELECT status, count(*)::bigint AS count FROM workflows
+WHERE status IN ('pending', 'running', 'paused', 'paused_on_failure')
+GROUP BY status;

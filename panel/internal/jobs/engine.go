@@ -342,6 +342,32 @@ func (e *Engine) Cancel(ctx context.Context, id uuid.UUID, by string) (Record, e
 	return rec, nil
 }
 
+// CancelQueuedForTarget cancels the queued (including scheduled and
+// waiting-for-retry) jobs of a target in db (e.g. the transaction that
+// deletes a server) and returns their ids. Running jobs are not touched.
+// Call CanceledQueued with the ids after db committed.
+func (e *Engine) CancelQueuedForTarget(ctx context.Context, db sqlc.DBTX, targetKind, targetID, by, reason string) ([]uuid.UUID, error) {
+	rows, err := sqlc.New(db).CancelQueuedJobsForTarget(ctx, sqlc.CancelQueuedJobsForTargetParams{
+		CanceledBy: by, Error: reason, TargetKind: targetKind, TargetID: targetID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	return ids, nil
+}
+
+// CanceledQueued records the state event of jobs canceled by
+// CancelQueuedForTarget (after the transaction committed) and wakes watchers.
+func (e *Engine) CanceledQueued(ids []uuid.UUID, reason string) {
+	for _, id := range ids {
+		e.appendEvent(id, EventState, StateCanceled, "canceled: "+reason, -1)
+	}
+}
+
 func (e *Engine) cancelLocal(id uuid.UUID) {
 	e.mu.Lock()
 	cancel := e.running[id]

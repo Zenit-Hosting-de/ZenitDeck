@@ -385,13 +385,19 @@ func TestListJobsPaging(t *testing.T) {
 }
 
 func TestCancelJob(t *testing.T) {
+	runnerID := uuid.New()
 	tests := []struct {
 		name      string
 		id        string
+		kind      string // stored job kind ("" = not stored)
 		err       error
 		wantCode  connect.Code
 		wantAudit string
+		wantMsg   string
 	}{
+		{name: "rollout runner refused", id: runnerID.String(), kind: "rollout.run", wantCode: connect.CodeFailedPrecondition,
+			wantAudit: audit.ResultError, wantMsg: "AbortRollout"},
+		{name: "other stored kind ok", id: uuid.NewString(), kind: KindInstall, wantAudit: audit.ResultOK},
 		{name: "ok", id: uuid.NewString(), wantAudit: audit.ResultOK},
 		{name: "not found", id: uuid.NewString(), err: jobs.ErrNotFound, wantCode: connect.CodeNotFound, wantAudit: audit.ResultError},
 		{name: "finished", id: uuid.NewString(), err: jobs.ErrNotCancelable, wantCode: connect.CodeFailedPrecondition, wantAudit: audit.ResultError},
@@ -401,10 +407,18 @@ func TestCancelJob(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			env := newSvcEnv(t)
+			env.s.opts.NonCancelableKinds = map[string]string{"rollout.run": "use AbortRollout to stop a rollout"}
 			env.queue.cancelErr = tt.err
+			if tt.kind != "" {
+				id := uuid.MustParse(tt.id)
+				env.queue.records[id] = jobs.Record{ID: id, Kind: tt.kind, State: "running"}
+			}
 			resp, err := env.s.CancelJob(env.ctx(auth.RoleOperator, time.Hour), connect.NewRequest(&apiv1.CancelJobRequest{JobId: tt.id}))
 			if code(err) != tt.wantCode {
 				t.Fatalf("err = %v", err)
+			}
+			if tt.wantMsg != "" && !strings.Contains(err.Error(), tt.wantMsg) {
+				t.Fatalf("err = %v, want hint %q", err, tt.wantMsg)
 			}
 			if err == nil && resp.Msg.GetJob().GetCanceledBy() != "alice" {
 				t.Fatalf("job = %v", resp.Msg.GetJob())

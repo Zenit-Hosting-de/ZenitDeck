@@ -97,6 +97,12 @@ type Notifier struct {
 
 	sleep func(ctx context.Context, d time.Duration) error
 
+	// closeMu guards stopped: Dispatch holds it shared while it enqueues, Run
+	// takes it exclusively when it stops, so a delivery is either drained or
+	// counted as dropped, never lost silently.
+	closeMu sync.RWMutex
+	stopped bool
+
 	metrics               *telemetry.Metrics
 	sent, failed, dropped atomic.Uint64
 }
@@ -167,29 +173,106 @@ func (n *Notifier) count(kind, result string) {
 	n.metrics.AlertNotifications.WithLabelValues(kind, result).Inc()
 }
 
-// Run delivers queued notifications until ctx is canceled.
+// Run delivers queued notifications until ctx is canceled. On shutdown the
+// workers keep delivering what is queued (one attempt per delivery, no
+// backoff; a retry in progress makes at most one more attempt) until the
+// queue is empty or alerts.notify.shutdown_grace has passed. Deliveries
+// still queued then, and every Dispatch after Run returned, are counted as
+// dropped (zenitdeck_alert_notifications_total{result="dropped"}) and
+// logged.
 func (n *Notifier) Run(ctx context.Context) error {
+	// dctx bounds the deliveries: it outlives ctx by the shutdown grace.
+	dctx, dcancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer dcancel()
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-done:
+			return
+		case <-ctx.Done():
+		}
+		t := time.NewTimer(n.cfg.Notify.ShutdownGrace.Duration)
+		defer t.Stop()
+		select {
+		case <-done:
+		case <-t.C:
+			dcancel()
+		}
+	}()
 	var wg sync.WaitGroup
 	for range n.cfg.Notify.Workers {
 		wg.Go(func() {
 			for {
+				if ctx.Err() != nil {
+					n.drain(ctx, dctx)
+					return
+				}
 				select {
 				case <-ctx.Done():
+					n.drain(ctx, dctx)
 					return
 				case d := <-n.queue:
-					n.deliver(ctx, d)
+					n.deliver(dctx, ctx, d)
 				}
 			}
 		})
 	}
 	wg.Wait()
+	close(done)
+	n.stop()
 	return nil
 }
 
-// Dispatch implements Dispatcher. It never blocks; when the queue is full the
-// delivery is dropped and logged.
+// drain delivers queued notifications after shutdown began until the queue
+// is empty or the grace period (dctx) ends.
+func (n *Notifier) drain(stop, dctx context.Context) {
+	if n.cfg.Notify.ShutdownGrace.Duration <= 0 {
+		return
+	}
+	for dctx.Err() == nil {
+		select {
+		case d := <-n.queue:
+			n.deliver(dctx, stop, d)
+		default:
+			return
+		}
+	}
+}
+
+// stop rejects further deliveries and counts what is still queued as
+// dropped.
+func (n *Notifier) stop() {
+	n.closeMu.Lock()
+	defer n.closeMu.Unlock()
+	n.stopped = true
+	left := 0
+	for {
+		select {
+		case <-n.queue:
+			left++
+			n.count(channelKindUnknown, telemetry.NotifyDropped)
+			continue
+		default:
+		}
+		break
+	}
+	if left > 0 {
+		n.log.Error("alert notifications dropped at shutdown: not delivered within alerts.notify.shutdown_grace",
+			"count", left, "shutdown_grace", n.cfg.Notify.ShutdownGrace.Duration)
+	}
+}
+
+// Dispatch implements Dispatcher. It never blocks; when the queue is full or
+// the notifier has stopped, the delivery is dropped and logged.
 func (n *Notifier) Dispatch(nt Notification) {
+	n.closeMu.RLock()
+	defer n.closeMu.RUnlock()
 	for _, id := range nt.ChannelIDs {
+		if n.stopped {
+			n.count(channelKindUnknown, telemetry.NotifyDropped)
+			n.log.Error("alert notification dropped: notifier stopped (panel shutdown)", "channel_id", id, "alert_id", nt.AlertID)
+			continue
+		}
 		select {
 		case n.queue <- delivery{channelID: id, alertID: nt.AlertID, data: nt.Data}:
 		default:
@@ -210,7 +293,9 @@ func (n *Notifier) limiter(id uuid.UUID) *rate.Limiter {
 	return l
 }
 
-func (n *Notifier) deliver(ctx context.Context, d delivery) {
+// deliver sends d; ctx bounds the delivery (shutdown grace), stop is
+// canceled when shutdown begins (no further retries).
+func (n *Notifier) deliver(ctx, stop context.Context, d delivery) {
 	log := n.log.With("channel_id", d.channelID, "alert_id", d.alertID, "kind", d.data.Status)
 	ch, err := n.channels.LoadChannel(ctx, d.channelID)
 	if err != nil {
@@ -241,11 +326,13 @@ func (n *Notifier) deliver(ctx context.Context, d delivery) {
 		return
 	}
 	msg.Time = time.Now()
-	attempts, err := n.sendWithRetry(ctx, ch, sender, msg)
+	attempts, err := n.sendWithRetry(ctx, stop, ch, sender, msg)
 	if err != nil {
 		n.count(ch.Kind, telemetry.NotifyFailed)
 		if ctx.Err() == nil {
 			log.Error("alert notification failed", "channel", ch.Name, "channel_kind", ch.Kind, "attempts", attempts, "err", err)
+		} else {
+			log.Error("alert notification failed: shutdown grace period ended", "channel", ch.Name, "channel_kind", ch.Kind, "attempts", attempts)
 		}
 		return
 	}
@@ -253,11 +340,15 @@ func (n *Notifier) deliver(ctx context.Context, d delivery) {
 	log.Debug("alert notification sent", "channel", ch.Name, "attempts", attempts)
 }
 
-func (n *Notifier) sendWithRetry(ctx context.Context, ch Channel, sender Sender, msg Message) (int, error) {
+// sendWithRetry sends msg with retries and backoff. ctx bounds every attempt;
+// once stop is canceled (shutdown) no backoff sleep happens and at most one
+// further attempt is made.
+func (n *Notifier) sendWithRetry(ctx, stop context.Context, ch Channel, sender Sender, msg Message) (int, error) {
 	nc := n.cfg.Notify
 	lim := n.limiter(ch.ID)
 	var err error
 	for attempt := 1; attempt <= nc.MaxAttempts; attempt++ {
+		lastTry := stop.Err() != nil
 		wctx, cancel := context.WithTimeout(ctx, max(nc.RateWait.Duration, time.Millisecond))
 		werr := lim.Wait(wctx)
 		cancel()
@@ -282,12 +373,13 @@ func (n *Notifier) sendWithRetry(ctx context.Context, ch Channel, sender Sender,
 				delay = min(se.RetryAfter, nc.MaxRetryAfter.Duration)
 			}
 		}
-		if attempt == nc.MaxAttempts {
+		if attempt == nc.MaxAttempts || lastTry {
 			return attempt, err
 		}
-		if serr := n.sleep(ctx, delay); serr != nil {
+		if serr := n.sleep(stop, delay); serr != nil && ctx.Err() != nil {
 			return attempt, err
 		}
+		// Slept, or shutdown interrupted the backoff: one more attempt.
 	}
 	return nc.MaxAttempts, err
 }

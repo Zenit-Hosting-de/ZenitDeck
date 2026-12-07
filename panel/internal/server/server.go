@@ -267,14 +267,18 @@ func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRoute
 		d.Audit, d.Log.With("component", "api"), cfg.ServiceUnits); err != nil {
 		return fmt.Errorf("service units: %w", err)
 	}
+	a.ServiceUnits.SetMetrics(a.Telemetry)
 
 	// Job engine and updates. Every job kind is registered before the engine runs.
 	if a.Jobs, err = jobs.New(d.Pool, cfg.Jobs, d.Log.With("component", "jobs"), jobs.WithMetrics(a.Telemetry)); err != nil {
 		return fmt.Errorf("jobs: %w", err)
 	}
+	// Reboots issued by the runner suppress server_offline alerts until the
+	// agent is back (alert evaluator below).
+	plannedReboots := updates.NewPlannedReboots()
 	runner, err := updates.NewRunner(updates.RunnerDeps{
 		Store: d.Q, Agents: a.Gateway, Jobs: a.Jobs, Audit: d.Audit, Progress: progress, Conns: connections,
-		Log: d.Log.With("component", "updates"),
+		Log: d.Log.With("component", "updates"), Reboots: plannedReboots, Metrics: a.Telemetry,
 	}, cfg.Updates)
 	if err != nil {
 		return fmt.Errorf("updates: %w", err)
@@ -283,15 +287,23 @@ func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRoute
 		return fmt.Errorf("updates: %w", err)
 	}
 	if a.Updates, err = updates.NewService(d.Pool, d.Q, a.Jobs, a.Gateway, d.Audit, d.Log.With("component", "api"), cfg.Updates,
-		updates.ServiceOptions{FreshMFAWindow: cfg.Auth.FreshMFAWindow.Duration}); err != nil {
+		updates.ServiceOptions{
+			FreshMFAWindow: cfg.Auth.FreshMFAWindow.Duration,
+			// The runner of a rollout is stopped with AbortRollout (audited, steps
+			// and child jobs aborted); a canceled runner would leave the
+			// workflow active.
+			NonCancelableKinds: map[string]string{rollout.KindRun: "use AbortRollout to stop a rollout"},
+		}); err != nil {
 		return fmt.Errorf("updates: %w", err)
 	}
 	a.UpdateScheduler = updates.NewScheduler(d.Q, a.Jobs, d.Pool, cfg.Updates, d.Log)
+	a.Telemetry.RegisterSecurityUpdatesPending(cfg.Jobs.MetricsQueryTimeout.Duration, d.Q.CountServersWithSecurityUpdates)
 
 	// Logical clusters: drift checks, rollouts, maintenance windows.
 	if a.Drift, err = drift.NewChecker(d.Q, a.Gateway, drift.DefaultRegistry(), cfg.Drift, d.Log.With("component", "drift")); err != nil {
 		return fmt.Errorf("drift: %w", err)
 	}
+	a.Drift.SetMetrics(a.Telemetry)
 	if err := a.Drift.Register(a.Jobs); err != nil {
 		return fmt.Errorf("drift: %w", err)
 	}
@@ -306,11 +318,13 @@ func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRoute
 		Executor: &rollout.DefaultExecutor{Agents: a.Gateway, Jobs: a.Jobs, Drift: a.Drift, Cfg: cfg.Rollout},
 		Health: &rollout.GatewayProber{Agents: a.Gateway, Metrics: d.Q,
 			ActionTimeout: cfg.Rollout.ActionTimeout.Duration, MetricsMaxAge: cfg.Rollout.MetricsMaxAge.Duration},
-		Audit: d.Audit,
-		Log:   d.Log.With("component", "rollout"),
+		Audit:   d.Audit,
+		Log:     d.Log.With("component", "rollout"),
+		Metrics: a.Telemetry,
 	}, cfg.Rollout); err != nil {
 		return fmt.Errorf("rollout: %w", err)
 	}
+	a.Telemetry.RegisterRolloutsActive(cfg.Jobs.MetricsQueryTimeout.Duration, a.Rollouts.ActiveCounts)
 	if err := a.Rollouts.Register(a.Jobs); err != nil {
 		return fmt.Errorf("rollout: %w", err)
 	}
@@ -347,7 +361,7 @@ func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRoute
 		}
 	}
 	if a.AlertEvaluator, err = alerts.NewEvaluator(cfg.Alerts, alerts.EvaluatorDeps{
-		Store: d.Q, Maintenance: a.Maintenance, Events: a.AlertEvents, Notify: a.AlertNotifier, Hub: a.AlertHub,
+		Store: d.Q, Maintenance: a.Maintenance, Reboots: plannedReboots, Events: a.AlertEvents, Notify: a.AlertNotifier, Hub: a.AlertHub,
 		Log: alog, PublicURL: cfg.PublicURL, Metrics: a.Telemetry,
 	}); err != nil {
 		return fmt.Errorf("alerts: %w", err)
@@ -438,6 +452,7 @@ func (a *App) buildHandler() http.Handler {
 			a.MetricsHub.Forget(id)
 			a.MetricsIngester.Forget(id)
 		},
+		Jobs: a.Jobs,
 	})
 	metricsHandler := metrics.NewHandler(a.MetricsStore, a.MetricsHub, cfg.Metrics, a.Log.With("component", "api"))
 

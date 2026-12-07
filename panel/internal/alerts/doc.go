@@ -32,5 +32,9 @@
 // recovery as Event{kind: "unit_recovered", attributes: {"unit": ...}}; the
 // agent re-sends either event on its next poll when it could not deliver it,
 // so a unit_failed alert resolves on recovery without waiting for
-// auto_resolve. Any other kind can be matched by an agent_event rule.
+// auto_resolve. With policy.packages the agent reports
+// Event{kind: "reboot_required", attributes: {"reasons", "truncated"}} and
+// Event{kind: "reboot_not_required"} on changes; the latter resolves open
+// agent_event alerts of kind reboot_required on that server. Any other kind
+// can be matched by an agent_event rule.
 package alerts

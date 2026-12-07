@@ -59,6 +59,54 @@ func (q *Queries) CancelJob(ctx context.Context, arg CancelJobParams) (Job, erro
 	return i, err
 }
 
+const cancelQueuedJobsForTarget = `-- name: CancelQueuedJobsForTarget :many
+UPDATE jobs
+SET state = 'canceled', finished_at = now(), canceled_by = $1::text,
+    error = $2::text, locked_by = NULL, locked_until = NULL
+WHERE target_kind = $3::text AND target_id = $4::text AND state = 'queued'
+RETURNING id, kind
+`
+
+type CancelQueuedJobsForTargetParams struct {
+	CanceledBy string
+	Error      string
+	TargetKind string
+	TargetID   string
+}
+
+type CancelQueuedJobsForTargetRow struct {
+	ID   uuid.UUID
+	Kind string
+}
+
+// Cancels the queued (also scheduled) jobs of a target, e.g. when a server is
+// deleted. Running jobs are left alone: they fail through the normal
+// disconnect path.
+func (q *Queries) CancelQueuedJobsForTarget(ctx context.Context, arg CancelQueuedJobsForTargetParams) ([]CancelQueuedJobsForTargetRow, error) {
+	rows, err := q.db.Query(ctx, cancelQueuedJobsForTarget,
+		arg.CanceledBy,
+		arg.Error,
+		arg.TargetKind,
+		arg.TargetID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CancelQueuedJobsForTargetRow
+	for rows.Next() {
+		var i CancelQueuedJobsForTargetRow
+		if err := rows.Scan(&i.ID, &i.Kind); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimJob = `-- name: ClaimJob :one
 UPDATE jobs
 SET state = 'running',

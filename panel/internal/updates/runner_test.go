@@ -11,11 +11,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -117,6 +119,14 @@ func TestRefreshJob(t *testing.T) {
 			env.agent.respond = tt.respond
 			tk, _ := newTask(t, RefreshPayload{ServerID: env.srv})
 			res, err := env.r.refresh(context.Background(), tk)
+			wantOK, wantErr := 1.0, 0.0
+			if tt.wantErr != "" {
+				wantOK, wantErr = 0, 1
+			}
+			if testutil.ToFloat64(env.r.Metrics.UpdateRefreshes.WithLabelValues(telemetry.ResultOK)) != wantOK ||
+				testutil.ToFloat64(env.r.Metrics.UpdateRefreshes.WithLabelValues(telemetry.ResultError)) != wantErr {
+				t.Fatalf("update_refreshes_total not counted (err %v)", err)
+			}
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want %q", err, tt.wantErr)
@@ -341,6 +351,19 @@ func TestInstallJob(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
+			wantMetric := tt.wantStatus
+			if wantMetric == "" && !tt.connected {
+				wantMetric = telemetry.InstallFailed
+			}
+			for _, r := range telemetry.InstallResults {
+				want := 0.0
+				if r == wantMetric {
+					want = 1
+				}
+				if got := testutil.ToFloat64(env.r.Metrics.UpdateInstalls.WithLabelValues(r)); got != want {
+					t.Fatalf("update_installs_total{result=%q} = %v, want %v", r, got, want)
+				}
+			}
 			if _, retry := jobs.IsRetryable(err); retry != tt.wantRetry {
 				t.Fatalf("retryable = %v, want %v (err %v)", retry, tt.wantRetry, err)
 			}
@@ -441,6 +464,83 @@ func TestRebootJob(t *testing.T) {
 				t.Fatalf("audit = %+v", a)
 			}
 		})
+	}
+}
+
+func TestPlannedRebootsDuringReboot(t *testing.T) {
+	tests := []struct {
+		name     string
+		comeBack bool
+		wantErr  string
+	}{
+		{name: "recorded until the agent is back", comeBack: true},
+		{name: "ends at the reconnect deadline", comeBack: false, wantErr: "did not come back"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newRunnerEnv(t, true)
+			env.r.Reboots = NewPlannedReboots()
+			env.r.cfg.ReconnectTimeout.Duration = 300 * time.Millisecond
+			env.agent.respond = standardResponder(false, nil)
+			var mu sync.Mutex
+			var during map[uuid.UUID]time.Time
+			env.agent.onReboot = func(id uuid.UUID) {
+				time.Sleep(10 * time.Millisecond)
+				mu.Lock()
+				during = env.r.Reboots.PlannedReboots()
+				mu.Unlock()
+				if tt.comeBack {
+					env.simulateReboot(true)(id)
+				} else {
+					env.agent.setConnected(id, false)
+					env.conns.AgentDisconnected(id)
+				}
+			}
+			tk, _ := newTask(t, RebootPayload{ServerID: env.srv, DelaySeconds: 5, RequestedBy: "admin"})
+			start := time.Now()
+			_, err := env.r.reboot(context.Background(), tk)
+			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Fatalf("err = %v, want %q", err, tt.wantErr)
+			}
+			mu.Lock()
+			until, ok := during[env.srv]
+			mu.Unlock()
+			// Deadline: scheduled time (reported by the agent) plus the reconnect
+			// timeout, so later than the start of the job and bounded.
+			if !ok || !until.After(start.Add(env.r.cfg.ReconnectTimeout.Duration)) || until.After(time.Now().Add(6*time.Second)) {
+				t.Fatalf("planned reboot during the reboot = %v (ok %v)", until, ok)
+			}
+			if after := env.r.Reboots.PlannedReboots(); len(after) != 0 {
+				t.Fatalf("planned reboot left after the job: %v", after)
+			}
+		})
+	}
+}
+
+func TestPlannedRebootsRegistry(t *testing.T) {
+	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	a, b := uuid.New(), uuid.New()
+	p := NewPlannedReboots()
+	p.now = func() time.Time { return now }
+	endA := p.begin(a, now.Add(time.Minute))
+	p.begin(b, now.Add(-time.Second)) // past its deadline
+	if got := p.PlannedReboots(); len(got) != 1 || !got[a].Equal(now.Add(time.Minute)) {
+		t.Fatalf("planned = %v", got)
+	}
+	// A newer reboot of the same server is not ended by the older one.
+	endA2 := p.begin(a, now.Add(2*time.Minute))
+	endA()
+	if got := p.PlannedReboots(); !got[a].Equal(now.Add(2 * time.Minute)) {
+		t.Fatalf("newer entry removed: %v", got)
+	}
+	endA2()
+	if got := p.PlannedReboots(); len(got) != 0 {
+		t.Fatalf("planned = %v", got)
+	}
+	var nilReg *PlannedReboots
+	nilReg.begin(a, now)()
+	if nilReg.PlannedReboots() != nil {
+		t.Fatal("nil registry reports reboots")
 	}
 }
 

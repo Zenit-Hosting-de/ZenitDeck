@@ -39,10 +39,22 @@ type AgentGateway interface {
 
 var _ AgentGateway = (*gateway.Gateway)(nil)
 
+// TargetJobCanceler cancels the queued jobs of a target (*jobs.Engine).
+type TargetJobCanceler interface {
+	CancelQueuedForTarget(ctx context.Context, db sqlc.DBTX, targetKind, targetID, by, reason string) ([]uuid.UUID, error)
+	CanceledQueued(ids []uuid.UUID, reason string)
+}
+
+// jobCancelReason is the error of jobs canceled because their server was deleted.
+const jobCancelReason = "server deleted"
+
 // ServerOptions configures the ServerHandler.
 type ServerOptions struct {
 	// OnDeleted is called after a server was deleted (e.g. to drop cached live data).
 	OnDeleted func(serverID uuid.UUID)
+	// Jobs cancels the queued jobs (scheduled installs, refreshes, reboots)
+	// of a deleted server in the delete transaction; nil: not canceled.
+	Jobs TargetJobCanceler
 	// PingTimeout bounds a PingServer round trip.
 	PingTimeout time.Duration
 	// FreshMFAWindow is how recent the last second factor verification must be for
@@ -339,6 +351,7 @@ func (h *ServerHandler) DeleteServer(ctx context.Context, req *connect.Request[a
 		return nil, connect.NewError(connect.CodePermissionDenied, errFreshMFA)
 	}
 
+	var canceled []uuid.UUID
 	err = pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
 		s, err := q.GetServer(ctx, id)
@@ -353,11 +366,20 @@ func (h *ServerHandler) DeleteServer(ctx context.Context, req *connect.Request[a
 		if err != nil {
 			return err
 		}
+		// Pending work of the server (scheduled installs, queued refreshes and
+		// reboots) is canceled with it; running jobs fail through the
+		// disconnect below.
+		if h.opts.Jobs != nil {
+			if canceled, err = h.opts.Jobs.CancelQueuedForTarget(ctx, tx, "server", id.String(), p.Username, jobCancelReason); err != nil {
+				return err
+			}
+		}
 		if err := q.DeleteServer(ctx, id); err != nil {
 			return err
 		}
 		e := entry
 		e.Details["revoked_certs"] = revoked
+		e.Details["canceled_jobs"] = len(canceled)
 		return h.audit.WriteTx(ctx, tx, e)
 	})
 	if errors.Is(err, errConfirmName) {
@@ -369,6 +391,9 @@ func (h *ServerHandler) DeleteServer(ctx context.Context, req *connect.Request[a
 	}
 	if err != nil {
 		return nil, h.writeFailed(ctx, entry, err)
+	}
+	if len(canceled) > 0 {
+		h.opts.Jobs.CanceledQueued(canceled, jobCancelReason)
 	}
 	// Revocation is effective for new connections immediately; close the current one.
 	h.gw.Disconnect(id, "server deleted")

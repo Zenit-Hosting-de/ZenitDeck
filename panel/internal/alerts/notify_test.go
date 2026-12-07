@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -366,7 +367,7 @@ func TestNotifierRetry(t *testing.T) {
 			}
 			var sleeps []time.Duration
 			n.sleep = func(_ context.Context, d time.Duration) error { sleeps = append(sleeps, d); return nil }
-			n.deliver(context.Background(), delivery{channelID: chID, data: TemplateData{Status: MsgFiring, Rule: "r"}})
+			n.deliver(context.Background(), context.Background(), delivery{channelID: chID, data: TemplateData{Status: MsgFiring, Rule: "r"}})
 			if sender.calls != tc.wantCalls {
 				t.Errorf("calls = %d, want %d", sender.calls, tc.wantCalls)
 			}
@@ -527,7 +528,7 @@ func TestNotifierMetrics(t *testing.T) {
 			}
 			if tt.run {
 				d := <-n.queue
-				n.deliver(context.Background(), d)
+				n.deliver(context.Background(), context.Background(), d)
 			}
 			if got := n.QueueLength(); got != tt.wantQueue {
 				t.Fatalf("queue length = %d, want %d", got, tt.wantQueue)
@@ -547,6 +548,135 @@ func TestNotifierMetrics(t *testing.T) {
 			// Every kind is exported from the start.
 			if n := testutil.CollectAndCount(m.AlertNotifications, "zenitdeck_alert_notifications_total"); n != 12 {
 				t.Fatalf("%d series, want 12", n)
+			}
+		})
+	}
+}
+
+// blockingSender fails every call with errs (in order, then succeeds) and
+// blocks while block is set until its context ends.
+type blockingSender struct {
+	mu    sync.Mutex
+	errs  []error
+	block bool
+	calls int
+}
+
+func (s *blockingSender) Send(ctx context.Context, _ Channel, _ Message) error {
+	s.mu.Lock()
+	s.calls++
+	block := s.block
+	var err error
+	if len(s.errs) > 0 {
+		err, s.errs = s.errs[0], s.errs[1:]
+	}
+	s.mu.Unlock()
+	if block {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return err
+}
+
+func (s *blockingSender) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+func TestNotifierShutdownDrain(t *testing.T) {
+	retryable := &SendError{Err: errors.New("HTTP 502")}
+	tests := []struct {
+		name string
+		// queued deliveries before Run starts; Run starts with a canceled
+		// context unless live is set.
+		queued      int
+		live        bool
+		sender      *blockingSender
+		grace       time.Duration
+		wantCalls   int
+		wantSent    uint64
+		wantFailed  uint64
+		wantDropped uint64
+		maxDuration time.Duration
+	}{
+		{name: "queue drained within grace", queued: 3, sender: &blockingSender{}, grace: 5 * time.Second,
+			wantCalls: 3, wantSent: 3, maxDuration: 2 * time.Second},
+		{name: "single attempt per queued delivery", queued: 2, sender: &blockingSender{errs: []error{retryable, retryable, retryable, retryable}},
+			grace: 5 * time.Second, wantCalls: 2, wantFailed: 2, maxDuration: 2 * time.Second},
+		{name: "leftovers dropped after grace", queued: 3, sender: &blockingSender{block: true}, grace: 100 * time.Millisecond,
+			wantCalls: 1, wantFailed: 1, wantDropped: 2, maxDuration: 2 * time.Second},
+		{name: "zero grace drops the queue", queued: 2, sender: &blockingSender{}, grace: 0,
+			wantDropped: 2, maxDuration: time.Second},
+		{name: "retry in progress: one more attempt without backoff", queued: 1, live: true,
+			sender: &blockingSender{errs: []error{retryable}}, grace: 5 * time.Second,
+			wantCalls: 2, wantSent: 1, maxDuration: 3 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before := runtime.NumGoroutine()
+			cfg := DefaultConfig()
+			cfg.Notify.Workers = 1
+			cfg.Notify.BackoffBase.Duration = time.Hour
+			cfg.Notify.BackoffMax.Duration = time.Hour
+			cfg.Notify.ShutdownGrace.Duration = tt.grace
+			chID := uuid.New()
+			met := telemetry.New()
+			n, err := NewNotifier(cfg, fakeLoader{chID: {ID: chID, Name: "x", Kind: ChannelDiscord, Enabled: true}}, quietLog(),
+				NotifierOptions{Senders: map[string]Sender{ChannelDiscord: tt.sender}, Metrics: met})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := make([]uuid.UUID, tt.queued)
+			for i := range ids {
+				ids[i] = chID
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if !tt.live {
+				n.Dispatch(Notification{AlertID: uuid.New(), ChannelIDs: ids, Data: TemplateData{Status: MsgFiring, Rule: "r"}})
+				cancel()
+			}
+			done := make(chan struct{})
+			start := time.Now()
+			go func() { _ = n.Run(ctx); close(done) }()
+			if tt.live {
+				n.Dispatch(Notification{AlertID: uuid.New(), ChannelIDs: ids, Data: TemplateData{Status: MsgFiring, Rule: "r"}})
+				deadline := time.Now().Add(2 * time.Second)
+				for tt.sender.count() < 1 && time.Now().Before(deadline) {
+					time.Sleep(5 * time.Millisecond)
+				}
+				time.Sleep(20 * time.Millisecond) // in the backoff sleep now
+				cancel()
+			}
+			select {
+			case <-done:
+			case <-time.After(tt.maxDuration):
+				t.Fatalf("Run did not return within %s", tt.maxDuration)
+			}
+			if got := tt.sender.count(); got != tt.wantCalls {
+				t.Errorf("send calls = %d, want %d", got, tt.wantCalls)
+			}
+			sent, failed, dropped := n.Stats()
+			if sent != tt.wantSent || failed != tt.wantFailed || dropped != tt.wantDropped {
+				t.Errorf("sent=%d failed=%d dropped=%d, want %d/%d/%d (after %s)", sent, failed, dropped,
+					tt.wantSent, tt.wantFailed, tt.wantDropped, time.Since(start))
+			}
+			if got := testutil.ToFloat64(met.AlertNotifications.WithLabelValues(channelKindUnknown, telemetry.NotifyDropped)); got != float64(tt.wantDropped) {
+				t.Errorf("dropped metric = %v", got)
+			}
+			// Dispatch after Run returned is dropped, not queued.
+			n.Dispatch(Notification{AlertID: uuid.New(), ChannelIDs: []uuid.UUID{chID}})
+			if _, _, d := n.Stats(); d != tt.wantDropped+1 || n.QueueLength() != 0 {
+				t.Errorf("dispatch after stop: dropped=%d queue=%d", d, n.QueueLength())
+			}
+			// No goroutine of the notifier is left behind.
+			deadline := time.Now().Add(2 * time.Second)
+			for runtime.NumGoroutine() > before && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if g := runtime.NumGoroutine(); g > before {
+				t.Errorf("goroutines = %d, before %d", g, before)
 			}
 		})
 	}

@@ -45,6 +45,7 @@ type fakeStore struct {
 	ruleCh   []sqlc.AlertRuleChannel
 	servers  []sqlc.ListAlertServersRow
 	labels   []sqlc.ServerLabel
+	members  []sqlc.ListAlertClusterMembersRow
 	metrics  map[uuid.UUID]sqlc.AlertLatestMetricsRow
 	disks    []sqlc.AlertLatestDiskUsageRow
 	silences []sqlc.AlertSilence
@@ -69,6 +70,9 @@ func (f *fakeStore) ListAlertServers(context.Context) ([]sqlc.ListAlertServersRo
 }
 func (f *fakeStore) ListServerLabels(context.Context) ([]sqlc.ServerLabel, error) {
 	return f.labels, nil
+}
+func (f *fakeStore) ListAlertClusterMembers(context.Context) ([]sqlc.ListAlertClusterMembersRow, error) {
+	return f.members, nil
 }
 func (f *fakeStore) AlertLatestMetrics(_ context.Context, since time.Time) ([]sqlc.AlertLatestMetricsRow, error) {
 	var out []sqlc.AlertLatestMetricsRow
@@ -263,6 +267,11 @@ func (d *fakeDispatcher) last() Notification {
 
 // fakeMaintenance is a static MaintenanceSource.
 type fakeMaintenance map[uuid.UUID]time.Time
+
+// fakeReboots is a PlannedRebootSource.
+type fakeReboots map[uuid.UUID]time.Time
+
+func (r fakeReboots) PlannedReboots() map[uuid.UUID]time.Time { return r }
 
 func (m fakeMaintenance) MaintenanceUntil(context.Context) (map[uuid.UUID]time.Time, error) {
 	return m, nil

@@ -53,3 +53,8 @@ FROM servers s
 LEFT JOIN server_updates u ON u.server_id = s.id
 WHERE s.status = 'online'
 ORDER BY u.updated_at NULLS FIRST, s.id;
+
+-- name: CountServersWithSecurityUpdates :one
+-- Servers whose last refresh reported pending security updates (metric
+-- zenitdeck_servers_security_updates_pending).
+SELECT count(*)::bigint FROM server_updates WHERE security_count > 0;

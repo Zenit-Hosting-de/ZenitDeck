@@ -128,3 +128,13 @@ WHERE state IN ('succeeded', 'failed', 'canceled') AND finished_at < sqlc.arg(be
 -- name: CountQueuedJobsByKind :many
 -- Queued jobs per kind (metric zenitdeck_jobs_queued).
 SELECT kind, count(*)::bigint AS queued FROM jobs WHERE state = 'queued' GROUP BY kind;
+
+-- name: CancelQueuedJobsForTarget :many
+-- Cancels the queued (also scheduled) jobs of a target, e.g. when a server is
+-- deleted. Running jobs are left alone: they fail through the normal
+-- disconnect path.
+UPDATE jobs
+SET state = 'canceled', finished_at = now(), canceled_by = sqlc.arg(canceled_by)::text,
+    error = sqlc.arg(error)::text, locked_by = NULL, locked_until = NULL
+WHERE target_kind = sqlc.arg(target_kind)::text AND target_id = sqlc.arg(target_id)::text AND state = 'queued'
+RETURNING id, kind;

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/migrations"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 )
 
 const timescaleImage = "timescale/timescaledb:2.17.2-pg16"
@@ -458,50 +460,236 @@ func TestIntegrationRolloutRestartRecovery(t *testing.T) {
 
 func TestIntegrationRecoverOrphans(t *testing.T) {
 	pool := testDB(t)
-	e := setupCluster(t, pool, 1)
 	ctx := context.Background()
-	// No engine running: the runner job stays queued; then it "gets lost".
-	eng, err := jobs.New(pool, testJobsConfig("o"), discard)
+	tests := []struct {
+		name string
+		// lose manipulates the runner job of the new workflow.
+		lose        func(t *testing.T, eng *jobs.Engine, jobID uuid.UUID)
+		wantStatus  Status
+		wantRunners int // runner jobs of the workflow after recovery
+		wantAudit   string
+		wantErr     string
+		wantMetric  string // status counted in zenitdeck_rollouts_finished_total
+	}{
+		{name: "job row missing: re-enqueued", wantStatus: StatusPending, wantRunners: 1,
+			lose: func(t *testing.T, _ *jobs.Engine, id uuid.UUID) {
+				if _, err := pool.Exec(ctx, `DELETE FROM jobs WHERE id = $1`, id); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "runner succeeded while active: re-enqueued", wantStatus: StatusPending, wantRunners: 2,
+			lose: func(t *testing.T, _ *jobs.Engine, id uuid.UUID) {
+				if _, err := pool.Exec(ctx, `UPDATE jobs SET state = 'succeeded', finished_at = now() WHERE id = $1`, id); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "runner failed: workflow failed, not retried", wantStatus: StatusFailed, wantRunners: 1, wantAudit: "rollout.fail",
+			wantErr: "rollout runner failed: attempts exhausted", wantMetric: telemetry.RolloutFailed,
+			lose: func(t *testing.T, _ *jobs.Engine, id uuid.UUID) {
+				if _, err := pool.Exec(ctx, `UPDATE jobs SET state = 'failed', finished_at = now(), error = 'attempts exhausted' WHERE id = $1`, id); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "runner canceled: workflow aborted, never runs again", wantStatus: StatusAborted, wantRunners: 1, wantAudit: "rollout.abort",
+			wantMetric: telemetry.RolloutAborted,
+			lose: func(t *testing.T, eng *jobs.Engine, id uuid.UUID) {
+				if _, err := eng.Cancel(ctx, id, "mallory"); err != nil {
+					t.Fatal(err)
+				}
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := setupCluster(t, pool, 1)
+			// No engine running: the runner job stays queued until lose() changes it.
+			eng, err := jobs.New(pool, testJobsConfig("o"), discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			met := telemetry.New()
+			mgr, err := New(Deps{Pool: pool, Jobs: eng, Executor: newFakeExec(), Health: &fakeProber{}, Audit: audit.New(pool, discard),
+				Log: discard, Metrics: met}, testRolloutConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := mgr.Register(eng); err != nil {
+				t.Fatal(err)
+			}
+			ro, err := mgr.Start(ctx, Actor{Name: "alice"}, StartRequest{Target: clusterTarget(e.cluster), Action: restart})
+			if err != nil {
+				t.Fatal(err)
+			}
+			abortOnCleanup(t, mgr, ro.ID)
+			if counts, err := mgr.ActiveCounts(ctx); err != nil || counts[telemetry.RolloutPending] < 1 {
+				t.Fatalf("active counts = %v, %v", counts, err)
+			}
+			tt.lose(t, eng, ro.JobID.UUID)
+			// Two passes: the second must not change anything.
+			for range 2 {
+				if _, err := mgr.RecoverOrphans(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			after, err := mgr.Get(ctx, ro.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Status != tt.wantStatus {
+				t.Fatalf("status = %s (%s), want %s", after.Status, after.Error, tt.wantStatus)
+			}
+			if tt.wantErr != "" && after.Error != tt.wantErr {
+				t.Fatalf("error = %q, want %q", after.Error, tt.wantErr)
+			}
+			var runners, queued int
+			if err := pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE state = 'queued') FROM jobs
+				WHERE kind = $1 AND target_id = $2`, KindRun, ro.ID.String()).Scan(&runners, &queued); err != nil {
+				t.Fatal(err)
+			}
+			if runners != tt.wantRunners {
+				t.Fatalf("runner jobs = %d, want %d", runners, tt.wantRunners)
+			}
+			if tt.wantStatus.Final() {
+				if queued != 0 {
+					t.Fatal("a runner was enqueued for a stopped rollout")
+				}
+				for _, st := range after.Steps {
+					if st.Status.Open() {
+						t.Fatalf("open step after stop: %s", describeSteps(after))
+					}
+				}
+			} else if queued != 1 || !after.JobID.Valid || after.JobID.UUID == ro.JobID.UUID {
+				t.Fatalf("no new queued runner (queued %d, job %v)", queued, after.JobID)
+			}
+			for _, st := range telemetry.RolloutFinalStatuses {
+				want := 0.0
+				if st == tt.wantMetric {
+					want = 1
+				}
+				if got := testutil.ToFloat64(met.RolloutsFinished.WithLabelValues(st)); got != want {
+					t.Fatalf("rollouts_finished_total{status=%q} = %v, want %v", st, got, want)
+				}
+			}
+			if tt.wantAudit != "" {
+				var actor, result string
+				if err := pool.QueryRow(ctx, `SELECT actor, result FROM audit_log WHERE action = $1 AND target_id = $2 ORDER BY id DESC LIMIT 1`,
+					tt.wantAudit, ro.ID.String()).Scan(&actor, &result); err != nil {
+					t.Fatalf("audit %s: %v", tt.wantAudit, err)
+				}
+				if actor != "system" {
+					t.Fatalf("audit actor = %s", actor)
+				}
+			}
+		})
+	}
+}
+
+// A runner canceled while it runs (bypassing AbortRollout) must not be
+// restarted by the recovery loop of Manager.Run.
+func TestIntegrationCanceledRunnerNotRestarted(t *testing.T) {
+	pool := testDB(t)
+	e := setupCluster(t, pool, 2)
+	x := newFakeExec()
+	x.block[e.names[0]] = make(chan struct{})
+	x.started[e.names[0]] = make(chan struct{}, 1)
+	inst := startInstance(t, pool, "cancel", x, &fakeProber{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go inst.mgr.Run(ctx)
+	ro, err := inst.mgr.Start(ctx, Actor{Name: "alice"}, StartRequest{Target: clusterTarget(e.cluster), Action: restart,
+		Strategy: Strategy{BatchSize: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mgr, err := New(Deps{Pool: pool, Jobs: eng, Executor: newFakeExec(), Health: &fakeProber{}, Audit: audit.New(pool, discard), Log: discard}, testRolloutConfig())
+	abortOnCleanup(t, inst.mgr, ro.ID)
+	select {
+	case <-x.started[e.names[0]]:
+	case <-time.After(20 * time.Second):
+		t.Fatal("step never started")
+	}
+	if _, err := inst.eng.Cancel(ctx, ro.JobID.UUID, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, inst.mgr, ro.ID, StatusAborted, 20*time.Second)
+	// Several recovery intervals later: still aborted, no further runner, no
+	// further executions.
+	time.Sleep(5 * testRolloutConfig().RecoveryInterval.Duration)
+	after, err := inst.mgr.Get(ctx, ro.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := mgr.Register(eng); err != nil {
+	if after.Status != StatusAborted || x.count(e.names[1]) != 0 {
+		t.Fatalf("status %s, s2 runs %d", after.Status, x.count(e.names[1]))
+	}
+	var runners int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE kind = $1 AND target_id = $2`, KindRun, ro.ID.String()).Scan(&runners); err != nil {
 		t.Fatal(err)
 	}
-	ro, err := mgr.Start(ctx, Actor{Name: "alice"}, StartRequest{Target: clusterTarget(e.cluster), Action: restart})
-	if err != nil {
-		t.Fatal(err)
+	if runners != 1 {
+		t.Fatalf("runner jobs = %d, want 1", runners)
 	}
-	abortOnCleanup(t, mgr, ro.ID)
-	if _, err := pool.Exec(ctx, `UPDATE jobs SET state = 'failed', finished_at = now() WHERE id = $1`, ro.JobID.UUID); err != nil {
-		t.Fatal(err)
+}
+
+// A workflow whose stored definition does not decode is failed by the
+// runner without executing any step.
+func TestIntegrationInvalidDefinitionNotExecuted(t *testing.T) {
+	pool := testDB(t)
+	tests := []struct {
+		name   string
+		update string
+	}{
+		{name: "strategy", update: `UPDATE workflows SET strategy = '{"batch_size":"two"}' WHERE id = $1`},
+		{name: "action", update: `UPDATE workflows SET action = '{"type":"restart_unit","bogus":1}' WHERE id = $1`},
+		{name: "step action", update: `UPDATE workflow_steps SET action = '[]' WHERE workflow_id = $1`},
 	}
-	n, err := mgr.RecoverOrphans(ctx)
-	if err != nil || n < 1 {
-		t.Fatalf("recovered %d, %v", n, err)
-	}
-	after, err := mgr.Get(ctx, ro.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !after.JobID.Valid || after.JobID.UUID == ro.JobID.UUID {
-		t.Fatal("no new runner job")
-	}
-	rec, err := eng.Get(ctx, after.JobID.UUID)
-	if err != nil || rec.State != string(jobs.StateQueued) {
-		t.Fatalf("new runner = %+v, %v", rec, err)
-	}
-	// A second pass finds nothing to do for this workflow.
-	if _, err := mgr.RecoverOrphans(ctx); err != nil {
-		t.Fatal(err)
-	}
-	again, _ := mgr.Get(ctx, ro.ID)
-	if again.JobID != after.JobID {
-		t.Fatal("runner re-enqueued although one is queued")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := setupCluster(t, pool, 1)
+			ctx := context.Background()
+			eng := mustEngine(t, pool)
+			x := newFakeExec()
+			mgr, err := New(Deps{Pool: pool, Jobs: eng, Executor: x, Health: &fakeProber{}, Audit: audit.New(pool, discard), Log: discard}, testRolloutConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := mgr.Register(eng); err != nil {
+				t.Fatal(err)
+			}
+			ro, err := mgr.Start(ctx, Actor{Name: "alice"}, StartRequest{Target: clusterTarget(e.cluster), Action: restart})
+			if err != nil {
+				t.Fatal(err)
+			}
+			abortOnCleanup(t, mgr, ro.ID)
+			if _, err := pool.Exec(ctx, tt.update, ro.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mgr.Get(ctx, ro.ID); !errors.Is(err, ErrInvalidDefinition) {
+				t.Fatalf("Get err = %v", err)
+			}
+			list, err := mgr.List(ctx, ListFilter{ClusterID: e.cluster, Limit: 10})
+			if err != nil || len(list) != 1 {
+				t.Fatalf("List = %v, %v", list, err)
+			}
+			rctx, cancel := context.WithCancel(ctx)
+			go func() { _ = eng.Run(rctx) }()
+			defer cancel()
+			deadline := time.Now().Add(20 * time.Second)
+			for {
+				cur, _ := tolerateInvalid(mgr.Get(ctx, ro.ID))
+				if cur.Status == StatusFailed {
+					if cur.Error != ErrInvalidDefinition.Error() {
+						t.Fatalf("error = %q", cur.Error)
+					}
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("status = %s", cur.Status)
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if x.count(e.names[0]) != 0 {
+				t.Fatal("a step of an invalid rollout was executed")
+			}
+		})
 	}
 }
 

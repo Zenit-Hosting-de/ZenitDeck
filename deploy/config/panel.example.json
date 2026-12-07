@@ -250,6 +250,7 @@
       "rate_wait": "1m",
       "http_timeout": "15s",
       "test_timeout": "30s",
+      "shutdown_grace": "10s",
       "ca_file": ""
     },
     "smtp": {

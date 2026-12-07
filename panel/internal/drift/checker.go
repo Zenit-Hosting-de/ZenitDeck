@@ -18,6 +18,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -86,6 +87,8 @@ type Checker struct {
 	cfg    Config
 	log    *slog.Logger
 	now    func() time.Time
+	// metrics records zenitdeck_drift_checks_total.
+	metrics *telemetry.Metrics
 }
 
 // NewChecker creates the checker.
@@ -96,8 +99,13 @@ func NewChecker(store Store, agents Agent, reg *Registry, cfg Config, log *slog.
 	if store == nil || agents == nil || reg == nil || log == nil {
 		return nil, errors.New("drift: missing dependency")
 	}
-	return &Checker{store: store, agents: agents, reg: reg, cfg: cfg, log: log.With("component", "drift"), now: time.Now}, nil
+	return &Checker{store: store, agents: agents, reg: reg, cfg: cfg, log: log.With("component", "drift"), now: time.Now,
+		metrics: telemetry.Discard(nil)}, nil
 }
+
+// SetMetrics sets the metrics that record zenitdeck_drift_checks_total
+// (call before the checker is used).
+func (c *Checker) SetMetrics(m *telemetry.Metrics) { c.metrics = telemetry.Discard(m) }
 
 // Registry returns the kind registry.
 func (c *Checker) Registry() *Registry { return c.reg }
@@ -222,15 +230,24 @@ func (c *Checker) Check(ctx context.Context, p CheckPayload, requestedBy, auditI
 				mu.Lock()
 				done++
 				res.Checked++
+				result := telemetry.DriftClean
 				switch {
 				case oerr != nil:
+					result = telemetry.DriftError
+					if ctx.Err() != nil {
+						result = "" // interrupted (shutdown, cancel): not an observation
+					}
 					res.Errors++
 					out.Log(fmt.Sprintf("%s / %s: %s", w.member.ServerName, w.item.Name, oerr))
 				case len(diffs) == 0:
 					res.InSync++
 				default:
+					result = telemetry.DriftDrift
 					res.OutOfSync++
 					out.Log(fmt.Sprintf("%s / %s: %d differences", w.member.ServerName, w.item.Name, len(diffs)))
+				}
+				if result != "" {
+					c.metrics.DriftChecks.WithLabelValues(result).Inc()
 				}
 				n := done
 				mu.Unlock()

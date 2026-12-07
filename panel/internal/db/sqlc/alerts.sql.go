@@ -640,6 +640,37 @@ func (q *Queries) ListAlertChannels(ctx context.Context) ([]AlertChannel, error)
 	return items, nil
 }
 
+const listAlertClusterMembers = `-- name: ListAlertClusterMembers :many
+SELECT cluster_id, server_id, roles FROM logical_cluster_members ORDER BY cluster_id, server_id
+`
+
+type ListAlertClusterMembersRow struct {
+	ClusterID uuid.UUID
+	ServerID  uuid.UUID
+	Roles     []string
+}
+
+// Logical cluster memberships for rules scoped to a cluster.
+func (q *Queries) ListAlertClusterMembers(ctx context.Context) ([]ListAlertClusterMembersRow, error) {
+	rows, err := q.db.Query(ctx, listAlertClusterMembers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAlertClusterMembersRow
+	for rows.Next() {
+		var i ListAlertClusterMembersRow
+		if err := rows.Scan(&i.ClusterID, &i.ServerID, &i.Roles); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAlertRuleChannels = `-- name: ListAlertRuleChannels :many
 SELECT rule_id, channel_id FROM alert_rule_channels ORDER BY rule_id, channel_id
 `

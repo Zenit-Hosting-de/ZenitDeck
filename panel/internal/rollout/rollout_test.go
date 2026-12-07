@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/drift"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
@@ -569,4 +570,85 @@ func TestConfigValidate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDecodeStoredDefinition(t *testing.T) {
+	good := sqlc.Workflow{
+		ID: uuid.New(), Status: string(StatusRunning),
+		Target: []byte(`{"server_ids":["` + uuid.NewString() + `"]}`), Action: []byte(`{"type":"restart_unit","restart_unit":{"unit":"a.service"}}`),
+		Strategy: []byte(`{"batch_size":2,"max_failures":1,"pause_between_seconds":0,"health_check":{"require_online":true,"wait_seconds":0}}`),
+		Plan:     []byte(`{"summary":"x"}`),
+	}
+	goodStep := sqlc.WorkflowStep{ID: uuid.New(), Action: good.Action, Health: []byte(`{"healthy":true,"checked_at":"2026-12-07T10:00:00Z"}`)}
+	tests := []struct {
+		name  string
+		wf    func(*sqlc.Workflow)
+		step  func(*sqlc.WorkflowStep)
+		field string // "" = valid
+	}{
+		{name: "valid"},
+		{name: "broken target", wf: func(w *sqlc.Workflow) { w.Target = []byte(`{"server_ids":"x"}`) }, field: "target"},
+		{name: "broken action", wf: func(w *sqlc.Workflow) { w.Action = []byte(`{"type":`) }, field: "action"},
+		{name: "unknown action field", wf: func(w *sqlc.Workflow) { w.Action = []byte(`{"type":"reboot","new_field":true}`) }, field: "action"},
+		{name: "broken strategy", wf: func(w *sqlc.Workflow) { w.Strategy = []byte(`{"batch_size":"2"}`) }, field: "strategy"},
+		{name: "broken plan", wf: func(w *sqlc.Workflow) { w.Plan = []byte(`[]`) }, field: "plan"},
+		{name: "empty column", wf: func(w *sqlc.Workflow) { w.Strategy = nil }, field: "strategy"},
+		{name: "trailing data", wf: func(w *sqlc.Workflow) { w.Plan = []byte(`{} {}`) }, field: "plan"},
+		{name: "broken step action", step: func(s *sqlc.WorkflowStep) { s.Action = []byte(`"restart"`) }, field: "step action"},
+		{name: "broken step health", step: func(s *sqlc.WorkflowStep) { s.Health = []byte(`{"healthy":"yes"}`) }, field: "step health"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wf, st := good, goodStep
+			if tt.wf != nil {
+				tt.wf(&wf)
+			}
+			if tt.step != nil {
+				tt.step(&st)
+			}
+			ro, werr := fromRow(wf)
+			step, serr := stepFromRow(st)
+			err := errors.Join(werr, serr)
+			if tt.field == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ro.Strategy.BatchSize != 2 || ro.Action.Type != ActionRestartUnit || step.Health == nil || !step.Health.Healthy {
+					t.Fatalf("decoded %+v / %+v", ro, step)
+				}
+				return
+			}
+			if !errors.Is(err, ErrInvalidDefinition) || !strings.Contains(err.Error(), tt.field+":") {
+				t.Fatalf("err = %v, want invalid %s", err, tt.field)
+			}
+			if ro.ID != wf.ID || step.ID != st.ID {
+				t.Fatal("partial rollout lost its identity")
+			}
+		})
+	}
+}
+
+func TestCheckStored(t *testing.T) {
+	tests := []struct {
+		name string
+		ro   Rollout
+		ok   bool
+	}{
+		{name: "valid", ro: Rollout{Action: restartAction(), Steps: []Step{{Status: StepPending, Action: restartAction()}}}, ok: true},
+		{name: "skipped step without action", ro: Rollout{Action: restartAction(), Steps: []Step{{Status: StepSkipped}}}, ok: true},
+		{name: "zero action", ro: Rollout{Steps: []Step{{Status: StepPending, Action: restartAction()}}}},
+		{name: "open step without action", ro: Rollout{Action: restartAction(), Steps: []Step{{Status: StepPending}}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkStored(tt.ro)
+			if (err == nil) != tt.ok || (err != nil && !errors.Is(err, ErrInvalidDefinition)) {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+}
+
+func restartAction() Action {
+	return Action{Type: ActionRestartUnit, RestartUnit: &RestartUnit{Unit: "a.service"}}
 }

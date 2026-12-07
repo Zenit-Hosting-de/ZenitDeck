@@ -86,6 +86,12 @@ func (m *Manager) run(ctx context.Context, jobID, id uuid.UUID, out output) (any
 			return nil, ctxErr(ctx)
 		}
 		ro, err := m.Get(ctx, id)
+		if err == nil {
+			err = checkStored(ro)
+		}
+		if errors.Is(err, ErrInvalidDefinition) {
+			return m.failInvalid(ctx, id, err, out)
+		}
 		if err != nil {
 			return nil, jobs.Retryable(err)
 		}
@@ -101,7 +107,9 @@ func (m *Manager) run(ctx context.Context, jobID, id uuid.UUID, out output) (any
 			if !sleep(ctx, time.Duration(ro.Strategy.PauseBetweenSeconds)*time.Second) {
 				return nil, ctxErr(ctx)
 			}
-			if ro, err = m.Get(ctx, id); err != nil {
+			if ro, err = m.Get(ctx, id); errors.Is(err, ErrInvalidDefinition) {
+				return m.failInvalid(ctx, id, err, out)
+			} else if err != nil {
 				return nil, jobs.Retryable(err)
 			}
 			if ro.Status != StatusRunning {
@@ -142,6 +150,32 @@ func (m *Manager) run(ctx context.Context, jobID, id uuid.UUID, out output) (any
 			return RunResult{Status: StatusPausedOnFailure}, nil
 		}
 	}
+}
+
+// checkStored rejects definitions that decode but cannot be executed: a
+// workflow or an open step without action type (e.g. "{}" written by an
+// incompatible version).
+func checkStored(ro Rollout) error {
+	if ro.Action.Type == "" {
+		return fmt.Errorf("%w: action without type", ErrInvalidDefinition)
+	}
+	for _, s := range ro.Steps {
+		if s.Status.Open() && s.Action.Type == "" {
+			return fmt.Errorf("%w: step %d: action without type", ErrInvalidDefinition, s.Index)
+		}
+	}
+	return nil
+}
+
+// failInvalid fails a workflow whose stored definition is invalid; no step
+// is executed.
+func (m *Manager) failInvalid(ctx context.Context, id uuid.UUID, cause error, out output) (any, error) {
+	m.Log.Error("rollout not executed: stored definition is invalid", "workflow_id", id, "err", cause)
+	if _, err := m.failWorkflow(ctx, id, ErrInvalidDefinition.Error(), map[string]any{"cause": truncate(cause.Error(), 500)}); err != nil {
+		return nil, jobs.Retryable(err)
+	}
+	out.Progress("failed: "+ErrInvalidDefinition.Error(), -1)
+	return RunResult{Status: StatusFailed}, nil
 }
 
 func ctxErr(ctx context.Context) error {
@@ -409,6 +443,7 @@ func (m *Manager) complete(ctx context.Context, ro Rollout, out output) (any, er
 		}
 		return nil, jobs.Retryable(err)
 	}
+	m.Metrics.RolloutsFinished.WithLabelValues(string(st)).Inc()
 	m.hub.publish(ro.ID)
 	var aerr error
 	if msg != "" {

@@ -17,6 +17,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -63,6 +64,12 @@ type RunnerDeps struct {
 	Progress *ProgressRouter  // nil: upgrade output is not streamed
 	Conns    ConnectionEvents // nil: reboot wait polls only
 	Log      *slog.Logger
+	// Reboots records reboots in progress for the alert evaluator (nil: not
+	// recorded).
+	Reboots *PlannedReboots
+	// Metrics records zenitdeck_update_refreshes_total and
+	// zenitdeck_update_installs_total (nil: not exported).
+	Metrics *telemetry.Metrics
 }
 
 // Runner implements the job handlers updates.refresh, updates.install and
@@ -84,6 +91,7 @@ func NewRunner(d RunnerDeps, cfg Config) (*Runner, error) {
 	if d.Store == nil || d.Agents == nil || d.Jobs == nil || d.Audit == nil || d.Log == nil {
 		return nil, errors.New("updates: missing runner dependency")
 	}
+	d.Metrics = telemetry.Discard(d.Metrics)
 	return &Runner{RunnerDeps: d, cfg: cfg, now: time.Now, downMargin: rebootDownMargin}, nil
 }
 
@@ -158,7 +166,21 @@ type RefreshResult struct {
 	RebootRequired bool `json:"reboot_required"`
 }
 
-func (r *Runner) refresh(ctx context.Context, t *task) (any, error) {
+func (r *Runner) refresh(ctx context.Context, t *task) (res any, err error) {
+	defer func() {
+		if ctx.Err() != nil && err != nil {
+			return // interrupted (shutdown, cancel): no outcome
+		}
+		result := telemetry.ResultOK
+		if err != nil {
+			result = telemetry.ResultError
+		}
+		r.Metrics.UpdateRefreshes.WithLabelValues(result).Inc()
+	}()
+	return r.doRefresh(ctx, t)
+}
+
+func (r *Runner) doRefresh(ctx context.Context, t *task) (any, error) {
 	var p RefreshPayload
 	if err := t.decode(&p); err != nil {
 		return nil, err
@@ -280,6 +302,7 @@ func (r *Runner) install(ctx context.Context, t *task) (any, error) {
 	}
 	if !r.Agents.IsConnected(p.ServerID) {
 		err := errors.New("server is not connected")
+		r.Metrics.UpdateInstalls.WithLabelValues(telemetry.InstallFailed).Inc()
 		r.auditJob(ctx, t, "updates.install.finished", p.ServerID, map[string]any{"mode": p.Mode}, err)
 		return nil, err
 	}
@@ -458,7 +481,13 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// storeLastUpgrade records the final outcome of an installation (and
+// counts it in zenitdeck_update_installs_total).
 func (r *Runner) storeLastUpgrade(serverID uuid.UUID, sum lastUpgrade) {
+	switch sum.Status {
+	case StatusSucceeded, StatusFailed, StatusCanceled, StatusUnknown:
+		r.Metrics.UpdateInstalls.WithLabelValues(sum.Status).Inc()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := r.Store.SetServerLastUpgrade(ctx, sqlc.SetServerLastUpgradeParams{ServerID: serverID, LastUpgrade: mustJSON(sum)}); err != nil {

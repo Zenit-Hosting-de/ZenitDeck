@@ -35,6 +35,10 @@ type ServiceOptions struct {
 	// FreshMFAWindow is how recent the second factor must be for RebootServer
 	// (auth.fresh_mfa_window of the panel configuration).
 	FreshMFAWindow time.Duration
+	// NonCancelableKinds are job kinds CancelJob refuses (FailedPrecondition),
+	// mapped to the hint returned to the caller; e.g. the rollout runner,
+	// which is stopped with AbortRollout.
+	NonCancelableKinds map[string]string
 }
 
 // Service implements apiv1connect.UpdateServiceHandler.
@@ -379,6 +383,16 @@ func (s *Service) CancelJob(ctx context.Context, req *connect.Request[apiv1.Canc
 	p := principal(ctx)
 	entry := actorEntry(ctx, p, "job.cancel", uuid.Nil)
 	entry.TargetKind, entry.TargetID = "job", id.String()
+	if cur, err := s.jobs.Get(ctx, id); err == nil {
+		if hint, ok := s.opts.NonCancelableKinds[cur.Kind]; ok {
+			entry.Details["kind"] = cur.Kind
+			msg := fmt.Sprintf("jobs of kind %s cannot be canceled: %s", cur.Kind, hint)
+			return nil, s.fail(ctx, entry, connect.NewError(connect.CodeFailedPrecondition, errors.New(msg)), msg)
+		}
+	} else if !errors.Is(err, jobs.ErrNotFound) {
+		s.log.Error("cancel job: read job", "job_id", id, "err", err)
+		return nil, s.fail(ctx, entry, connect.NewError(connect.CodeInternal, errors.New("internal error")), "internal error")
+	}
 	rec, err := s.jobs.Cancel(ctx, id, p.Username)
 	switch {
 	case errors.Is(err, jobs.ErrNotFound):

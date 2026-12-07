@@ -419,7 +419,8 @@ func (s *Service) GetRollout(ctx context.Context, req *connect.Request[apiv1.Get
 		return nil, err
 	}
 	ro, err := s.d.Rollouts.Get(ctx, id)
-	if err != nil {
+	if err != nil && !errors.Is(err, rollout.ErrInvalidDefinition) {
+		// An invalid stored definition is still shown (and can be aborted).
 		return nil, s.rolloutErr("get rollout", err)
 	}
 	return connect.NewResponse(&apiv1.GetRolloutResponse{Rollout: rolloutToProto(ro, nil)}), nil
@@ -488,7 +489,7 @@ func (s *Service) WatchRollout(ctx context.Context, req *connect.Request[apiv1.W
 	if err != nil {
 		return err
 	}
-	if _, err := s.d.Rollouts.Get(ctx, id); err != nil {
+	if _, err := s.d.Rollouts.Get(ctx, id); err != nil && !errors.Is(err, rollout.ErrInvalidDefinition) {
 		return s.rolloutErr("watch rollout", err)
 	}
 	err = s.d.Rollouts.Watch(ctx, id, func(r rollout.Rollout) error {

@@ -15,6 +15,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/streams"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
@@ -69,6 +70,7 @@ type Handler struct {
 	log     *slog.Logger
 	cfg     Config
 	now     func() time.Time
+	metrics *telemetry.Metrics
 }
 
 var _ apiv1connect.ServiceUnitServiceHandler = (*Handler)(nil)
@@ -85,13 +87,19 @@ func NewHandler(gw Gateway, so StreamOpener, signer streams.EnvelopeSigner, al A
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Handler{gw: gw, streams: so, signer: signer, audit: al, log: log, cfg: cfg, now: time.Now}, nil
+	return &Handler{gw: gw, streams: so, signer: signer, audit: al, log: log, cfg: cfg, now: time.Now,
+		metrics: telemetry.Discard(nil)}, nil
 }
+
+// SetMetrics sets the metrics that record zenitdeck_service_control_total
+// (call before the handler serves requests).
+func (h *Handler) SetMetrics(m *telemetry.Metrics) { h.metrics = telemetry.Discard(m) }
 
 // Audit actions.
 const (
 	ActionControl = "service.control"
 	ActionFollow  = "journal.follow"
+	ActionQuery   = "service.journal.query"
 )
 
 // ListUnits returns the loaded units matching the filters.
@@ -185,10 +193,12 @@ func (h *Handler) ControlUnit(ctx context.Context, req *connect.Request[apiv1.Co
 		err = h.unexpected("control unit", res)
 	}
 	if err != nil {
+		h.metrics.ServiceControl.WithLabelValues(opName(op), telemetry.ResultError).Inc()
 		entry.Result, entry.Error = audit.ResultError, errorMessage(err)
 		h.writeAudit(ctx, entry)
 		return nil, err
 	}
+	h.metrics.ServiceControl.WithLabelValues(opName(op), telemetry.ResultOK).Inc()
 	entry.Details["active_state"] = res.GetUnit().GetActiveState()
 	entry.Details["unit_file_state"] = res.GetUnit().GetUnitFileState()
 	if err := h.audit.Write(ctx, entry); err != nil {
@@ -222,22 +232,52 @@ func (h *Handler) QueryJournal(ctx context.Context, req *connect.Request[apiv1.Q
 	if limit > h.cfg.JournalMaxLimit {
 		return nil, invalid(errors.New("limit exceeds the maximum"))
 	}
-	if err := h.checkCapability(id); err != nil {
-		return nil, err
+	p, _ := auth.PrincipalFrom(ctx)
+	auditID := uuid.NewString()
+	entry := actorEntry(ctx, p, ActionQuery)
+	entry.TargetKind, entry.TargetID = "server", id.String()
+	entry.Details = map[string]any{"unit": m.GetUnit(), "limit": limit, "audit_id": auditID}
+	if m.MaxPriority != nil {
+		entry.Details["max_priority"] = m.GetMaxPriority()
+	}
+	if m.GetGrep() != "" {
+		entry.Details["grep"] = m.GetGrep()
+	}
+	if m.GetSince() != nil {
+		entry.Details["since"] = m.GetSince().AsTime().UTC().Format(time.RFC3339)
+	}
+	if m.GetUntil() != nil {
+		entry.Details["until"] = m.GetUntil().AsTime().UTC().Format(time.RFC3339)
+	}
+	if m.GetBootCurrent() {
+		entry.Details["boot_current"] = true
 	}
 	q := &agentv1.JournalQuery{
 		Unit: m.GetUnit(), Since: m.GetSince(), Until: m.GetUntil(), Limit: limit,
 		MaxPriority: m.MaxPriority, Grep: m.GetGrep(), Cursor: m.GetCursor(), BootCurrent: m.GetBootCurrent(),
 	}
-	res, err := h.execute(ctx, id, "", h.cfg.ActionTimeout.Duration, func(e *agentv1.ActionEnvelope) {
-		e.Action = &agentv1.ActionEnvelope_Journal{Journal: q}
-	})
+	res, err := func() (*agentv1.ActionResult, error) {
+		if err := h.checkCapability(id); err != nil {
+			return nil, err
+		}
+		return h.execute(ctx, id, auditID, h.cfg.ActionTimeout.Duration, func(e *agentv1.ActionEnvelope) {
+			e.Action = &agentv1.ActionEnvelope_Journal{Journal: q}
+		})
+	}()
+	j := res.GetJournal()
+	if err == nil && j == nil {
+		err = h.unexpected("journal query", res)
+	}
 	if err != nil {
+		entry.Result, entry.Error = audit.ResultError, errorMessage(err)
+		h.writeAudit(ctx, entry)
 		return nil, err
 	}
-	j := res.GetJournal()
-	if j == nil {
-		return nil, h.unexpected("journal query", res)
+	entry.Details["entries"] = len(j.GetEntries())
+	if err := h.audit.Write(ctx, entry); err != nil {
+		// Do not hand out journal content without an audit record.
+		h.log.Error("audit journal query", "err", err)
+		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
 	}
 	return connect.NewResponse(&apiv1.QueryJournalResponse{
 		Entries: j.GetEntries(), NextCursor: j.GetNextCursor(), Truncated: j.GetTruncated(),
@@ -434,6 +474,7 @@ func mapResult(res *agentv1.ActionResult) error {
 	code := connect.CodeUnknown
 	switch {
 	case strings.Contains(lower, "protected by the local agent configuration"),
+		strings.Contains(lower, "could not be resolved for the protected unit check"),
 		strings.Contains(lower, "connect to systemd"):
 		// Protected unit, or no systemd reachable over D-Bus on the server.
 		code = connect.CodeFailedPrecondition

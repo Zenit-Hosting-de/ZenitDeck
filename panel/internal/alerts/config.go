@@ -106,6 +106,11 @@ type NotifyConfig struct {
 	HTTPTimeout Duration `json:"http_timeout"`
 	// TestTimeout bounds TestChannel.
 	TestTimeout Duration `json:"test_timeout"`
+	// ShutdownGrace is how long the workers keep delivering queued
+	// notifications after the panel began to shut down (one attempt each, no
+	// backoff). What is still queued then is counted as dropped and logged.
+	// 0 drops the queue at once.
+	ShutdownGrace Duration `json:"shutdown_grace"`
 	// CAFile is a PEM bundle trusted in addition to the system roots for
 	// SMTP TLS and the Discord/Telegram HTTPS requests (e.g. a mail relay or
 	// a local Telegram Bot API server with an internal CA). Empty uses the
@@ -190,6 +195,7 @@ func DefaultConfig() Config {
 			RateWait:      Duration{Duration: time.Minute},
 			HTTPTimeout:   Duration{Duration: 15 * time.Second},
 			TestTimeout:   Duration{Duration: 30 * time.Second},
+			ShutdownGrace: Duration{Duration: 10 * time.Second},
 		},
 		SMTP: SMTPConfig{
 			DialTimeout: Duration{Duration: 10 * time.Second},
@@ -267,6 +273,9 @@ func (c Config) Validate() error {
 	}
 	atLeast("notify.http_timeout", n.HTTPTimeout, 100*time.Millisecond)
 	atLeast("notify.test_timeout", n.TestTimeout, 100*time.Millisecond)
+	if n.ShutdownGrace.Duration < 0 || n.ShutdownGrace.Duration > 5*time.Minute {
+		errs = append(errs, errors.New("alerts.notify.shutdown_grace must be between 0 and 5m"))
+	}
 
 	atLeast("smtp.dial_timeout", c.SMTP.DialTimeout, 100*time.Millisecond)
 	atLeast("smtp.timeout", c.SMTP.Timeout, 100*time.Millisecond)

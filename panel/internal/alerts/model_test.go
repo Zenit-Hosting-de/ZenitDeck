@@ -1,6 +1,7 @@
 package alerts
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +72,28 @@ func TestRuleFromProto(t *testing.T) {
 		{name: "invalid server id", mutate: func(r *apiv1.AlertRule) {
 			r.Scope = &apiv1.AlertScope{Selector: &apiv1.AlertScope_ServerIds{ServerIds: &apiv1.AlertServerIDs{Ids: []string{"x"}}}}
 		}, wantErr: "invalid server id"},
+		{name: "cluster with roles normalized", mutate: func(r *apiv1.AlertRule) {
+			r.Scope = &apiv1.AlertScope{Selector: &apiv1.AlertScope_Cluster{Cluster: &apiv1.AlertClusterSelector{
+				ClusterId: "6f1c2a4e-1111-4222-8333-944455556666", Roles: []string{"web", "db", "web"}}}}
+		}, check: func(t *testing.T, r Rule) {
+			if c := r.Scope.Cluster; c == nil || c.ID.String() != "6f1c2a4e-1111-4222-8333-944455556666" || !slices.Equal(c.Roles, []string{"db", "web"}) {
+				t.Errorf("scope = %+v", r.Scope)
+			}
+		}},
+		{name: "cluster without roles", mutate: func(r *apiv1.AlertRule) {
+			r.Scope = &apiv1.AlertScope{Selector: &apiv1.AlertScope_Cluster{Cluster: &apiv1.AlertClusterSelector{ClusterId: uuid.NewString()}}}
+		}, check: func(t *testing.T, r Rule) {
+			if c := r.Scope.Cluster; c == nil || c.Roles != nil {
+				t.Errorf("scope = %+v", r.Scope)
+			}
+		}},
+		{name: "cluster invalid id", mutate: func(r *apiv1.AlertRule) {
+			r.Scope = &apiv1.AlertScope{Selector: &apiv1.AlertScope_Cluster{Cluster: &apiv1.AlertClusterSelector{ClusterId: "web"}}}
+		}, wantErr: "cluster_id must be a UUID"},
+		{name: "cluster invalid role", mutate: func(r *apiv1.AlertRule) {
+			r.Scope = &apiv1.AlertScope{Selector: &apiv1.AlertScope_Cluster{Cluster: &apiv1.AlertClusterSelector{
+				ClusterId: uuid.NewString(), Roles: []string{"Bad Role"}}}}
+		}, wantErr: "scope.cluster.roles"},
 		{name: "no severity", mutate: func(r *apiv1.AlertRule) { r.Severity = 0 }, wantErr: "severity is required"},
 		{name: "no condition", mutate: func(r *apiv1.AlertRule) { r.Condition = nil }, wantErr: "condition is required"},
 		{name: "no metric", mutate: func(r *apiv1.AlertRule) {
@@ -274,24 +297,33 @@ func TestChannelFromProto(t *testing.T) {
 }
 
 func TestScopeMatches(t *testing.T) {
-	id, other := uuid.New(), uuid.New()
+	id, other, cl, cl2 := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	member := Memberships{cl: {"db", "web"}, cl2: nil}
 	tests := []struct {
-		name   string
-		scope  Scope
-		id     uuid.UUID
-		labels map[string]string
-		want   bool
+		name     string
+		scope    Scope
+		id       uuid.UUID
+		labels   map[string]string
+		clusters Memberships
+		want     bool
 	}{
-		{"all", Scope{All: true}, id, nil, true},
-		{"labels match", Scope{Labels: map[string]string{"env": "prod"}}, id, map[string]string{"env": "prod", "x": "y"}, true},
-		{"labels value differs", Scope{Labels: map[string]string{"env": "prod"}}, id, map[string]string{"env": "dev"}, false},
-		{"labels missing", Scope{Labels: map[string]string{"env": "prod", "role": "db"}}, id, map[string]string{"env": "prod"}, false},
-		{"ids", Scope{ServerIDs: []uuid.UUID{other, id}}, id, nil, true},
-		{"ids miss", Scope{ServerIDs: []uuid.UUID{other}}, id, nil, false},
-		{"empty", Scope{}, id, nil, false},
+		{"cluster member", Scope{Cluster: &ClusterScope{ID: cl}}, id, nil, member, true},
+		{"cluster member without roles", Scope{Cluster: &ClusterScope{ID: cl2}}, id, nil, member, true},
+		{"cluster role match", Scope{Cluster: &ClusterScope{ID: cl, Roles: []string{"lb", "web"}}}, id, nil, member, true},
+		{"cluster role miss", Scope{Cluster: &ClusterScope{ID: cl, Roles: []string{"lb"}}}, id, nil, member, false},
+		{"cluster role on member without roles", Scope{Cluster: &ClusterScope{ID: cl2, Roles: []string{"web"}}}, id, nil, member, false},
+		{"not a member", Scope{Cluster: &ClusterScope{ID: uuid.New()}}, id, nil, member, false},
+		{"no memberships", Scope{Cluster: &ClusterScope{ID: cl}}, id, nil, nil, false},
+		{"all", Scope{All: true}, id, nil, nil, true},
+		{"labels match", Scope{Labels: map[string]string{"env": "prod"}}, id, map[string]string{"env": "prod", "x": "y"}, nil, true},
+		{"labels value differs", Scope{Labels: map[string]string{"env": "prod"}}, id, map[string]string{"env": "dev"}, nil, false},
+		{"labels missing", Scope{Labels: map[string]string{"env": "prod", "role": "db"}}, id, map[string]string{"env": "prod"}, nil, false},
+		{"ids", Scope{ServerIDs: []uuid.UUID{other, id}}, id, nil, nil, true},
+		{"ids miss", Scope{ServerIDs: []uuid.UUID{other}}, id, nil, nil, false},
+		{"empty", Scope{}, id, nil, nil, false},
 	}
 	for _, tc := range tests {
-		if got := tc.scope.Matches(tc.id, tc.labels); got != tc.want {
+		if got := tc.scope.Matches(tc.id, tc.labels, tc.clusters); got != tc.want {
 			t.Errorf("%s: got %v", tc.name, got)
 		}
 	}

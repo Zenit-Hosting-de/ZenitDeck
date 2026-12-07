@@ -26,6 +26,9 @@ type EvaluatorDeps struct {
 	Store EvalStore
 	// Maintenance reports maintenance windows; nil = none.
 	Maintenance MaintenanceSource
+	// Reboots reports planned reboots in progress (updates runner); they
+	// suppress server_offline alerts only. nil = none.
+	Reboots PlannedRebootSource
 	// Events delivers agent events (unit_failed, ...); nil = none.
 	Events EventSource
 	// Notify queues notifications; nil = none are sent.
@@ -119,6 +122,8 @@ type serverInfo struct {
 	created  time.Time
 	cpuCount int32
 	labels   map[string]string
+	// clusters: logical cluster id -> roles of the server in it.
+	clusters Memberships
 }
 
 type snapshot struct {
@@ -127,7 +132,8 @@ type snapshot struct {
 	servers     map[uuid.UUID]*serverInfo
 	silences    []sqlc.AlertSilence
 	maintenance map[uuid.UUID]time.Time
-	open        map[string]*sqlc.Alert // by fingerprint
+	reboots     map[uuid.UUID]time.Time // planned reboot in progress: end of the suppression
+	open        map[string]*sqlc.Alert  // by fingerprint
 }
 
 func (e *Evaluator) load(ctx context.Context, now time.Time) (*snapshot, error) {
@@ -171,6 +177,18 @@ func (e *Evaluator) load(ctx context.Context, now time.Time) (*snapshot, error) 
 			sv.labels[l.Key] = l.Value
 		}
 	}
+	members, err := st.ListAlertClusterMembers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range members {
+		if sv := s.servers[m.ServerID]; sv != nil {
+			if sv.clusters == nil {
+				sv.clusters = Memberships{}
+			}
+			sv.clusters[m.ClusterID] = m.Roles
+		}
+	}
 	if s.silences, err = st.ListActiveAlertSilences(ctx, now); err != nil {
 		return nil, err
 	}
@@ -178,6 +196,9 @@ func (e *Evaluator) load(ctx context.Context, now time.Time) (*snapshot, error) 
 		// Maintenance is optional information; evaluate without it.
 		e.d.Log.Warn("alert evaluation: maintenance windows unavailable", "err", err)
 		s.maintenance = nil
+	}
+	if e.d.Reboots != nil {
+		s.reboots = e.d.Reboots.PlannedReboots()
 	}
 	open, err := st.ListOpenAlerts(ctx)
 	if err != nil {
@@ -191,7 +212,7 @@ func (e *Evaluator) load(ctx context.Context, now time.Time) (*snapshot, error) 
 }
 
 func (s *snapshot) inScope(r *Rule, sv *serverInfo) bool {
-	return r != nil && sv != nil && r.Scope.Matches(sv.id, sv.labels)
+	return r != nil && sv != nil && r.Scope.Matches(sv.id, sv.labels, sv.clusters)
 }
 
 // ---------------------------------------------------------------- tick
@@ -568,10 +589,17 @@ func nonEmptyJSON(b []byte) []byte {
 }
 
 // suppressed reports whether a silence or the server's maintenance window
-// covers the rule/server at now.
+// covers the rule/server at now. A planned reboot in progress (issued by the
+// updates runner, until the agent is back or the reconnect deadline passed)
+// covers server_offline rules only.
 func (e *Evaluator) suppressed(snap *snapshot, ruleID, serverID uuid.UUID, now time.Time) bool {
 	if until, ok := snap.maintenance[serverID]; ok && until.After(now) {
 		return true
+	}
+	if until, ok := snap.reboots[serverID]; ok && until.After(now) {
+		if r := snap.rules[ruleID]; r != nil && r.Condition.Offline != nil {
+			return true
+		}
 	}
 	for _, s := range snap.silences {
 		if !s.RuleID.Valid && !s.ServerID.Valid {
@@ -630,6 +658,15 @@ func (e *Evaluator) HandleEvent(ctx context.Context, ev AgentEvent) error {
 		for _, a := range sortedOpen(snap) {
 			r := snap.rules[a.RuleID]
 			if a.ServerID != sv.id || r == nil || r.Condition.UnitFailed == nil || detail(a, "unit") != unit {
+				continue
+			}
+			e.clear(ctx, snap, a, r, sv, now, true)
+		}
+	}
+	if ev.Kind == EventRebootNotRequired {
+		for _, a := range sortedOpen(snap) {
+			r := snap.rules[a.RuleID]
+			if a.ServerID != sv.id || r == nil || r.Condition.AgentEvent == nil || r.Condition.AgentEvent.Kind != EventRebootRequired {
 				continue
 			}
 			e.clear(ctx, snap, a, r, sv, now, true)

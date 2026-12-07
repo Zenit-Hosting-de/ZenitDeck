@@ -12,6 +12,19 @@ import (
 	"github.com/google/uuid"
 )
 
+const countServersWithSecurityUpdates = `-- name: CountServersWithSecurityUpdates :one
+SELECT count(*)::bigint FROM server_updates WHERE security_count > 0
+`
+
+// Servers whose last refresh reported pending security updates (metric
+// zenitdeck_servers_security_updates_pending).
+func (q *Queries) CountServersWithSecurityUpdates(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countServersWithSecurityUpdates)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getServerUpdates = `-- name: GetServerUpdates :one
 SELECT server_id, manager, updates, security_count, total_count, security_info_available, reboot_required, reboot_reasons, refreshed_at, refresh_error, last_upgrade, updated_at FROM server_updates WHERE server_id = $1
 `

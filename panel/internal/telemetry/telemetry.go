@@ -146,6 +146,53 @@ const (
 	StreamOpenRejected     = "rejected"
 )
 
+// Rollout statuses of zenitdeck_rollouts_finished_total (final) and
+// zenitdeck_rollouts_active (not final).
+const (
+	RolloutSucceeded       = "succeeded"
+	RolloutFailed          = "failed"
+	RolloutAborted         = "aborted"
+	RolloutPending         = "pending"
+	RolloutRunning         = "running"
+	RolloutPaused          = "paused"
+	RolloutPausedOnFailure = "paused_on_failure"
+)
+
+// RolloutFinalStatuses and RolloutActiveStatuses are the label values of the
+// rollout metrics.
+var (
+	RolloutFinalStatuses  = []string{RolloutSucceeded, RolloutFailed, RolloutAborted}
+	RolloutActiveStatuses = []string{RolloutPending, RolloutRunning, RolloutPaused, RolloutPausedOnFailure}
+)
+
+// Results of zenitdeck_drift_checks_total (one observation of an item on a
+// server).
+const (
+	DriftClean = "clean"
+	DriftDrift = "drift"
+	DriftError = "error"
+)
+
+// Results of zenitdeck_update_refreshes_total and zenitdeck_service_control_total.
+const (
+	ResultOK    = "ok"
+	ResultError = "error"
+)
+
+// Results of zenitdeck_update_installs_total (the last_upgrade status).
+const (
+	InstallSucceeded = "succeeded"
+	InstallFailed    = "failed"
+	InstallCanceled  = "canceled"
+	InstallUnknown   = "unknown"
+)
+
+// InstallResults are the label values of zenitdeck_update_installs_total.
+var InstallResults = []string{InstallSucceeded, InstallFailed, InstallCanceled, InstallUnknown}
+
+// ServiceOps are the op label values of zenitdeck_service_control_total.
+var ServiceOps = []string{"start", "stop", "restart", "reload", "enable", "disable"}
+
 // Metrics are the panel's own metrics.
 type Metrics struct {
 	registry *prometheus.Registry
@@ -192,6 +239,12 @@ type Metrics struct {
 	// Web terminal and data streams.
 	TerminalSessions   *prometheus.CounterVec // reason
 	StreamOpenFailures *prometheus.CounterVec // reason
+
+	RolloutsFinished *prometheus.CounterVec // status=succeeded|failed|aborted
+	DriftChecks      *prometheus.CounterVec // result=clean|drift|error
+	UpdateRefreshes  *prometheus.CounterVec // result=ok|error
+	UpdateInstalls   *prometheus.CounterVec // result=succeeded|failed|canceled|unknown
+	ServiceControl   *prometheus.CounterVec // op, result=ok|error
 }
 
 // ProcedureOther is the procedure label of requests to unknown procedures
@@ -274,6 +327,16 @@ func New() *Metrics {
 			"Ended web terminal sessions by end reason.", "reason"),
 		StreamOpenFailures: f.counterVec("data_stream_open_failures_total",
 			"Data streams (log follow, terminal) that could not be opened by reason.", "reason"),
+		RolloutsFinished: f.counterVec("rollouts_finished_total",
+			"Rollouts that reached a final status (succeeded, failed, aborted) in this panel instance.", "status"),
+		DriftChecks: f.counterVec("drift_checks_total",
+			"Drift observations of one configuration item on one server by result.", "result"),
+		UpdateRefreshes: f.counterVec("update_refreshes_total",
+			"Attempts of updates.refresh jobs (package metadata and reboot status) by result.", "result"),
+		UpdateInstalls: f.counterVec("update_installs_total",
+			"Finished update installations (updates.install) by outcome.", "result"),
+		ServiceControl: f.counterVec("service_control_total",
+			"Systemd unit control actions (ControlUnit) by operation and result.", "op", "result"),
 	}
 	// Pre-create the documented label values so that they are exported as 0
 	// before the first event (rate() and alerts need the series to exist).
@@ -313,6 +376,21 @@ func New() *Metrics {
 	}
 	for _, r := range []string{StreamOpenLimit, StreamOpenTimeout, StreamOpenNotConnected, StreamOpenRejected} {
 		m.StreamOpenFailures.WithLabelValues(r)
+	}
+	for _, s := range RolloutFinalStatuses {
+		m.RolloutsFinished.WithLabelValues(s)
+	}
+	for _, r := range []string{DriftClean, DriftDrift, DriftError} {
+		m.DriftChecks.WithLabelValues(r)
+	}
+	for _, r := range []string{ResultOK, ResultError} {
+		m.UpdateRefreshes.WithLabelValues(r)
+		for _, op := range ServiceOps {
+			m.ServiceControl.WithLabelValues(op, r)
+		}
+	}
+	for _, r := range InstallResults {
+		m.UpdateInstalls.WithLabelValues(r)
 	}
 	return m
 }
@@ -359,6 +437,60 @@ func (c *queuedCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	for _, k := range c.kinds {
 		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, float64(counts[k]), k)
+	}
+}
+
+// CountsFunc returns counts by label value (one database query per scrape).
+type CountsFunc func(ctx context.Context) (map[string]int64, error)
+
+// RegisterRolloutsActive exports zenitdeck_rollouts_active{status}: the
+// workflows (all panel instances) in a non-final status, read once per scrape
+// with timeout. Every status in RolloutActiveStatuses is exported (0 when
+// absent); a failed query exports nothing for that scrape.
+func (m *Metrics) RegisterRolloutsActive(timeout time.Duration, fn CountsFunc) {
+	m.registry.MustRegister(&countsCollector{labels: RolloutActiveStatuses, timeout: timeout, fn: fn,
+		desc: prometheus.NewDesc(prometheus.BuildFQName(namespace, "", "rollouts_active"),
+			"Rollouts that are not final (all panel instances) by status, read once per scrape.", []string{"status"}, nil)})
+}
+
+// RegisterSecurityUpdatesPending exports
+// zenitdeck_servers_security_updates_pending: the servers whose last update
+// refresh reported at least one pending security update, read once per
+// scrape with timeout.
+func (m *Metrics) RegisterSecurityUpdatesPending(timeout time.Duration, fn func(ctx context.Context) (int64, error)) {
+	m.registry.MustRegister(&countsCollector{timeout: timeout,
+		fn: func(ctx context.Context) (map[string]int64, error) {
+			n, err := fn(ctx)
+			return map[string]int64{"": n}, err
+		},
+		desc: prometheus.NewDesc(prometheus.BuildFQName(namespace, "", "servers_security_updates_pending"),
+			"Servers with at least one pending security update (last refresh), read once per scrape.", nil, nil)})
+}
+
+// countsCollector exports a gauge per label value (labels nil: one unlabeled
+// gauge from the "" entry).
+type countsCollector struct {
+	labels  []string
+	timeout time.Duration
+	fn      CountsFunc
+	desc    *prometheus.Desc
+}
+
+func (c *countsCollector) Describe(ch chan<- *prometheus.Desc) { ch <- c.desc }
+
+func (c *countsCollector) Collect(ch chan<- prometheus.Metric) {
+	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	defer cancel()
+	counts, err := c.fn(ctx)
+	if err != nil {
+		return
+	}
+	if c.labels == nil {
+		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, float64(counts[""]))
+		return
+	}
+	for _, l := range c.labels {
+		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, float64(counts[l]), l)
 	}
 }
 
