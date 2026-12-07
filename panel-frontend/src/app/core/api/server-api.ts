@@ -1,0 +1,70 @@
+import { Injectable, inject } from '@angular/core';
+import { createClient } from '@connectrpc/connect';
+import {
+  ServerService,
+  type CreateEnrollTokenResponse,
+  type Server,
+} from '../../../gen/zenitdeck/api/v1/server_pb';
+import { CONNECT_TRANSPORT } from './transport';
+
+/** Label map as used by the API. */
+export type Labels = Record<string, string>;
+
+/** Parameters of {@link ServerApi.createEnrollToken}. */
+export interface EnrollTokenParams {
+  /** Server name; empty uses the hostname of the agent. */
+  readonly name: string;
+  readonly labels: Labels;
+  /** Lifetime in seconds; 0 uses the panel default. */
+  readonly ttlSeconds: number;
+}
+
+/** Typed access to `zenitdeck.api.v1.ServerService`. */
+@Injectable({ providedIn: 'root' })
+export class ServerApi {
+  private readonly client = createClient(ServerService, inject(CONNECT_TRANSPORT));
+
+  /** Lists servers whose labels contain every entry of `labels`. */
+  async listServers(labels: Labels, signal?: AbortSignal): Promise<Server[]> {
+    const res = await this.client.listServers({ labels }, { signal });
+    return res.servers;
+  }
+
+  /** Loads one server; fails with `NotFound` for an unknown id. */
+  async getServer(id: string, signal?: AbortSignal): Promise<Server> {
+    const res = await this.client.getServer({ id }, { signal });
+    if (!res.server) {
+      throw new Error(`GetServer returned no server for ${id}`);
+    }
+    return res.server;
+  }
+
+  /** Replaces all labels of a server and returns the updated server. */
+  async updateLabels(id: string, labels: Labels): Promise<Server> {
+    const res = await this.client.updateServerLabels({ id, labels });
+    if (!res.server) {
+      throw new Error(`UpdateServerLabels returned no server for ${id}`);
+    }
+    return res.server;
+  }
+
+  /** Deletes a server. `confirmName` must equal the server name; the panel checks it. */
+  async deleteServer(id: string, confirmName: string): Promise<void> {
+    await this.client.deleteServer({ id, confirmName });
+  }
+
+  /** Sends a ping action to the agent and returns the round trip in milliseconds. */
+  async ping(id: string): Promise<number> {
+    const res = await this.client.pingServer({ id });
+    return res.roundTripMs;
+  }
+
+  /** Creates a one-time enrollment token together with the install command. */
+  createEnrollToken(params: EnrollTokenParams): Promise<CreateEnrollTokenResponse> {
+    return this.client.createEnrollToken({
+      name: params.name,
+      labels: params.labels,
+      ttlSeconds: params.ttlSeconds,
+    });
+  }
+}

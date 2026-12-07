@@ -1,0 +1,41 @@
+<a zSkipLink class="body-sm" href="#inhalt">{{ T.app.skipLink }}</a>
+
+<div class="z-container">
+  <z-app-header [navLabel]="T.app.hauptnavigation">
+    <a zBrand routerLink="/servers">{{ T.app.name }}</a>
+    @for (area of areas; track area.path) {
+      <a
+        zHeaderLink
+        [routerLink]="['/', area.path]"
+        [active]="area.active()"
+        >{{ area.label }}
+        @if (area.planned) {
+          <z-badge>{{ T.navigation.gruppeGeplant }}</z-badge>
+        }
+      </a>
+    }
+    <span zHeaderEnd class="body-sm z-muted" [title]="T.app.angemeldetAls(userName())">
+      {{ userName() }} · {{ roleName() }}
+    </span>
+    <button
+      zHeaderEnd
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [loading]="loggingOut()"
+      (click)="logout()"
+    >
+      <z-icon name="logout" size="sm" />{{ T.app.abmelden }}
+    </button>
+  </z-app-header>
+</div>
+
+<main id="inhalt" tabindex="-1" class="z-container shell__main">
+  <router-outlet />
+</main>
+
+<div class="z-container">
+  <z-footer>
+    <span zFooterBase class="z-muted">{{ T.app.fusszeile }}</span>
+  </z-footer>
+</div>

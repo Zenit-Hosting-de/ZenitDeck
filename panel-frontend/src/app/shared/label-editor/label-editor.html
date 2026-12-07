@@ -1,0 +1,56 @@
+<div class="label-editor">
+  @for (row of rows(); track $index; let i = $index) {
+    <div class="label-editor__row">
+      <z-field
+        [label]="i === 0 ? T.schluessel : ''"
+        [for]="idPrefix + '-key-' + i"
+        [error]="fieldError(row.key())"
+      >
+        <input
+          zInput
+          mono
+          autocomplete="off"
+          spellcheck="false"
+          [id]="idPrefix + '-key-' + i"
+          [attr.aria-label]="i === 0 ? null : T.schluessel"
+          [formField]="row.key"
+        />
+      </z-field>
+      <z-field
+        [label]="i === 0 ? T.wert : ''"
+        [for]="idPrefix + '-value-' + i"
+        [error]="fieldError(row.value())"
+      >
+        <input
+          zInput
+          mono
+          autocomplete="off"
+          spellcheck="false"
+          [id]="idPrefix + '-value-' + i"
+          [attr.aria-label]="i === 0 ? null : T.wert"
+          [formField]="row.value"
+        />
+      </z-field>
+      <button
+        zBtn="ghost"
+        iconOnly
+        type="button"
+        class="label-editor__remove"
+        [attr.aria-label]="T.entfernen(row.key().value())"
+        (click)="remove(i)"
+      >
+        <z-icon name="close" />
+      </button>
+    </div>
+  } @empty {
+    <p class="z-muted body-sm">{{ T.keine }}</p>
+  }
+  @if (fieldError(rows()()); as duplicate) {
+    <span class="z-field__error" role="alert">{{ duplicate }}</span>
+  }
+  <div class="z-cluster">
+    <button zBtn="secondary" size="sm" type="button" (click)="add()">
+      <z-icon name="add" />{{ T.hinzufuegen }}
+    </button>
+  </div>
+</div>

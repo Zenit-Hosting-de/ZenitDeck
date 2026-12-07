@@ -1,0 +1,20 @@
+import { TEXTE } from '../i18n/texte';
+
+/** One area of the main navigation. */
+export interface NavArea {
+  /** Route path below the shell. */
+  readonly path: string;
+  /** Link text; equals the page title. */
+  readonly label: string;
+  /** True for areas that are announced but not built yet. */
+  readonly planned: boolean;
+}
+
+/** The areas of ZenitDeck in navigation order. */
+export const NAV_AREAS: readonly NavArea[] = [
+  { path: 'servers', label: TEXTE.navigation.server, planned: false },
+  { path: 'clusters', label: TEXTE.navigation.cluster, planned: true },
+  { path: 'kubernetes', label: TEXTE.navigation.kubernetes, planned: true },
+  { path: 'alerts', label: TEXTE.navigation.alarme, planned: true },
+  { path: 'audit', label: TEXTE.navigation.audit, planned: true },
+];

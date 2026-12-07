@@ -1,0 +1,63 @@
+<z-dialog [title]="T.titel">
+  @if (token(); as created) {
+    <div class="z-stack">
+      <app-ph-code-block
+        [code]="created.installCommand"
+        [label]="T.befehlLabel"
+        [hint]="T.befehlHinweis"
+        [copyLabel]="T.kopieren"
+        [rows]="4"
+        (copied)="copied()"
+        (copyFailed)="copyFailed()"
+      />
+      <p class="body-sm">{{ expiry() }}</p>
+      <z-alert status="info" icon="info" [title]="T.einmaligTitel">{{ T.einmaligText }}</z-alert>
+    </div>
+  } @else {
+    <form id="enroll-form" class="z-stack" novalidate (submit)="create($event)">
+      @if (error()) {
+        <z-alert status="danger" icon="error" [title]="T.fehler">{{ error() }}</z-alert>
+      }
+      <z-field
+        [label]="T.name"
+        for="enroll-name"
+        [hint]="T.nameHinweis"
+        [error]="fieldError(enrollForm.name())"
+      >
+        <input
+          zInput
+          id="enroll-name"
+          autocomplete="off"
+          spellcheck="false"
+          [formField]="enrollForm.name"
+        />
+      </z-field>
+      <fieldset class="z-stack enroll__labels">
+        <legend class="title-sm">{{ T.labelsTitel }}</legend>
+        <app-label-editor [rows]="enrollForm.labels" />
+      </fieldset>
+      <z-field [label]="T.gueltigkeit" for="enroll-ttl" [hint]="T.gueltigkeitHinweis">
+        <z-select>
+          <select id="enroll-ttl" [formField]="enrollForm.ttlSeconds">
+            @for (option of ttlOptions; track option.value) {
+              <option [value]="option.value">{{ option.label }}</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+    </form>
+  }
+
+  @if (token()) {
+    <ng-container zDialogActions>
+      <button zBtn="primary" type="button" (click)="close()">{{ T.fertig }}</button>
+    </ng-container>
+  } @else {
+    <ng-container zDialogActions>
+      <button zBtn="ghost" type="button" (click)="close()">{{ T.abbrechen }}</button>
+      <button zBtn="primary" type="submit" form="enroll-form" [loading]="busy()">
+        {{ T.erzeugen }}
+      </button>
+    </ng-container>
+  }
+</z-dialog>

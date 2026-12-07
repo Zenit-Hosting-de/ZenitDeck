@@ -1,0 +1,17 @@
+.label-editor {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.label-editor__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: start;
+}
+
+/* Keeps the remove button on the line of the inputs: the first row carries the
+   field labels above its inputs, so its button is pushed down by one label line. */
+.label-editor__row:first-child .label-editor__remove {
+  margin-block-start: calc(var(--space-5) + var(--space-1));
+}

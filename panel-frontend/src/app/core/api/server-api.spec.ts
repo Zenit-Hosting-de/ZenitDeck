@@ -1,0 +1,62 @@
+import { TestBed } from '@angular/core/testing';
+import { createRouterTransport } from '@connectrpc/connect';
+import { ServerService } from '../../../gen/zenitdeck/api/v1/server_pb';
+import { testServer } from '../../testing/fixtures';
+import { ServerApi } from './server-api';
+import { CONNECT_TRANSPORT } from './transport';
+
+describe('ServerApi', () => {
+  const calls: Record<string, unknown[]> = {};
+  const record = (name: string, req: unknown) => (calls[name] ??= []).push(req);
+
+  beforeEach(() => {
+    for (const key of Object.keys(calls)) {
+      delete calls[key];
+    }
+    const transport = createRouterTransport((router) =>
+      router.service(ServerService, {
+        listServers: (req) => {
+          record('list', req.labels);
+          return { servers: [testServer()] };
+        },
+        getServer: (req) => ({ server: testServer({ id: req.id }) }),
+        updateServerLabels: (req) => ({ server: testServer({ id: req.id, labels: req.labels }) }),
+        deleteServer: (req) => {
+          record('delete', { id: req.id, confirmName: req.confirmName });
+          return {};
+        },
+        pingServer: () => ({ roundTripMs: 42 }),
+        createEnrollToken: (req) => {
+          record('enroll', { name: req.name, labels: req.labels, ttl: req.ttlSeconds });
+          return { token: 't', installCommand: 'curl … | sh' };
+        },
+      }),
+    );
+    TestBed.configureTestingModule({ providers: [{ provide: CONNECT_TRANSPORT, useValue: transport }] });
+  });
+
+  it('lists servers with the label selector', async () => {
+    const servers = await TestBed.inject(ServerApi).listServers({ env: 'prod' });
+    expect(servers.map((s) => s.name)).toEqual(['web-01']);
+    expect(calls['list']).toEqual([{ env: 'prod' }]);
+  });
+
+  it('loads, relabels, pings and deletes a server', async () => {
+    const api = TestBed.inject(ServerApi);
+    expect((await api.getServer('srv-9')).id).toBe('srv-9');
+    expect((await api.updateLabels('srv-9', { a: 'b' })).labels).toEqual({ a: 'b' });
+    expect(await api.ping('srv-9')).toBe(42);
+    await api.deleteServer('srv-9', 'web-01');
+    expect(calls['delete']).toEqual([{ id: 'srv-9', confirmName: 'web-01' }]);
+  });
+
+  it('creates enrollment tokens', async () => {
+    const res = await TestBed.inject(ServerApi).createEnrollToken({
+      name: 'db-01',
+      labels: { env: 'dev' },
+      ttlSeconds: 900,
+    });
+    expect(res.installCommand).toBe('curl … | sh');
+    expect(calls['enroll']).toEqual([{ name: 'db-01', labels: { env: 'dev' }, ttl: 900 }]);
+  });
+});

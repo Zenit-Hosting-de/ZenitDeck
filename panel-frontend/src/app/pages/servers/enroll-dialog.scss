@@ -1,0 +1,11 @@
+/* A fieldset groups the label rows for assistive technology; it brings no frame of its own. */
+.enroll__labels {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+
+.enroll__labels legend {
+  padding: 0;
+}

@@ -1,0 +1,171 @@
+<div class="z-stack">
+  <z-page-header [title]="T.titel" [sub]="subtitle()">
+    @if (canWrite()) {
+      <button zBtn="primary" type="button" (click)="addServer()">
+        <z-icon name="add" />{{ T.hinzufuegen }}
+      </button>
+    }
+  </z-page-header>
+
+  @if (loadError(); as error) {
+    <z-alert status="danger" icon="error" [title]="T.ladeFehlerTitel">
+      {{ error.message }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="refresh()">
+        {{ T.erneutLaden }}
+      </button>
+    </z-alert>
+  }
+
+  @if (filterActive() || rows().length > 0) {
+    <z-field
+      [label]="T.filterLabel"
+      for="server-filter"
+      [hint]="T.filterHinweis"
+      [error]="fieldError(filterForm.filter())"
+    >
+      <z-input-group icon="filter_list">
+        <input
+          zInput
+          mono
+          id="server-filter"
+          type="search"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="env=prod"
+          [formField]="filterForm.filter"
+        />
+      </z-input-group>
+    </z-field>
+  }
+
+  <z-panel
+    [title]="T.tabelle"
+    headingLevel="2"
+    flush
+    [busy]="servers.isLoading()"
+    [attr.aria-label]="servers.isLoading() ? T.laedt : null"
+  >
+    <button
+      zPanelActions
+      zBtn="ghost"
+      iconOnly
+      size="sm"
+      type="button"
+      [attr.aria-label]="T.aktualisieren"
+      [zTooltip]="T.automatisch(refreshSeconds)"
+      (click)="refresh()"
+    >
+      <z-icon name="refresh" />
+    </button>
+
+    @if (showSkeleton()) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>{{ T.spalten.status }}</th>
+              <th>{{ T.spalten.name }}</th>
+              <th>{{ T.spalten.labels }}</th>
+              <th>{{ T.spalten.os }}</th>
+              <th>{{ T.spalten.kernel }}</th>
+              <th>{{ T.spalten.arch }}</th>
+              <th>{{ T.spalten.agent }}</th>
+              <th zNum>{{ T.spalten.zuletzt }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of skeletonRows; track row) {
+              <tr>
+                <td><z-skeleton width="64px" /></td>
+                <td><z-skeleton width="120px" /></td>
+                <td><z-skeleton width="96px" /></td>
+                <td><z-skeleton width="96px" /></td>
+                <td><z-skeleton width="96px" /></td>
+                <td><z-skeleton width="48px" /></td>
+                <td><z-skeleton width="48px" /></td>
+                <td><z-skeleton width="72px" /></td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    } @else if (servers.hasValue() && rows().length === 0) {
+      @if (filterActive()) {
+        <z-empty-state [title]="T.keinTrefferTitel">
+          {{ T.keinTrefferText }}
+          <button zEmptyAction zBtn="secondary" type="button" (click)="resetFilter()">
+            {{ T.filterZuruecksetzen }}
+          </button>
+        </z-empty-state>
+      } @else {
+        <z-empty-state [title]="T.leerTitel">
+          {{ T.leerText }}
+          @if (canWrite()) {
+            <button zEmptyAction zBtn="secondary" type="button" (click)="addServer()">
+              {{ T.hinzufuegen }}
+            </button>
+          }
+        </z-empty-state>
+      }
+    } @else if (rows().length > 0) {
+      <z-table-container [ariaLabel]="T.tabelleRegion">
+        <table zTable [(sort)]="sort">
+          <thead>
+            <tr>
+              <th zSortHeader="status">{{ T.spalten.status }}</th>
+              <th zSortHeader="name">{{ T.spalten.name }}</th>
+              <th>{{ T.spalten.labels }}</th>
+              <th zSortHeader="os">{{ T.spalten.os }}</th>
+              <th zSortHeader="kernel">{{ T.spalten.kernel }}</th>
+              <th zSortHeader="arch">{{ T.spalten.arch }}</th>
+              <th zSortHeader="agentVersion">{{ T.spalten.agent }}</th>
+              <th zNum zSortHeader="lastSeen" sortStart="desc">{{ T.spalten.zuletzt }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of rows(); track row.id) {
+              <tr>
+                <td>
+                  <z-badge [status]="row.status.badge" dot>{{ row.status.text }}</z-badge>
+                </td>
+                <td>
+                  <a [routerLink]="['/servers', row.id]">{{ row.name }}</a>
+                </td>
+                <td>
+                  <span class="z-cluster">
+                    @for (label of row.labels; track label) {
+                      <z-badge class="z-mono">{{ label }}</z-badge>
+                    }
+                    @if (row.hiddenLabels.length > 0) {
+                      <span
+                        tabindex="0"
+                        [zTooltip]="hiddenLabelsText(row.hiddenLabels)"
+                        [attr.aria-label]="hiddenLabelsText(row.hiddenLabels)"
+                        role="note"
+                      >
+                        <z-badge>{{ T.weitereLabels(row.hiddenLabels.length) }}</z-badge>
+                      </span>
+                    }
+                  </span>
+                </td>
+                <td>{{ row.os }}</td>
+                <td class="z-mono">{{ row.kernel }}</td>
+                <td class="z-mono">{{ row.arch }}</td>
+                <td class="z-mono">{{ row.agentVersion }}</td>
+                <td zNum>
+                  @if (row.lastSeen) {
+                    <time [attr.datetime]="row.lastSeen.toISOString()" [title]="row.lastSeenTitle">
+                      {{ row.lastSeenText }}
+                    </time>
+                  } @else {
+                    {{ row.lastSeenText }}
+                  }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    }
+  </z-panel>
+</div>

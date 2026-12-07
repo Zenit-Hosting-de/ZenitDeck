@@ -1,0 +1,127 @@
+<div class="z-stack">
+  @if (view(); as v) {
+    <z-page-header [title]="v.server.name" [sub]="v.subtitle">
+      <button zBtn="secondary" type="button" [loading]="pinging()" (click)="ping()">
+        <z-icon name="network_check" />{{ T.ping }}
+      </button>
+      @if (canWrite()) {
+        <button
+          zBtn="ghost"
+          iconOnly
+          type="button"
+          [attr.aria-label]="T.weitereAktionen"
+          [loading]="deleting()"
+          [cdkMenuTriggerFor]="actions"
+        >
+          <z-icon name="more_vert" />
+        </button>
+      }
+    </z-page-header>
+
+    <ng-template #actions>
+      <z-menu>
+        <button zMenuItem icon="delete" danger (triggered)="delete()">{{ T.loeschen }}</button>
+      </z-menu>
+    </ng-template>
+
+    <z-panel [title]="T.panelAgent" headingLevel="2">
+      <div class="z-cluster">
+        <z-badge [status]="v.status.badge" dot>{{ v.status.text }}</z-badge>
+      </div>
+      <z-spec-list [items]="v.agent" />
+    </z-panel>
+
+    <z-panel [title]="T.panelLabels" headingLevel="2">
+      @if (canWrite()) {
+        <form class="z-stack" novalidate (submit)="saveLabels($event)">
+          <app-label-editor [rows]="labelForm" />
+          @if (labelsChanged()) {
+            <div class="z-cluster">
+              <button zBtn="primary" type="submit" [loading]="savingLabels()">
+                {{ T.labelsSpeichern }}
+              </button>
+              <button zBtn="ghost" type="button" (click)="discardLabels()">
+                {{ T.labelsVerwerfen }}
+              </button>
+            </div>
+          }
+        </form>
+      } @else {
+        <div class="z-stack">
+          @if (v.labels.length > 0) {
+            <div class="z-cluster">
+              @for (label of v.labels; track label) {
+                <z-badge class="z-mono">{{ label }}</z-badge>
+              }
+            </div>
+          }
+          <p class="z-muted body-sm">{{ T.nurLesen }}</p>
+        </div>
+      }
+    </z-panel>
+
+    <z-panel [title]="T.panelInventar" headingLevel="2">
+      @if (v.inventory; as inventory) {
+        <z-spec-list [items]="inventory" />
+      } @else {
+        <p class="z-muted body-sm">{{ T.keinInventar }}</p>
+      }
+    </z-panel>
+
+    <z-panel [title]="T.panelNetzwerk" headingLevel="2" [flush]="v.interfaces.length > 0">
+      @if (v.interfaces.length > 0) {
+        <z-table-container [ariaLabel]="T.netzwerkRegion">
+          <table zTable>
+            <thead>
+              <tr>
+                <th>{{ T.schnittstelle }}</th>
+                <th>{{ T.mac }}</th>
+                <th>{{ T.adressen }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (nic of v.interfaces; track nic.name) {
+                <tr>
+                  <td class="z-mono">{{ nic.name }}</td>
+                  <td class="z-mono">{{ nic.mac || '–' }}</td>
+                  <td class="z-mono">{{ nic.addresses.join(', ') || '–' }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      } @else {
+        <p class="z-muted body-sm">{{ T.keineSchnittstellen }}</p>
+      }
+    </z-panel>
+
+    <z-panel [title]="T.panelFaehigkeiten" headingLevel="2">
+      @if (v.capabilities; as capabilities) {
+        <z-spec-list [items]="capabilities" />
+      } @else {
+        <p class="z-muted body-sm">{{ T.keinInventar }}</p>
+      }
+    </z-panel>
+  } @else if (loadError(); as error) {
+    <z-alert
+      [status]="error.notFound ? 'warning' : 'danger'"
+      [icon]="error.notFound ? 'warning' : 'error'"
+      [title]="error.title"
+    >
+      {{ error.message }}
+      @if (error.notFound) {
+        <a zAlertAction zBtn="secondary" size="sm" routerLink="/servers">{{ T.zurueck }}</a>
+      } @else {
+        <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="server.reload()">
+          {{ TEXT_RELOAD }}
+        </button>
+      }
+    </z-alert>
+  } @else {
+    <z-panel [title]="T.laedt" headingLevel="2" busy [attr.aria-label]="T.laedt">
+      <z-skeleton width="40%" />
+      <z-skeleton width="60%" />
+      <z-skeleton width="50%" />
+    </z-panel>
+  }
+</div>

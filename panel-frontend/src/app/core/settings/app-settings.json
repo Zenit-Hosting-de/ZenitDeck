@@ -1,0 +1,14 @@
+{
+  "serverListRefreshMs": 10000,
+  "enrollTokenTtlOptionsSeconds": [
+    900,
+    3600,
+    21600,
+    86400
+  ],
+  "enrollTokenDefaultTtlSeconds": 3600,
+  "labelKeyMaxLength": 63,
+  "labelValueMaxLength": 63,
+  "locale": "de-DE",
+  "serverNameMaxLength": 253
+}

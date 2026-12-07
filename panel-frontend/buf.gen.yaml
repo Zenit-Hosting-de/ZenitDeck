@@ -1,0 +1,14 @@
+# Generates the TypeScript API clients from /proto with protoc-gen-es (v2).
+# Run via "npm run gen" (needs buf on PATH, e.g. /root/go/bin).
+version: v2
+inputs:
+  - directory: ../proto
+    exclude_paths:
+      - ../proto/gen
+plugins:
+  - local: node_modules/.bin/protoc-gen-es
+    out: src/gen
+    opt:
+      - target=ts
+      - import_extension=none
+clean: true

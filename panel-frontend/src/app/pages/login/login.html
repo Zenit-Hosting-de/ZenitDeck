@@ -1,0 +1,73 @@
+<main id="inhalt" tabindex="-1" class="z-container login">
+  <div class="z-stack login__column">
+    <p class="heading-2 login__brand">{{ APP.name }}</p>
+
+    @if (step() === 'credentials') {
+      <z-page-header [title]="T.titel" [sub]="T.untertitel" />
+    } @else {
+      <z-page-header [title]="T.totpTitel" [sub]="T.totpHinweis" />
+    }
+
+    @if (error()) {
+      <z-alert status="danger" icon="error" [title]="T.fehlerTitel">{{ error() }}</z-alert>
+    } @else if (grund() === REASON_EXPIRED) {
+      <z-alert status="info" icon="info" [title]="APP.sitzungAbgelaufen" />
+    }
+
+    <z-panel>
+      @if (step() === 'credentials') {
+        <form class="z-stack" novalidate (submit)="submitCredentials($event)">
+          <z-field
+            [label]="T.benutzername"
+            for="login-username"
+            [error]="fieldError(credentialsForm.username())"
+          >
+            <input
+              zInput
+              id="login-username"
+              autocomplete="username"
+              autocapitalize="none"
+              spellcheck="false"
+              [formField]="credentialsForm.username"
+            />
+          </z-field>
+          <z-field
+            [label]="T.passwort"
+            for="login-password"
+            [error]="fieldError(credentialsForm.password())"
+          >
+            <input
+              zInput
+              id="login-password"
+              type="password"
+              autocomplete="current-password"
+              [formField]="credentialsForm.password"
+            />
+          </z-field>
+          <div class="z-cluster">
+            <button zBtn="primary" type="submit" [loading]="busy()">{{ T.weiter }}</button>
+          </div>
+        </form>
+      } @else {
+        <form class="z-stack" novalidate (submit)="submitTotp($event)">
+          <z-field [label]="T.totpCode" for="login-totp" [error]="fieldError(totpForm.code())">
+            <input
+              zInput
+              mono
+              id="login-totp"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              [formField]="totpForm.code"
+            />
+          </z-field>
+          <div class="z-cluster">
+            <button zBtn="primary" type="submit" [loading]="busy()">{{ T.anmelden }}</button>
+            <button zBtn="ghost" type="button" [disabled]="busy()" (click)="back()">
+              {{ T.zurueck }}
+            </button>
+          </div>
+        </form>
+      }
+    </z-panel>
+  </div>
+</main>
