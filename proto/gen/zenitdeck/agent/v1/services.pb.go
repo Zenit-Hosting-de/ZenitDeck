@@ -405,7 +405,11 @@ type Unit struct {
 	// CPUUsageNSec; unset if accounting is disabled. Only filled by UnitStatus.
 	CpuNsec *uint64 `protobuf:"varint,10,opt,name=cpu_nsec,json=cpuNsec,proto3,oneof" json:"cpu_nsec,omitempty"`
 	// NRestarts (services only). Only filled by UnitStatus.
-	Restarts      uint32 `protobuf:"varint,11,opt,name=restarts,proto3" json:"restarts,omitempty"`
+	Restarts uint32 `protobuf:"varint,11,opt,name=restarts,proto3" json:"restarts,omitempty"`
+	// The unit is in the agent's services.systemd.protected_units list: stop,
+	// restart and disable are refused by the agent. ListUnits compares the
+	// listed name, UnitStatus also the unit's id and aliases.
+	Protected     bool `protobuf:"varint,12,opt,name=protected,proto3" json:"protected,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -515,6 +519,13 @@ func (x *Unit) GetRestarts() uint32 {
 		return x.Restarts
 	}
 	return 0
+}
+
+func (x *Unit) GetProtected() bool {
+	if x != nil {
+		return x.Protected
+	}
+	return false
 }
 
 // JournalQuery reads a bounded range of journal entries.
@@ -881,7 +892,7 @@ const file_zenitdeck_agent_v1_services_proto_rawDesc = "" +
 	"\x04unit\x18\x01 \x01(\tR\x04unit\x121\n" +
 	"\x02op\x18\x02 \x01(\x0e2!.zenitdeck.agent.v1.UnitOperationR\x02op\":\n" +
 	"\bUnitList\x12.\n" +
-	"\x05units\x18\x01 \x03(\v2\x18.zenitdeck.agent.v1.UnitR\x05units\"\x92\x03\n" +
+	"\x05units\x18\x01 \x03(\v2\x18.zenitdeck.agent.v1.UnitR\x05units\"\xb0\x03\n" +
 	"\x04Unit\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12 \n" +
 	"\vdescription\x18\x02 \x01(\tR\vdescription\x12\x1d\n" +
@@ -895,7 +906,8 @@ const file_zenitdeck_agent_v1_services_proto_rawDesc = "" +
 	"\fmemory_bytes\x18\t \x01(\x04H\x00R\vmemoryBytes\x88\x01\x01\x12\x1e\n" +
 	"\bcpu_nsec\x18\n" +
 	" \x01(\x04H\x01R\acpuNsec\x88\x01\x01\x12\x1a\n" +
-	"\brestarts\x18\v \x01(\rR\brestartsB\x0f\n" +
+	"\brestarts\x18\v \x01(\rR\brestarts\x12\x1c\n" +
+	"\tprotected\x18\f \x01(\bR\tprotectedB\x0f\n" +
 	"\r_memory_bytesB\v\n" +
 	"\t_cpu_nsec\"\xa4\x02\n" +
 	"\fJournalQuery\x12\x12\n" +

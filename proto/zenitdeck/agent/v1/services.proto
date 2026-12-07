@@ -76,6 +76,10 @@ message Unit {
   optional uint64 cpu_nsec = 10;
   // NRestarts (services only). Only filled by UnitStatus.
   uint32 restarts = 11;
+  // The unit is in the agent's services.systemd.protected_units list: stop,
+  // restart and disable are refused by the agent. ListUnits compares the
+  // listed name, UnitStatus also the unit's id and aliases.
+  bool protected = 12;
 }
 
 // ---------------------------------------------------------------------------

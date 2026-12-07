@@ -72,7 +72,18 @@ message AlertScope {
     AlertLabelSelector labels = 2;
     // Explicit list of servers.
     AlertServerIDs server_ids = 3;
+    // Members of a logical cluster, resolved on every evaluation: servers
+    // added to the cluster are covered, removed ones are not; a deleted
+    // cluster matches no server.
+    AlertClusterSelector cluster = 4;
   }
+}
+
+message AlertClusterSelector {
+  // Logical cluster id (UUID); the cluster must exist when the rule is saved.
+  string cluster_id = 1;
+  // Optional: only members carrying at least one of these roles.
+  repeated string roles = 2;
 }
 
 message AlertLabelSelector {

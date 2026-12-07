@@ -423,6 +423,7 @@ type AlertScope struct {
 	//	*AlertScope_AllServers
 	//	*AlertScope_Labels
 	//	*AlertScope_ServerIds
+	//	*AlertScope_Cluster
 	Selector      isAlertScope_Selector `protobuf_oneof:"selector"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -492,6 +493,15 @@ func (x *AlertScope) GetServerIds() *AlertServerIDs {
 	return nil
 }
 
+func (x *AlertScope) GetCluster() *AlertClusterSelector {
+	if x != nil {
+		if x, ok := x.Selector.(*AlertScope_Cluster); ok {
+			return x.Cluster
+		}
+	}
+	return nil
+}
+
 type isAlertScope_Selector interface {
 	isAlertScope_Selector()
 }
@@ -511,11 +521,74 @@ type AlertScope_ServerIds struct {
 	ServerIds *AlertServerIDs `protobuf:"bytes,3,opt,name=server_ids,json=serverIds,proto3,oneof"`
 }
 
+type AlertScope_Cluster struct {
+	// Members of a logical cluster, resolved on every evaluation: servers
+	// added to the cluster are covered, removed ones are not; a deleted
+	// cluster matches no server.
+	Cluster *AlertClusterSelector `protobuf:"bytes,4,opt,name=cluster,proto3,oneof"`
+}
+
 func (*AlertScope_AllServers) isAlertScope_Selector() {}
 
 func (*AlertScope_Labels) isAlertScope_Selector() {}
 
 func (*AlertScope_ServerIds) isAlertScope_Selector() {}
+
+func (*AlertScope_Cluster) isAlertScope_Selector() {}
+
+type AlertClusterSelector struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Logical cluster id (UUID); the cluster must exist when the rule is saved.
+	ClusterId string `protobuf:"bytes,1,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
+	// Optional: only members carrying at least one of these roles.
+	Roles         []string `protobuf:"bytes,2,rep,name=roles,proto3" json:"roles,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AlertClusterSelector) Reset() {
+	*x = AlertClusterSelector{}
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AlertClusterSelector) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AlertClusterSelector) ProtoMessage() {}
+
+func (x *AlertClusterSelector) ProtoReflect() protoreflect.Message {
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AlertClusterSelector.ProtoReflect.Descriptor instead.
+func (*AlertClusterSelector) Descriptor() ([]byte, []int) {
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *AlertClusterSelector) GetClusterId() string {
+	if x != nil {
+		return x.ClusterId
+	}
+	return ""
+}
+
+func (x *AlertClusterSelector) GetRoles() []string {
+	if x != nil {
+		return x.Roles
+	}
+	return nil
+}
 
 type AlertLabelSelector struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -527,7 +600,7 @@ type AlertLabelSelector struct {
 
 func (x *AlertLabelSelector) Reset() {
 	*x = AlertLabelSelector{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[1]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -539,7 +612,7 @@ func (x *AlertLabelSelector) String() string {
 func (*AlertLabelSelector) ProtoMessage() {}
 
 func (x *AlertLabelSelector) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[1]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -552,7 +625,7 @@ func (x *AlertLabelSelector) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlertLabelSelector.ProtoReflect.Descriptor instead.
 func (*AlertLabelSelector) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{1}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *AlertLabelSelector) GetMatch() map[string]string {
@@ -571,7 +644,7 @@ type AlertServerIDs struct {
 
 func (x *AlertServerIDs) Reset() {
 	*x = AlertServerIDs{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[2]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -583,7 +656,7 @@ func (x *AlertServerIDs) String() string {
 func (*AlertServerIDs) ProtoMessage() {}
 
 func (x *AlertServerIDs) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[2]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -596,7 +669,7 @@ func (x *AlertServerIDs) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlertServerIDs.ProtoReflect.Descriptor instead.
 func (*AlertServerIDs) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{2}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *AlertServerIDs) GetIds() []string {
@@ -624,7 +697,7 @@ type AlertMetricThreshold struct {
 
 func (x *AlertMetricThreshold) Reset() {
 	*x = AlertMetricThreshold{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[3]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -636,7 +709,7 @@ func (x *AlertMetricThreshold) String() string {
 func (*AlertMetricThreshold) ProtoMessage() {}
 
 func (x *AlertMetricThreshold) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[3]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -649,7 +722,7 @@ func (x *AlertMetricThreshold) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlertMetricThreshold.ProtoReflect.Descriptor instead.
 func (*AlertMetricThreshold) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{3}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *AlertMetricThreshold) GetMetric() AlertMetric {
@@ -697,7 +770,7 @@ type AlertServerOffline struct {
 
 func (x *AlertServerOffline) Reset() {
 	*x = AlertServerOffline{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[4]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -709,7 +782,7 @@ func (x *AlertServerOffline) String() string {
 func (*AlertServerOffline) ProtoMessage() {}
 
 func (x *AlertServerOffline) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[4]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -722,7 +795,7 @@ func (x *AlertServerOffline) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlertServerOffline.ProtoReflect.Descriptor instead.
 func (*AlertServerOffline) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{4}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *AlertServerOffline) GetForSeconds() uint32 {
@@ -747,7 +820,7 @@ type AlertUnitFailed struct {
 
 func (x *AlertUnitFailed) Reset() {
 	*x = AlertUnitFailed{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[5]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -759,7 +832,7 @@ func (x *AlertUnitFailed) String() string {
 func (*AlertUnitFailed) ProtoMessage() {}
 
 func (x *AlertUnitFailed) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[5]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -772,7 +845,7 @@ func (x *AlertUnitFailed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlertUnitFailed.ProtoReflect.Descriptor instead.
 func (*AlertUnitFailed) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{5}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *AlertUnitFailed) GetUnitPatterns() []string {
@@ -803,7 +876,7 @@ type AlertAgentEvent struct {
 
 func (x *AlertAgentEvent) Reset() {
 	*x = AlertAgentEvent{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[6]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -815,7 +888,7 @@ func (x *AlertAgentEvent) String() string {
 func (*AlertAgentEvent) ProtoMessage() {}
 
 func (x *AlertAgentEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[6]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -828,7 +901,7 @@ func (x *AlertAgentEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlertAgentEvent.ProtoReflect.Descriptor instead.
 func (*AlertAgentEvent) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{6}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *AlertAgentEvent) GetKind() string {
@@ -860,7 +933,7 @@ type AlertCondition struct {
 
 func (x *AlertCondition) Reset() {
 	*x = AlertCondition{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[7]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -872,7 +945,7 @@ func (x *AlertCondition) String() string {
 func (*AlertCondition) ProtoMessage() {}
 
 func (x *AlertCondition) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[7]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -885,7 +958,7 @@ func (x *AlertCondition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlertCondition.ProtoReflect.Descriptor instead.
 func (*AlertCondition) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{7}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *AlertCondition) GetKind() isAlertCondition_Kind {
@@ -983,7 +1056,7 @@ type AlertRule struct {
 
 func (x *AlertRule) Reset() {
 	*x = AlertRule{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[8]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -995,7 +1068,7 @@ func (x *AlertRule) String() string {
 func (*AlertRule) ProtoMessage() {}
 
 func (x *AlertRule) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[8]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1008,7 +1081,7 @@ func (x *AlertRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlertRule.ProtoReflect.Descriptor instead.
 func (*AlertRule) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{8}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *AlertRule) GetId() string {
@@ -1115,7 +1188,7 @@ type AlertSmtpConfig struct {
 
 func (x *AlertSmtpConfig) Reset() {
 	*x = AlertSmtpConfig{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[9]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1127,7 +1200,7 @@ func (x *AlertSmtpConfig) String() string {
 func (*AlertSmtpConfig) ProtoMessage() {}
 
 func (x *AlertSmtpConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[9]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1140,7 +1213,7 @@ func (x *AlertSmtpConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlertSmtpConfig.ProtoReflect.Descriptor instead.
 func (*AlertSmtpConfig) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{9}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *AlertSmtpConfig) GetHost() string {
@@ -1212,7 +1285,7 @@ type AlertDiscordConfig struct {
 
 func (x *AlertDiscordConfig) Reset() {
 	*x = AlertDiscordConfig{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[10]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1224,7 +1297,7 @@ func (x *AlertDiscordConfig) String() string {
 func (*AlertDiscordConfig) ProtoMessage() {}
 
 func (x *AlertDiscordConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[10]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1237,7 +1310,7 @@ func (x *AlertDiscordConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlertDiscordConfig.ProtoReflect.Descriptor instead.
 func (*AlertDiscordConfig) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{10}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *AlertDiscordConfig) GetWebhookUrl() string {
@@ -1268,7 +1341,7 @@ type AlertTelegramConfig struct {
 
 func (x *AlertTelegramConfig) Reset() {
 	*x = AlertTelegramConfig{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[11]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1280,7 +1353,7 @@ func (x *AlertTelegramConfig) String() string {
 func (*AlertTelegramConfig) ProtoMessage() {}
 
 func (x *AlertTelegramConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[11]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1293,7 +1366,7 @@ func (x *AlertTelegramConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlertTelegramConfig.ProtoReflect.Descriptor instead.
 func (*AlertTelegramConfig) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{11}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *AlertTelegramConfig) GetBotToken() string {
@@ -1340,7 +1413,7 @@ type AlertChannel struct {
 
 func (x *AlertChannel) Reset() {
 	*x = AlertChannel{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[12]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1352,7 +1425,7 @@ func (x *AlertChannel) String() string {
 func (*AlertChannel) ProtoMessage() {}
 
 func (x *AlertChannel) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[12]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1365,7 +1438,7 @@ func (x *AlertChannel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlertChannel.ProtoReflect.Descriptor instead.
 func (*AlertChannel) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{12}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *AlertChannel) GetId() string {
@@ -1497,7 +1570,7 @@ type Alert struct {
 
 func (x *Alert) Reset() {
 	*x = Alert{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[13]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1509,7 +1582,7 @@ func (x *Alert) String() string {
 func (*Alert) ProtoMessage() {}
 
 func (x *Alert) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[13]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1522,7 +1595,7 @@ func (x *Alert) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Alert.ProtoReflect.Descriptor instead.
 func (*Alert) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{13}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *Alert) GetId() string {
@@ -1667,7 +1740,7 @@ type AlertSilence struct {
 
 func (x *AlertSilence) Reset() {
 	*x = AlertSilence{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[14]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1679,7 +1752,7 @@ func (x *AlertSilence) String() string {
 func (*AlertSilence) ProtoMessage() {}
 
 func (x *AlertSilence) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[14]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1692,7 +1765,7 @@ func (x *AlertSilence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlertSilence.ProtoReflect.Descriptor instead.
 func (*AlertSilence) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{14}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *AlertSilence) GetId() string {
@@ -1759,7 +1832,7 @@ type ListAlertRulesRequest struct {
 
 func (x *ListAlertRulesRequest) Reset() {
 	*x = ListAlertRulesRequest{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[15]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1771,7 +1844,7 @@ func (x *ListAlertRulesRequest) String() string {
 func (*ListAlertRulesRequest) ProtoMessage() {}
 
 func (x *ListAlertRulesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[15]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1784,7 +1857,7 @@ func (x *ListAlertRulesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAlertRulesRequest.ProtoReflect.Descriptor instead.
 func (*ListAlertRulesRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{15}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{16}
 }
 
 type ListAlertRulesResponse struct {
@@ -1796,7 +1869,7 @@ type ListAlertRulesResponse struct {
 
 func (x *ListAlertRulesResponse) Reset() {
 	*x = ListAlertRulesResponse{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[16]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1808,7 +1881,7 @@ func (x *ListAlertRulesResponse) String() string {
 func (*ListAlertRulesResponse) ProtoMessage() {}
 
 func (x *ListAlertRulesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[16]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1821,7 +1894,7 @@ func (x *ListAlertRulesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAlertRulesResponse.ProtoReflect.Descriptor instead.
 func (*ListAlertRulesResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{16}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ListAlertRulesResponse) GetRules() []*AlertRule {
@@ -1840,7 +1913,7 @@ type GetAlertRuleRequest struct {
 
 func (x *GetAlertRuleRequest) Reset() {
 	*x = GetAlertRuleRequest{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[17]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1852,7 +1925,7 @@ func (x *GetAlertRuleRequest) String() string {
 func (*GetAlertRuleRequest) ProtoMessage() {}
 
 func (x *GetAlertRuleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[17]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1865,7 +1938,7 @@ func (x *GetAlertRuleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAlertRuleRequest.ProtoReflect.Descriptor instead.
 func (*GetAlertRuleRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{17}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *GetAlertRuleRequest) GetId() string {
@@ -1884,7 +1957,7 @@ type GetAlertRuleResponse struct {
 
 func (x *GetAlertRuleResponse) Reset() {
 	*x = GetAlertRuleResponse{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[18]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1896,7 +1969,7 @@ func (x *GetAlertRuleResponse) String() string {
 func (*GetAlertRuleResponse) ProtoMessage() {}
 
 func (x *GetAlertRuleResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[18]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1909,7 +1982,7 @@ func (x *GetAlertRuleResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAlertRuleResponse.ProtoReflect.Descriptor instead.
 func (*GetAlertRuleResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{18}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *GetAlertRuleResponse) GetRule() *AlertRule {
@@ -1928,7 +2001,7 @@ type CreateAlertRuleRequest struct {
 
 func (x *CreateAlertRuleRequest) Reset() {
 	*x = CreateAlertRuleRequest{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[19]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1940,7 +2013,7 @@ func (x *CreateAlertRuleRequest) String() string {
 func (*CreateAlertRuleRequest) ProtoMessage() {}
 
 func (x *CreateAlertRuleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[19]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1953,7 +2026,7 @@ func (x *CreateAlertRuleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateAlertRuleRequest.ProtoReflect.Descriptor instead.
 func (*CreateAlertRuleRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{19}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *CreateAlertRuleRequest) GetRule() *AlertRule {
@@ -1972,7 +2045,7 @@ type CreateAlertRuleResponse struct {
 
 func (x *CreateAlertRuleResponse) Reset() {
 	*x = CreateAlertRuleResponse{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[20]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1984,7 +2057,7 @@ func (x *CreateAlertRuleResponse) String() string {
 func (*CreateAlertRuleResponse) ProtoMessage() {}
 
 func (x *CreateAlertRuleResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[20]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1997,7 +2070,7 @@ func (x *CreateAlertRuleResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateAlertRuleResponse.ProtoReflect.Descriptor instead.
 func (*CreateAlertRuleResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{20}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *CreateAlertRuleResponse) GetRule() *AlertRule {
@@ -2017,7 +2090,7 @@ type UpdateAlertRuleRequest struct {
 
 func (x *UpdateAlertRuleRequest) Reset() {
 	*x = UpdateAlertRuleRequest{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[21]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2029,7 +2102,7 @@ func (x *UpdateAlertRuleRequest) String() string {
 func (*UpdateAlertRuleRequest) ProtoMessage() {}
 
 func (x *UpdateAlertRuleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[21]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2042,7 +2115,7 @@ func (x *UpdateAlertRuleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateAlertRuleRequest.ProtoReflect.Descriptor instead.
 func (*UpdateAlertRuleRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{21}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *UpdateAlertRuleRequest) GetRule() *AlertRule {
@@ -2061,7 +2134,7 @@ type UpdateAlertRuleResponse struct {
 
 func (x *UpdateAlertRuleResponse) Reset() {
 	*x = UpdateAlertRuleResponse{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[22]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2073,7 +2146,7 @@ func (x *UpdateAlertRuleResponse) String() string {
 func (*UpdateAlertRuleResponse) ProtoMessage() {}
 
 func (x *UpdateAlertRuleResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[22]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2086,7 +2159,7 @@ func (x *UpdateAlertRuleResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateAlertRuleResponse.ProtoReflect.Descriptor instead.
 func (*UpdateAlertRuleResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{22}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *UpdateAlertRuleResponse) GetRule() *AlertRule {
@@ -2105,7 +2178,7 @@ type DeleteAlertRuleRequest struct {
 
 func (x *DeleteAlertRuleRequest) Reset() {
 	*x = DeleteAlertRuleRequest{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[23]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2117,7 +2190,7 @@ func (x *DeleteAlertRuleRequest) String() string {
 func (*DeleteAlertRuleRequest) ProtoMessage() {}
 
 func (x *DeleteAlertRuleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[23]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2130,7 +2203,7 @@ func (x *DeleteAlertRuleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteAlertRuleRequest.ProtoReflect.Descriptor instead.
 func (*DeleteAlertRuleRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{23}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *DeleteAlertRuleRequest) GetId() string {
@@ -2148,7 +2221,7 @@ type DeleteAlertRuleResponse struct {
 
 func (x *DeleteAlertRuleResponse) Reset() {
 	*x = DeleteAlertRuleResponse{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[24]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2160,7 +2233,7 @@ func (x *DeleteAlertRuleResponse) String() string {
 func (*DeleteAlertRuleResponse) ProtoMessage() {}
 
 func (x *DeleteAlertRuleResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[24]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2173,7 +2246,7 @@ func (x *DeleteAlertRuleResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteAlertRuleResponse.ProtoReflect.Descriptor instead.
 func (*DeleteAlertRuleResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{24}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{25}
 }
 
 type ListAlertChannelsRequest struct {
@@ -2184,7 +2257,7 @@ type ListAlertChannelsRequest struct {
 
 func (x *ListAlertChannelsRequest) Reset() {
 	*x = ListAlertChannelsRequest{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[25]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2196,7 +2269,7 @@ func (x *ListAlertChannelsRequest) String() string {
 func (*ListAlertChannelsRequest) ProtoMessage() {}
 
 func (x *ListAlertChannelsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[25]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2209,7 +2282,7 @@ func (x *ListAlertChannelsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAlertChannelsRequest.ProtoReflect.Descriptor instead.
 func (*ListAlertChannelsRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{25}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{26}
 }
 
 type ListAlertChannelsResponse struct {
@@ -2221,7 +2294,7 @@ type ListAlertChannelsResponse struct {
 
 func (x *ListAlertChannelsResponse) Reset() {
 	*x = ListAlertChannelsResponse{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[26]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2233,7 +2306,7 @@ func (x *ListAlertChannelsResponse) String() string {
 func (*ListAlertChannelsResponse) ProtoMessage() {}
 
 func (x *ListAlertChannelsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[26]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2246,7 +2319,7 @@ func (x *ListAlertChannelsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAlertChannelsResponse.ProtoReflect.Descriptor instead.
 func (*ListAlertChannelsResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{26}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ListAlertChannelsResponse) GetChannels() []*AlertChannel {
@@ -2265,7 +2338,7 @@ type CreateAlertChannelRequest struct {
 
 func (x *CreateAlertChannelRequest) Reset() {
 	*x = CreateAlertChannelRequest{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[27]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2277,7 +2350,7 @@ func (x *CreateAlertChannelRequest) String() string {
 func (*CreateAlertChannelRequest) ProtoMessage() {}
 
 func (x *CreateAlertChannelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[27]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2290,7 +2363,7 @@ func (x *CreateAlertChannelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateAlertChannelRequest.ProtoReflect.Descriptor instead.
 func (*CreateAlertChannelRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{27}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *CreateAlertChannelRequest) GetChannel() *AlertChannel {
@@ -2309,7 +2382,7 @@ type CreateAlertChannelResponse struct {
 
 func (x *CreateAlertChannelResponse) Reset() {
 	*x = CreateAlertChannelResponse{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[28]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2321,7 +2394,7 @@ func (x *CreateAlertChannelResponse) String() string {
 func (*CreateAlertChannelResponse) ProtoMessage() {}
 
 func (x *CreateAlertChannelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[28]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2334,7 +2407,7 @@ func (x *CreateAlertChannelResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateAlertChannelResponse.ProtoReflect.Descriptor instead.
 func (*CreateAlertChannelResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{28}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *CreateAlertChannelResponse) GetChannel() *AlertChannel {
@@ -2354,7 +2427,7 @@ type UpdateAlertChannelRequest struct {
 
 func (x *UpdateAlertChannelRequest) Reset() {
 	*x = UpdateAlertChannelRequest{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[29]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2366,7 +2439,7 @@ func (x *UpdateAlertChannelRequest) String() string {
 func (*UpdateAlertChannelRequest) ProtoMessage() {}
 
 func (x *UpdateAlertChannelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[29]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2379,7 +2452,7 @@ func (x *UpdateAlertChannelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateAlertChannelRequest.ProtoReflect.Descriptor instead.
 func (*UpdateAlertChannelRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{29}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *UpdateAlertChannelRequest) GetChannel() *AlertChannel {
@@ -2398,7 +2471,7 @@ type UpdateAlertChannelResponse struct {
 
 func (x *UpdateAlertChannelResponse) Reset() {
 	*x = UpdateAlertChannelResponse{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[30]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2410,7 +2483,7 @@ func (x *UpdateAlertChannelResponse) String() string {
 func (*UpdateAlertChannelResponse) ProtoMessage() {}
 
 func (x *UpdateAlertChannelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[30]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2423,7 +2496,7 @@ func (x *UpdateAlertChannelResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateAlertChannelResponse.ProtoReflect.Descriptor instead.
 func (*UpdateAlertChannelResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{30}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *UpdateAlertChannelResponse) GetChannel() *AlertChannel {
@@ -2442,7 +2515,7 @@ type DeleteAlertChannelRequest struct {
 
 func (x *DeleteAlertChannelRequest) Reset() {
 	*x = DeleteAlertChannelRequest{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[31]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2454,7 +2527,7 @@ func (x *DeleteAlertChannelRequest) String() string {
 func (*DeleteAlertChannelRequest) ProtoMessage() {}
 
 func (x *DeleteAlertChannelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[31]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2467,7 +2540,7 @@ func (x *DeleteAlertChannelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteAlertChannelRequest.ProtoReflect.Descriptor instead.
 func (*DeleteAlertChannelRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{31}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *DeleteAlertChannelRequest) GetId() string {
@@ -2485,7 +2558,7 @@ type DeleteAlertChannelResponse struct {
 
 func (x *DeleteAlertChannelResponse) Reset() {
 	*x = DeleteAlertChannelResponse{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[32]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2497,7 +2570,7 @@ func (x *DeleteAlertChannelResponse) String() string {
 func (*DeleteAlertChannelResponse) ProtoMessage() {}
 
 func (x *DeleteAlertChannelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[32]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2510,7 +2583,7 @@ func (x *DeleteAlertChannelResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteAlertChannelResponse.ProtoReflect.Descriptor instead.
 func (*DeleteAlertChannelResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{32}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{33}
 }
 
 type TestAlertChannelRequest struct {
@@ -2522,7 +2595,7 @@ type TestAlertChannelRequest struct {
 
 func (x *TestAlertChannelRequest) Reset() {
 	*x = TestAlertChannelRequest{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[33]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2534,7 +2607,7 @@ func (x *TestAlertChannelRequest) String() string {
 func (*TestAlertChannelRequest) ProtoMessage() {}
 
 func (x *TestAlertChannelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[33]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2547,7 +2620,7 @@ func (x *TestAlertChannelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestAlertChannelRequest.ProtoReflect.Descriptor instead.
 func (*TestAlertChannelRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{33}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *TestAlertChannelRequest) GetChannelId() string {
@@ -2568,7 +2641,7 @@ type TestAlertChannelResponse struct {
 
 func (x *TestAlertChannelResponse) Reset() {
 	*x = TestAlertChannelResponse{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[34]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2580,7 +2653,7 @@ func (x *TestAlertChannelResponse) String() string {
 func (*TestAlertChannelResponse) ProtoMessage() {}
 
 func (x *TestAlertChannelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[34]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2593,7 +2666,7 @@ func (x *TestAlertChannelResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestAlertChannelResponse.ProtoReflect.Descriptor instead.
 func (*TestAlertChannelResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{34}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *TestAlertChannelResponse) GetOk() bool {
@@ -2626,7 +2699,7 @@ type ListAlertsRequest struct {
 
 func (x *ListAlertsRequest) Reset() {
 	*x = ListAlertsRequest{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[35]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2638,7 +2711,7 @@ func (x *ListAlertsRequest) String() string {
 func (*ListAlertsRequest) ProtoMessage() {}
 
 func (x *ListAlertsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[35]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2651,7 +2724,7 @@ func (x *ListAlertsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAlertsRequest.ProtoReflect.Descriptor instead.
 func (*ListAlertsRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{35}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ListAlertsRequest) GetStates() []AlertState {
@@ -2700,7 +2773,7 @@ type ListAlertsResponse struct {
 
 func (x *ListAlertsResponse) Reset() {
 	*x = ListAlertsResponse{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[36]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2712,7 +2785,7 @@ func (x *ListAlertsResponse) String() string {
 func (*ListAlertsResponse) ProtoMessage() {}
 
 func (x *ListAlertsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[36]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2725,7 +2798,7 @@ func (x *ListAlertsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAlertsResponse.ProtoReflect.Descriptor instead.
 func (*ListAlertsResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{36}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *ListAlertsResponse) GetAlerts() []*Alert {
@@ -2752,7 +2825,7 @@ type AcknowledgeAlertRequest struct {
 
 func (x *AcknowledgeAlertRequest) Reset() {
 	*x = AcknowledgeAlertRequest{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[37]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2764,7 +2837,7 @@ func (x *AcknowledgeAlertRequest) String() string {
 func (*AcknowledgeAlertRequest) ProtoMessage() {}
 
 func (x *AcknowledgeAlertRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[37]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2777,7 +2850,7 @@ func (x *AcknowledgeAlertRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AcknowledgeAlertRequest.ProtoReflect.Descriptor instead.
 func (*AcknowledgeAlertRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{37}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *AcknowledgeAlertRequest) GetAlertId() string {
@@ -2803,7 +2876,7 @@ type AcknowledgeAlertResponse struct {
 
 func (x *AcknowledgeAlertResponse) Reset() {
 	*x = AcknowledgeAlertResponse{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[38]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2815,7 +2888,7 @@ func (x *AcknowledgeAlertResponse) String() string {
 func (*AcknowledgeAlertResponse) ProtoMessage() {}
 
 func (x *AcknowledgeAlertResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[38]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2828,7 +2901,7 @@ func (x *AcknowledgeAlertResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AcknowledgeAlertResponse.ProtoReflect.Descriptor instead.
 func (*AcknowledgeAlertResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{38}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *AcknowledgeAlertResponse) GetAlert() *Alert {
@@ -2851,7 +2924,7 @@ type SilenceAlertsRequest struct {
 
 func (x *SilenceAlertsRequest) Reset() {
 	*x = SilenceAlertsRequest{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[39]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2863,7 +2936,7 @@ func (x *SilenceAlertsRequest) String() string {
 func (*SilenceAlertsRequest) ProtoMessage() {}
 
 func (x *SilenceAlertsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[39]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2876,7 +2949,7 @@ func (x *SilenceAlertsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SilenceAlertsRequest.ProtoReflect.Descriptor instead.
 func (*SilenceAlertsRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{39}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *SilenceAlertsRequest) GetRuleId() string {
@@ -2916,7 +2989,7 @@ type SilenceAlertsResponse struct {
 
 func (x *SilenceAlertsResponse) Reset() {
 	*x = SilenceAlertsResponse{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[40]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2928,7 +3001,7 @@ func (x *SilenceAlertsResponse) String() string {
 func (*SilenceAlertsResponse) ProtoMessage() {}
 
 func (x *SilenceAlertsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[40]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2941,7 +3014,7 @@ func (x *SilenceAlertsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SilenceAlertsResponse.ProtoReflect.Descriptor instead.
 func (*SilenceAlertsResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{40}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *SilenceAlertsResponse) GetSilence() *AlertSilence {
@@ -2960,7 +3033,7 @@ type ListAlertSilencesRequest struct {
 
 func (x *ListAlertSilencesRequest) Reset() {
 	*x = ListAlertSilencesRequest{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[41]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2972,7 +3045,7 @@ func (x *ListAlertSilencesRequest) String() string {
 func (*ListAlertSilencesRequest) ProtoMessage() {}
 
 func (x *ListAlertSilencesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[41]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2985,7 +3058,7 @@ func (x *ListAlertSilencesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAlertSilencesRequest.ProtoReflect.Descriptor instead.
 func (*ListAlertSilencesRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{41}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ListAlertSilencesRequest) GetIncludeExpired() bool {
@@ -3004,7 +3077,7 @@ type ListAlertSilencesResponse struct {
 
 func (x *ListAlertSilencesResponse) Reset() {
 	*x = ListAlertSilencesResponse{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[42]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3016,7 +3089,7 @@ func (x *ListAlertSilencesResponse) String() string {
 func (*ListAlertSilencesResponse) ProtoMessage() {}
 
 func (x *ListAlertSilencesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[42]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3029,7 +3102,7 @@ func (x *ListAlertSilencesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAlertSilencesResponse.ProtoReflect.Descriptor instead.
 func (*ListAlertSilencesResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{42}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *ListAlertSilencesResponse) GetSilences() []*AlertSilence {
@@ -3048,7 +3121,7 @@ type DeleteAlertSilenceRequest struct {
 
 func (x *DeleteAlertSilenceRequest) Reset() {
 	*x = DeleteAlertSilenceRequest{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[43]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3060,7 +3133,7 @@ func (x *DeleteAlertSilenceRequest) String() string {
 func (*DeleteAlertSilenceRequest) ProtoMessage() {}
 
 func (x *DeleteAlertSilenceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[43]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3073,7 +3146,7 @@ func (x *DeleteAlertSilenceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteAlertSilenceRequest.ProtoReflect.Descriptor instead.
 func (*DeleteAlertSilenceRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{43}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *DeleteAlertSilenceRequest) GetId() string {
@@ -3091,7 +3164,7 @@ type DeleteAlertSilenceResponse struct {
 
 func (x *DeleteAlertSilenceResponse) Reset() {
 	*x = DeleteAlertSilenceResponse{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[44]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3103,7 +3176,7 @@ func (x *DeleteAlertSilenceResponse) String() string {
 func (*DeleteAlertSilenceResponse) ProtoMessage() {}
 
 func (x *DeleteAlertSilenceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[44]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3116,7 +3189,7 @@ func (x *DeleteAlertSilenceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteAlertSilenceResponse.ProtoReflect.Descriptor instead.
 func (*DeleteAlertSilenceResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{44}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{45}
 }
 
 type WatchAlertsRequest struct {
@@ -3130,7 +3203,7 @@ type WatchAlertsRequest struct {
 
 func (x *WatchAlertsRequest) Reset() {
 	*x = WatchAlertsRequest{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[45]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3142,7 +3215,7 @@ func (x *WatchAlertsRequest) String() string {
 func (*WatchAlertsRequest) ProtoMessage() {}
 
 func (x *WatchAlertsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[45]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3155,7 +3228,7 @@ func (x *WatchAlertsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchAlertsRequest.ProtoReflect.Descriptor instead.
 func (*WatchAlertsRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{45}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *WatchAlertsRequest) GetServerId() string {
@@ -3183,7 +3256,7 @@ type AlertEvent struct {
 
 func (x *AlertEvent) Reset() {
 	*x = AlertEvent{}
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[46]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3195,7 +3268,7 @@ func (x *AlertEvent) String() string {
 func (*AlertEvent) ProtoMessage() {}
 
 func (x *AlertEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[46]
+	mi := &file_zenitdeck_api_v1_alerts_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3208,7 +3281,7 @@ func (x *AlertEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlertEvent.ProtoReflect.Descriptor instead.
 func (*AlertEvent) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{46}
+	return file_zenitdeck_api_v1_alerts_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *AlertEvent) GetType() AlertEventType {
@@ -3236,16 +3309,21 @@ var File_zenitdeck_api_v1_alerts_proto protoreflect.FileDescriptor
 
 const file_zenitdeck_api_v1_alerts_proto_rawDesc = "" +
 	"\n" +
-	"\x1dzenitdeck/api/v1/alerts.proto\x12\x10zenitdeck.api.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xbe\x01\n" +
+	"\x1dzenitdeck/api/v1/alerts.proto\x12\x10zenitdeck.api.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x82\x02\n" +
 	"\n" +
 	"AlertScope\x12!\n" +
 	"\vall_servers\x18\x01 \x01(\bH\x00R\n" +
 	"allServers\x12>\n" +
 	"\x06labels\x18\x02 \x01(\v2$.zenitdeck.api.v1.AlertLabelSelectorH\x00R\x06labels\x12A\n" +
 	"\n" +
-	"server_ids\x18\x03 \x01(\v2 .zenitdeck.api.v1.AlertServerIDsH\x00R\tserverIdsB\n" +
+	"server_ids\x18\x03 \x01(\v2 .zenitdeck.api.v1.AlertServerIDsH\x00R\tserverIds\x12B\n" +
+	"\acluster\x18\x04 \x01(\v2&.zenitdeck.api.v1.AlertClusterSelectorH\x00R\aclusterB\n" +
 	"\n" +
-	"\bselector\"\x95\x01\n" +
+	"\bselector\"K\n" +
+	"\x14AlertClusterSelector\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x01 \x01(\tR\tclusterId\x12\x14\n" +
+	"\x05roles\x18\x02 \x03(\tR\x05roles\"\x95\x01\n" +
 	"\x12AlertLabelSelector\x12E\n" +
 	"\x05match\x18\x01 \x03(\v2/.zenitdeck.api.v1.AlertLabelSelector.MatchEntryR\x05match\x1a8\n" +
 	"\n" +
@@ -3519,7 +3597,7 @@ func file_zenitdeck_api_v1_alerts_proto_rawDescGZIP() []byte {
 }
 
 var file_zenitdeck_api_v1_alerts_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
-var file_zenitdeck_api_v1_alerts_proto_msgTypes = make([]protoimpl.MessageInfo, 49)
+var file_zenitdeck_api_v1_alerts_proto_msgTypes = make([]protoimpl.MessageInfo, 50)
 var file_zenitdeck_api_v1_alerts_proto_goTypes = []any{
 	(AlertSeverity)(0),                 // 0: zenitdeck.api.v1.AlertSeverity
 	(AlertMetric)(0),                   // 1: zenitdeck.api.v1.AlertMetric
@@ -3529,146 +3607,148 @@ var file_zenitdeck_api_v1_alerts_proto_goTypes = []any{
 	(AlertState)(0),                    // 5: zenitdeck.api.v1.AlertState
 	(AlertEventType)(0),                // 6: zenitdeck.api.v1.AlertEventType
 	(*AlertScope)(nil),                 // 7: zenitdeck.api.v1.AlertScope
-	(*AlertLabelSelector)(nil),         // 8: zenitdeck.api.v1.AlertLabelSelector
-	(*AlertServerIDs)(nil),             // 9: zenitdeck.api.v1.AlertServerIDs
-	(*AlertMetricThreshold)(nil),       // 10: zenitdeck.api.v1.AlertMetricThreshold
-	(*AlertServerOffline)(nil),         // 11: zenitdeck.api.v1.AlertServerOffline
-	(*AlertUnitFailed)(nil),            // 12: zenitdeck.api.v1.AlertUnitFailed
-	(*AlertAgentEvent)(nil),            // 13: zenitdeck.api.v1.AlertAgentEvent
-	(*AlertCondition)(nil),             // 14: zenitdeck.api.v1.AlertCondition
-	(*AlertRule)(nil),                  // 15: zenitdeck.api.v1.AlertRule
-	(*AlertSmtpConfig)(nil),            // 16: zenitdeck.api.v1.AlertSmtpConfig
-	(*AlertDiscordConfig)(nil),         // 17: zenitdeck.api.v1.AlertDiscordConfig
-	(*AlertTelegramConfig)(nil),        // 18: zenitdeck.api.v1.AlertTelegramConfig
-	(*AlertChannel)(nil),               // 19: zenitdeck.api.v1.AlertChannel
-	(*Alert)(nil),                      // 20: zenitdeck.api.v1.Alert
-	(*AlertSilence)(nil),               // 21: zenitdeck.api.v1.AlertSilence
-	(*ListAlertRulesRequest)(nil),      // 22: zenitdeck.api.v1.ListAlertRulesRequest
-	(*ListAlertRulesResponse)(nil),     // 23: zenitdeck.api.v1.ListAlertRulesResponse
-	(*GetAlertRuleRequest)(nil),        // 24: zenitdeck.api.v1.GetAlertRuleRequest
-	(*GetAlertRuleResponse)(nil),       // 25: zenitdeck.api.v1.GetAlertRuleResponse
-	(*CreateAlertRuleRequest)(nil),     // 26: zenitdeck.api.v1.CreateAlertRuleRequest
-	(*CreateAlertRuleResponse)(nil),    // 27: zenitdeck.api.v1.CreateAlertRuleResponse
-	(*UpdateAlertRuleRequest)(nil),     // 28: zenitdeck.api.v1.UpdateAlertRuleRequest
-	(*UpdateAlertRuleResponse)(nil),    // 29: zenitdeck.api.v1.UpdateAlertRuleResponse
-	(*DeleteAlertRuleRequest)(nil),     // 30: zenitdeck.api.v1.DeleteAlertRuleRequest
-	(*DeleteAlertRuleResponse)(nil),    // 31: zenitdeck.api.v1.DeleteAlertRuleResponse
-	(*ListAlertChannelsRequest)(nil),   // 32: zenitdeck.api.v1.ListAlertChannelsRequest
-	(*ListAlertChannelsResponse)(nil),  // 33: zenitdeck.api.v1.ListAlertChannelsResponse
-	(*CreateAlertChannelRequest)(nil),  // 34: zenitdeck.api.v1.CreateAlertChannelRequest
-	(*CreateAlertChannelResponse)(nil), // 35: zenitdeck.api.v1.CreateAlertChannelResponse
-	(*UpdateAlertChannelRequest)(nil),  // 36: zenitdeck.api.v1.UpdateAlertChannelRequest
-	(*UpdateAlertChannelResponse)(nil), // 37: zenitdeck.api.v1.UpdateAlertChannelResponse
-	(*DeleteAlertChannelRequest)(nil),  // 38: zenitdeck.api.v1.DeleteAlertChannelRequest
-	(*DeleteAlertChannelResponse)(nil), // 39: zenitdeck.api.v1.DeleteAlertChannelResponse
-	(*TestAlertChannelRequest)(nil),    // 40: zenitdeck.api.v1.TestAlertChannelRequest
-	(*TestAlertChannelResponse)(nil),   // 41: zenitdeck.api.v1.TestAlertChannelResponse
-	(*ListAlertsRequest)(nil),          // 42: zenitdeck.api.v1.ListAlertsRequest
-	(*ListAlertsResponse)(nil),         // 43: zenitdeck.api.v1.ListAlertsResponse
-	(*AcknowledgeAlertRequest)(nil),    // 44: zenitdeck.api.v1.AcknowledgeAlertRequest
-	(*AcknowledgeAlertResponse)(nil),   // 45: zenitdeck.api.v1.AcknowledgeAlertResponse
-	(*SilenceAlertsRequest)(nil),       // 46: zenitdeck.api.v1.SilenceAlertsRequest
-	(*SilenceAlertsResponse)(nil),      // 47: zenitdeck.api.v1.SilenceAlertsResponse
-	(*ListAlertSilencesRequest)(nil),   // 48: zenitdeck.api.v1.ListAlertSilencesRequest
-	(*ListAlertSilencesResponse)(nil),  // 49: zenitdeck.api.v1.ListAlertSilencesResponse
-	(*DeleteAlertSilenceRequest)(nil),  // 50: zenitdeck.api.v1.DeleteAlertSilenceRequest
-	(*DeleteAlertSilenceResponse)(nil), // 51: zenitdeck.api.v1.DeleteAlertSilenceResponse
-	(*WatchAlertsRequest)(nil),         // 52: zenitdeck.api.v1.WatchAlertsRequest
-	(*AlertEvent)(nil),                 // 53: zenitdeck.api.v1.AlertEvent
-	nil,                                // 54: zenitdeck.api.v1.AlertLabelSelector.MatchEntry
-	nil,                                // 55: zenitdeck.api.v1.Alert.DetailsEntry
-	(*timestamppb.Timestamp)(nil),      // 56: google.protobuf.Timestamp
+	(*AlertClusterSelector)(nil),       // 8: zenitdeck.api.v1.AlertClusterSelector
+	(*AlertLabelSelector)(nil),         // 9: zenitdeck.api.v1.AlertLabelSelector
+	(*AlertServerIDs)(nil),             // 10: zenitdeck.api.v1.AlertServerIDs
+	(*AlertMetricThreshold)(nil),       // 11: zenitdeck.api.v1.AlertMetricThreshold
+	(*AlertServerOffline)(nil),         // 12: zenitdeck.api.v1.AlertServerOffline
+	(*AlertUnitFailed)(nil),            // 13: zenitdeck.api.v1.AlertUnitFailed
+	(*AlertAgentEvent)(nil),            // 14: zenitdeck.api.v1.AlertAgentEvent
+	(*AlertCondition)(nil),             // 15: zenitdeck.api.v1.AlertCondition
+	(*AlertRule)(nil),                  // 16: zenitdeck.api.v1.AlertRule
+	(*AlertSmtpConfig)(nil),            // 17: zenitdeck.api.v1.AlertSmtpConfig
+	(*AlertDiscordConfig)(nil),         // 18: zenitdeck.api.v1.AlertDiscordConfig
+	(*AlertTelegramConfig)(nil),        // 19: zenitdeck.api.v1.AlertTelegramConfig
+	(*AlertChannel)(nil),               // 20: zenitdeck.api.v1.AlertChannel
+	(*Alert)(nil),                      // 21: zenitdeck.api.v1.Alert
+	(*AlertSilence)(nil),               // 22: zenitdeck.api.v1.AlertSilence
+	(*ListAlertRulesRequest)(nil),      // 23: zenitdeck.api.v1.ListAlertRulesRequest
+	(*ListAlertRulesResponse)(nil),     // 24: zenitdeck.api.v1.ListAlertRulesResponse
+	(*GetAlertRuleRequest)(nil),        // 25: zenitdeck.api.v1.GetAlertRuleRequest
+	(*GetAlertRuleResponse)(nil),       // 26: zenitdeck.api.v1.GetAlertRuleResponse
+	(*CreateAlertRuleRequest)(nil),     // 27: zenitdeck.api.v1.CreateAlertRuleRequest
+	(*CreateAlertRuleResponse)(nil),    // 28: zenitdeck.api.v1.CreateAlertRuleResponse
+	(*UpdateAlertRuleRequest)(nil),     // 29: zenitdeck.api.v1.UpdateAlertRuleRequest
+	(*UpdateAlertRuleResponse)(nil),    // 30: zenitdeck.api.v1.UpdateAlertRuleResponse
+	(*DeleteAlertRuleRequest)(nil),     // 31: zenitdeck.api.v1.DeleteAlertRuleRequest
+	(*DeleteAlertRuleResponse)(nil),    // 32: zenitdeck.api.v1.DeleteAlertRuleResponse
+	(*ListAlertChannelsRequest)(nil),   // 33: zenitdeck.api.v1.ListAlertChannelsRequest
+	(*ListAlertChannelsResponse)(nil),  // 34: zenitdeck.api.v1.ListAlertChannelsResponse
+	(*CreateAlertChannelRequest)(nil),  // 35: zenitdeck.api.v1.CreateAlertChannelRequest
+	(*CreateAlertChannelResponse)(nil), // 36: zenitdeck.api.v1.CreateAlertChannelResponse
+	(*UpdateAlertChannelRequest)(nil),  // 37: zenitdeck.api.v1.UpdateAlertChannelRequest
+	(*UpdateAlertChannelResponse)(nil), // 38: zenitdeck.api.v1.UpdateAlertChannelResponse
+	(*DeleteAlertChannelRequest)(nil),  // 39: zenitdeck.api.v1.DeleteAlertChannelRequest
+	(*DeleteAlertChannelResponse)(nil), // 40: zenitdeck.api.v1.DeleteAlertChannelResponse
+	(*TestAlertChannelRequest)(nil),    // 41: zenitdeck.api.v1.TestAlertChannelRequest
+	(*TestAlertChannelResponse)(nil),   // 42: zenitdeck.api.v1.TestAlertChannelResponse
+	(*ListAlertsRequest)(nil),          // 43: zenitdeck.api.v1.ListAlertsRequest
+	(*ListAlertsResponse)(nil),         // 44: zenitdeck.api.v1.ListAlertsResponse
+	(*AcknowledgeAlertRequest)(nil),    // 45: zenitdeck.api.v1.AcknowledgeAlertRequest
+	(*AcknowledgeAlertResponse)(nil),   // 46: zenitdeck.api.v1.AcknowledgeAlertResponse
+	(*SilenceAlertsRequest)(nil),       // 47: zenitdeck.api.v1.SilenceAlertsRequest
+	(*SilenceAlertsResponse)(nil),      // 48: zenitdeck.api.v1.SilenceAlertsResponse
+	(*ListAlertSilencesRequest)(nil),   // 49: zenitdeck.api.v1.ListAlertSilencesRequest
+	(*ListAlertSilencesResponse)(nil),  // 50: zenitdeck.api.v1.ListAlertSilencesResponse
+	(*DeleteAlertSilenceRequest)(nil),  // 51: zenitdeck.api.v1.DeleteAlertSilenceRequest
+	(*DeleteAlertSilenceResponse)(nil), // 52: zenitdeck.api.v1.DeleteAlertSilenceResponse
+	(*WatchAlertsRequest)(nil),         // 53: zenitdeck.api.v1.WatchAlertsRequest
+	(*AlertEvent)(nil),                 // 54: zenitdeck.api.v1.AlertEvent
+	nil,                                // 55: zenitdeck.api.v1.AlertLabelSelector.MatchEntry
+	nil,                                // 56: zenitdeck.api.v1.Alert.DetailsEntry
+	(*timestamppb.Timestamp)(nil),      // 57: google.protobuf.Timestamp
 }
 var file_zenitdeck_api_v1_alerts_proto_depIdxs = []int32{
-	8,  // 0: zenitdeck.api.v1.AlertScope.labels:type_name -> zenitdeck.api.v1.AlertLabelSelector
-	9,  // 1: zenitdeck.api.v1.AlertScope.server_ids:type_name -> zenitdeck.api.v1.AlertServerIDs
-	54, // 2: zenitdeck.api.v1.AlertLabelSelector.match:type_name -> zenitdeck.api.v1.AlertLabelSelector.MatchEntry
-	1,  // 3: zenitdeck.api.v1.AlertMetricThreshold.metric:type_name -> zenitdeck.api.v1.AlertMetric
-	2,  // 4: zenitdeck.api.v1.AlertMetricThreshold.operator:type_name -> zenitdeck.api.v1.AlertOperator
-	10, // 5: zenitdeck.api.v1.AlertCondition.metric:type_name -> zenitdeck.api.v1.AlertMetricThreshold
-	11, // 6: zenitdeck.api.v1.AlertCondition.server_offline:type_name -> zenitdeck.api.v1.AlertServerOffline
-	12, // 7: zenitdeck.api.v1.AlertCondition.unit_failed:type_name -> zenitdeck.api.v1.AlertUnitFailed
-	13, // 8: zenitdeck.api.v1.AlertCondition.agent_event:type_name -> zenitdeck.api.v1.AlertAgentEvent
-	7,  // 9: zenitdeck.api.v1.AlertRule.scope:type_name -> zenitdeck.api.v1.AlertScope
-	14, // 10: zenitdeck.api.v1.AlertRule.condition:type_name -> zenitdeck.api.v1.AlertCondition
-	0,  // 11: zenitdeck.api.v1.AlertRule.severity:type_name -> zenitdeck.api.v1.AlertSeverity
-	56, // 12: zenitdeck.api.v1.AlertRule.created_at:type_name -> google.protobuf.Timestamp
-	56, // 13: zenitdeck.api.v1.AlertRule.updated_at:type_name -> google.protobuf.Timestamp
-	4,  // 14: zenitdeck.api.v1.AlertSmtpConfig.security:type_name -> zenitdeck.api.v1.AlertSmtpSecurity
-	3,  // 15: zenitdeck.api.v1.AlertChannel.kind:type_name -> zenitdeck.api.v1.AlertChannelKind
-	16, // 16: zenitdeck.api.v1.AlertChannel.smtp:type_name -> zenitdeck.api.v1.AlertSmtpConfig
-	17, // 17: zenitdeck.api.v1.AlertChannel.discord:type_name -> zenitdeck.api.v1.AlertDiscordConfig
-	18, // 18: zenitdeck.api.v1.AlertChannel.telegram:type_name -> zenitdeck.api.v1.AlertTelegramConfig
-	56, // 19: zenitdeck.api.v1.AlertChannel.created_at:type_name -> google.protobuf.Timestamp
-	56, // 20: zenitdeck.api.v1.AlertChannel.updated_at:type_name -> google.protobuf.Timestamp
-	5,  // 21: zenitdeck.api.v1.Alert.state:type_name -> zenitdeck.api.v1.AlertState
-	0,  // 22: zenitdeck.api.v1.Alert.severity:type_name -> zenitdeck.api.v1.AlertSeverity
-	55, // 23: zenitdeck.api.v1.Alert.details:type_name -> zenitdeck.api.v1.Alert.DetailsEntry
-	56, // 24: zenitdeck.api.v1.Alert.started_at:type_name -> google.protobuf.Timestamp
-	56, // 25: zenitdeck.api.v1.Alert.firing_at:type_name -> google.protobuf.Timestamp
-	56, // 26: zenitdeck.api.v1.Alert.resolved_at:type_name -> google.protobuf.Timestamp
-	56, // 27: zenitdeck.api.v1.Alert.last_notified_at:type_name -> google.protobuf.Timestamp
-	56, // 28: zenitdeck.api.v1.Alert.acknowledged_at:type_name -> google.protobuf.Timestamp
-	56, // 29: zenitdeck.api.v1.AlertSilence.starts_at:type_name -> google.protobuf.Timestamp
-	56, // 30: zenitdeck.api.v1.AlertSilence.ends_at:type_name -> google.protobuf.Timestamp
-	56, // 31: zenitdeck.api.v1.AlertSilence.created_at:type_name -> google.protobuf.Timestamp
-	15, // 32: zenitdeck.api.v1.ListAlertRulesResponse.rules:type_name -> zenitdeck.api.v1.AlertRule
-	15, // 33: zenitdeck.api.v1.GetAlertRuleResponse.rule:type_name -> zenitdeck.api.v1.AlertRule
-	15, // 34: zenitdeck.api.v1.CreateAlertRuleRequest.rule:type_name -> zenitdeck.api.v1.AlertRule
-	15, // 35: zenitdeck.api.v1.CreateAlertRuleResponse.rule:type_name -> zenitdeck.api.v1.AlertRule
-	15, // 36: zenitdeck.api.v1.UpdateAlertRuleRequest.rule:type_name -> zenitdeck.api.v1.AlertRule
-	15, // 37: zenitdeck.api.v1.UpdateAlertRuleResponse.rule:type_name -> zenitdeck.api.v1.AlertRule
-	19, // 38: zenitdeck.api.v1.ListAlertChannelsResponse.channels:type_name -> zenitdeck.api.v1.AlertChannel
-	19, // 39: zenitdeck.api.v1.CreateAlertChannelRequest.channel:type_name -> zenitdeck.api.v1.AlertChannel
-	19, // 40: zenitdeck.api.v1.CreateAlertChannelResponse.channel:type_name -> zenitdeck.api.v1.AlertChannel
-	19, // 41: zenitdeck.api.v1.UpdateAlertChannelRequest.channel:type_name -> zenitdeck.api.v1.AlertChannel
-	19, // 42: zenitdeck.api.v1.UpdateAlertChannelResponse.channel:type_name -> zenitdeck.api.v1.AlertChannel
-	5,  // 43: zenitdeck.api.v1.ListAlertsRequest.states:type_name -> zenitdeck.api.v1.AlertState
-	20, // 44: zenitdeck.api.v1.ListAlertsResponse.alerts:type_name -> zenitdeck.api.v1.Alert
-	20, // 45: zenitdeck.api.v1.AcknowledgeAlertResponse.alert:type_name -> zenitdeck.api.v1.Alert
-	56, // 46: zenitdeck.api.v1.SilenceAlertsRequest.until:type_name -> google.protobuf.Timestamp
-	21, // 47: zenitdeck.api.v1.SilenceAlertsResponse.silence:type_name -> zenitdeck.api.v1.AlertSilence
-	21, // 48: zenitdeck.api.v1.ListAlertSilencesResponse.silences:type_name -> zenitdeck.api.v1.AlertSilence
-	6,  // 49: zenitdeck.api.v1.AlertEvent.type:type_name -> zenitdeck.api.v1.AlertEventType
-	20, // 50: zenitdeck.api.v1.AlertEvent.alert:type_name -> zenitdeck.api.v1.Alert
-	56, // 51: zenitdeck.api.v1.AlertEvent.time:type_name -> google.protobuf.Timestamp
-	22, // 52: zenitdeck.api.v1.AlertService.ListRules:input_type -> zenitdeck.api.v1.ListAlertRulesRequest
-	24, // 53: zenitdeck.api.v1.AlertService.GetRule:input_type -> zenitdeck.api.v1.GetAlertRuleRequest
-	26, // 54: zenitdeck.api.v1.AlertService.CreateRule:input_type -> zenitdeck.api.v1.CreateAlertRuleRequest
-	28, // 55: zenitdeck.api.v1.AlertService.UpdateRule:input_type -> zenitdeck.api.v1.UpdateAlertRuleRequest
-	30, // 56: zenitdeck.api.v1.AlertService.DeleteRule:input_type -> zenitdeck.api.v1.DeleteAlertRuleRequest
-	32, // 57: zenitdeck.api.v1.AlertService.ListChannels:input_type -> zenitdeck.api.v1.ListAlertChannelsRequest
-	34, // 58: zenitdeck.api.v1.AlertService.CreateChannel:input_type -> zenitdeck.api.v1.CreateAlertChannelRequest
-	36, // 59: zenitdeck.api.v1.AlertService.UpdateChannel:input_type -> zenitdeck.api.v1.UpdateAlertChannelRequest
-	38, // 60: zenitdeck.api.v1.AlertService.DeleteChannel:input_type -> zenitdeck.api.v1.DeleteAlertChannelRequest
-	40, // 61: zenitdeck.api.v1.AlertService.TestChannel:input_type -> zenitdeck.api.v1.TestAlertChannelRequest
-	42, // 62: zenitdeck.api.v1.AlertService.ListAlerts:input_type -> zenitdeck.api.v1.ListAlertsRequest
-	44, // 63: zenitdeck.api.v1.AlertService.AcknowledgeAlert:input_type -> zenitdeck.api.v1.AcknowledgeAlertRequest
-	46, // 64: zenitdeck.api.v1.AlertService.SilenceAlerts:input_type -> zenitdeck.api.v1.SilenceAlertsRequest
-	48, // 65: zenitdeck.api.v1.AlertService.ListSilences:input_type -> zenitdeck.api.v1.ListAlertSilencesRequest
-	50, // 66: zenitdeck.api.v1.AlertService.DeleteSilence:input_type -> zenitdeck.api.v1.DeleteAlertSilenceRequest
-	52, // 67: zenitdeck.api.v1.AlertService.WatchAlerts:input_type -> zenitdeck.api.v1.WatchAlertsRequest
-	23, // 68: zenitdeck.api.v1.AlertService.ListRules:output_type -> zenitdeck.api.v1.ListAlertRulesResponse
-	25, // 69: zenitdeck.api.v1.AlertService.GetRule:output_type -> zenitdeck.api.v1.GetAlertRuleResponse
-	27, // 70: zenitdeck.api.v1.AlertService.CreateRule:output_type -> zenitdeck.api.v1.CreateAlertRuleResponse
-	29, // 71: zenitdeck.api.v1.AlertService.UpdateRule:output_type -> zenitdeck.api.v1.UpdateAlertRuleResponse
-	31, // 72: zenitdeck.api.v1.AlertService.DeleteRule:output_type -> zenitdeck.api.v1.DeleteAlertRuleResponse
-	33, // 73: zenitdeck.api.v1.AlertService.ListChannels:output_type -> zenitdeck.api.v1.ListAlertChannelsResponse
-	35, // 74: zenitdeck.api.v1.AlertService.CreateChannel:output_type -> zenitdeck.api.v1.CreateAlertChannelResponse
-	37, // 75: zenitdeck.api.v1.AlertService.UpdateChannel:output_type -> zenitdeck.api.v1.UpdateAlertChannelResponse
-	39, // 76: zenitdeck.api.v1.AlertService.DeleteChannel:output_type -> zenitdeck.api.v1.DeleteAlertChannelResponse
-	41, // 77: zenitdeck.api.v1.AlertService.TestChannel:output_type -> zenitdeck.api.v1.TestAlertChannelResponse
-	43, // 78: zenitdeck.api.v1.AlertService.ListAlerts:output_type -> zenitdeck.api.v1.ListAlertsResponse
-	45, // 79: zenitdeck.api.v1.AlertService.AcknowledgeAlert:output_type -> zenitdeck.api.v1.AcknowledgeAlertResponse
-	47, // 80: zenitdeck.api.v1.AlertService.SilenceAlerts:output_type -> zenitdeck.api.v1.SilenceAlertsResponse
-	49, // 81: zenitdeck.api.v1.AlertService.ListSilences:output_type -> zenitdeck.api.v1.ListAlertSilencesResponse
-	51, // 82: zenitdeck.api.v1.AlertService.DeleteSilence:output_type -> zenitdeck.api.v1.DeleteAlertSilenceResponse
-	53, // 83: zenitdeck.api.v1.AlertService.WatchAlerts:output_type -> zenitdeck.api.v1.AlertEvent
-	68, // [68:84] is the sub-list for method output_type
-	52, // [52:68] is the sub-list for method input_type
-	52, // [52:52] is the sub-list for extension type_name
-	52, // [52:52] is the sub-list for extension extendee
-	0,  // [0:52] is the sub-list for field type_name
+	9,  // 0: zenitdeck.api.v1.AlertScope.labels:type_name -> zenitdeck.api.v1.AlertLabelSelector
+	10, // 1: zenitdeck.api.v1.AlertScope.server_ids:type_name -> zenitdeck.api.v1.AlertServerIDs
+	8,  // 2: zenitdeck.api.v1.AlertScope.cluster:type_name -> zenitdeck.api.v1.AlertClusterSelector
+	55, // 3: zenitdeck.api.v1.AlertLabelSelector.match:type_name -> zenitdeck.api.v1.AlertLabelSelector.MatchEntry
+	1,  // 4: zenitdeck.api.v1.AlertMetricThreshold.metric:type_name -> zenitdeck.api.v1.AlertMetric
+	2,  // 5: zenitdeck.api.v1.AlertMetricThreshold.operator:type_name -> zenitdeck.api.v1.AlertOperator
+	11, // 6: zenitdeck.api.v1.AlertCondition.metric:type_name -> zenitdeck.api.v1.AlertMetricThreshold
+	12, // 7: zenitdeck.api.v1.AlertCondition.server_offline:type_name -> zenitdeck.api.v1.AlertServerOffline
+	13, // 8: zenitdeck.api.v1.AlertCondition.unit_failed:type_name -> zenitdeck.api.v1.AlertUnitFailed
+	14, // 9: zenitdeck.api.v1.AlertCondition.agent_event:type_name -> zenitdeck.api.v1.AlertAgentEvent
+	7,  // 10: zenitdeck.api.v1.AlertRule.scope:type_name -> zenitdeck.api.v1.AlertScope
+	15, // 11: zenitdeck.api.v1.AlertRule.condition:type_name -> zenitdeck.api.v1.AlertCondition
+	0,  // 12: zenitdeck.api.v1.AlertRule.severity:type_name -> zenitdeck.api.v1.AlertSeverity
+	57, // 13: zenitdeck.api.v1.AlertRule.created_at:type_name -> google.protobuf.Timestamp
+	57, // 14: zenitdeck.api.v1.AlertRule.updated_at:type_name -> google.protobuf.Timestamp
+	4,  // 15: zenitdeck.api.v1.AlertSmtpConfig.security:type_name -> zenitdeck.api.v1.AlertSmtpSecurity
+	3,  // 16: zenitdeck.api.v1.AlertChannel.kind:type_name -> zenitdeck.api.v1.AlertChannelKind
+	17, // 17: zenitdeck.api.v1.AlertChannel.smtp:type_name -> zenitdeck.api.v1.AlertSmtpConfig
+	18, // 18: zenitdeck.api.v1.AlertChannel.discord:type_name -> zenitdeck.api.v1.AlertDiscordConfig
+	19, // 19: zenitdeck.api.v1.AlertChannel.telegram:type_name -> zenitdeck.api.v1.AlertTelegramConfig
+	57, // 20: zenitdeck.api.v1.AlertChannel.created_at:type_name -> google.protobuf.Timestamp
+	57, // 21: zenitdeck.api.v1.AlertChannel.updated_at:type_name -> google.protobuf.Timestamp
+	5,  // 22: zenitdeck.api.v1.Alert.state:type_name -> zenitdeck.api.v1.AlertState
+	0,  // 23: zenitdeck.api.v1.Alert.severity:type_name -> zenitdeck.api.v1.AlertSeverity
+	56, // 24: zenitdeck.api.v1.Alert.details:type_name -> zenitdeck.api.v1.Alert.DetailsEntry
+	57, // 25: zenitdeck.api.v1.Alert.started_at:type_name -> google.protobuf.Timestamp
+	57, // 26: zenitdeck.api.v1.Alert.firing_at:type_name -> google.protobuf.Timestamp
+	57, // 27: zenitdeck.api.v1.Alert.resolved_at:type_name -> google.protobuf.Timestamp
+	57, // 28: zenitdeck.api.v1.Alert.last_notified_at:type_name -> google.protobuf.Timestamp
+	57, // 29: zenitdeck.api.v1.Alert.acknowledged_at:type_name -> google.protobuf.Timestamp
+	57, // 30: zenitdeck.api.v1.AlertSilence.starts_at:type_name -> google.protobuf.Timestamp
+	57, // 31: zenitdeck.api.v1.AlertSilence.ends_at:type_name -> google.protobuf.Timestamp
+	57, // 32: zenitdeck.api.v1.AlertSilence.created_at:type_name -> google.protobuf.Timestamp
+	16, // 33: zenitdeck.api.v1.ListAlertRulesResponse.rules:type_name -> zenitdeck.api.v1.AlertRule
+	16, // 34: zenitdeck.api.v1.GetAlertRuleResponse.rule:type_name -> zenitdeck.api.v1.AlertRule
+	16, // 35: zenitdeck.api.v1.CreateAlertRuleRequest.rule:type_name -> zenitdeck.api.v1.AlertRule
+	16, // 36: zenitdeck.api.v1.CreateAlertRuleResponse.rule:type_name -> zenitdeck.api.v1.AlertRule
+	16, // 37: zenitdeck.api.v1.UpdateAlertRuleRequest.rule:type_name -> zenitdeck.api.v1.AlertRule
+	16, // 38: zenitdeck.api.v1.UpdateAlertRuleResponse.rule:type_name -> zenitdeck.api.v1.AlertRule
+	20, // 39: zenitdeck.api.v1.ListAlertChannelsResponse.channels:type_name -> zenitdeck.api.v1.AlertChannel
+	20, // 40: zenitdeck.api.v1.CreateAlertChannelRequest.channel:type_name -> zenitdeck.api.v1.AlertChannel
+	20, // 41: zenitdeck.api.v1.CreateAlertChannelResponse.channel:type_name -> zenitdeck.api.v1.AlertChannel
+	20, // 42: zenitdeck.api.v1.UpdateAlertChannelRequest.channel:type_name -> zenitdeck.api.v1.AlertChannel
+	20, // 43: zenitdeck.api.v1.UpdateAlertChannelResponse.channel:type_name -> zenitdeck.api.v1.AlertChannel
+	5,  // 44: zenitdeck.api.v1.ListAlertsRequest.states:type_name -> zenitdeck.api.v1.AlertState
+	21, // 45: zenitdeck.api.v1.ListAlertsResponse.alerts:type_name -> zenitdeck.api.v1.Alert
+	21, // 46: zenitdeck.api.v1.AcknowledgeAlertResponse.alert:type_name -> zenitdeck.api.v1.Alert
+	57, // 47: zenitdeck.api.v1.SilenceAlertsRequest.until:type_name -> google.protobuf.Timestamp
+	22, // 48: zenitdeck.api.v1.SilenceAlertsResponse.silence:type_name -> zenitdeck.api.v1.AlertSilence
+	22, // 49: zenitdeck.api.v1.ListAlertSilencesResponse.silences:type_name -> zenitdeck.api.v1.AlertSilence
+	6,  // 50: zenitdeck.api.v1.AlertEvent.type:type_name -> zenitdeck.api.v1.AlertEventType
+	21, // 51: zenitdeck.api.v1.AlertEvent.alert:type_name -> zenitdeck.api.v1.Alert
+	57, // 52: zenitdeck.api.v1.AlertEvent.time:type_name -> google.protobuf.Timestamp
+	23, // 53: zenitdeck.api.v1.AlertService.ListRules:input_type -> zenitdeck.api.v1.ListAlertRulesRequest
+	25, // 54: zenitdeck.api.v1.AlertService.GetRule:input_type -> zenitdeck.api.v1.GetAlertRuleRequest
+	27, // 55: zenitdeck.api.v1.AlertService.CreateRule:input_type -> zenitdeck.api.v1.CreateAlertRuleRequest
+	29, // 56: zenitdeck.api.v1.AlertService.UpdateRule:input_type -> zenitdeck.api.v1.UpdateAlertRuleRequest
+	31, // 57: zenitdeck.api.v1.AlertService.DeleteRule:input_type -> zenitdeck.api.v1.DeleteAlertRuleRequest
+	33, // 58: zenitdeck.api.v1.AlertService.ListChannels:input_type -> zenitdeck.api.v1.ListAlertChannelsRequest
+	35, // 59: zenitdeck.api.v1.AlertService.CreateChannel:input_type -> zenitdeck.api.v1.CreateAlertChannelRequest
+	37, // 60: zenitdeck.api.v1.AlertService.UpdateChannel:input_type -> zenitdeck.api.v1.UpdateAlertChannelRequest
+	39, // 61: zenitdeck.api.v1.AlertService.DeleteChannel:input_type -> zenitdeck.api.v1.DeleteAlertChannelRequest
+	41, // 62: zenitdeck.api.v1.AlertService.TestChannel:input_type -> zenitdeck.api.v1.TestAlertChannelRequest
+	43, // 63: zenitdeck.api.v1.AlertService.ListAlerts:input_type -> zenitdeck.api.v1.ListAlertsRequest
+	45, // 64: zenitdeck.api.v1.AlertService.AcknowledgeAlert:input_type -> zenitdeck.api.v1.AcknowledgeAlertRequest
+	47, // 65: zenitdeck.api.v1.AlertService.SilenceAlerts:input_type -> zenitdeck.api.v1.SilenceAlertsRequest
+	49, // 66: zenitdeck.api.v1.AlertService.ListSilences:input_type -> zenitdeck.api.v1.ListAlertSilencesRequest
+	51, // 67: zenitdeck.api.v1.AlertService.DeleteSilence:input_type -> zenitdeck.api.v1.DeleteAlertSilenceRequest
+	53, // 68: zenitdeck.api.v1.AlertService.WatchAlerts:input_type -> zenitdeck.api.v1.WatchAlertsRequest
+	24, // 69: zenitdeck.api.v1.AlertService.ListRules:output_type -> zenitdeck.api.v1.ListAlertRulesResponse
+	26, // 70: zenitdeck.api.v1.AlertService.GetRule:output_type -> zenitdeck.api.v1.GetAlertRuleResponse
+	28, // 71: zenitdeck.api.v1.AlertService.CreateRule:output_type -> zenitdeck.api.v1.CreateAlertRuleResponse
+	30, // 72: zenitdeck.api.v1.AlertService.UpdateRule:output_type -> zenitdeck.api.v1.UpdateAlertRuleResponse
+	32, // 73: zenitdeck.api.v1.AlertService.DeleteRule:output_type -> zenitdeck.api.v1.DeleteAlertRuleResponse
+	34, // 74: zenitdeck.api.v1.AlertService.ListChannels:output_type -> zenitdeck.api.v1.ListAlertChannelsResponse
+	36, // 75: zenitdeck.api.v1.AlertService.CreateChannel:output_type -> zenitdeck.api.v1.CreateAlertChannelResponse
+	38, // 76: zenitdeck.api.v1.AlertService.UpdateChannel:output_type -> zenitdeck.api.v1.UpdateAlertChannelResponse
+	40, // 77: zenitdeck.api.v1.AlertService.DeleteChannel:output_type -> zenitdeck.api.v1.DeleteAlertChannelResponse
+	42, // 78: zenitdeck.api.v1.AlertService.TestChannel:output_type -> zenitdeck.api.v1.TestAlertChannelResponse
+	44, // 79: zenitdeck.api.v1.AlertService.ListAlerts:output_type -> zenitdeck.api.v1.ListAlertsResponse
+	46, // 80: zenitdeck.api.v1.AlertService.AcknowledgeAlert:output_type -> zenitdeck.api.v1.AcknowledgeAlertResponse
+	48, // 81: zenitdeck.api.v1.AlertService.SilenceAlerts:output_type -> zenitdeck.api.v1.SilenceAlertsResponse
+	50, // 82: zenitdeck.api.v1.AlertService.ListSilences:output_type -> zenitdeck.api.v1.ListAlertSilencesResponse
+	52, // 83: zenitdeck.api.v1.AlertService.DeleteSilence:output_type -> zenitdeck.api.v1.DeleteAlertSilenceResponse
+	54, // 84: zenitdeck.api.v1.AlertService.WatchAlerts:output_type -> zenitdeck.api.v1.AlertEvent
+	69, // [69:85] is the sub-list for method output_type
+	53, // [53:69] is the sub-list for method input_type
+	53, // [53:53] is the sub-list for extension type_name
+	53, // [53:53] is the sub-list for extension extendee
+	0,  // [0:53] is the sub-list for field type_name
 }
 
 func init() { file_zenitdeck_api_v1_alerts_proto_init() }
@@ -3680,14 +3760,15 @@ func file_zenitdeck_api_v1_alerts_proto_init() {
 		(*AlertScope_AllServers)(nil),
 		(*AlertScope_Labels)(nil),
 		(*AlertScope_ServerIds)(nil),
+		(*AlertScope_Cluster)(nil),
 	}
-	file_zenitdeck_api_v1_alerts_proto_msgTypes[7].OneofWrappers = []any{
+	file_zenitdeck_api_v1_alerts_proto_msgTypes[8].OneofWrappers = []any{
 		(*AlertCondition_Metric)(nil),
 		(*AlertCondition_ServerOffline)(nil),
 		(*AlertCondition_UnitFailed)(nil),
 		(*AlertCondition_AgentEvent)(nil),
 	}
-	file_zenitdeck_api_v1_alerts_proto_msgTypes[12].OneofWrappers = []any{
+	file_zenitdeck_api_v1_alerts_proto_msgTypes[13].OneofWrappers = []any{
 		(*AlertChannel_Smtp)(nil),
 		(*AlertChannel_Discord)(nil),
 		(*AlertChannel_Telegram)(nil),
@@ -3698,7 +3779,7 @@ func file_zenitdeck_api_v1_alerts_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_zenitdeck_api_v1_alerts_proto_rawDesc), len(file_zenitdeck_api_v1_alerts_proto_rawDesc)),
 			NumEnums:      7,
-			NumMessages:   49,
+			NumMessages:   50,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
