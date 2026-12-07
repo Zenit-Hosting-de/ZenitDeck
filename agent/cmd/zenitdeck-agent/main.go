@@ -369,23 +369,38 @@ func registerFeatures(cfg config.Config, stateDir string, d *actions.Dispatcher,
 }
 
 // reportFailedUnits sends a unit_failed event for every unit that enters the
-// failed state (alert condition "unit failed"). Events while the panel is
-// unreachable are dropped; the unit stays visible in the unit list. Without
-// the services capability the caller does not start it.
+// failed state and a unit_recovered event when a reported unit leaves it
+// again (alert condition "unit failed"). An event that cannot be delivered
+// (panel unreachable) is retried on the next poll while the state still
+// differs from what the panel was told. Without the services capability the
+// caller does not start it.
 func reportFailedUnits(ctx context.Context, units *systemd.Manager, client *conn.Client, log *slog.Logger) {
-	for ev := range units.WatchFailed(ctx) {
-		msg := ev.Unit + " entered the failed state"
-		if ev.Description != "" {
-			msg += " (" + ev.Description + ")"
+	units.WatchFailed(ctx, func(_ context.Context, ev systemd.UnitEvent) bool {
+		ok := client.SendEvent(unitEvent(ev, client.Clock().Now()))
+		switch ev.Kind {
+		case systemd.UnitFailed:
+			log.Warn("unit failed", "unit", ev.Unit, "sub_state", ev.SubState, "reported", ok)
+		default:
+			log.Info("unit recovered", "unit", ev.Unit, "reported", ok)
 		}
-		sent := client.SendEvent(&agentv1.Event{
-			Kind:       "unit_failed",
-			Message:    msg,
-			Attributes: map[string]string{"unit": ev.Unit, "sub_state": ev.SubState},
-			Time:       timestamppb.New(client.Clock().Now()),
-		})
-		log.Warn("unit failed", "unit", ev.Unit, "sub_state", ev.SubState, "reported", sent)
+		return ok
+	})
+}
+
+// unitEvent converts a systemd unit event into the agent event the panel
+// alert evaluator matches.
+func unitEvent(ev systemd.UnitEvent, now time.Time) *agentv1.Event {
+	msg := ev.Unit + " entered the failed state"
+	attrs := map[string]string{"unit": ev.Unit}
+	if ev.Kind == systemd.UnitRecovered {
+		msg = ev.Unit + " is no longer failed"
+	} else {
+		attrs["sub_state"] = ev.SubState
 	}
+	if ev.Description != "" {
+		msg += " (" + ev.Description + ")"
+	}
+	return &agentv1.Event{Kind: string(ev.Kind), Message: msg, Attributes: attrs, Time: timestamppb.New(now)}
 }
 
 // inventoryLimits converts the inventory section; values outside the valid

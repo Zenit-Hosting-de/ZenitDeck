@@ -311,50 +311,105 @@ func (m *Manager) runJob(ctx context.Context, job func(context.Context, string, 
 	}
 }
 
-// FailedEvent is emitted by WatchFailed when a unit enters the failed state.
-type FailedEvent struct {
+// UnitEventKind is the kind of a UnitEvent; the values are the agent event
+// kinds the panel alert evaluator matches.
+type UnitEventKind string
+
+// Kinds of UnitEvent.
+const (
+	UnitFailed    UnitEventKind = "unit_failed"
+	UnitRecovered UnitEventKind = "unit_recovered"
+)
+
+// UnitEvent is reported by WatchFailed when a unit enters the failed state
+// (UnitFailed) or leaves it again after its failure was reported
+// (UnitRecovered).
+type UnitEvent struct {
+	Kind        UnitEventKind
 	Unit        string
 	Description string
 	SubState    string
 	Time        time.Time
 }
 
-// WatchFailed polls the failed units every failed_poll_seconds and emits an
-// event for each unit that newly entered the failed state (units already
-// failed at start are reported once as well). The channel is closed when ctx
-// ends. Errors are retried on the next poll.
-func (m *Manager) WatchFailed(ctx context.Context) <-chan FailedEvent {
-	out := make(chan FailedEvent, 16)
-	interval := time.Duration(m.cfg.FailedPollSeconds) * time.Second
-	go func() {
-		defer close(out)
-		seen := map[string]bool{}
-		t := time.NewTicker(interval)
-		defer t.Stop()
-		for {
-			if units, err := m.ListUnits(ctx, nil, []string{"failed"}); err == nil {
-				cur := map[string]bool{}
-				for _, u := range units {
-					cur[u.Name] = true
-					if seen[u.Name] {
-						continue
-					}
-					select {
-					case out <- FailedEvent{Unit: u.Name, Description: u.Description, SubState: u.SubState, Time: time.Now()}:
-					case <-ctx.Done():
-						return
-					}
-				}
-				seen = cur
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-			}
+// ReportFunc delivers a UnitEvent; it returns false when the event could not
+// be delivered (panel unreachable), so WatchFailed retries it on the next
+// poll.
+type ReportFunc func(ctx context.Context, ev UnitEvent) bool
+
+// failedTracker remembers the units whose failure was delivered. It only
+// changes on successful delivery, so an undelivered unit_failed or
+// unit_recovered is sent again on the next poll as long as the state still
+// differs from what the panel was told.
+type failedTracker struct {
+	reported map[string]UnitEvent
+}
+
+func newFailedTracker() *failedTracker {
+	return &failedTracker{reported: map[string]UnitEvent{}}
+}
+
+// pollFailed lists the failed units once and reports every difference to
+// the tracker. A unit that recovers before its failure was delivered is not
+// reported at all.
+func (m *Manager) pollFailed(ctx context.Context, tr *failedTracker, report ReportFunc) error {
+	units, err := m.ListUnits(ctx, nil, []string{"failed"})
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	failed := make(map[string]bool, len(units))
+	for _, u := range units {
+		failed[u.Name] = true
+		if _, ok := tr.reported[u.Name]; ok {
+			continue
 		}
-	}()
-	return out
+		ev := UnitEvent{Kind: UnitFailed, Unit: u.Name, Description: u.Description, SubState: u.SubState, Time: now}
+		if report(ctx, ev) {
+			tr.reported[u.Name] = ev
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+	names := make([]string, 0, len(tr.reported))
+	for name := range tr.reported {
+		if !failed[name] {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		prev := tr.reported[name]
+		ev := UnitEvent{Kind: UnitRecovered, Unit: name, Description: prev.Description, Time: now}
+		if report(ctx, ev) {
+			delete(tr.reported, name)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+// WatchFailed polls the failed units every failed_poll_seconds until ctx
+// ends and reports each unit that entered the failed state (units already
+// failed at start once as well) and each reported unit that left it again.
+// Events that report could not deliver are retried on the next poll; list
+// errors are retried on the next poll, too.
+func (m *Manager) WatchFailed(ctx context.Context, report ReportFunc) {
+	interval := time.Duration(m.cfg.FailedPollSeconds) * time.Second
+	tr := newFailedTracker()
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		_ = m.pollFailed(ctx, tr, report) // errors: retried on the next poll
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 func str(v any) string {

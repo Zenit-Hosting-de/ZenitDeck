@@ -19,6 +19,7 @@ import (
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/config"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/identity"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/systemd"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/testpki"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
@@ -144,4 +145,38 @@ func writeValidConfig(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+func TestUnitEvent(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name    string
+		ev      systemd.UnitEvent
+		kind    string
+		message string
+		attrs   map[string]string
+	}{
+		{name: "failed", ev: systemd.UnitEvent{Kind: systemd.UnitFailed, Unit: "nginx.service", Description: "nginx", SubState: "failed"},
+			kind: "unit_failed", message: "nginx.service entered the failed state (nginx)",
+			attrs: map[string]string{"unit": "nginx.service", "sub_state": "failed"}},
+		{name: "recovered", ev: systemd.UnitEvent{Kind: systemd.UnitRecovered, Unit: "nginx.service"},
+			kind: "unit_recovered", message: "nginx.service is no longer failed",
+			attrs: map[string]string{"unit": "nginx.service"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev := unitEvent(tt.ev, now)
+			if ev.GetKind() != tt.kind || ev.GetMessage() != tt.message || !ev.GetTime().AsTime().Equal(now) {
+				t.Fatalf("event = %v", ev)
+			}
+			if len(ev.GetAttributes()) != len(tt.attrs) {
+				t.Fatalf("attributes = %v", ev.GetAttributes())
+			}
+			for k, v := range tt.attrs {
+				if ev.GetAttributes()[k] != v {
+					t.Fatalf("attributes = %v", ev.GetAttributes())
+				}
+			}
+		})
+	}
 }

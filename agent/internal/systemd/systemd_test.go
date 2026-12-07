@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"path"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -417,17 +418,108 @@ func TestWatchFailed(t *testing.T) {
 	bus := newFake()
 	m := newManager(t, bus, Config{FailedPollSeconds: 1})
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ch := m.WatchFailed(ctx)
+	got := make(chan UnitEvent, 4)
+	done := make(chan struct{})
+	go func() {
+		m.WatchFailed(ctx, func(_ context.Context, ev UnitEvent) bool { got <- ev; return true })
+		close(done)
+	}()
 	select {
-	case ev := <-ch:
-		if ev.Unit != "cron.service" {
-			t.Fatalf("event %v", ev)
+	case ev := <-got:
+		if ev.Kind != UnitFailed || ev.Unit != "cron.service" || ev.SubState != "failed" {
+			t.Fatalf("event %+v", ev)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("no event")
 	}
 	cancel()
-	for range ch {
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("WatchFailed did not return")
+	}
+}
+
+// pollStep is one poll of TestPollFailed: the units failed at that moment,
+// whether the panel accepts events, and the events expected to be reported.
+type pollStep struct {
+	failed  []string
+	deliver bool
+	want    []string // "kind unit"
+}
+
+func TestPollFailed(t *testing.T) {
+	tests := []struct {
+		name  string
+		steps []pollStep
+	}{
+		{name: "already failed at start is reported once", steps: []pollStep{
+			{failed: []string{"cron.service"}, deliver: true, want: []string{"unit_failed cron.service"}},
+			{failed: []string{"cron.service"}, deliver: true},
+		}},
+		{name: "fail recover fail again", steps: []pollStep{
+			{deliver: true},
+			{failed: []string{"nginx.service"}, deliver: true, want: []string{"unit_failed nginx.service"}},
+			{deliver: true, want: []string{"unit_recovered nginx.service"}},
+			{deliver: true},
+			{failed: []string{"nginx.service"}, deliver: true, want: []string{"unit_failed nginx.service"}},
+		}},
+		{name: "undelivered failure is sent again", steps: []pollStep{
+			{failed: []string{"nginx.service"}, deliver: false, want: []string{"unit_failed nginx.service"}},
+			{failed: []string{"nginx.service"}, deliver: false, want: []string{"unit_failed nginx.service"}},
+			{failed: []string{"nginx.service"}, deliver: true, want: []string{"unit_failed nginx.service"}},
+			{failed: []string{"nginx.service"}, deliver: true},
+		}},
+		{name: "undelivered recovery is sent again", steps: []pollStep{
+			{failed: []string{"nginx.service"}, deliver: true, want: []string{"unit_failed nginx.service"}},
+			{deliver: false, want: []string{"unit_recovered nginx.service"}},
+			{deliver: true, want: []string{"unit_recovered nginx.service"}},
+			{deliver: true},
+		}},
+		{name: "recovery before the failure was delivered is not reported", steps: []pollStep{
+			{failed: []string{"nginx.service"}, deliver: false, want: []string{"unit_failed nginx.service"}},
+			{deliver: true},
+		}},
+		{name: "several units", steps: []pollStep{
+			{failed: []string{"cron.service", "nginx.service"}, deliver: true, want: []string{"unit_failed cron.service", "unit_failed nginx.service"}},
+			{failed: []string{"nginx.service"}, deliver: true, want: []string{"unit_recovered cron.service"}},
+			{deliver: true, want: []string{"unit_recovered nginx.service"}},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bus := newFake()
+			m := newManager(t, bus, Config{FailedPollSeconds: 1})
+			tr := newFailedTracker()
+			for i, step := range tt.steps {
+				failed := map[string]bool{}
+				for _, u := range step.failed {
+					failed[u] = true
+				}
+				for j := range bus.units {
+					u := &bus.units[j]
+					if !strings.HasSuffix(u.Name, ".service") {
+						continue
+					}
+					if failed[u.Name] {
+						u.ActiveState, u.SubState = "failed", "failed"
+					} else {
+						u.ActiveState, u.SubState = "active", "running"
+					}
+				}
+				var got []string
+				err := m.pollFailed(context.Background(), tr, func(_ context.Context, ev UnitEvent) bool {
+					got = append(got, string(ev.Kind)+" "+ev.Unit)
+					return step.deliver
+				})
+				if err != nil {
+					t.Fatalf("step %d: %v", i, err)
+				}
+				sort.Strings(got)
+				if strings.Join(got, "|") != strings.Join(step.want, "|") {
+					t.Fatalf("step %d: events %v, want %v", i, got, step.want)
+				}
+			}
+		})
 	}
 }
