@@ -1,0 +1,211 @@
+package main
+
+// Operator subcommands for installation and operation (docs/INSTALL.md):
+// init, healthcheck and check (releases import|status: releases.go). The logic lives in
+// panel/internal/setup; this file only parses flags and prints results.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/user"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/config"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/server"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/setup"
+)
+
+// setupUsage documents the operator subcommands (part of usage()).
+const setupUsage = `  init --public-url URL [--behind-proxy | --tls-cert FILE --tls-key FILE]
+       [--group zenitdeck] [--user zenitdeck] [--releases-dir DIR] [--env-file FILE]
+       [--master-key-file FILE] [--http-listen ADDR] [--agent-listen ADDR]
+       [--agent-endpoint HOST:PORT] [--trusted-proxy CIDR]...
+                                 write panel.json, panel.env and a new master key and
+                                 create the releases directory; existing files are kept
+                                 (the database URL is taken from ZENITDECK_DATABASE_URL)
+  healthcheck [--url URL] [--timeout 5s]
+                                 probe GET /healthz of the local panel (container health)
+  check [--env-file FILE] [--skip-db]
+                                 installation preflight: permissions, master key, TLS,
+                                 releases, PostgreSQL/TimescaleDB and schema version
+`
+
+// defaultEnvPath is the EnvironmentFile of the systemd installation.
+const defaultEnvPath = "/etc/zenitdeck/panel.env"
+
+// placeholderDatabaseURL lets commands that do not touch the database load
+// the configuration without ZENITDECK_DATABASE_URL.
+const placeholderDatabaseURL = "postgres://unused.invalid/zenitdeck"
+
+// loadConfigWithoutDB loads the configuration for commands that never
+// connect to the database (healthcheck, check --skip-db).
+func (e *env) loadConfigWithoutDB() (config.Config, error) {
+	saved := e.getenv
+	defer func() { e.getenv = saved }()
+	e.getenv = func(k string) string {
+		if v := saved(k); v != "" || k != "ZENITDECK_DATABASE_URL" {
+			return v
+		}
+		return placeholderDatabaseURL
+	}
+	return e.loadConfig()
+}
+
+// stringList is a repeatable string flag.
+type stringList []string
+
+func (s *stringList) String() string     { return strings.Join(*s, ",") }
+func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
+
+func (e *env) initCmd(args []string) error {
+	fs := e.newFlagSet("init")
+	o := setup.InitOptions{ConfigOwner: setup.NoOwner, ReleasesOwner: setup.NoOwner}
+	fs.StringVar(&o.PublicURL, "public-url", "", "public https URL of the panel (required)")
+	fs.StringVar(&o.EnvPath, "env-file", "", "environment file with the database URL (default: panel.env next to the config)")
+	fs.StringVar(&o.MasterKeyPath, "master-key-file", "", "master key file (default: master.key next to the config)")
+	fs.StringVar(&o.ReleasesDir, "releases-dir", setup.DefaultReleasesDir, "directory of the mirrored agent releases")
+	fs.StringVar(&o.HTTPListen, "http-listen", "", "UI/API listen address (default :8080, with --behind-proxy 127.0.0.1:8080)")
+	fs.StringVar(&o.AgentListen, "agent-listen", "", "agent gateway listen address (default :8443)")
+	fs.StringVar(&o.AgentEndpoint, "agent-endpoint", "", "host:port agents connect to (default: public URL host, agent port)")
+	fs.BoolVar(&o.BehindProxy, "behind-proxy", false, "serve plain HTTP on loopback for a TLS terminating reverse proxy")
+	var proxies stringList
+	fs.Var(&proxies, "trusted-proxy", "address (CIDR) of the reverse proxy; repeatable (default loopback)")
+	fs.StringVar(&o.TLSCertFile, "tls-cert", "", "own public certificate chain (PEM)")
+	fs.StringVar(&o.TLSKeyFile, "tls-key", "", "private key of --tls-cert (PEM)")
+	group := fs.String("group", "", "group that may read the configuration and secrets (e.g. zenitdeck; needs root)")
+	owner := fs.String("user", "", "owner of the releases directory (default: --group, needs root)")
+	if err := e.parse(fs, args); err != nil {
+		return err
+	}
+	if o.PublicURL == "" {
+		return usageError{"--public-url is required"}
+	}
+	o.TrustedProxies = proxies
+	o.ConfigPath = e.configPath
+	o.DatabaseURL = e.getenv("ZENITDECK_DATABASE_URL")
+	if *owner == "" {
+		*owner = *group
+	}
+	if *group != "" {
+		g, err := user.LookupGroup(*group)
+		if err != nil {
+			return err
+		}
+		gid, err := strconv.Atoi(g.Gid)
+		if err != nil {
+			return err
+		}
+		o.ConfigOwner = setup.Owner{UID: -1, GID: gid}
+		o.ReleasesOwner = setup.Owner{UID: -1, GID: gid}
+	}
+	if *owner != "" {
+		u, err := user.Lookup(*owner)
+		if err != nil {
+			return err
+		}
+		uid, err := strconv.Atoi(u.Uid)
+		if err != nil {
+			return err
+		}
+		o.ReleasesOwner.UID = uid
+	}
+	steps, err := setup.Init(o)
+	for _, s := range steps {
+		state := "kept   "
+		if s.Created {
+			state = "created"
+		}
+		fmt.Fprintf(e.stdout, "%s %s (%s)\n", state, s.Path, s.What)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(e.stdout)
+	if o.DatabaseURL == "" {
+		fmt.Fprintln(e.stdout, "Next: set ZENITDECK_DATABASE_URL in the environment file (it is empty).")
+	}
+	fmt.Fprintln(e.stdout, "Next: back up the master key separately from database backups, import a signed agent")
+	fmt.Fprintln(e.stdout, "release (zenitdeck-panel releases import), run \"zenitdeck-panel check\", start the panel")
+	fmt.Fprintln(e.stdout, "and create the first administrator (zenitdeck-panel admin create). See docs/INSTALL.md.")
+	return nil
+}
+
+func (e *env) healthcheck(ctx context.Context, args []string) error {
+	fs := e.newFlagSet("healthcheck")
+	u := fs.String("url", "", "URL to probe (default: /healthz of the local listener from http.listen)")
+	timeout := fs.Duration("timeout", 5*time.Second, "request timeout")
+	if err := e.parse(fs, args); err != nil {
+		return err
+	}
+	opts := setup.ProbeOptions{Timeout: *timeout}
+	if *u == "" {
+		cfg, err := e.loadConfigWithoutDB()
+		if err != nil {
+			return err
+		}
+		if *u, err = setup.HealthURL(cfg); err != nil {
+			return err
+		}
+		// Own listener: its certificate names the public host, not the
+		// listen address.
+		opts.SkipVerify = true
+	}
+	if err := setup.Probe(ctx, *u, opts); err != nil {
+		return err
+	}
+	fmt.Fprintln(e.stdout, "ok")
+	return nil
+}
+
+func (e *env) check(ctx context.Context, args []string) error {
+	fs := e.newFlagSet("check")
+	envPath := fs.String("env-file", "", "environment file whose permissions are checked (default "+defaultEnvPath+" if present)")
+	skipDB := fs.Bool("skip-db", false, "do not connect to the database")
+	if err := e.parse(fs, args); err != nil {
+		return err
+	}
+	var (
+		cfg config.Config
+		err error
+	)
+	if *skipDB {
+		cfg, err = e.loadConfigWithoutDB()
+	} else {
+		cfg, err = e.loadConfig()
+	}
+	if err != nil {
+		return err
+	}
+	o := setup.CheckOptions{EnvPath: *envPath}
+	if _, err := os.Stat(e.configPath); err == nil {
+		o.ConfigPath = e.configPath
+	}
+	if o.EnvPath == "" {
+		if _, err := os.Stat(defaultEnvPath); err == nil {
+			o.EnvPath = defaultEnvPath
+		}
+	}
+	findings := setup.CheckFiles(cfg, o)
+	if !*skipDB {
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		pool, err := server.OpenPool(cctx, cfg.DB)
+		if err != nil {
+			findings = append(findings, setup.Finding{Level: setup.LevelError, Check: "database", Message: err.Error()})
+		} else {
+			findings = append(findings, setup.CheckDatabase(cctx, pool)...)
+			pool.Close()
+		}
+	}
+	for _, f := range findings {
+		fmt.Fprintf(e.stdout, "[%-5s] %-17s %s\n", f.Level, f.Check, f.Message)
+	}
+	if setup.Failed(findings) {
+		return errors.New("preflight found errors")
+	}
+	return nil
+}

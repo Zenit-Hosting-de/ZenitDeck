@@ -1,0 +1,330 @@
+package setup
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/config"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/crypto"
+)
+
+// Default paths of a systemd installation (docs/INSTALL.md).
+const (
+	DefaultConfigDir   = "/etc/zenitdeck"
+	DefaultReleasesDir = "/var/lib/zenitdeck/releases"
+)
+
+// File modes of the generated files: the configuration and the secrets are
+// readable by the panel group only, the master key additionally never
+// writable by the panel itself.
+const (
+	ConfigDirMode   = 0o750
+	ConfigFileMode  = 0o640
+	SecretFileMode  = 0o640
+	ReleasesDirMode = 0o750
+)
+
+// InitOptions describe the initial configuration of a panel installation.
+type InitOptions struct {
+	// ConfigPath is the panel.json to write.
+	ConfigPath string
+	// EnvPath is the EnvironmentFile with ZENITDECK_DATABASE_URL.
+	EnvPath string
+	// MasterKeyPath receives the generated key encryption key; panel.json
+	// references it as secrets.master_key_file.
+	MasterKeyPath string
+	// ReleasesDir is created for the mirrored agent releases.
+	ReleasesDir string
+
+	// PublicURL is the https URL browsers and install.sh use. Required.
+	PublicURL string
+	// HTTPListen is the UI/API listen address (default ":8080", with
+	// BehindProxy "127.0.0.1:8080").
+	HTTPListen string
+	// AgentListen is the mTLS agent gateway (default ":8443").
+	AgentListen string
+	// AgentEndpoint is the host:port agents dial (default: host of
+	// PublicURL with the port of AgentListen).
+	AgentEndpoint string
+	// BehindProxy makes the panel serve plain HTTP for a TLS terminating
+	// reverse proxy on the same host (http.insecure, trusted_proxies).
+	BehindProxy bool
+	// TrustedProxies overrides the proxy addresses (default loopback).
+	TrustedProxies []string
+	// TLSCertFile and TLSKeyFile configure an own public certificate.
+	TLSCertFile string
+	TLSKeyFile  string
+
+	// DatabaseURL is written to EnvPath. Empty leaves a placeholder that
+	// the operator fills in (the panel refuses to start without it).
+	DatabaseURL string
+
+	// ConfigOwner owns ConfigPath, EnvPath and MasterKeyPath and the
+	// configuration directory (typically root:zenitdeck).
+	ConfigOwner Owner
+	// ReleasesOwner owns ReleasesDir (typically zenitdeck:zenitdeck).
+	ReleasesOwner Owner
+
+	// Now is the clock for the generated file header (nil: time.Now).
+	Now func() time.Time
+}
+
+// Step is one action of Init.
+type Step struct {
+	Path string
+	// Created is false when the file or directory existed and was kept.
+	Created bool
+	What    string
+}
+
+// minimalConfig is the generated panel.json: only deployment specific
+// values, everything else uses the panel defaults (deploy/config/
+// panel.example.json lists every key).
+type minimalConfig struct {
+	PublicURL    string        `json:"public_url"`
+	HTTP         minimalHTTP   `json:"http"`
+	Agent        minimalAgent  `json:"agent"`
+	Secrets      minimalSecret `json:"secrets"`
+	ReleasesDir  string        `json:"releases_dir"`
+	AgentVersion string        `json:"agent_version"`
+	Log          minimalLog    `json:"log"`
+}
+
+type minimalHTTP struct {
+	Listen         string   `json:"listen"`
+	Insecure       bool     `json:"insecure,omitempty"`
+	TrustedProxies []string `json:"trusted_proxies,omitempty"`
+	TLSCertFile    string   `json:"tls_cert_file,omitempty"`
+	TLSKeyFile     string   `json:"tls_key_file,omitempty"`
+}
+
+type minimalAgent struct {
+	Listen    string   `json:"listen"`
+	Endpoint  string   `json:"endpoint"`
+	Hostnames []string `json:"hostnames"`
+}
+
+type minimalSecret struct {
+	MasterKeyFile string `json:"master_key_file"`
+}
+
+type minimalLog struct {
+	Level  string `json:"level"`
+	Format string `json:"format"`
+}
+
+func (o *InitOptions) defaults() {
+	if o.ConfigPath == "" {
+		o.ConfigPath = filepath.Join(DefaultConfigDir, "panel.json")
+	}
+	dir := filepath.Dir(o.ConfigPath)
+	if o.EnvPath == "" {
+		o.EnvPath = filepath.Join(dir, "panel.env")
+	}
+	if o.MasterKeyPath == "" {
+		o.MasterKeyPath = filepath.Join(dir, "master.key")
+	}
+	if o.ReleasesDir == "" {
+		o.ReleasesDir = DefaultReleasesDir
+	}
+	if o.HTTPListen == "" {
+		o.HTTPListen = ":8080"
+		if o.BehindProxy {
+			o.HTTPListen = "127.0.0.1:8080"
+		}
+	}
+	if o.AgentListen == "" {
+		o.AgentListen = ":8443"
+	}
+	if o.BehindProxy && len(o.TrustedProxies) == 0 {
+		o.TrustedProxies = []string{"127.0.0.1/32", "::1/128"}
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+}
+
+// RenderConfig validates the options and returns the panel.json content.
+// The result is checked with the panel's own configuration loader.
+func RenderConfig(o InitOptions) ([]byte, error) {
+	o.defaults()
+	u, err := url.Parse(o.PublicURL)
+	if err != nil || u.Host == "" || u.Scheme != "https" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
+		return nil, fmt.Errorf("public URL %q must be an absolute https URL without path, e.g. https://deck.example.org", o.PublicURL)
+	}
+	if (o.TLSCertFile == "") != (o.TLSKeyFile == "") {
+		return nil, errors.New("TLS certificate and key must be given together")
+	}
+	if o.BehindProxy && o.TLSCertFile != "" {
+		return nil, errors.New("an own TLS certificate and a TLS terminating reverse proxy exclude each other")
+	}
+	if o.BehindProxy && !isLoopbackListen(o.HTTPListen) {
+		return nil, fmt.Errorf("with a reverse proxy the panel must listen on loopback only, not %q", o.HTTPListen)
+	}
+	endpoint := o.AgentEndpoint
+	if endpoint == "" {
+		_, port, err := net.SplitHostPort(o.AgentListen)
+		if err != nil || port == "" {
+			return nil, fmt.Errorf("agent listen address %q: expected host:port", o.AgentListen)
+		}
+		endpoint = net.JoinHostPort(u.Hostname(), port)
+	}
+	host, _, err := net.SplitHostPort(endpoint)
+	if err != nil || host == "" {
+		return nil, fmt.Errorf("agent endpoint %q: expected host:port", endpoint)
+	}
+	c := minimalConfig{
+		PublicURL: strings.TrimRight(o.PublicURL, "/"),
+		HTTP: minimalHTTP{Listen: o.HTTPListen, Insecure: o.BehindProxy, TrustedProxies: o.TrustedProxies,
+			TLSCertFile: o.TLSCertFile, TLSKeyFile: o.TLSKeyFile},
+		Agent:        minimalAgent{Listen: o.AgentListen, Endpoint: endpoint, Hostnames: []string{host}},
+		Secrets:      minimalSecret{MasterKeyFile: o.MasterKeyPath},
+		ReleasesDir:  o.ReleasesDir,
+		AgentVersion: "latest",
+		Log:          minimalLog{Level: "info", Format: "json"},
+	}
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	data = append(data, '\n')
+	if err := validateConfig(data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func isLoopbackListen(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// validateConfig loads data with the panel's configuration loader (strict
+// JSON, finalize checks). The database URL is not part of panel.json.
+func validateConfig(data []byte) error {
+	dir, err := os.MkdirTemp("", "zenitdeck-init-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	p := filepath.Join(dir, "panel.json")
+	if err := os.WriteFile(p, data, 0o600); err != nil {
+		return err
+	}
+	_, err = config.Load(p, func(k string) string {
+		if k == "ZENITDECK_DATABASE_URL" {
+			return "postgres://validate.invalid/zenitdeck"
+		}
+		return ""
+	})
+	if err != nil {
+		return fmt.Errorf("generated configuration is invalid: %w", err)
+	}
+	return nil
+}
+
+// RenderEnv returns the content of panel.env.
+func RenderEnv(databaseURL string, now time.Time) ([]byte, error) {
+	if strings.ContainsAny(databaseURL, "\r\n\x00") {
+		return nil, errors.New("database URL must be a single line")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# ZenitDeck panel secrets, generated by \"zenitdeck-panel init\" on %s.\n", now.UTC().Format(time.RFC3339))
+	b.WriteString("# Mode 0640 root:zenitdeck. Loaded via EnvironmentFile= (systemd); every ZENITDECK_*\n")
+	b.WriteString("# variable overrides panel.json (deploy/config/panel.env.example lists them).\n")
+	b.WriteString("#\n# PostgreSQL >= 16 with TimescaleDB, e.g.\n")
+	b.WriteString("#   postgres://zenitdeck:PASSWORD@db.example.org:5432/zenitdeck?sslmode=verify-full\n")
+	b.WriteString("#   postgres:///zenitdeck?host=/run/postgresql   (local socket, peer authentication)\n")
+	if databaseURL == "" {
+		b.WriteString("# REQUIRED: the panel does not start until this is set.\n")
+	}
+	b.WriteString("ZENITDECK_DATABASE_URL=" + databaseURL + "\n")
+	return []byte(b.String()), nil
+}
+
+// Init creates the configuration directory, panel.json, panel.env, the
+// master key and the releases directory. Existing files are kept and
+// reported (Step.Created false); nothing is overwritten. The internal CA is
+// not created here: the panel generates it on first start and stores it
+// sealed with the master key in the database.
+func Init(o InitOptions) ([]Step, error) {
+	o.defaults()
+	cfgData, err := RenderConfig(o)
+	if err != nil {
+		return nil, err
+	}
+	envData, err := RenderEnv(o.DatabaseURL, o.Now())
+	if err != nil {
+		return nil, err
+	}
+	var steps []Step
+	for _, d := range uniqueDirs(filepath.Dir(o.ConfigPath), filepath.Dir(o.EnvPath), filepath.Dir(o.MasterKeyPath)) {
+		created, err := ensureDir(d, ConfigDirMode, o.ConfigOwner)
+		if err != nil {
+			return steps, err
+		}
+		steps = append(steps, Step{Path: d, Created: created, What: "configuration directory"})
+	}
+	key, err := crypto.GenerateKEKString()
+	if err != nil {
+		return steps, err
+	}
+	files := []struct {
+		path string
+		data []byte
+		mode os.FileMode
+		what string
+	}{
+		{o.MasterKeyPath, []byte(key + "\n"), SecretFileMode, "master key (back it up separately from database dumps)"},
+		{o.ConfigPath, cfgData, ConfigFileMode, "configuration"},
+		{o.EnvPath, envData, SecretFileMode, "environment file (database URL)"},
+	}
+	for _, f := range files {
+		err := writeExclusive(f.path, f.data, f.mode, o.ConfigOwner)
+		switch {
+		case errors.Is(err, ErrExists):
+			steps = append(steps, Step{Path: f.path, What: f.what})
+		case err != nil:
+			return steps, err
+		default:
+			steps = append(steps, Step{Path: f.path, Created: true, What: f.what})
+		}
+	}
+	if f, err := os.Stat(o.MasterKeyPath); err == nil {
+		if p := SecretModeProblem(f.Mode()); p != "" {
+			return steps, fmt.Errorf("existing master key %s: %s", o.MasterKeyPath, p)
+		}
+	}
+	created, err := ensureDir(o.ReleasesDir, ReleasesDirMode, o.ReleasesOwner)
+	if err != nil {
+		return steps, err
+	}
+	steps = append(steps, Step{Path: o.ReleasesDir, Created: created, What: "releases directory"})
+	return steps, nil
+}
+
+func uniqueDirs(dirs ...string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, d := range dirs {
+		if !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
+	}
+	return out
+}

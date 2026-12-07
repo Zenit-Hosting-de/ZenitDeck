@@ -10,6 +10,11 @@
 //	zenitdeck-panel [--config FILE] keys show
 //	zenitdeck-panel [--config FILE] keys rotate --stage
 //	zenitdeck-panel [--config FILE] keys rotate --activate [--confirm KEY_ID]
+//	zenitdeck-panel [--config FILE] init --public-url URL [--behind-proxy | --tls-cert FILE --tls-key FILE]
+//	zenitdeck-panel [--config FILE] check
+//	zenitdeck-panel [--config FILE] healthcheck
+//	zenitdeck-panel [--config FILE] releases import [--dir DIR] [--fingerprint sha256:HEX | --public-key FILE] [--rotate-key] [--replace] [--latest auto|keep|VERSION] SOURCE
+//	zenitdeck-panel [--config FILE] releases status [--dir DIR]
 //
 // The configuration file is JSON (default /etc/zenitdeck/panel.json, optional);
 // secrets and deployment specific values can be overridden with ZENITDECK_*
@@ -84,7 +89,7 @@ commands:
                                  make the staged key active and drop the old one; asks
                                  for the staged key id unless --confirm is given
   version                        print the build version
-`)
+`+setupUsage+releasesUsage)
 }
 
 func run(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.Writer, getenv func(string) string) int {
@@ -115,6 +120,14 @@ func run(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.W
 		err = e.audit(ctx, rest[1:])
 	case "keys":
 		err = e.keys(ctx, rest[1:])
+	case "init":
+		err = e.initCmd(rest[1:])
+	case "healthcheck":
+		err = e.healthcheck(ctx, rest[1:])
+	case "check":
+		err = e.check(ctx, rest[1:])
+	case "releases":
+		err = e.releases(ctx, rest[1:])
 	case "version", "--version":
 		fmt.Fprintln(stdout, "zenitdeck-panel", version.String())
 		return 0
