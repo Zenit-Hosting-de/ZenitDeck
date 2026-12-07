@@ -322,6 +322,10 @@ Generated code (`proto/gen`, `panel/internal/db/sqlc`) is not linted.
 | `make docker` | image `ghcr.io/zenit-hosting-de/zenitdeck-panel:<version>` |
 | `make docker-cluster-agent` | cluster agent image `zenitdeck-cluster-agent:<version>` (`CLUSTER_AGENT_IMAGE`; deploy by digest) |
 | `make docker-check` | BuildKit build checks of the panel and cluster agent Dockerfiles without building |
+| `make panel-deploy-bundle` | `dist/zenitdeck-panel-deploy-<version>.tar.gz` (units, install/backup/restore/uninstall helpers, Compose setup) |
+| `make dist` | complete release asset set in `dist/assets` like the release workflow (panel, CLI, agents, releases tarball, deploy bundle, one signed `SHA256SUMS`), dev key, verified with `verify-release.sh` |
+| `make lint-shell` | shellcheck of `deploy/` scripts and of the rendered agent `install.sh` (skipped without shellcheck) |
+| `make compose-check` | renders `deploy/compose` with `setup.sh` in a temp directory and runs `docker compose config` (needs root/sudo) |
 | `make clean` | removes `dist/` and build output (keeps `.dev/`) |
 
 All Go binaries are static (`CGO_ENABLED=0`), built with `-trimpath`, and get version
@@ -332,14 +336,35 @@ and commit injected via `-ldflags -X` (`AGENT_VERSION_PKG` / `PANEL_VERSION_PKG`
 | Path | Purpose |
 |---|---|
 | `deploy/docker/panel.Dockerfile` | Multi-stage image: Node (frontend) → Go (panel) → `distroless/static:nonroot`; ports 8080 (HTTP) and 8443 (agents). Context filter: `panel.Dockerfile.dockerignore`. |
-| `deploy/systemd/zenitdeck-panel.service` | Hardened unit for a dedicated VM (dedicated user `zenitdeck`, `ProtectSystem=strict`, secrets via `EnvironmentFile=/etc/zenitdeck/panel.env`, migrations in `ExecStartPre`). |
+| `deploy/systemd/zenitdeck-panel.service` | Hardened unit for a dedicated VM (dedicated user `zenitdeck`, `ProtectSystem=strict`, database URL via `EnvironmentFile=/etc/zenitdeck/panel.env`, master key file `/etc/zenitdeck/master.key`); `serve` applies migrations on start. |
+| `deploy/systemd/zenitdeck-panel-backup.{service,timer}` | Daily backup (database dump + configuration without the master key) via `zenitdeck-panel-backup`. |
+| `deploy/install/` | Operator scripts: `install-panel.sh` (verified install/upgrade on a VM), `uninstall-panel.sh`, `zenitdeck-panelctl` (admin commands as the service user), `zenitdeck-panel-backup`, `zenitdeck-panel-restore`, `verify-release.sh`. |
+| `deploy/compose/` | Docker Compose setup (TimescaleDB + panel, file secrets, read-only container) with `setup.sh`. |
+| `deploy/release/` | `assemble-agent-release.sh`, `sign-release-assets.sh` (one signed `SHA256SUMS` over all assets), `make-panel-deploy-bundle.sh`. |
+| `deploy/test/` | Install test harness (systemd host image, prebuilt panel image, agent install and API smoke tests), see below. |
 | `deploy/systemd/zenitdeck-agent.service` | Reference copy of the unit written by `install.sh` (root, `Restart=always`, hardening compatible with all agent features). |
 | `deploy/config/panel.example.json`, `panel.env.example` | Configuration and secret templates. |
 | `deploy/helm/zenitdeck` | Helm chart: single replica (`Recreate`), ConfigMap `panel.json`, secrets from `existingSecret`, HTTP Service + optional Ingress, separate agent Service (`LoadBalancer`, TLS passthrough required), non-root read-only root filesystem. |
-| `deploy/release/assemble-agent-release.sh` | Assembles and signs an agent release directory (local and CI). |
 
 The agent port must never sit behind a TLS terminating proxy (only TCP/SNI
 passthrough), otherwise client certificate authentication cannot work.
+
+Operators install, back up, update and remove the panel following
+[INSTALL.md](INSTALL.md) (VM, Docker Compose, Helm) and the agents following
+[INSTALL-AGENT.md](INSTALL-AGENT.md).
+
+Against a local http-only dev panel, the agent `install.sh` needs `--allow-http`
+(downloads are https-only otherwise). Fill a dev panel's `releases_dir` with
+`zenitdeck-panel releases import --dir .dev/releases --public-key .dev/release-key/release.pub dist/releases`
+(or point `releases_dir` at `dist/releases` from `make release-dir`).
+
+Install test harness (`deploy/test/`, needs Docker; not part of `make test`):
+`make dist` (or `deploy/test/make-release-assets.sh VERSION DIR` after the release
+builds) produces the signed asset set; `panel-prebuilt.Dockerfile` packs a locally built
+panel binary into the runtime image (when `make docker` cannot download modules);
+`agent-install-test.sh` installs and enrolls agents in systemd containers
+(`systemd-host.Dockerfile`, needs a cgroup v2 host for Arch) against a running panel;
+`api-smoke.sh` checks login with TOTP and enrollment tokens.
 
 The panel unit only owns `/var/lib/zenitdeck/releases`. Do not run a node agent on
 the panel host with the default paths: the agent keeps its private key in
@@ -352,7 +377,9 @@ comment in the unit).
 - `.github/workflows/ci.yml` (push to `main`, pull requests): Go tests per module with
   Docker (testcontainers), golangci-lint, generated-code check, `buf lint`/`format`/
   `breaking`, frontend lint/test/build/audit, Helm lint, builds incl. a dev-signed
-  release directory and Dockerfile checks, govulncheck.
+  release asset set (`make dist`) and Dockerfile checks, shellcheck of the deploy
+  scripts and the rendered `install.sh`, `systemd-analyze verify` of the units,
+  Docker Compose validation, govulncheck.
 - `.github/workflows/release.yml` (tag `v*`):
   1. builds agents (amd64/arm64) with the production release public key embedded,
      the release-sign tool and the panel binaries;
@@ -360,10 +387,13 @@ comment in the unit).
      (handed to `zenitdeck-release-sign` as `ZENITDECK_RELEASE_KEY`, never written to
      disk) and verifies the signatures against the `RELEASE_PUBLIC_KEY` Actions
      variable;
-  3. builds and pushes the multi-arch panel image to `ghcr.io`, signs it keyless with
-     cosign (GitHub OIDC) and attaches an SPDX SBOM attestation;
-  4. creates the GitHub release with binaries, signatures, `SHA256SUMS`, `release.pub`,
-     a releases-directory tarball for the panel and SBOMs (syft).
+  3. builds and pushes the multi-arch panel and cluster agent images to `ghcr.io`,
+     signs them keyless with cosign (GitHub OIDC) and attaches SPDX SBOM attestations;
+  4. writes one `SHA256SUMS` over all assets (panel, CLI, agents, releases tarball,
+     panel deploy bundle, SBOMs, image references) and signs it with the release key
+     (`deploy/release/sign-release-assets.sh`, `SHA256SUMS.sig`);
+  5. creates the GitHub release with these assets, `release.pub` and the release key
+     fingerprint in the release notes.
 
 Required repository settings, both in the `release` environment (protect it with
 required reviewers): secret `RELEASE_SIGNING_KEY` (content of `release.key` as written

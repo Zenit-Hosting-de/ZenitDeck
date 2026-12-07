@@ -153,7 +153,7 @@ Listener:
 
 | Listener | Default | Zweck | TLS |
 |---|---|---|---|
-| `http` | `:443` | UI, Connect-RPC, WebSocket, Enrollment, `install.sh`, Import-YAML, kubeconfig-Proxy, Release-Downloads | Server-TLS (eigenes Zertifikat oder ACME) |
+| `http` | `:8080` | UI, Connect-RPC, WebSocket, Enrollment, `install.sh`, Import-YAML, kubeconfig-Proxy, Release-Downloads | Server-TLS mit eigenem Zertifikat (z. B. certbot) oder TLS-terminierender Reverse-Proxy davor; kein eingebauter ACME-Client (INSTALL.md 5) |
 | `agent` | `:8443` | Agent-Gateway | mTLS, Client-Zertifikat **Pflicht**, interne CA |
 | `metrics` | `127.0.0.1:9100` | Prometheus-Metriken des Panels selbst (`GET /metrics`) | – |
 
@@ -711,10 +711,10 @@ type Step struct {
 
 ## 11. Betrieb und Auslieferung
 
-- **Panel**: einzelnes Binary (Frontend eingebettet) und Docker-Image. Betrieb per systemd auf eigener VM (empfohlen, unabhängig von verwalteten Clustern) oder per Helm-Chart.
+- **Panel**: einzelnes Binary (Frontend eingebettet) und Docker-Image. Betrieb per systemd auf eigener VM (empfohlen, unabhängig von verwalteten Clustern), per Docker Compose oder per Helm-Chart. Installation, TLS, erster Admin, Backup, Update und Deinstallation: docs/INSTALL.md; Agents: docs/INSTALL-AGENT.md.
 - **Konfiguration**: `/etc/zenitdeck/panel.json`, jeder Wert per Env-Variable überschreibbar (`ZENITDECK_…`). Geheimnisse (Master-Key, DB-Passwort) nur per Env/Datei-Referenz/KMS, nie in der JSON-Datei selbst.
-- **Releases**: GitHub Actions bauen Agent (amd64/arm64), Cluster-Agent-Image und Panel; Signatur der Binaries mit einem **Release-Signaturschlüssel** (rohe Ed25519-Signaturen, 64 Byte, über `SHA256SUMS` und jedes Binary; erzeugt mit `zenitdeck-release-sign`, prüfbar mit `openssl pkeyutl -verify -pubin -rawin`, kein minisign) und der Images mit cosign. Layout und Ablauf: docs/RELEASES.md. Das Panel spiegelt Agent-Releases und liefert sie samt Signatur an Agents und `install.sh` aus.
-- **Selbst-Update des Agents**: Panel sendet `AgentUpdate{version, url, sha256}` → Agent lädt, prüft die Release-Signatur gegen den **im Binary eingebetteten** Release-Public-Key → legt neue Version neben die alte (`/usr/lib/zenitdeck/agent-<ver>`), setzt Symlink, startet neu → neue Version muss innerhalb von 120 s den Control-Stream aufbauen und `Hello` bestätigt bekommen, sonst setzt sie beim nächsten Start (Zähler in `update-state.json`, systemd `Restart=always`) den Symlink zurück. Zusätzlich `ExecStartPre`-Prüfung der Startversuche.
+- **Releases**: GitHub Actions bauen Agent (amd64/arm64), Cluster-Agent-Image und Panel; Signatur der Binaries mit einem **Release-Signaturschlüssel** (rohe Ed25519-Signaturen, 64 Byte, über `SHA256SUMS` und jedes Binary; erzeugt mit `zenitdeck-release-sign`, prüfbar mit `openssl pkeyutl -verify -pubin -rawin`, kein minisign) und der Images mit cosign. Layout und Ablauf: docs/RELEASES.md. Agent-Releases werden mit `zenitdeck-panel releases import` (Prüfung von Schlüssel-Fingerprint, Signatur und Prüfsummen, atomar) in `releases_dir` übernommen; das Panel liefert sie samt Signatur an Agents und `install.sh` aus. Ein gemeinsames, signiertes `SHA256SUMS` deckt alle Release-Assets ab (Panel, CLI, Agents, Tarballs, Image-Referenzen).
+- **Selbst-Update des Agents** (*noch nicht umgesetzt*; heute liegt der Agent unter `/usr/local/bin/zenitdeck-agent` und wird mit `install.sh --upgrade` aktualisiert, siehe docs/INSTALL-AGENT.md 5): Panel sendet `AgentUpdate{version, url, sha256}` → Agent lädt, prüft die Release-Signatur gegen den **im Binary eingebetteten** Release-Public-Key → legt neue Version neben die alte (`/usr/lib/zenitdeck/agent-<ver>`), setzt Symlink, startet neu → neue Version muss innerhalb von 120 s den Control-Stream aufbauen und `Hello` bestätigt bekommen, sonst setzt sie beim nächsten Start (Zähler in `update-state.json`, systemd `Restart=always`) den Symlink zurück. Zusätzlich `ExecStartPre`-Prüfung der Startversuche.
 - **Skalierung**: MVP = eine Panel-Instanz (internes Werkzeug, Agents reconnecten automatisch). Die Architektur hält HA offen (Verbindungsregister in Postgres, Weiterleitung zwischen Instanzen), wird aber nicht im MVP umgesetzt.
 
 ## 12. Tests und Qualität

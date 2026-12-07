@@ -62,7 +62,9 @@ genuine release key, save it first, run `bash install.sh --show-key`, compare
 the printed fingerprint with the published one, and only then run
 `sudo env ZENITDECK_ENROLL_TOKEN=zdt_... bash install.sh --ca sha256:...`
 (`docs/RELEASES.md`, "Geprüfte Installation"). The panel shows these commands
-when it creates a token.
+when it creates a token. Supported distributions, upgrade (`install.sh --upgrade`)
+and removal (`install.sh --uninstall [--purge]`) are described in
+[`docs/INSTALL-AGENT.md`](../docs/INSTALL-AGENT.md).
 
 
 1. The agent generates an Ed25519 key locally. The key never leaves the server.

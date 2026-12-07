@@ -1,0 +1,503 @@
+# ZenitDeck – Panel installieren und betreiben
+
+Diese Anleitung richtet sich an Betreiber. Sie beschreibt die Installation des Panels auf einer eigenen VM (systemd, empfohlen), mit Docker Compose und mit dem Helm-Chart, außerdem TLS, den ersten Administrator, Backup und Wiederherstellung, Updates und die Deinstallation. Agents (Installation, Update, Entfernen, Prüfen von Release-Artefakten) beschreibt [INSTALL-AGENT.md](INSTALL-AGENT.md). Hintergründe: [ARCHITECTURE.md](ARCHITECTURE.md) 2.4 (Listener) und 11 (Betrieb und Auslieferung), [SECURITY.md](SECURITY.md) 4.7 (Master-Key), 4.9 (Audit), 4.10 (Lieferkette), [RELEASES.md](RELEASES.md) (Verzeichnis der Agent-Releases).
+
+## 1. Überblick
+
+| Betriebsart | Wann | Abschnitt |
+|---|---|---|
+| **VM mit systemd** (ein Binary) | Empfohlen. Das Panel hängt nicht vom Kubernetes-Cluster ab, den es verwaltet. | 4 |
+| Docker Compose (Panel + TimescaleDB) | Einzelner Docker-Host, Test- und kleine Installationen | 8 |
+| Helm-Chart | Betrieb in einem **separaten** Management-Cluster (nie in einem Cluster, den das Panel selbst verwaltet) | 9 |
+
+Ports:
+
+| Port | Zweck | Erreichbar für |
+|---|---|---|
+| `8080/tcp` (`http.listen`) | Web-UI, API, Registrierung, `GET /install.sh`, `/releases/` | Browser, CLI, zu installierende Server. Hinter einem Reverse-Proxy nur `127.0.0.1`. |
+| `8443/tcp` (`agent.listen`) | Agent-Gateway (mTLS) | Alle verwalteten Server und Cluster-Agents. **Nur TCP-/SNI-Passthrough**, nie TLS-terminierend. |
+| `127.0.0.1:9100` (`telemetry.listen`) | Prometheus-Metriken ohne Authentifizierung | Nur lokal (Scraper auf dem Host) |
+
+Voraussetzungen:
+
+- Linux `amd64` oder `arm64` mit systemd. Getestet: Debian 12, Ubuntu 22.04/24.04, RHEL/Rocky/Alma 9, Fedora, Arch. OpenSSL ≥ 3.0 (Prüfung der Ed25519-Signaturen).
+- PostgreSQL ≥ 16 mit der Erweiterung **TimescaleDB 2.x** (Abschnitt 3), auf derselben VM oder getrennt.
+- 2 vCPU, 2 GiB RAM, 20 GiB Platte für eine kleine Installation (bis einige hundert Server); die Datenbank wächst mit Metriken (`metrics.retention_*`).
+- Ein DNS-Name für das Panel (z. B. `deck.example.org`) und ein TLS-Zertifikat dafür (Abschnitt 5).
+
+Die Werkzeuge zu dieser Anleitung liegen in `deploy/`:
+
+| Datei | Zweck |
+|---|---|
+| `deploy/install/install-panel.sh` | Installation und Update auf einer VM (prüft Signatur und Prüfsummen) |
+| `deploy/install/zenitdeck-panelctl` | Admin-Befehle mit Benutzer, Konfiguration und Secrets des Dienstes ausführen |
+| `deploy/install/zenitdeck-panel-backup`, `…-restore` | Backup/Wiederherstellung (Datenbank + Konfiguration) |
+| `deploy/install/uninstall-panel.sh` | Deinstallation |
+| `deploy/systemd/zenitdeck-panel.service`, `zenitdeck-panel-backup.{service,timer}` | systemd-Units |
+| `deploy/compose/compose.yaml`, `setup.sh` | Docker Compose |
+| `deploy/helm/zenitdeck/` | Helm-Chart |
+
+Die Panel-Befehle selbst (`zenitdeck-panel help`): `serve`, `migrate`, `init`, `check`, `healthcheck`, `admin create`, `audit verify`, `keys …`, `releases import|status`, `gen-master-key`, `version`.
+
+## 2. Release-Schlüssel und Artefakte prüfen
+
+Alle Binaries, das Deploy-Bundle und die Agent-Releases sind mit dem Release-Schlüssel der CI signiert (SECURITY.md 4.10). Vor der ersten Installation den **Fingerprint des Release-Schlüssels** (`sha256:<hex>`) aus einer Quelle außerhalb des Downloads beschaffen (Release-Seite im Repository, interne Dokumentation) und notieren. Er wird für `install-panel.sh --key-fingerprint` und `releases import --fingerprint` gebraucht und ändert sich nur bei einer Schlüsselrotation.
+
+Manuelle Prüfung (z. B. für eine Installation ohne Script):
+
+```bash
+VERSION=v1.4.2
+BASE=https://github.com/zenit-hosting-de/zenitdeck/releases/download/$VERSION
+for f in release.pub SHA256SUMS SHA256SUMS.sig zenitdeck-panel-linux-amd64 zenitdeck-panel-deploy-$VERSION.tar.gz; do
+  curl --proto '=https' -fsSLO "$BASE/$f"
+done
+openssl pkey -pubin -in release.pub -outform DER | sha256sum     # muss dem notierten Fingerprint entsprechen
+openssl pkeyutl -verify -pubin -inkey release.pub -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+`deploy/install/verify-release.sh` fasst diese Schritte zusammen (INSTALL-AGENT.md 7). Das Panel-Image wird per Digest referenziert und mit cosign signiert; der Digest steht in `zenitdeck-panel-image.txt`.
+
+## 3. PostgreSQL und TimescaleDB vorbereiten
+
+Das Panel braucht PostgreSQL ≥ 16. Ohne TimescaleDB läuft es weiter, speichert Metriken dann aber in normalen Tabellen (keine Kompression, keine Aufbewahrung der 1m/1h-Aggregate). **Wichtig:** Die Erweiterung muss vor dem ersten Start des Panels in der Datenbank angelegt sein. Die Migrationen entscheiden beim ersten Lauf, ob Hypertables oder normale Tabellen angelegt werden; eine nachträgliche Umstellung gibt es nicht.
+
+### 3.1 Pakete
+
+Paketquellen nur mit signierten Schlüsseln einbinden (keine `curl | sh`-Installer). Den Schlüssel herunterladen, seinen Fingerprint mit dem auf der Herstellerseite veröffentlichten vergleichen und dann erst eintragen.
+
+Debian 12 / Ubuntu 22.04+ (Repository der PostgreSQL-Entwickler und von Timescale):
+
+```bash
+sudo apt-get install -y curl gnupg ca-certificates lsb-release
+curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /tmp/pgdg.asc
+gpg --show-keys /tmp/pgdg.asc            # Fingerprint prüfen
+sudo gpg --dearmor -o /usr/share/keyrings/pgdg.gpg /tmp/pgdg.asc
+echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+  | sudo tee /etc/apt/sources.list.d/pgdg.list
+
+curl -fsSL https://packagecloud.io/timescale/timescaledb/gpgkey -o /tmp/timescale.asc
+gpg --show-keys /tmp/timescale.asc       # Fingerprint prüfen
+sudo gpg --dearmor -o /usr/share/keyrings/timescaledb.gpg /tmp/timescale.asc
+# Debian: .../timescaledb/debian/, Ubuntu: .../timescaledb/ubuntu/
+echo "deb [signed-by=/usr/share/keyrings/timescaledb.gpg] https://packagecloud.io/timescale/timescaledb/$(. /etc/os-release; echo "$ID")/ $(lsb_release -cs) main" \
+  | sudo tee /etc/apt/sources.list.d/timescaledb.list
+
+sudo apt-get update
+sudo apt-get install -y postgresql-16 timescaledb-2-postgresql-16 timescaledb-tools
+```
+
+RHEL/Rocky/Alma 9: Paketquelle der PostgreSQL-Entwickler (`pgdg-redhat-repo`), `sudo dnf -qy module disable postgresql`, dann `postgresql16-server`; TimescaleDB aus `https://packagecloud.io/timescale/timescaledb/el/9/$basearch` mit `gpgcheck=1` und `repo_gpgcheck=1`, Paket `timescaledb-2-postgresql-16`. Initialisieren mit `sudo /usr/pgsql-16/bin/postgresql-16-setup initdb`.
+
+Arch: `sudo pacman -S postgresql timescaledb` (aktuelle PostgreSQL-Hauptversion, ≥ 16 genügt), danach `initdb` laut Arch-Wiki.
+
+**Datenbank auf einem anderen Server:** Auf der Panel-VM wird trotzdem der PostgreSQL-Client gebraucht (`pg_dump`/`psql` für `zenitdeck-panel-backup`, `-restore` und das Backup vor `install-panel.sh --upgrade`), und zwar mindestens in der Hauptversion des Servers. Debian 12 liefert nur `pg_dump` 15, das einen 16er-Server ablehnt (`server version mismatch`). Deshalb dieselbe PGDG-Paketquelle wie oben einbinden und nur den Client installieren: `sudo apt-get install -y postgresql-client-16` (RHEL-Familie: `postgresql16`, Arch: `postgresql-libs` reicht nicht, Paket `postgresql`). `install-panel.sh` warnt, wenn `pg_dump` fehlt oder älter als 16 ist.
+
+### 3.2 Konfiguration
+
+```bash
+sudo timescaledb-tune --quiet --yes        # setzt shared_preload_libraries = 'timescaledb' und Speicherwerte
+sudo systemctl restart postgresql
+```
+
+Ohne `timescaledb-tune`: in `postgresql.conf` `shared_preload_libraries = 'timescaledb'` eintragen und neu starten.
+
+### 3.3 Rolle und Datenbank
+
+Als Superuser (`sudo -u postgres psql`):
+
+```sql
+CREATE ROLE zenitdeck LOGIN PASSWORD '…';          -- langes Zufallspasswort, z. B. openssl rand -hex 32
+CREATE DATABASE zenitdeck OWNER zenitdeck;
+\c zenitdeck
+CREATE EXTENSION IF NOT EXISTS timescaledb;         -- vor dem ersten Start des Panels!
+```
+
+Das Panel wendet die eingebetteten Migrationen bei jedem Start an (`serve`) bzw. mit `zenitdeck-panel migrate`. Die Rolle des Panels besitzt deshalb die Datenbank und ihre Tabellen. Eine getrennte DDL-Rolle ist derzeit nicht vorgesehen; die Manipulationserkennung des Audit-Logs beruht auf der Hash-Kette (`audit verify`), nicht auf Rechten der Rolle (SECURITY.md 4.9).
+
+Verbindung (`ZENITDECK_DATABASE_URL`):
+
+- Datenbank auf derselben VM: Unix-Socket ohne Passwort, `postgres:///zenitdeck?host=/run/postgresql` (in `pg_hba.conf` `local zenitdeck zenitdeck peer`; der Systembenutzer `zenitdeck` entspricht der Rolle).
+- Getrennter Datenbankserver: TLS mit Prüfung des Servers, `postgres://zenitdeck:PASSWORT@db.example.org:5432/zenitdeck?sslmode=verify-full&sslrootcert=/etc/zenitdeck/db-ca.pem` und in `pg_hba.conf` nur `hostssl … scram-sha-256` für die Panel-Adresse. Sonderzeichen im Passwort URL-kodieren.
+
+`zenitdeck-panel check` (Abschnitt 6) zeigt PostgreSQL-Version, TimescaleDB und Schema-Version an.
+
+## 4. Installation auf einer VM (systemd)
+
+### 4.1 Mit `install-panel.sh`
+
+Das Script liegt im Repository und im Deploy-Bundle jedes Releases. Es lädt das Release, prüft Fingerprint, Signatur und Prüfsummen, legt Benutzer, Verzeichnisse und Units an, erzeugt Konfiguration und Master-Key (`zenitdeck-panel init`), importiert das signierte Agent-Release, migriert die Datenbank und startet den Dienst. Erneut ausgeführt ändert es nichts an bestehender Konfiguration.
+
+```bash
+VERSION=v1.4.2
+FP=sha256:…                                          # Abschnitt 2
+curl --proto '=https' -fsSLO https://raw.githubusercontent.com/zenit-hosting-de/zenitdeck/$VERSION/deploy/install/install-panel.sh
+less install-panel.sh                                # lesen, bevor es mit root-Rechten läuft
+
+# Die Datenbank-URL kommt aus der Umgebung, nicht von der Kommandozeile (Prozessliste, Shell-Historie):
+read -rs DBURL && sudo env ZENITDECK_DATABASE_URL="$DBURL" bash install-panel.sh \
+  --version "$VERSION" --key-fingerprint "$FP" \
+  --public-url https://deck.example.org --behind-proxy
+unset DBURL
+```
+
+Optionen: `--behind-proxy` (TLS über einen Reverse-Proxy auf derselben VM, Abschnitt 5.1) oder `--tls-cert /etc/zenitdeck/tls/fullchain.pem --tls-key /etc/zenitdeck/tls/privkey.pem` (eigenes Zertifikat, Abschnitt 5.2; beide Dateien müssen für den Benutzer `zenitdeck` lesbar sein, sonst bricht das Script vor dem Start ab); `--from-dir DIR` für bereits heruntergeladene Assets (ohne Internet); `--no-start` installiert nur. Ohne `ZENITDECK_DATABASE_URL` bleibt der Dienst gestoppt und das Script nennt die nächsten Schritte.
+
+Danach: ersten Administrator anlegen (Abschnitt 7) und den Master-Key sichern (Abschnitt 10.1).
+
+### 4.2 Manuell
+
+```bash
+# 1. Binary prüfen (Abschnitt 2) und installieren
+sudo install -m 0755 zenitdeck-panel-linux-amd64 /usr/local/bin/zenitdeck-panel
+
+# 2. Systembenutzer
+sudo groupadd --system zenitdeck
+sudo useradd --system --gid zenitdeck --home-dir /var/lib/zenitdeck --no-create-home \
+  --shell "$(command -v nologin)" zenitdeck
+
+# 3. Konfiguration, Master-Key, Releases-Verzeichnis (bestehende Dateien bleiben unverändert)
+read -rs DBURL && sudo env ZENITDECK_DATABASE_URL="$DBURL" zenitdeck-panel --config /etc/zenitdeck/panel.json \
+  init --public-url https://deck.example.org --behind-proxy --group zenitdeck --user zenitdeck
+unset DBURL
+
+# 4. Units und Hilfsprogramme aus dem Deploy-Bundle (zenitdeck-panel-deploy-<version>.tar.gz)
+sudo install -m 0644 systemd/zenitdeck-panel.service systemd/zenitdeck-panel-backup.service \
+  systemd/zenitdeck-panel-backup.timer /etc/systemd/system/
+sudo install -m 0755 install/zenitdeck-panelctl install/zenitdeck-panel-backup install/zenitdeck-panel-restore /usr/local/sbin/
+sudo systemctl daemon-reload
+
+# 5. Agent-Release importieren (INSTALL-AGENT.md 3), prüfen, starten
+sudo zenitdeck-panelctl releases import --fingerprint "$FP" \
+  "https://github.com/zenit-hosting-de/zenitdeck/releases/download/$VERSION/zenitdeck-agent-releases-$VERSION.tar.gz"
+sudo zenitdeck-panelctl check
+sudo systemctl enable --now zenitdeck-panel zenitdeck-panel-backup.timer
+```
+
+`init` schreibt nur die einsatzspezifischen Werte; alle anderen Schlüssel haben Standardwerte (vollständige Referenz: `deploy/config/panel.example.json`). Weitere Optionen: `--http-listen`, `--agent-listen`, `--agent-endpoint host:port` (wenn Agents einen anderen Namen/Port erreichen als die Web-Oberfläche), `--trusted-proxy CIDR`, `--releases-dir`, `--env-file`, `--master-key-file`.
+
+### 4.3 Verzeichnisse und Rechte
+
+| Pfad | Besitzer, Modus | Inhalt |
+|---|---|---|
+| `/usr/local/bin/zenitdeck-panel` | `root:root 0755` | Panel-Binary (Frontend eingebettet) |
+| `/etc/zenitdeck/` | `root:zenitdeck 0750` | Konfiguration |
+| `/etc/zenitdeck/panel.json` | `root:zenitdeck 0640` | Konfiguration ohne Secrets |
+| `/etc/zenitdeck/panel.env` | `root:zenitdeck 0640` | `ZENITDECK_DATABASE_URL` (EnvironmentFile) |
+| `/etc/zenitdeck/master.key` | `root:zenitdeck 0640` | Master-Key (KEK), `secrets.master_key_file` |
+| `/etc/zenitdeck/tls/` | `root:zenitdeck 0750` | eigenes Zertifikat (optional) |
+| `/var/lib/zenitdeck/releases/` | `zenitdeck:zenitdeck 0750` | signierte Agent-Releases (`releases_dir`) |
+| `/var/backups/zenitdeck/` | `root:root 0700` | Backups (Abschnitt 10) |
+
+Der Dienst läuft als `zenitdeck` mit `ProtectSystem=strict`, `NoNewPrivileges`, privatem `/tmp` und Systemaufruf-Filter (Unit-Datei). Er kann die Konfiguration und den Master-Key nur lesen. `zenitdeck-panel check` meldet Secret-Dateien, die für alle lesbar oder für die Gruppe schreibbar sind, als Fehler.
+
+Der Master-Key steht in einer eigenen Datei statt in `panel.env`, damit er nicht in der Prozessumgebung liegt. `ZENITDECK_MASTER_KEY` in der Umgebung funktioniert weiterhin (z. B. Kubernetes), `check` warnt dann.
+
+### 4.4 Admin-Befehle ausführen
+
+Befehle wie `migrate`, `admin create`, `audit verify`, `keys …` brauchen die Datenbank-URL aus `panel.env` und den Master-Key. `zenitdeck-panelctl` führt sie über `systemd-run` als Benutzer `zenitdeck` mit demselben EnvironmentFile aus wie der Dienst, ohne die Secrets in eine Shell zu laden:
+
+```bash
+sudo zenitdeck-panelctl check
+sudo zenitdeck-panelctl audit verify
+sudo zenitdeck-panelctl keys show
+```
+
+Dateien, die als Argument übergeben werden (z. B. ein Release-Tarball), müssen für `zenitdeck` lesbar sein und dürfen nicht unter `/root` oder `/home` liegen.
+
+### 4.5 Panel und Agent auf demselben Host
+
+Ein Node-Agent auf der Panel-VM legt seinen privaten Schlüssel in `/var/lib/zenitdeck` ab und setzt das Verzeichnis auf `0700 root`. Der Panel-Dienst kann dann `releases_dir` nicht mehr lesen. Für diesen Fall `releases_dir` auf `/var/lib/zenitdeck-panel/releases` setzen (`init --releases-dir` oder `panel.json`) und per `systemctl edit zenitdeck-panel` überschreiben:
+
+```ini
+[Service]
+StateDirectory=
+StateDirectory=zenitdeck-panel/releases
+ReadWritePaths=
+ReadWritePaths=/var/lib/zenitdeck-panel
+```
+
+## 5. TLS
+
+Browser, die CLI und der `install.sh`-Einzeiler (`curl … | sudo bash`) brauchen auf Port 8080/443 ein Zertifikat, dem sie vertrauen. Port 8443 (Agents) verwendet immer die interne CA des Panels; dort darf nichts terminieren. Das Panel bringt **keinen eingebauten ACME-Client** mit; Zertifikate kommen von einem Reverse-Proxy oder einem externen ACME-Client.
+
+### 5.1 Reverse-Proxy (empfohlen)
+
+Das Panel lauscht mit `init --behind-proxy` nur auf `127.0.0.1:8080` und spricht dort HTTP (`http.insecure: true`, `http.trusted_proxies`: Loopback). Der Proxy terminiert TLS auf 443, holt das Zertifikat per ACME und leitet weiter. Anforderungen: WebSocket-Upgrades (`/ws/…`, `/k8s/clusters/`), lange Leerlaufzeiten (Terminal, Exec, Streams: ≥ 1 h), Request-Größe ≥ 16 MiB (`kubernetes.proxy_max_request_bytes`), `X-Forwarded-For` setzen. `public_url` ist die HTTPS-Adresse des Proxys.
+
+Caddy (`/etc/caddy/Caddyfile`, Zertifikat automatisch per ACME):
+
+```
+deck.example.org {
+	request_body {
+		max_size 16MB
+	}
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+		transport http {
+			read_timeout 1h
+			write_timeout 1h
+		}
+	}
+}
+```
+
+nginx (Zertifikat z. B. per certbot):
+
+```nginx
+map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name deck.example.org;
+    ssl_certificate     /etc/letsencrypt/live/deck.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/deck.example.org/privkey.pem;
+    client_max_body_size 16m;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_buffering off;
+    }
+}
+```
+
+Port 8443 bleibt direkt am Panel. Soll auch er über den Proxy-Host laufen, nur als TCP-Passthrough (nginx `stream { server { listen 8443; proxy_pass 127.0.0.1:8443; } }`, dann `agent.listen` auf `127.0.0.1:8443`).
+
+### 5.2 Eigenes Zertifikat im Panel
+
+`init --tls-cert … --tls-key …` bzw. `http.tls_cert_file`/`http.tls_key_file`. Das Panel lädt erneuerte Dateien ohne Neustart (`http.tls_reload_interval`, Standard 1 min). Mit certbot:
+
+Der private Schlüssel von certbot (`/etc/letsencrypt/live/…/privkey.pem`, `root:root 0600`) ist für den Dienstbenutzer nicht lesbar. Deshalb eine Kopie unter `/etc/zenitdeck/tls` ablegen, die ein Deploy-Hook bei jeder Erneuerung aktualisiert. Die Gruppe `zenitdeck` vorher anlegen; `install-panel.sh` verwendet eine vorhandene Gruppe:
+
+```bash
+sudo certbot certonly --standalone -d deck.example.org     # Port 80 muss erreichbar sein
+getent group zenitdeck >/dev/null || sudo groupadd --system zenitdeck
+sudo install -d -m 0750 -o root -g zenitdeck /etc/zenitdeck /etc/zenitdeck/tls
+sudo install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+sudo tee /etc/letsencrypt/renewal-hooks/deploy/zenitdeck >/dev/null <<'EOF'
+#!/bin/sh
+set -eu
+case "$RENEWED_LINEAGE" in */deck.example.org) ;; *) exit 0 ;; esac
+install -m 0644 -o root -g zenitdeck "$RENEWED_LINEAGE/fullchain.pem" /etc/zenitdeck/tls/fullchain.pem
+install -m 0640 -o root -g zenitdeck "$RENEWED_LINEAGE/privkey.pem"   /etc/zenitdeck/tls/privkey.pem
+EOF
+sudo chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/zenitdeck
+sudo env RENEWED_LINEAGE=/etc/letsencrypt/live/deck.example.org /etc/letsencrypt/renewal-hooks/deploy/zenitdeck   # erste Kopie
+```
+
+Danach `install-panel.sh … --tls-cert /etc/zenitdeck/tls/fullchain.pem --tls-key /etc/zenitdeck/tls/privkey.pem`.
+
+Port 443 statt 8080 (`http.listen ":443"`) braucht `CAP_NET_BIND_SERVICE`, per `systemctl edit zenitdeck-panel`:
+
+```ini
+[Service]
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+PrivateUsers=no
+```
+
+Alternativ 8080 lassen und 443 per Firewall-Weiterleitung (`nft`/`firewalld`) auf 8080 lenken.
+
+### 5.3 Zertifikat der internen CA (nur Test)
+
+Ohne Zertifikat und ohne Proxy liefert das Panel auf 8080 ein Zertifikat seiner internen CA aus. Browser warnen, `curl` und damit der `install.sh`-Einzeiler brechen ab. Für Tests die CA-Datei exportieren und `curl --cacert` bzw. die Trust-Stores der Clients verwenden; `zenitdeck-panel check` warnt in diesem Modus.
+
+### 5.4 Firewall
+
+Eingehend nur 443 (bzw. 8080) und 8443 öffnen; 9100 und die Datenbank nicht. Beispiel nftables-Ausschnitt: `tcp dport { 443, 8443 } accept`. Die Datenbank auf einem getrennten Server nur für die Panel-Adresse freigeben.
+
+## 6. Prüfen: `zenitdeck-panel check`
+
+```bash
+sudo zenitdeck-panelctl check            # VM
+docker compose exec panel zenitdeck-panel check
+```
+
+Geprüft werden: Rechte von `panel.json`, `panel.env` und Master-Key, gültiger Master-Key, TLS-Modus, Zertifikat (Name, Ablauf < 14 Tage), Agent-Releases (`install.sh` lieferbar), PostgreSQL-Version, TimescaleDB-Erweiterung, Schema-Version gegenüber dem Binary. Der Befehl schreibt nichts. Exit-Code 1 bei Fehlern; Warnungen (`warn`) brechen nicht ab. `--skip-db` lässt die Datenbank aus.
+
+`zenitdeck-panel healthcheck` fragt `GET /healthz` des lokalen Listeners ab (200 = Datenbank erreichbar) und dient als Container-Healthcheck.
+
+## 7. Erster Administrator
+
+Es gibt **keinen Standardbenutzer und kein Standardpasswort**. Den ersten Administrator legt ein Befehl an, der direkten Zugriff auf Datenbank und Master-Key braucht (also nur der Betreiber des Hosts):
+
+```bash
+sudo zenitdeck-panelctl admin create --username alice --role admin --display-name "Alice"
+docker compose exec panel zenitdeck-panel admin create --username alice --role admin
+kubectl -n zenitdeck exec -it deploy/zenitdeck -- zenitdeck-panel admin create --username alice --role admin
+```
+
+- Das Passwort wird zweimal ohne Echo abgefragt (mindestens die von `auth` geforderte Länge). Die Alternative `ZENITDECK_ADMIN_PASSWORD` nur in Automatisierung verwenden: Sie landet sonst in Shell-Historie und Prozessumgebung.
+- TOTP ist Pflicht. Der Befehl gibt **einmalig** die `otpauth://`-URL und das Secret aus; beides sofort in die Authenticator-App übernehmen. Die Ausgabe nicht in Logs oder Tickets kopieren (bei `kubectl exec`/`docker compose exec` landet sie nur im Terminal, nicht im Container-Log).
+- Weitere Benutzer legt ein Admin in der Oberfläche an. Der Befehl ist im Audit-Log als `user.create` (Akteur `cli`) sichtbar.
+
+## 8. Docker Compose
+
+`deploy/compose/` enthält `compose.yaml` (Panel + `timescale/timescaledb`, PostgreSQL 16) und `setup.sh`. Das Panel-Image ist distroless und läuft als UID 65532 mit schreibgeschütztem Dateisystem; die Datenbank ist nur im internen Netz erreichbar.
+
+```bash
+sudo cp -r deploy/compose /opt/zenitdeck && cd /opt/zenitdeck
+sudo ./setup.sh --version v1.4.2 --public-url https://deck.example.org --behind-proxy   # oder --tls
+sudo docker compose up -d
+sudo docker compose ps                 # panel: healthy
+sudo docker compose exec panel zenitdeck-panel releases import --fingerprint "$FP" \
+  "https://github.com/zenit-hosting-de/zenitdeck/releases/download/v1.4.2/zenitdeck-agent-releases-v1.4.2.tar.gz"
+sudo docker compose exec panel zenitdeck-panel check
+sudo docker compose exec panel zenitdeck-panel admin create --username alice --role admin
+```
+
+`setup.sh` legt einmalig an (bestehende Dateien bleiben): `secrets/master_key` (UID 65532, `0400`), `secrets/db_password` (UID 70, `0400`), `panel.env` (`ZENITDECK_DATABASE_URL`, `0600`), `panel.json` (UID 65532, `0640`) und `.env` (Image-Version, veröffentlichte Ports). Das Image sollte per Digest fest­gelegt werden (`ZENITDECK_IMAGE=ghcr.io/…/zenitdeck-panel`, `ZENITDECK_VERSION=v1.4.2@sha256:…` aus `zenitdeck-panel-image.txt`).
+
+TLS: `--behind-proxy` veröffentlicht 8080 nur auf `127.0.0.1` und vertraut dem Compose-Netz `ZENITDECK_EDGE_SUBNET` als Proxy; der Proxy läuft auf dem Host (Abschnitt 5.1). `--tls` erwartet `tls/fullchain.pem` und `tls/privkey.pem` (lesbar für UID 65532). Ohne beides gilt Abschnitt 5.3.
+
+Offline-Import: Tarball nach `./import/` legen (`chmod 0644`) und `docker compose run --rm --no-deps panel releases import --fingerprint "$FP" /import/<datei>` ausführen.
+
+## 9. Kubernetes mit Helm
+
+Nur in einem Cluster betreiben, den dieses Panel **nicht** verwaltet (ARCHITECTURE.md 11). PostgreSQL mit TimescaleDB ist nicht Teil des Charts (Abschnitt 3 oder ein Operator).
+
+```bash
+kubectl create namespace zenitdeck
+umask 077
+openssl rand -base64 32 > master.key                    # sicher aufbewahren (Abschnitt 10.1)
+read -rs DBURL
+kubectl -n zenitdeck create secret generic zenitdeck-panel \
+  --from-literal=database-url="$DBURL" --from-file=master-key=master.key
+unset DBURL
+
+helm install zenitdeck deploy/helm/zenitdeck -n zenitdeck \
+  --set image.digest=sha256:… \
+  --set config.public_url=https://deck.example.org \
+  --set config.agent.endpoint=deck.example.org:8443 \
+  --set persistence.enabled=true \
+  --set releases.import.enabled=true \
+  --set releases.import.version=v1.4.2 \
+  --set releases.import.fingerprint="$FP" \
+  --set networkPolicy.enabled=true \
+  --set ingress.enabled=true --set ingress.className=nginx
+```
+
+- Der Master-Key wird standardmäßig als Datei eingehängt (`existingSecret.masterKeyAsFile: true`, `ZENITDECK_MASTER_KEY_FILE`), nicht als Umgebungsvariable.
+- `persistence.enabled=true` wird für den Betrieb empfohlen: Ohne PersistentVolume liegt `releases_dir` in einem `emptyDir` und ist nach jedem Pod-Neustart leer (`install.sh` antwortet dann mit 503, bis wieder importiert wurde).
+- Agent-Release: Mit `releases.import.enabled` übernimmt der Init-Container `import-releases` bei jedem Start das signierte Release (`releases.import.version` oder eine eigene https-URL in `releases.import.url`; der Pod braucht dafür Ausgang zu GitHub bzw. zum Spiegel). Unveränderte Versionen werden übersprungen. Ohne den Init-Container von Hand:
+  ```bash
+  kubectl -n zenitdeck exec deploy/zenitdeck -- zenitdeck-panel releases import --fingerprint "$FP" \
+    https://github.com/zenit-hosting-de/zenitdeck/releases/download/v1.4.2/zenitdeck-agent-releases-v1.4.2.tar.gz
+  ```
+- Der Agent-Port braucht einen L4-LoadBalancer bzw. TCP-/SNI-Passthrough (Service `…-agent`), die Ingress nur für 8080 (Annotationen für WebSockets und Body-Größe siehe `values.yaml`).
+- Erster Administrator: Abschnitt 7. Prüfen: `kubectl -n zenitdeck exec deploy/zenitdeck -- zenitdeck-panel check`.
+- `networkPolicy.enabled=true` legt eine NetworkPolicy an, die eingehend nur 8080 (optional nur von `networkPolicy.httpFrom`, z. B. dem Ingress-Controller) und 8443 zulässt; der Metrik-Port nur von `networkPolicy.metricsFrom`, wenn er veröffentlicht ist. Sie wirkt nur mit einem CNI, das NetworkPolicies durchsetzt.
+
+## 10. Backup und Wiederherstellung
+
+### 10.1 Was gesichert werden muss
+
+| Was | Warum | Wie |
+|---|---|---|
+| Datenbank | Server, Benutzer, Audit-Log, Jobs, Metriken, **versiegelt**: interne CA, Signierschlüssel, alle Zugangsdaten | `zenitdeck-panel-backup` (täglich per Timer), `pg_dump` |
+| **Master-Key** | Ohne ihn sind CA, Signierschlüssel und alle Secrets in der Datenbank unbrauchbar: alle Agents müssten neu registriert werden. | **Einmalig, getrennt von den Datenbank-Backups**: offline, Passwort-Safe, Tresor |
+| `panel.json`, `panel.env`, `tls/` | Konfiguration | im Backup enthalten (`config.tar.gz`, ohne Master-Key) |
+| `releases_dir` | wiederherstellbar per `releases import` | optional (`--with-releases`) |
+
+Datenbank-Dump und Master-Key nie am selben Ort ablegen: Wer beides hat, kann alle gespeicherten Geheimnisse entschlüsseln (SECURITY.md 4.7).
+
+```bash
+sudo install -m 0400 /etc/zenitdeck/master.key /media/usb/zenitdeck-master.key   # Beispiel: Offline-Kopie
+```
+
+### 10.2 VM
+
+`zenitdeck-panel-backup.timer` erstellt täglich `/var/backups/zenitdeck/<Zeitstempel>/` mit `panel.dump` (pg_dump, Custom-Format), `config.tar.gz`, `meta.txt` (Versionen von Panel, PostgreSQL, TimescaleDB, Schema) und `SHA256SUMS` und behält die letzten 14. `pg_dump` muss mindestens die Hauptversion des Servers haben. Optionen per `systemctl edit zenitdeck-panel-backup.service` (`--keep 30`, `--dest`, `--with-releases`). Die Backups zusätzlich verschlüsselt auf ein anderes System kopieren (z. B. restic oder borg).
+
+```bash
+sudo systemctl start zenitdeck-panel-backup.service     # sofort
+sudo journalctl -u zenitdeck-panel-backup
+```
+
+### 10.3 Wiederherstellung (VM)
+
+1. Neue VM nach Abschnitt 3 und 4 aufsetzen **ohne** sie zu starten (`install-panel.sh --no-start`), dann den **ursprünglichen** Master-Key nach `/etc/zenitdeck/master.key` legen (`root:zenitdeck 0640`) und `panel.json`/`panel.env`/`tls/` aus `config.tar.gz` übernehmen.
+2. Leere Datenbank mit derselben Rolle anlegen, TimescaleDB in **derselben Version** wie in `meta.txt` (`CREATE EXTENSION timescaledb VERSION '…'`).
+3. Wiederherstellen; für TimescaleDB braucht das Script eine Superuser-Verbindung zur Zieldatenbank (`timescaledb_pre_restore()`/`post_restore()`):
+   ```bash
+   read -rs ADMINURL     # z. B. postgres://postgres:…@127.0.0.1/zenitdeck
+   sudo env ZENITDECK_RESTORE_ADMIN_URL="$ADMINURL" zenitdeck-panel-restore --yes /var/backups/zenitdeck/<Zeitstempel>
+   ```
+4. `sudo zenitdeck-panelctl audit verify && sudo zenitdeck-panelctl check`, dann `sudo systemctl enable --now zenitdeck-panel`.
+
+Agents verbinden sich danach von selbst wieder: CA und Signierschlüssel liegen in der Datenbank. Daten, die nach dem Backup entstanden sind (neu registrierte Server, Audit-Einträge), fehlen; solche Server neu registrieren.
+
+### 10.4 Docker Compose
+
+```bash
+cd /opt/zenitdeck
+docker compose exec -T db pg_dump -U zenitdeck -d zenitdeck -Fc > zenitdeck-$(date -u +%Y%m%dT%H%M%SZ).dump
+tar -czf zenitdeck-config.tar.gz panel.json panel.env .env tls      # secrets/master_key getrennt sichern!
+```
+
+Wiederherstellung in eine leere Datenbank (der Compose-Datenbankbenutzer ist Superuser):
+
+```bash
+docker compose stop panel
+docker compose exec -T db psql -U zenitdeck -d postgres -c 'DROP DATABASE zenitdeck' -c 'CREATE DATABASE zenitdeck'
+docker compose exec -T db psql -U zenitdeck -d zenitdeck -c 'SELECT timescaledb_pre_restore()'
+docker compose exec -T db pg_restore -U zenitdeck -d zenitdeck --exit-on-error < zenitdeck-….dump
+docker compose exec -T db psql -U zenitdeck -d zenitdeck -c 'SELECT timescaledb_post_restore()'
+docker compose start panel && docker compose exec panel zenitdeck-panel audit verify
+```
+
+### 10.5 Helm
+
+Die Datenbank liegt außerhalb des Charts; ihr Backup gehört zum Datenbankbetrieb (pg_dump wie in 10.2 oder Backup des Operators). Den Master-Key aus dem Secret einmalig getrennt sichern (`kubectl -n zenitdeck get secret zenitdeck-panel -o jsonpath='{.data.master-key}' | base64 -d`), `values.yaml` versionieren.
+
+## 11. Update
+
+Migrationen laufen nur vorwärts. **Vor jedem Update ein Backup**; ein Downgrade geht nur durch Wiederherstellen dieses Backups. `zenitdeck-panel check` meldet einen Fehler, wenn das Datenbankschema neuer ist als das Binary. Release-Hinweise (Upgrade-Notes) vorher lesen.
+
+VM:
+
+```bash
+sudo bash install-panel.sh --upgrade --version v1.5.0 --key-fingerprint "$FP"
+```
+
+Das Script prüft das neue Release, führt `zenitdeck-panel-backup` aus, stoppt den Dienst, ersetzt Binary, Units und Hilfsprogramme (das alte Binary bleibt als `/usr/local/bin/zenitdeck-panel.previous`), migriert, startet und wartet auf `/healthz`. Schlägt die Migration fehl, bleibt der Dienst gestoppt: Ursache beheben oder Backup wiederherstellen und `zenitdeck-panel.previous` zurückkopieren. Das neue Agent-Release wird mit importiert; verbundene Agents aktualisiert man danach (INSTALL-AGENT.md 5).
+
+Docker Compose: Backup (10.4), `ZENITDECK_VERSION` in `.env` ändern, `docker compose pull && docker compose up -d`, dann neues Agent-Release importieren. Das TimescaleDB-Image nur bewusst aktualisieren (Erweiterungsversion danach mit `ALTER EXTENSION timescaledb UPDATE;` anheben).
+
+Helm: Backup, dann `helm upgrade zenitdeck deploy/helm/zenitdeck -n zenitdeck --reuse-values --set image.digest=sha256:… --set releases.import.version=v1.5.0`. Die Strategie `Recreate` stellt sicher, dass nie zwei Versionen gleichzeitig migrieren.
+
+## 12. Deinstallation
+
+1. Zuerst die Agents entfernen oder einem anderen Panel zuordnen (INSTALL-AGENT.md 6). Server im Panel löschen widerruft ihre Zertifikate.
+2. Letztes Backup erstellen und den Master-Key aufbewahren, falls die Daten noch gebraucht werden könnten.
+3. Entfernen:
+   - VM: `sudo zenitdeck-panel-uninstall` entfernt Dienst, Units und Binaries und behält Konfiguration, Master-Key, Releases, Backups, Benutzer und das Deinstallationsprogramm selbst. `sudo zenitdeck-panel-uninstall --purge --yes` (auch direkt im Anschluss) löscht zusätzlich `/etc/zenitdeck` **einschließlich des Master-Keys**, `releases_dir`, `/var/backups/zenitdeck`, den Benutzer und sich selbst. Die Datenbank wird nie gelöscht; danach als Superuser `DROP DATABASE zenitdeck; DROP ROLE zenitdeck;`.
+   - Docker Compose: `docker compose down` (Volumes bleiben), `docker compose down -v` löscht Datenbank und Releases unwiderruflich; danach `secrets/` und `panel.env` löschen.
+   - Helm: `helm uninstall zenitdeck -n zenitdeck`. PersistentVolumeClaim und das Secret `zenitdeck-panel` bleiben bestehen und werden bei Bedarf von Hand gelöscht (`kubectl -n zenitdeck delete pvc,secret …`).
+
+## 13. zenitdeck-CLI
+
+Die CLI (`zenitdeck-cli-<os>-<arch>` im Release) prüfen wie in Abschnitt 2, dann `sudo install -m 0755 zenitdeck-cli-linux-amd64 /usr/local/bin/zenitdeck`. Sie authentifiziert sich mit einem API-Token, das ein Benutzer in der Oberfläche erzeugt (SECURITY.md 4.5); Panel-URL und Token: `zenitdeck help`. Bei einem Panel mit Zertifikat der internen CA (Abschnitt 5.3) braucht die CLI die CA-Datei.
+
+## 14. Fehlersuche
+
+| Symptom | Ursache und Abhilfe |
+|---|---|
+| `install.sh` antwortet 503 | Kein Agent-Release importiert: `releases import` (INSTALL-AGENT.md 3), `releases status`. |
+| `curl: (60) SSL certificate problem` beim Agent-Einzeiler | Panel liefert das Zertifikat der internen CA aus (Abschnitt 5). |
+| Dienst startet nicht: `no master key configured` / `read master key file` | `secrets.master_key_file` falsch oder nicht lesbar für `zenitdeck` (`root:zenitdeck 0640`). |
+| `database url missing` | `ZENITDECK_DATABASE_URL` in `/etc/zenitdeck/panel.env` leer. |
+| `install-panel.sh`: `… is not readable by the service user zenitdeck` | Zertifikat oder Schlüssel nur für root lesbar: Kopie unter `/etc/zenitdeck/tls` mit `root:zenitdeck 0640` (Abschnitt 5.2). |
+| Backup: `server version mismatch` | `pg_dump` älter als der Server: `postgresql-client-16` (oder neuer) aus PGDG installieren (Abschnitt 3.1). |
+| `/healthz` 503, Healthcheck `unhealthy` | Datenbank nicht erreichbar (`journalctl -u zenitdeck-panel`, `check`). |
+| `check`: `timescaledb … not created` | Erweiterung nach dem ersten Start angelegt: Metriken bleiben in normalen Tabellen. Bei einer neuen Installation Datenbank neu anlegen (Abschnitt 3.3). |
+| `check`: Schema neuer als Binary | Älteres Binary gegen eine bereits migrierte Datenbank: neueres Binary installieren oder Backup wiederherstellen. |
+| Agents verbinden sich nicht | Port 8443 erreichbar? Kein TLS-terminierender Proxy davor? `agent.endpoint`/`agent.hostnames` passen zum Namen, den die Agents verwenden? |
