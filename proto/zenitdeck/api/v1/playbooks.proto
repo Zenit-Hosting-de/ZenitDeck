@@ -1,0 +1,241 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+import "zenitdeck/api/v1/clusters.proto";
+
+// PlaybookService manages playbooks: reusable, ordered procedures (e.g.
+// "Server härten") built only from the existing typed agent actions
+// (packages, services, sysctl, time sync, users/SSH keys, firewall). There are
+// no free-text shell commands.
+//
+// A playbook definition is JSON (schema embedded in panel/internal/playbooks):
+// typed parameters (string/int/bool/enum/list with validation) and ordered
+// steps. Each step is one typed action whose fields may reference parameters
+// with "${name}"; steps may be skipped by "when" conditions on inventory facts
+// (e.g. os_family) and may continue on error.
+//
+// Flow: PlanPlaybook resolves parameters and targets and renders the actions
+// per server (dry run, stored for a limited time); RunPlaybook executes a plan
+// as a staged rollout (panel/internal/rollout: batches, health checks, stop on
+// failure). Progress: ClusterService.WatchRollout(rollout_id); per step
+// results: GetRun.
+//
+// Access: list/get/plan/runs read-only; RunPlaybook operator; create, update
+// and delete admin. Built-in playbooks cannot be changed or deleted. Every
+// write is audited with its result.
+service PlaybookService {
+  rpc ListPlaybooks(ListPlaybooksRequest) returns (ListPlaybooksResponse);
+  rpc GetPlaybook(GetPlaybookRequest) returns (GetPlaybookResponse);
+  rpc CreatePlaybook(CreatePlaybookRequest) returns (CreatePlaybookResponse);
+  rpc UpdatePlaybook(UpdatePlaybookRequest) returns (UpdatePlaybookResponse);
+  rpc DeletePlaybook(DeletePlaybookRequest) returns (DeletePlaybookResponse);
+  // PlanPlaybook validates the parameters, resolves the targets and renders
+  // the actions per server. Nothing is executed. The plan is stored and can be
+  // run with RunPlaybook until expires_at.
+  rpc PlanPlaybook(PlanPlaybookRequest) returns (PlanPlaybookResponse);
+  // RunPlaybook starts a stored plan as rollout. Destructive playbooks need
+  // confirm_name == playbook name.
+  rpc RunPlaybook(RunPlaybookRequest) returns (RunPlaybookResponse);
+  rpc ListRuns(ListPlaybookRunsRequest) returns (ListPlaybookRunsResponse);
+  rpc GetRun(GetPlaybookRunRequest) returns (GetPlaybookRunResponse);
+}
+
+message Playbook {
+  string id = 1;
+  // Unique machine name, ^[a-z0-9][a-z0-9-]{1,62}$.
+  string name = 2;
+  string title = 3;
+  string description = 4;
+  bool builtin = 5;
+  // Destructive playbooks require confirm_name on RunPlaybook.
+  bool destructive = 6;
+  // The complete definition as JSON (see panel/internal/playbooks schema).
+  string definition_json = 7;
+  uint32 step_count = 8;
+  // Action kinds used by the steps (e.g. "packages", "sysctl").
+  repeated string action_kinds = 9;
+  string updated_by = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp updated_at = 12;
+}
+
+message ListPlaybooksRequest {}
+
+message ListPlaybooksResponse {
+  repeated Playbook playbooks = 1;
+  // The JSON schema of a definition (for editors).
+  string schema_json = 2;
+}
+
+message GetPlaybookRequest {
+  string id = 1;
+}
+
+message GetPlaybookResponse {
+  Playbook playbook = 1;
+}
+
+message CreatePlaybookRequest {
+  string definition_json = 1;
+}
+
+message CreatePlaybookResponse {
+  Playbook playbook = 1;
+}
+
+message UpdatePlaybookRequest {
+  string id = 1;
+  string definition_json = 2;
+}
+
+message UpdatePlaybookResponse {
+  Playbook playbook = 1;
+}
+
+message DeletePlaybookRequest {
+  string id = 1;
+}
+
+message DeletePlaybookResponse {}
+
+message PlanPlaybookRequest {
+  string playbook_id = 1;
+  // Parameter values as JSON object (name -> value). Missing parameters use
+  // their default.
+  string params_json = 2;
+  RolloutTarget target = 3;
+  // Include servers in a maintenance window.
+  bool include_maintenance = 4;
+}
+
+message PlannedStep {
+  string step_id = 1;
+  string name = 2;
+  // Action kind, e.g. "packages", "service", "sysctl".
+  string kind = 3;
+  bool skipped = 4;
+  string skip_reason = 5;
+  bool continue_on_error = 6;
+  // The rendered action as JSON (parameters substituted).
+  string action_json = 7;
+  // Short human readable summary, e.g. "install chrony".
+  string summary = 8;
+}
+
+message PlannedServer {
+  string server_id = 1;
+  string server_name = 2;
+  // Server is skipped (maintenance, offline, no inventory).
+  bool skipped = 3;
+  string skip_reason = 4;
+  string os_family = 5;
+  repeated PlannedStep steps = 6;
+  repeated string warnings = 7;
+}
+
+message PlaybookPlan {
+  string id = 1;
+  string playbook_id = 2;
+  string playbook_name = 3;
+  bool destructive = 4;
+  // Resolved parameter values (defaults applied) as JSON object.
+  string params_json = 5;
+  RolloutTarget target = 6;
+  bool include_maintenance = 7;
+  repeated PlannedServer servers = 8;
+  repeated string warnings = 9;
+  google.protobuf.Timestamp expires_at = 10;
+}
+
+message PlanPlaybookResponse {
+  PlaybookPlan plan = 1;
+}
+
+message RunPlaybookRequest {
+  string plan_id = 1;
+  RolloutStrategy strategy = 2;
+  // Required for destructive playbooks: the playbook name.
+  string confirm_name = 3;
+}
+
+message RunPlaybookResponse {
+  string run_id = 1;
+  // ClusterService.GetRollout / WatchRollout.
+  string rollout_id = 2;
+}
+
+enum PlaybookRunStatus {
+  PLAYBOOK_RUN_STATUS_UNSPECIFIED = 0;
+  PLAYBOOK_RUN_STATUS_PLANNED = 1;
+  PLAYBOOK_RUN_STATUS_RUNNING = 2;
+  PLAYBOOK_RUN_STATUS_SUCCEEDED = 3;
+  PLAYBOOK_RUN_STATUS_FAILED = 4;
+  PLAYBOOK_RUN_STATUS_ABORTED = 5;
+  PLAYBOOK_RUN_STATUS_EXPIRED = 6;
+}
+
+enum PlaybookStepStatus {
+  PLAYBOOK_STEP_STATUS_UNSPECIFIED = 0;
+  PLAYBOOK_STEP_STATUS_PENDING = 1;
+  PLAYBOOK_STEP_STATUS_RUNNING = 2;
+  PLAYBOOK_STEP_STATUS_SUCCEEDED = 3;
+  PLAYBOOK_STEP_STATUS_FAILED = 4;
+  PLAYBOOK_STEP_STATUS_SKIPPED = 5;
+  // Failed, but the step has continue_on_error.
+  PLAYBOOK_STEP_STATUS_FAILED_IGNORED = 6;
+}
+
+message PlaybookRunStep {
+  string server_id = 1;
+  string server_name = 2;
+  uint32 index = 3;
+  string step_id = 4;
+  string name = 5;
+  string kind = 6;
+  PlaybookStepStatus status = 7;
+  string error = 8;
+  // Action result as JSON (may be empty).
+  string result_json = 9;
+  google.protobuf.Timestamp started_at = 10;
+  google.protobuf.Timestamp finished_at = 11;
+}
+
+message PlaybookRun {
+  string id = 1;
+  string playbook_id = 2;
+  string playbook_name = 3;
+  PlaybookRunStatus status = 4;
+  string params_json = 5;
+  RolloutTarget target = 6;
+  string rollout_id = 7;
+  uint32 server_count = 8;
+  string created_by = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp started_at = 11;
+  google.protobuf.Timestamp finished_at = 12;
+  // Only in GetRun.
+  repeated PlaybookRunStep steps = 13;
+  // Only in GetRun: the stored plan.
+  PlaybookPlan plan = 14;
+}
+
+message ListPlaybookRunsRequest {
+  // Optional filter.
+  string playbook_id = 1;
+  // 0 = default (50), at most 200.
+  uint32 limit = 2;
+}
+
+message ListPlaybookRunsResponse {
+  repeated PlaybookRun runs = 1;
+}
+
+message GetPlaybookRunRequest {
+  string id = 1;
+}
+
+message GetPlaybookRunResponse {
+  PlaybookRun run = 1;
+}

@@ -1,0 +1,48 @@
+{
+  "id": "palworld",
+  "name": "Palworld",
+  "description": "Palworld dedicated server (Steam app 2394010, installed with SteamCMD).",
+  "revision": 1,
+  "installer": "steamcmd",
+  "steam": {"app_id": 2394010},
+  "default_version": "public",
+  "version_label": "Steam branch (empty = public)",
+  "min_memory_mb": 8192,
+  "settings": [
+    {"key": "server_name", "label": "Server name", "type": "string", "default": "ZenitDeck Palworld", "min_length": 1, "max_length": 64},
+    {"key": "server_description", "label": "Description", "type": "string", "default": "", "max_length": 128},
+    {"key": "server_password", "label": "Server password (empty = none)", "type": "secret", "min_length": 0, "max_length": 64, "pattern": "^[A-Za-z0-9._-]*$"},
+    {"key": "admin_password", "label": "Admin / RCON password", "type": "secret", "generate": true, "min_length": 12, "max_length": 64, "pattern": "^[A-Za-z0-9._-]+$"},
+    {"key": "max_players", "label": "Max. players", "type": "int", "default": "32", "min": 1, "max": 32},
+    {"key": "port", "label": "Game port (UDP)", "type": "port", "default": "8211"},
+    {"key": "rcon_port", "label": "RCON port", "type": "port", "default": "25575"},
+    {"key": "pvp", "label": "PvP", "type": "bool", "default": "false"},
+    {"key": "death_penalty", "label": "Death penalty", "type": "enum", "default": "All", "options": ["None", "Item", "ItemAndEquipment", "All"]}
+  ],
+  "ports": [
+    {"name": "game", "protocol": "udp", "setting": "port"},
+    {"name": "rcon", "protocol": "tcp", "setting": "rcon_port"}
+  ],
+  "console": {
+    "type": "rcon",
+    "port_setting": "rcon_port",
+    "password_setting": "admin_password",
+    "players_command": "ShowPlayers",
+    "players_mode": "lines",
+    "players_skip_lines": 1,
+    "players_max_setting": "max_players"
+  },
+  "start": {
+    "command": "{{install_dir}}/PalServer.sh",
+    "args": ["-port={{port}}", "-players={{max_players}}", "-useperfthreads", "-NoAsyncLoadingThread", "-UseMultithreadForDS"],
+    "stop_signal": "SIGINT",
+    "stop_timeout_seconds": 60
+  },
+  "config_files": [
+    {
+      "path": "Pal/Saved/Config/LinuxServer/PalWorldSettings.ini",
+      "format": "ini",
+      "content": "; Managed by ZenitDeck. Changes are overwritten; use the panel settings.\n[/Script/Pal.PalGameWorldSettings]\nOptionSettings=(ServerName=\"{{server_name}}\",ServerDescription=\"{{server_description}}\",ServerPassword=\"{{server_password}}\",AdminPassword=\"{{admin_password}}\",ServerPlayerMaxNum={{max_players}},PublicPort={{port}},RCONEnabled=True,RCONPort={{rcon_port}},bIsPvP={{pvp|ue_bool}},DeathPenalty={{death_penalty}})\n"
+    }
+  ]
+}

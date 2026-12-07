@@ -1,0 +1,19 @@
+command: /srv/zenitdeck/gameservers/demo/server/valheim_server.x86_64
+arg: "-nographics"
+arg: "-batchmode"
+arg: "-name"
+arg: "ZenitDeck Valheim"
+arg: "-port"
+arg: "2456"
+arg: "-world"
+arg: "Dedicated"
+arg: "-password"
+arg: "Secretxxxxxx"
+arg: "-public"
+arg: "0"
+arg: "-savedir"
+arg: "/srv/zenitdeck/gameservers/demo/data"
+env: LD_LIBRARY_PATH="/srv/zenitdeck/gameservers/demo/server/linux64"
+env: SteamAppId="892970"
+port: game udp/2456
+port: query udp/2457

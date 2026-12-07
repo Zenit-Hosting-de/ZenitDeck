@@ -1,0 +1,378 @@
+syntax = "proto3";
+
+package zenitdeck.agent.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// Containers on standalone servers: Docker / Podman (Phase 3 step 1)
+//
+// ActionEnvelope.containers (field 80) carries a ContainerAction; results use
+// ActionResult fields 80-89. The agent talks to the Docker Engine API (or the
+// Podman Docker-compatible API) over the local unix socket and runs
+// "docker compose" / "podman compose" only with argument arrays inside its
+// managed project directory (default /var/lib/zenitdeck/compose/<project>).
+//
+// All operations require the local policy capability "containers".
+//
+// Identifiers are validated by the agent:
+//   - container id/name: [A-Za-z0-9][A-Za-z0-9_.-]{0,127}
+//   - image reference: Docker reference grammar
+//     ([registry[:port]/]path[:tag][@sha256:<64 hex>]), at most 255 chars
+//   - compose project name: [a-z0-9][a-z0-9_-]{0,62}
+// Containers matching the agent's protected list (names / labels, e.g. the
+// agent itself) cannot be stopped, restarted, removed or exec'd into.
+// ---------------------------------------------------------------------------
+
+message ContainerAction {
+  oneof op {
+    ContainerDetect detect = 1;
+    ListContainers list_containers = 2;
+    InspectContainer inspect_container = 3;
+    ControlContainer control = 4;
+    ListImages list_images = 5;
+    PullImage pull_image = 6;
+    RemoveImage remove_image = 7;
+    PruneImages prune_images = 8;
+    ListContainerNetworks list_networks = 9;
+    ListContainerVolumes list_volumes = 10;
+    ComposeList compose_list = 11;
+    ComposeUp compose_up = 12;
+    ComposeDown compose_down = 13;
+    ComposePs compose_ps = 14;
+    ContainerStatsQuery stats = 15;
+    // Stream-only operations: valid only as the authorization of a data
+    // stream (container logs / container exec). Sent as a plain action they
+    // are verified but their execution fails.
+    ContainerLogs logs = 16;
+    ContainerExec exec = 17;
+  }
+}
+
+// ContainerDetect returns ContainerRuntimeInfo (ActionResult.container_runtime).
+message ContainerDetect {}
+
+// ListContainers returns ContainerList.
+message ListContainers {
+  // Include stopped containers.
+  bool all = 1;
+}
+
+// InspectContainer returns ContainerDetails. Environment values are never
+// returned (they may hold secrets).
+message InspectContainer {
+  string id = 1;
+}
+
+enum ContainerOperation {
+  CONTAINER_OPERATION_UNSPECIFIED = 0;
+  CONTAINER_OPERATION_START = 1;
+  CONTAINER_OPERATION_STOP = 2;
+  CONTAINER_OPERATION_RESTART = 3;
+  CONTAINER_OPERATION_REMOVE = 4;
+}
+
+// ControlContainer starts, stops, restarts or removes a container. The result
+// is ContainerDetails after the operation (for REMOVE only the id and
+// removed = true).
+message ControlContainer {
+  string id = 1;
+  ContainerOperation op = 2;
+  // REMOVE: kill a running container first.
+  bool force = 3;
+  // STOP/RESTART: seconds to wait before killing; 0 = agent default.
+  // At most 600.
+  uint32 timeout_seconds = 4;
+}
+
+// ListImages returns ImageList.
+message ListImages {
+  // Include intermediate images.
+  bool all = 1;
+}
+
+// PullImage returns ImageOperationResult.
+message PullImage {
+  string ref = 1;
+  // Optional platform "os/arch[/variant]", e.g. "linux/arm64".
+  string platform = 2;
+}
+
+// RemoveImage returns ImageOperationResult.
+message RemoveImage {
+  string ref = 1;
+  bool force = 2;
+}
+
+// PruneImages removes unused images and returns ImageOperationResult.
+message PruneImages {
+  // true: only dangling (untagged) images; false: all unused images.
+  bool dangling_only = 1;
+}
+
+// ListContainerNetworks returns ContainerNetworkList.
+message ListContainerNetworks {}
+
+// ListContainerVolumes returns ContainerVolumeList.
+message ListContainerVolumes {}
+
+// ComposeList returns ComposeProjectList: all compose projects known from
+// container labels plus the agent-managed project directories.
+message ComposeList {}
+
+// ComposeEnvEntry is one entry of the project's .env file. Values are
+// secrets: the agent never logs them and never returns them. Names match
+// [A-Za-z_][A-Za-z0-9_]{0,127}; values must not contain NUL, newlines or
+// single quotes and are at most 4096 bytes.
+message ComposeEnvEntry {
+  string name = 1;
+  string value = 2;
+}
+
+// ComposeUp writes the project to the managed directory
+// (<compose_dir>/<project>/compose.yaml and .env, mode 0600) and runs
+// "compose up -d --remove-orphans". The result is ComposeResult.
+message ComposeUp {
+  string project = 1;
+  // The compose document. The agent enforces its compose policy (privileged,
+  // host namespaces, host mounts, docker socket, capabilities, devices,
+  // build ...) on exactly these bytes, so the document must be JSON (a
+  // subset of YAML that compose reads unchanged); the panel converts the
+  // user's YAML before signing. Size-limited (agent config, default 256 KiB).
+  string compose_yaml = 2;
+  repeated ComposeEnvEntry env = 3;
+  // Pull images before starting ("--pull always"); otherwise "missing".
+  bool pull = 4;
+}
+
+// ComposeDown runs "compose down --remove-orphans" for an agent-managed
+// project. The result is ComposeResult.
+message ComposeDown {
+  string project = 1;
+  // Dangerous: also removes the project's named volumes (data loss).
+  bool remove_volumes = 2;
+  // Also delete the managed project directory (compose.yaml, .env).
+  bool remove_files = 3;
+}
+
+// ComposePs returns ComposeResult with the project's containers.
+message ComposePs {
+  string project = 1;
+}
+
+// ContainerStatsQuery returns ContainerStatsList (one-shot sample).
+message ContainerStatsQuery {
+  // Containers to sample; empty = all running containers. At most 64.
+  repeated string ids = 1;
+}
+
+// ContainerLogs authorizes a container-logs data stream. Each StreamData
+// frame carries raw log bytes (stdout and stderr merged).
+message ContainerLogs {
+  string id = 1;
+  bool follow = 2;
+  // Number of lines from the end; 0 = all. At most 100000.
+  uint32 tail = 3;
+  // Only logs since this time (optional).
+  google.protobuf.Timestamp since = 4;
+  bool timestamps = 5;
+}
+
+// ContainerExec authorizes an interactive exec data stream: StreamData in
+// both directions, StreamResize for TTY sessions, StreamClose carries the
+// exit code.
+message ContainerExec {
+  string id = 1;
+  // Command as argument array (no shell interpolation by the agent).
+  // 1-64 arguments, each at most 4096 bytes, no NUL.
+  repeated string cmd = 2;
+  bool tty = 3;
+  // Optional user "name|uid[:group|gid]".
+  string user = 4;
+  // Optional absolute working directory.
+  string workdir = 5;
+  // Initial terminal size (TTY only).
+  uint32 cols = 6;
+  uint32 rows = 7;
+}
+
+// --- results ---------------------------------------------------------------
+
+message ContainerRuntimeInfo {
+  // "docker" or "podman"; empty if no runtime answered.
+  string runtime = 1;
+  bool available = 2;
+  string version = 3;
+  string api_version = 4;
+  string os = 5;
+  string arch = 6;
+  bool rootless = 7;
+  bool compose_available = 8;
+  string compose_version = 9;
+  string socket_path = 10;
+  uint32 containers_total = 11;
+  uint32 containers_running = 12;
+  uint32 images = 13;
+  string storage_driver = 14;
+  // Why the runtime or compose is unavailable (empty otherwise).
+  string error = 15;
+}
+
+message ContainerPort {
+  string ip = 1;
+  uint32 private_port = 2;
+  uint32 public_port = 3;
+  string protocol = 4;
+}
+
+message Container {
+  string id = 1;
+  repeated string names = 2;
+  string image = 3;
+  string image_id = 4;
+  string command = 5;
+  google.protobuf.Timestamp created = 6;
+  // created, running, paused, restarting, removing, exited, dead
+  string state = 7;
+  string status = 8;
+  map<string, string> labels = 9;
+  repeated ContainerPort ports = 10;
+  string compose_project = 11;
+  string compose_service = 12;
+  // Matches the agent's protected list.
+  bool protected = 13;
+}
+
+message ContainerList {
+  repeated Container containers = 1;
+}
+
+message ContainerMount {
+  // bind, volume, tmpfs ...
+  string type = 1;
+  string name = 2;
+  string source = 3;
+  string destination = 4;
+  bool read_write = 5;
+}
+
+message ContainerDetails {
+  Container container = 1;
+  uint32 restart_count = 2;
+  google.protobuf.Timestamp started_at = 3;
+  google.protobuf.Timestamp finished_at = 4;
+  int32 exit_code = 5;
+  string health = 6;
+  repeated ContainerMount mounts = 7;
+  repeated string networks = 8;
+  bool privileged = 9;
+  string network_mode = 10;
+  string restart_policy = 11;
+  bool tty = 12;
+  // Names of the environment variables only (values are never returned).
+  repeated string env_names = 13;
+  // Set after CONTAINER_OPERATION_REMOVE.
+  bool removed = 14;
+}
+
+message Image {
+  string id = 1;
+  repeated string repo_tags = 2;
+  repeated string repo_digests = 3;
+  int64 size_bytes = 4;
+  google.protobuf.Timestamp created = 5;
+  // Number of containers using the image; -1 if unknown.
+  int64 containers = 6;
+  bool dangling = 7;
+}
+
+message ImageList {
+  repeated Image images = 1;
+}
+
+message ImageOperationResult {
+  // PullImage: the pulled reference and its digest.
+  string ref = 1;
+  string digest = 2;
+  // Last status line of the pull.
+  string status = 3;
+  repeated string untagged = 4;
+  repeated string deleted = 5;
+  uint64 space_reclaimed_bytes = 6;
+}
+
+message ContainerNetwork {
+  string id = 1;
+  string name = 2;
+  string driver = 3;
+  string scope = 4;
+  bool internal = 5;
+  map<string, string> labels = 6;
+}
+
+message ContainerNetworkList {
+  repeated ContainerNetwork networks = 1;
+}
+
+message ContainerVolume {
+  string name = 1;
+  string driver = 2;
+  string mountpoint = 3;
+  string scope = 4;
+  map<string, string> labels = 5;
+  google.protobuf.Timestamp created = 6;
+}
+
+message ContainerVolumeList {
+  repeated ContainerVolume volumes = 1;
+}
+
+message ComposeProject {
+  string name = 1;
+  // Summary such as "running(3)", "exited(1)".
+  string status = 2;
+  uint32 containers_running = 3;
+  uint32 containers_total = 4;
+  // The project lives in the agent's managed directory (can be updated and
+  // taken down through the panel).
+  bool managed = 5;
+  string working_dir = 6;
+}
+
+message ComposeProjectList {
+  repeated ComposeProject projects = 1;
+}
+
+message ComposeService {
+  string service = 1;
+  string container_id = 2;
+  string container_name = 3;
+  string image = 4;
+  string state = 5;
+  string status = 6;
+}
+
+message ComposeResult {
+  string project = 1;
+  repeated ComposeService services = 2;
+  // Combined compose output (truncated to the agent's output limit).
+  string output = 3;
+  bool output_truncated = 4;
+}
+
+message ContainerStats {
+  string id = 1;
+  string name = 2;
+  double cpu_percent = 3;
+  uint64 memory_usage_bytes = 4;
+  uint64 memory_limit_bytes = 5;
+  uint64 network_rx_bytes = 6;
+  uint64 network_tx_bytes = 7;
+  uint64 block_read_bytes = 8;
+  uint64 block_write_bytes = 9;
+  uint64 pids = 10;
+}
+
+message ContainerStatsList {
+  repeated ContainerStats stats = 1;
+}

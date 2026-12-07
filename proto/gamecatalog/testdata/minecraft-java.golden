@@ -1,0 +1,30 @@
+command: /usr/bin/java
+arg: "-Xms2048M"
+arg: "-Xmx2048M"
+arg: "-jar"
+arg: "server.jar"
+arg: "nogui"
+port: game tcp/25565
+port: rcon tcp/25575
+--- file eula.txt
+# Accepted in ZenitDeck by the operator who created the instance.
+eula=true
+--- file server.properties
+# Managed by ZenitDeck. Changes are overwritten; use the panel settings.
+motd=A ZenitDeck Minecraft server
+max-players=20
+server-port=25565
+enable-rcon=true
+rcon.port=25575
+rcon.password=Secretxxxxxxxxxxxx
+broadcast-rcon-to-ops=false
+difficulty=normal
+gamemode=survival
+online-mode=true
+pvp=true
+white-list=false
+enforce-whitelist=false
+view-distance=10
+level-name=world
+level-seed=
+enable-query=false

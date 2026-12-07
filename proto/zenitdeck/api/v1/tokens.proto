@@ -1,0 +1,88 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+import "zenitdeck/api/v1/auth.proto";
+
+// ---------------------------------------------------------------------------
+// API tokens (Phase 3 step 2, docs/ARCHITECTURE.md 2.6, SECURITY.md 4.5)
+// ---------------------------------------------------------------------------
+
+// APITokenService manages the personal API tokens of panel users. An API
+// token ("zdp_...") authenticates Connect requests with the header
+// "Authorization: Bearer zdp_..." (CLI `zenitdeck`, automation). It is bound
+// to its user and acts with the smaller of the token role and the user's
+// current role; it stops working when the user is disabled, locked or deleted,
+// when it expires or when it is revoked. Only a SHA-256 hash of the secret is
+// stored; the secret is returned once by CreateToken.
+//
+// Access (panel/internal/apitokensapi.Policy): every procedure needs a fully
+// authenticated read-only principal; the handler restricts callers to their
+// own tokens (all_users and revoking foreign tokens: admin). CreateToken with
+// dangerous=true needs a browser session with a fresh second factor (an API
+// token cannot create a dangerous token). Create and revoke are audited.
+service APITokenService {
+  rpc ListTokens(ListAPITokensRequest) returns (ListAPITokensResponse);
+  // CreateToken returns the secret once.
+  rpc CreateToken(CreateAPITokenRequest) returns (CreateAPITokenResponse);
+  rpc RevokeToken(RevokeAPITokenRequest) returns (RevokeAPITokenResponse);
+}
+
+message APIToken {
+  string id = 1;
+  string user_id = 2;
+  string username = 3;
+  string name = 4;
+  // Maximum role of the token (effective role: min(role, user role)).
+  Role role = 5;
+  // The token may call procedures that require a fresh second factor
+  // (created with a fresh second factor, shorter maximum lifetime).
+  bool dangerous = 6;
+  // First characters of the secret ("zdp_AbCd"), to recognize a token.
+  string prefix = 7;
+  google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp expires_at = 9;
+  google.protobuf.Timestamp revoked_at = 10;
+  google.protobuf.Timestamp last_used_at = 11;
+  string last_used_ip = 12;
+  // Username of the user that revoked the token (may differ from the owner).
+  string revoked_by = 13;
+}
+
+message ListAPITokensRequest {
+  // Admins only: list the tokens of all users.
+  bool all_users = 1;
+  // Also list revoked and expired tokens (until they are cleaned up).
+  bool include_ended = 2;
+}
+
+message ListAPITokensResponse {
+  repeated APIToken tokens = 1;
+}
+
+message CreateAPITokenRequest {
+  // 1..64 characters, letters, digits, space and "._-:@" .
+  string name = 1;
+  // ROLE_UNSPECIFIED means the caller's current role. Must not exceed it.
+  Role role = 2;
+  // Unset = now + api_tokens.default_ttl; at most api_tokens.max_ttl
+  // (api_tokens.dangerous_max_ttl for dangerous tokens) in the future.
+  google.protobuf.Timestamp expires_at = 3;
+  // See APIToken.dangerous. Needs a session with a fresh second factor.
+  bool dangerous = 4;
+}
+
+message CreateAPITokenResponse {
+  APIToken token = 1;
+  // "zdp_..." (shown once, only a hash is stored).
+  string secret = 2;
+}
+
+message RevokeAPITokenRequest {
+  string id = 1;
+}
+
+message RevokeAPITokenResponse {
+  APIToken token = 1;
+}

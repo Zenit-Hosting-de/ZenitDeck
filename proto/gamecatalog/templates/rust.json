@@ -1,0 +1,46 @@
+{
+  "id": "rust",
+  "name": "Rust",
+  "description": "Rust dedicated server (Steam app 258550, installed with SteamCMD). Console via WebRCON bound to 127.0.0.1.",
+  "revision": 1,
+  "installer": "steamcmd",
+  "steam": {"app_id": 258550},
+  "default_version": "public",
+  "version_label": "Steam branch (empty = public)",
+  "min_memory_mb": 12288,
+  "settings": [
+    {"key": "server_name", "label": "Server name", "type": "string", "default": "ZenitDeck Rust", "min_length": 1, "max_length": 64},
+    {"key": "server_description", "label": "Description", "type": "string", "default": "", "max_length": 128},
+    {"key": "max_players", "label": "Max. players", "type": "int", "default": "50", "min": 1, "max": 500},
+    {"key": "world_size", "label": "World size", "type": "int", "default": "3500", "min": 1000, "max": 6000},
+    {"key": "seed", "label": "Map seed", "type": "int", "default": "12345", "min": 0, "max": 2147483647, "immutable": true},
+    {"key": "port", "label": "Game port (UDP)", "type": "port", "default": "28015"},
+    {"key": "query_port", "label": "Query port (UDP)", "type": "port", "default": "28017"},
+    {"key": "rcon_port", "label": "WebRCON port (localhost)", "type": "port", "default": "28016"},
+    {"key": "rcon_password", "label": "RCON password", "type": "secret", "generate": true, "min_length": 12, "max_length": 64, "pattern": "^[A-Za-z0-9._-]+$"}
+  ],
+  "ports": [
+    {"name": "game", "protocol": "udp", "setting": "port"},
+    {"name": "query", "protocol": "udp", "setting": "query_port"},
+    {"name": "rcon", "protocol": "tcp", "setting": "rcon_port"}
+  ],
+  "console": {
+    "type": "webrcon",
+    "port_setting": "rcon_port",
+    "password_setting": "rcon_password",
+    "players_command": "serverinfo",
+    "players_mode": "json",
+    "players_json_online": "Players",
+    "players_json_max": "MaxPlayers"
+  },
+  "start": {
+    "command": "{{install_dir}}/RustDedicated",
+    "args": ["-batchmode", "-nographics", "-logfile", "-", "+server.port", "{{port}}", "+server.queryport", "{{query_port}}", "+server.hostname", "{{server_name}}", "+server.description", "{{server_description}}", "+server.maxplayers", "{{max_players}}", "+server.worldsize", "{{world_size}}", "+server.seed", "{{seed}}", "+server.identity", "zenitdeck", "+rcon.ip", "127.0.0.1", "+rcon.port", "{{rcon_port}}", "+rcon.password", "{{rcon_password}}", "+rcon.web", "1"],
+    "env": {
+      "LD_LIBRARY_PATH": "{{install_dir}}/RustDedicated_Data/Plugins/x86_64"
+    },
+    "stop_signal": "SIGTERM",
+    "stop_timeout_seconds": 120
+  },
+  "config_files": []
+}

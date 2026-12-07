@@ -1,0 +1,35 @@
+{
+  "id": "valheim",
+  "name": "Valheim",
+  "description": "Valheim dedicated server (Steam app 896660, installed with SteamCMD). Valheim has no remote console; the live console shows the server output only.",
+  "revision": 1,
+  "installer": "steamcmd",
+  "steam": {"app_id": 896660},
+  "default_version": "public",
+  "version_label": "Steam branch (empty = public)",
+  "min_memory_mb": 4096,
+  "settings": [
+    {"key": "server_name", "label": "Server name", "type": "string", "default": "ZenitDeck Valheim", "min_length": 1, "max_length": 64},
+    {"key": "world_name", "label": "World name", "type": "string", "default": "Dedicated", "pattern": "^[A-Za-z0-9_-]{1,32}$", "immutable": true},
+    {"key": "server_password", "label": "Server password (min. 5 characters)", "type": "secret", "generate": true, "min_length": 5, "max_length": 64, "pattern": "^[A-Za-z0-9._-]+$"},
+    {"key": "port", "label": "Game port (UDP, also uses port + 1)", "type": "port", "default": "2456", "max": 65534},
+    {"key": "public", "label": "List in the server browser", "type": "bool", "default": "false"},
+    {"key": "crossplay", "label": "Crossplay", "type": "bool", "default": "false"}
+  ],
+  "ports": [
+    {"name": "game", "protocol": "udp", "setting": "port"},
+    {"name": "query", "protocol": "udp", "setting": "port", "offset": 1}
+  ],
+  "console": {"type": "none"},
+  "start": {
+    "command": "{{install_dir}}/valheim_server.x86_64",
+    "args": ["-nographics", "-batchmode", "-name", "{{server_name}}", "-port", "{{port}}", "-world", "{{world_name}}", "-password", "{{server_password}}", "-public", "{{public|int01}}", "-savedir", "{{data_dir}}", "{{crossplay|flag:-crossplay}}"],
+    "env": {
+      "LD_LIBRARY_PATH": "{{install_dir}}/linux64",
+      "SteamAppId": "892970"
+    },
+    "stop_signal": "SIGINT",
+    "stop_timeout_seconds": 60
+  },
+  "config_files": []
+}

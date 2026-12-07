@@ -1,0 +1,270 @@
+syntax = "proto3";
+
+package zenitdeck.agent.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// Backups (Phase 3 step 3)
+//
+// ActionEnvelope.backups (field 100) carries a BackupAction; results use
+// ActionResult fields 100-109. All operations require the local policy
+// capability "backups".
+//
+// The panel owns the backup jobs (sources, schedule, retention, S3 target);
+// every action carries the complete repository description including the S3
+// credentials and the per-job encryption key. Secrets therefore only exist in
+// the signed action (TLS 1.3 + mTLS) and in the agent's memory: the agent
+// never logs them, never writes them to disk except into 0600 option files
+// for database clients (removed right after use) and never passes them on a
+// command line (child processes get them via environment variables).
+//
+// Engines:
+//   - restic (preferred when installed, agent.json backups.restic_path):
+//     repository "s3:<endpoint>/<bucket>/<prefix>/<job_id>", password derived
+//     from the job key (HKDF-SHA256, info "zenitdeck-backup-restic-v1").
+//   - builtin: tar + gzip + AES-256-GCM (chunked STREAM construction, key
+//     derived per object from the job key with HKDF-SHA256) uploaded with S3
+//     multipart uploads below "<prefix>/<job_id>/snapshots/<snapshot_id>/",
+//     with an encrypted manifest that records the SHA-256 of every file and
+//     every object.
+//
+// Validation in the agent (docs/SECURITY.md 4.3):
+//   - job_id / snapshot_id: UUID (builtin) or restic short/long id
+//   - directory sources: absolute, clean, inside backups.allowed_roots
+//     (symlinks resolved); include/exclude globs path.Match syntax, relative
+//   - database names: [A-Za-z0-9_][A-Za-z0-9_.-]{0,62}; hosts: DNS name or IP
+//   - restore target: absolute, clean, inside backups.restore_roots; must be
+//     missing or an empty directory unless overwrite is set; archive entries
+//     are extracted through os.Root, so no entry can leave the target
+// ---------------------------------------------------------------------------
+
+message BackupAction {
+  oneof op {
+    BackupDetect detect = 1;
+    RunBackup run = 2;
+    ListBackupSnapshots list_snapshots = 3;
+    RestoreBackup restore = 4;
+    BackupRestoreTest restore_test = 5;
+    PruneBackups prune = 6;
+  }
+}
+
+enum BackupEngine {
+  BACKUP_ENGINE_UNSPECIFIED = 0;
+  // Restic if installed, else builtin.
+  BACKUP_ENGINE_AUTO = 1;
+  BACKUP_ENGINE_RESTIC = 2;
+  BACKUP_ENGINE_BUILTIN = 3;
+}
+
+// S3 compatible object storage. access_key_id and secret_access_key are
+// secrets: never logged, never part of a result.
+message BackupS3Target {
+  // https://host[:port] (http only if agent.json backups.allow_http_endpoints).
+  string endpoint = 1;
+  string bucket = 2;
+  // Optional key prefix ("a/b"), without leading/trailing slash.
+  string prefix = 3;
+  string region = 4;
+  string access_key_id = 5;
+  string secret_access_key = 6;
+  // Path-style addressing (MinIO, Ceph RGW). Default virtual-hosted style.
+  bool path_style = 7;
+}
+
+// Client side encryption. key is the 32 byte per-job key (secret).
+message BackupEncryption {
+  bytes key = 1;
+}
+
+// Repository of a backup job.
+message BackupRepository {
+  string job_id = 1;
+  BackupS3Target s3 = 2;
+  BackupEncryption encryption = 3;
+  BackupEngine engine = 4;
+}
+
+message BackupDirectorySource {
+  string path = 1;
+  // Globs relative to path (path.Match, "**" not supported); empty = all.
+  repeated string include = 2;
+  repeated string exclude = 3;
+}
+
+enum BackupDatabaseKind {
+  BACKUP_DATABASE_KIND_UNSPECIFIED = 0;
+  BACKUP_DATABASE_KIND_POSTGRES = 1;
+  BACKUP_DATABASE_KIND_MYSQL = 2;
+  BACKUP_DATABASE_KIND_MARIADB = 3;
+}
+
+// A database reachable from the server. password is a secret: passed to the
+// client via environment (postgres: PGPASSWORD) or a 0600 option file
+// (mysql/mariadb: --defaults-extra-file), never via argv.
+message BackupDatabaseSource {
+  BackupDatabaseKind kind = 1;
+  string name = 2;
+  // Empty host: local unix socket.
+  string host = 3;
+  uint32 port = 4;
+  string username = 5;
+  string password = 6;
+}
+
+message BackupSource {
+  // Stable label within the job ("dir:/srv/app", "postgres:app"), used to
+  // select sources on restore. [A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127}
+  string label = 1;
+  oneof source {
+    BackupDirectorySource directory = 2;
+    BackupDatabaseSource database = 3;
+  }
+}
+
+message BackupDetect {}
+
+message BackupEngineInfo {
+  bool restic_available = 1;
+  string restic_version = 2;
+  // Engine used for BACKUP_ENGINE_AUTO.
+  BackupEngine auto_engine = 3;
+  // Database client tools found (e.g. "pg_dump", "psql", "mysqldump").
+  repeated string tools = 4;
+  repeated string allowed_roots = 5;
+  repeated string restore_roots = 6;
+}
+
+message RunBackup {
+  BackupRepository repository = 1;
+  repeated BackupSource sources = 2;
+  // Snapshot id chosen by the panel (UUID); the builtin engine uses it as
+  // object prefix, restic as tag "zd-snap:<id>".
+  string snapshot_id = 3;
+}
+
+message BackupSourceResult {
+  string label = 1;
+  uint64 files = 2;
+  uint64 bytes = 3;
+  // SHA-256 of the uncompressed stream (builtin) or restic snapshot id.
+  string digest = 4;
+  string error = 5;
+}
+
+message BackupRunResult {
+  string snapshot_id = 1;
+  BackupEngine engine = 2;
+  uint64 files = 3;
+  // Uncompressed bytes read.
+  uint64 bytes = 4;
+  // Bytes written to the object storage.
+  uint64 stored_bytes = 5;
+  repeated BackupSourceResult sources = 6;
+  repeated string warnings = 7;
+  google.protobuf.Timestamp started_at = 8;
+  google.protobuf.Timestamp finished_at = 9;
+}
+
+message ListBackupSnapshots {
+  BackupRepository repository = 1;
+  // Maximum number of snapshots (newest first); 0 = agent default.
+  uint32 limit = 2;
+}
+
+message BackupSnapshot {
+  string id = 1;
+  google.protobuf.Timestamp time = 2;
+  BackupEngine engine = 3;
+  string hostname = 4;
+  repeated string source_labels = 5;
+  uint64 files = 6;
+  uint64 bytes = 7;
+  uint64 stored_bytes = 8;
+}
+
+message BackupSnapshotList {
+  repeated BackupSnapshot snapshots = 1;
+  bool truncated = 2;
+}
+
+message BackupDatabaseRestore {
+  // Label of the database source in the snapshot.
+  string source_label = 1;
+  // Target database (name = database to restore into). Credentials as for
+  // backups.
+  BackupDatabaseSource target = 2;
+  // Create the target database first (fails if it exists).
+  bool create = 3;
+}
+
+message RestoreBackup {
+  BackupRepository repository = 1;
+  string snapshot_id = 2;
+  // Target directory for directory sources; empty: no directory restore.
+  string target_path = 3;
+  // Restore into a non-empty directory (existing files are replaced).
+  bool overwrite = 4;
+  // Directory source labels to restore; empty = all directory sources.
+  repeated string source_labels = 5;
+  repeated BackupDatabaseRestore databases = 6;
+}
+
+message BackupRestoreResult {
+  string snapshot_id = 1;
+  uint64 files = 2;
+  uint64 bytes = 3;
+  repeated string databases = 4;
+  repeated string warnings = 5;
+}
+
+// Restores a snapshot into a temporary directory (and temporary databases
+// for database sources, created with the given connection and dropped
+// afterwards), verifies all checksums and removes everything again.
+message BackupRestoreTest {
+  BackupRepository repository = 1;
+  string snapshot_id = 2;
+  // Connections used for temporary databases, matched by source label.
+  // Database sources without an entry are only checked for integrity
+  // (checksum of the dump), not restored.
+  repeated BackupDatabaseRestore databases = 3;
+}
+
+message BackupCheck {
+  string label = 1;
+  bool ok = 2;
+  uint64 files = 3;
+  uint64 bytes = 4;
+  string message = 5;
+}
+
+message BackupRestoreTestResult {
+  string snapshot_id = 1;
+  bool ok = 2;
+  repeated BackupCheck checks = 3;
+  uint64 files_verified = 4;
+  uint64 bytes_verified = 5;
+  google.protobuf.Timestamp started_at = 6;
+  google.protobuf.Timestamp finished_at = 7;
+}
+
+message BackupRetention {
+  uint32 keep_last = 1;
+  uint32 keep_daily = 2;
+  uint32 keep_weekly = 3;
+  uint32 keep_monthly = 4;
+  uint32 keep_yearly = 5;
+}
+
+message PruneBackups {
+  BackupRepository repository = 1;
+  BackupRetention retention = 2;
+  // Report only.
+  bool dry_run = 3;
+}
+
+message BackupPruneResult {
+  repeated string removed = 1;
+  repeated string kept = 2;
+}

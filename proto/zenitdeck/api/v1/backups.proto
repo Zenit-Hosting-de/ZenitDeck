@@ -1,0 +1,485 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// Backups (Phase 3 step 3): directories and databases of standalone servers
+// (or all members of a logical cluster) on a schedule to S3 compatible
+// storage, retention, one-click restore and regular restore tests; for
+// Kubernetes clusters an optional Velero integration. See panel/internal/
+// backups (model, scheduler, job handlers), panel/internal/backupsapi
+// (handlers) and panel/internal/k8s/velero.
+//
+// Access:
+//   - BackupService
+//     - read-only: ListJobs, ListRuns.
+//     - operator: ListTargets (names only, credentials are never returned),
+//       CreateJob, UpdateJob, DeleteJob (confirm_name), RunJob,
+//       ListSnapshots, RunRestoreTest.
+//     - admin: CreateTarget, UpdateTarget, DeleteTarget (confirm_name),
+//       Restore (confirm_name == job name + fresh second factor).
+//   - VeleroService (every call runs impersonated as the ZenitDeck user, so
+//     Kubernetes RBAC applies on top):
+//     - read-only: ListBackups, ListSchedules.
+//     - operator: CreateBackup.
+//     - admin: Restore (confirm_name == backup name + fresh second factor).
+//
+// Secrets (S3 secret key and access key id, database passwords, the per-job
+// encryption key) are encrypted at rest with the panel envelope encryption,
+// sent to the agent only inside signed actions, never returned and never
+// audited. Every state-changing call is audited with its result.
+// ---------------------------------------------------------------------------
+
+service BackupService {
+  rpc ListTargets(ListBackupTargetsRequest) returns (ListBackupTargetsResponse);
+  rpc CreateTarget(CreateBackupTargetRequest) returns (BackupTarget);
+  // UpdateTarget: empty access_key_id and secret_access_key keep the stored
+  // credentials; both must be set to replace them.
+  rpc UpdateTarget(UpdateBackupTargetRequest) returns (BackupTarget);
+  // DeleteTarget fails with FailedPrecondition while jobs use the target.
+  rpc DeleteTarget(DeleteBackupTargetRequest) returns (DeleteBackupTargetResponse);
+
+  rpc ListJobs(ListBackupJobsRequest) returns (ListBackupJobsResponse);
+  rpc CreateJob(CreateBackupJobRequest) returns (BackupJob);
+  // UpdateJob: database sources with an empty password keep the stored
+  // password of the source with the same label.
+  rpc UpdateJob(UpdateBackupJobRequest) returns (BackupJob);
+  // DeleteJob removes the job and its run history; data in the bucket is
+  // kept (remove it with the storage provider's tools).
+  rpc DeleteJob(DeleteBackupJobRequest) returns (DeleteBackupJobResponse);
+  // RunJob queues a backup now (one run per server).
+  rpc RunJob(RunBackupJobRequest) returns (RunBackupJobResponse);
+  rpc ListRuns(ListBackupRunsRequest) returns (ListBackupRunsResponse);
+  // ListSnapshots asks the agent of the server for the snapshots of the job.
+  rpc ListSnapshots(ListBackupSnapshotsRequest) returns (ListBackupSnapshotsResponse);
+  // Restore queues a restore of a snapshot on the server it was taken on.
+  // Dangerous action: confirm_name must equal the job name and a fresh
+  // second factor is required.
+  rpc Restore(RestoreBackupRequest) returns (RestoreBackupResponse);
+  // RunRestoreTest queues a restore test (temporary directory / temporary
+  // database, checksum verification, cleanup).
+  rpc RunRestoreTest(RunBackupRestoreTestRequest) returns (RunBackupRestoreTestResponse);
+}
+
+service VeleroService {
+  rpc ListBackups(ListVeleroBackupsRequest) returns (ListVeleroBackupsResponse);
+  rpc CreateBackup(CreateVeleroBackupRequest) returns (CreateVeleroBackupResponse);
+  rpc ListSchedules(ListVeleroSchedulesRequest) returns (ListVeleroSchedulesResponse);
+  // Restore creates a velero.io/v1 Restore. confirm_name must equal
+  // backup_name; a fresh second factor is required.
+  rpc Restore(VeleroRestoreRequest) returns (VeleroRestoreResponse);
+}
+
+// ---------------------------------------------------------------------------
+// Targets
+
+message BackupTarget {
+  string id = 1;
+  string name = 2;
+  // https://host[:port]
+  string endpoint = 3;
+  string bucket = 4;
+  string prefix = 5;
+  string region = 6;
+  bool path_style = 7;
+  // First and last characters of the access key id, e.g. "AKIA…3XYZ".
+  string access_key_hint = 8;
+  int32 job_count = 9;
+  int32 version = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp updated_at = 12;
+}
+
+message ListBackupTargetsRequest {}
+
+message ListBackupTargetsResponse {
+  repeated BackupTarget targets = 1;
+}
+
+message CreateBackupTargetRequest {
+  string name = 1;
+  string endpoint = 2;
+  string bucket = 3;
+  string prefix = 4;
+  string region = 5;
+  bool path_style = 6;
+  string access_key_id = 7;
+  string secret_access_key = 8;
+}
+
+message UpdateBackupTargetRequest {
+  string id = 1;
+  int32 version = 2;
+  string name = 3;
+  string endpoint = 4;
+  string bucket = 5;
+  string prefix = 6;
+  string region = 7;
+  bool path_style = 8;
+  string access_key_id = 9;
+  string secret_access_key = 10;
+}
+
+message DeleteBackupTargetRequest {
+  string id = 1;
+  string confirm_name = 2;
+}
+
+message DeleteBackupTargetResponse {}
+
+// ---------------------------------------------------------------------------
+// Jobs
+
+enum BackupDatabaseType {
+  BACKUP_DATABASE_TYPE_UNSPECIFIED = 0;
+  BACKUP_DATABASE_TYPE_POSTGRES = 1;
+  BACKUP_DATABASE_TYPE_MYSQL = 2;
+  BACKUP_DATABASE_TYPE_MARIADB = 3;
+}
+
+message BackupDirectorySpec {
+  // Absolute path; must be inside the agent's backups.allowed_roots.
+  string path = 1;
+  // Globs (path.Match) relative to path; empty include = everything.
+  repeated string include = 2;
+  repeated string exclude = 3;
+}
+
+message BackupDatabaseSpec {
+  BackupDatabaseType type = 1;
+  string name = 2;
+  // Empty: local socket.
+  string host = 3;
+  uint32 port = 4;
+  string username = 5;
+  // Input only. Never returned (has_password tells whether one is stored).
+  string password = 6;
+  bool has_password = 7;
+}
+
+message BackupSourceSpec {
+  // Unique within the job: [A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127}
+  string label = 1;
+  oneof source {
+    BackupDirectorySpec directory = 2;
+    BackupDatabaseSpec database = 3;
+  }
+}
+
+message BackupRetentionSpec {
+  uint32 keep_last = 1;
+  uint32 keep_daily = 2;
+  uint32 keep_weekly = 3;
+  uint32 keep_monthly = 4;
+  uint32 keep_yearly = 5;
+}
+
+message BackupJob {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  bool enabled = 4;
+  string target_id = 5;
+  string target_name = 6;
+  // Exactly one of server_id / cluster_id (logical cluster: every member,
+  // optionally only members with cluster_role).
+  string server_id = 7;
+  string server_name = 8;
+  string cluster_id = 9;
+  string cluster_name = 10;
+  string cluster_role = 11;
+  repeated BackupSourceSpec sources = 12;
+  // Five field cron expression ("m h dom mon dow"); empty = manual only.
+  string schedule = 13;
+  // IANA time zone of the schedules (default "UTC").
+  string timezone = 14;
+  BackupRetentionSpec retention = 15;
+  // "auto" (restic if installed, else builtin), "restic" or "builtin".
+  string engine = 16;
+  bool restore_test_enabled = 17;
+  string restore_test_schedule = 18;
+  google.protobuf.Timestamp next_run_at = 19;
+  google.protobuf.Timestamp next_restore_test_at = 20;
+  BackupRun last_run = 21;
+  BackupRun last_restore_test = 22;
+  int32 version = 23;
+  google.protobuf.Timestamp created_at = 24;
+  google.protobuf.Timestamp updated_at = 25;
+}
+
+message BackupJobSpec {
+  string name = 1;
+  string description = 2;
+  bool enabled = 3;
+  string target_id = 4;
+  string server_id = 5;
+  string cluster_id = 6;
+  string cluster_role = 7;
+  repeated BackupSourceSpec sources = 8;
+  string schedule = 9;
+  string timezone = 10;
+  BackupRetentionSpec retention = 11;
+  string engine = 12;
+  bool restore_test_enabled = 13;
+  string restore_test_schedule = 14;
+}
+
+message ListBackupJobsRequest {
+  // Optional filters.
+  string server_id = 1;
+  string cluster_id = 2;
+}
+
+message ListBackupJobsResponse {
+  repeated BackupJob jobs = 1;
+}
+
+message CreateBackupJobRequest {
+  BackupJobSpec job = 1;
+}
+
+message UpdateBackupJobRequest {
+  string id = 1;
+  int32 version = 2;
+  BackupJobSpec job = 3;
+}
+
+message DeleteBackupJobRequest {
+  string id = 1;
+  string confirm_name = 2;
+}
+
+message DeleteBackupJobResponse {}
+
+// ---------------------------------------------------------------------------
+// Runs
+
+enum BackupRunKind {
+  BACKUP_RUN_KIND_UNSPECIFIED = 0;
+  BACKUP_RUN_KIND_BACKUP = 1;
+  BACKUP_RUN_KIND_RESTORE = 2;
+  BACKUP_RUN_KIND_RESTORE_TEST = 3;
+}
+
+enum BackupRunStatus {
+  BACKUP_RUN_STATUS_UNSPECIFIED = 0;
+  BACKUP_RUN_STATUS_QUEUED = 1;
+  BACKUP_RUN_STATUS_RUNNING = 2;
+  BACKUP_RUN_STATUS_SUCCEEDED = 3;
+  BACKUP_RUN_STATUS_FAILED = 4;
+  BACKUP_RUN_STATUS_CANCELED = 5;
+}
+
+message BackupRunCheck {
+  string label = 1;
+  bool ok = 2;
+  uint64 files = 3;
+  uint64 bytes = 4;
+  string message = 5;
+}
+
+message BackupRun {
+  string id = 1;
+  string job_id = 2;
+  string job_name = 3;
+  string server_id = 4;
+  string server_name = 5;
+  BackupRunKind kind = 6;
+  // "schedule" or "manual".
+  string trigger = 7;
+  BackupRunStatus status = 8;
+  string snapshot_id = 9;
+  string engine = 10;
+  uint64 files = 11;
+  uint64 bytes = 12;
+  uint64 stored_bytes = 13;
+  repeated string warnings = 14;
+  // Restore tests: one check per source (plus manifest/repository).
+  repeated BackupRunCheck checks = 15;
+  string error = 16;
+  string requested_by = 17;
+  // Restores: target directory and restored databases.
+  string target_path = 18;
+  repeated string databases = 19;
+  google.protobuf.Timestamp created_at = 20;
+  google.protobuf.Timestamp started_at = 21;
+  google.protobuf.Timestamp finished_at = 22;
+  // Job id of the job engine (progress via the updates job API).
+  string queue_job_id = 23;
+}
+
+message ListBackupRunsRequest {
+  string job_id = 1;
+  BackupRunKind kind = 2;
+  string server_id = 3;
+  // Newest first; at most limit (default 50, max 500), older than before_id.
+  int32 limit = 4;
+  string before_id = 5;
+}
+
+message ListBackupRunsResponse {
+  repeated BackupRun runs = 1;
+}
+
+message RunBackupJobRequest {
+  string id = 1;
+}
+
+message RunBackupJobResponse {
+  repeated BackupRun runs = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Snapshots, restore, restore tests
+
+message BackupSnapshotInfo {
+  string id = 1;
+  google.protobuf.Timestamp time = 2;
+  string engine = 3;
+  string hostname = 4;
+  repeated string source_labels = 5;
+  uint64 files = 6;
+  uint64 bytes = 7;
+  uint64 stored_bytes = 8;
+}
+
+message ListBackupSnapshotsRequest {
+  string job_id = 1;
+  string server_id = 2;
+  int32 limit = 3;
+}
+
+message ListBackupSnapshotsResponse {
+  repeated BackupSnapshotInfo snapshots = 1;
+  bool truncated = 2;
+}
+
+message BackupDatabaseRestoreSpec {
+  // Database source of the job (connection and credentials are taken from
+  // it).
+  string source_label = 1;
+  // Database to restore into.
+  string target_name = 2;
+  // Create target_name first (fails if it exists).
+  bool create = 3;
+}
+
+message RestoreBackupRequest {
+  string job_id = 1;
+  string server_id = 2;
+  string snapshot_id = 3;
+  // Directory restore target: must be a new or empty directory inside the
+  // agent's restore roots, unless overwrite is set. Empty: no directories.
+  string target_path = 4;
+  bool overwrite = 5;
+  // Directory sources to restore (empty: all).
+  repeated string source_labels = 6;
+  repeated BackupDatabaseRestoreSpec databases = 7;
+  // Must equal the job name.
+  string confirm_name = 8;
+}
+
+message RestoreBackupResponse {
+  BackupRun run = 1;
+}
+
+message RunBackupRestoreTestRequest {
+  string job_id = 1;
+  // Optional: only this server (default: every server of the job).
+  string server_id = 2;
+  // Optional: this snapshot (default: the newest).
+  string snapshot_id = 3;
+}
+
+message RunBackupRestoreTestResponse {
+  repeated BackupRun runs = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Velero
+
+message VeleroBackup {
+  string name = 1;
+  string phase = 2;
+  repeated string included_namespaces = 3;
+  repeated string excluded_namespaces = 4;
+  string storage_location = 5;
+  string ttl = 6;
+  string schedule_name = 7;
+  int32 errors = 8;
+  int32 warnings = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp started_at = 11;
+  google.protobuf.Timestamp completed_at = 12;
+  google.protobuf.Timestamp expires_at = 13;
+}
+
+message VeleroSchedule {
+  string name = 1;
+  string schedule = 2;
+  bool paused = 3;
+  string phase = 4;
+  repeated string included_namespaces = 5;
+  string ttl = 6;
+  google.protobuf.Timestamp last_backup_at = 7;
+}
+
+message VeleroRestore {
+  string name = 1;
+  string backup_name = 2;
+  string phase = 3;
+}
+
+message ListVeleroBackupsRequest {
+  string cluster_id = 1;
+}
+
+message ListVeleroBackupsResponse {
+  // False when the velero.io/v1 API is not served by the cluster.
+  bool installed = 1;
+  string namespace = 2;
+  repeated VeleroBackup backups = 3;
+}
+
+message CreateVeleroBackupRequest {
+  string cluster_id = 1;
+  // DNS-1123 subdomain; empty: "zenitdeck-<timestamp>".
+  string name = 2;
+  repeated string included_namespaces = 3;
+  repeated string excluded_namespaces = 4;
+  // Retention in hours (0: Velero default).
+  uint32 ttl_hours = 5;
+  string storage_location = 6;
+  bool snapshot_volumes = 7;
+}
+
+message CreateVeleroBackupResponse {
+  VeleroBackup backup = 1;
+}
+
+message ListVeleroSchedulesRequest {
+  string cluster_id = 1;
+}
+
+message ListVeleroSchedulesResponse {
+  bool installed = 1;
+  string namespace = 2;
+  repeated VeleroSchedule schedules = 3;
+}
+
+message VeleroRestoreRequest {
+  string cluster_id = 1;
+  string backup_name = 2;
+  // Optional; empty: "<backup>-restore-<timestamp>".
+  string restore_name = 3;
+  repeated string included_namespaces = 4;
+  map<string, string> namespace_mapping = 5;
+  // Must equal backup_name.
+  string confirm_name = 6;
+}
+
+message VeleroRestoreResponse {
+  VeleroRestore restore = 1;
+}

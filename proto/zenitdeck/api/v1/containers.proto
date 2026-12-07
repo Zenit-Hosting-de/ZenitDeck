@@ -1,0 +1,493 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// Containers on standalone servers (Phase 3 step 1): Docker or Podman, images,
+// volumes, networks and Compose stacks. The panel never talks to a container
+// runtime directly; every call is a signed agent action (panel/internal/
+// containers). See panel/internal/containersapi for the handlers.
+//
+// Access:
+//   - read-only: GetRuntime, List*, InspectContainer, GetContainerStats,
+//     ComposePs, ListStacks, GetStack, ListDeployments.
+//   - operator: Start/Stop/Restart/RemoveContainer, PullImage, RemoveImage,
+//     PruneImages, CreateContainerStreamTicket (logs; exec needs the
+//     configurable containers.exec_min_role, default admin, plus a fresh
+//     second factor).
+//   - admin: CreateStack, UpdateStack, DeleteStack, DeployStack, StopStack.
+//     Stacks using privileged features (privileged: true, host network/pid/
+//     ipc, cap_add, devices, bind mounts of sensitive host paths such as the
+//     container runtime socket) additionally need allow_privileged = true and
+//     a fresh second factor (privileged policy override, SECURITY.md 4.6).
+//
+// Every state-changing call is audited with its result; stack environment
+// values are encrypted at rest and never returned or audited (only keys).
+// ---------------------------------------------------------------------------
+
+service ContainerService {
+  // GetRuntime returns the container runtime of a server (docker/podman,
+  // version, rootless, compose availability).
+  rpc GetRuntime(GetContainerRuntimeRequest) returns (GetContainerRuntimeResponse);
+  rpc ListContainers(ListContainersRequest) returns (ListContainersResponse);
+  // InspectContainer returns details. Environment values are redacted (only
+  // the variable names are returned).
+  rpc InspectContainer(InspectContainerRequest) returns (InspectContainerResponse);
+  rpc StartContainer(ContainerActionRequest) returns (ContainerActionResponse);
+  rpc StopContainer(ContainerActionRequest) returns (ContainerActionResponse);
+  rpc RestartContainer(ContainerActionRequest) returns (ContainerActionResponse);
+  // RemoveContainer needs confirm_name == the container name and a fresh
+  // second factor (dangerous action, SECURITY.md 4.6).
+  rpc RemoveContainer(RemoveContainerRequest) returns (ContainerActionResponse);
+  rpc ListImages(ListContainerImagesRequest) returns (ListContainerImagesResponse);
+  rpc PullImage(PullContainerImageRequest) returns (PullContainerImageResponse);
+  rpc RemoveImage(RemoveContainerImageRequest) returns (RemoveContainerImageResponse);
+  rpc PruneImages(PruneContainerImagesRequest) returns (PruneContainerImagesResponse);
+  rpc ListVolumes(ListContainerVolumesRequest) returns (ListContainerVolumesResponse);
+  rpc ListNetworks(ListContainerNetworksRequest) returns (ListContainerNetworksResponse);
+  rpc GetContainerStats(GetContainerStatsRequest) returns (GetContainerStatsResponse);
+  // CreateContainerStreamTicket issues a one-time ticket for the WebSocket
+  // endpoints /ws/containers/logs and /ws/containers/exec.
+  rpc CreateContainerStreamTicket(CreateContainerStreamTicketRequest) returns (CreateContainerStreamTicketResponse);
+  // StartImageUpdateCheck queues a "containers.image_update_check" job that
+  // compares the local digest of the images of running containers with the
+  // registry digest.
+  rpc StartImageUpdateCheck(StartImageUpdateCheckRequest) returns (StartImageUpdateCheckResponse);
+}
+
+service ComposeService {
+  rpc ListStacks(ListComposeStacksRequest) returns (ListComposeStacksResponse);
+  rpc GetStack(GetComposeStackRequest) returns (GetComposeStackResponse);
+  rpc CreateStack(CreateComposeStackRequest) returns (CreateComposeStackResponse);
+  // UpdateStack replaces the stack definition. expected_version guards against
+  // lost updates. Environment: keys in env are set (value replaced), keys in
+  // remove_env_keys are removed, other stored keys are kept.
+  rpc UpdateStack(UpdateComposeStackRequest) returns (UpdateComposeStackResponse);
+  // DeleteStack needs confirm_name == the stack name and a fresh second
+  // factor (dangerous action, SECURITY.md 4.6). Deployed stacks are not
+  // stopped on the servers (use StopStack first).
+  rpc DeleteStack(DeleteComposeStackRequest) returns (DeleteComposeStackResponse);
+  // DeployStack queues one "containers.compose_deploy" job per server
+  // ("compose up -d") and returns their ids.
+  rpc DeployStack(DeployComposeStackRequest) returns (DeployComposeStackResponse);
+  // StopStack runs "compose down" on one server (synchronously). With
+  // remove_volumes it needs confirm_name == the stack name and a fresh
+  // second factor (the volume data is deleted).
+  rpc StopStack(StopComposeStackRequest) returns (StopComposeStackResponse);
+  rpc ListDeployments(ListComposeDeploymentsRequest) returns (ListComposeDeploymentsResponse);
+  // ComposePs lists the containers of a stack on one server.
+  rpc ComposePs(ComposePsRequest) returns (ComposePsResponse);
+}
+
+// ---------------------------------------------------------------- runtime
+
+message ContainerRuntimeInfo {
+  // "docker" or "podman"; empty when no runtime was found.
+  string kind = 1;
+  string version = 2;
+  string api_version = 3;
+  bool rootless = 4;
+  bool compose_available = 5;
+  string compose_version = 6;
+  string os = 7;
+  string arch = 8;
+}
+
+message GetContainerRuntimeRequest {
+  string server_id = 1;
+}
+
+message GetContainerRuntimeResponse {
+  bool connected = 1;
+  ContainerRuntimeInfo runtime = 2;
+}
+
+// ---------------------------------------------------------------- containers
+
+message ContainerPort {
+  string ip = 1;
+  uint32 private_port = 2;
+  uint32 public_port = 3;
+  string protocol = 4;
+}
+
+message ContainerMount {
+  // "bind", "volume", "tmpfs".
+  string type = 1;
+  string source = 2;
+  string destination = 3;
+  bool read_only = 4;
+}
+
+message Container {
+  string id = 1;
+  string name = 2;
+  string image = 3;
+  string image_id = 4;
+  // created, running, paused, restarting, exited, dead.
+  string state = 5;
+  string status = 6;
+  google.protobuf.Timestamp created_at = 7;
+  repeated ContainerPort ports = 8;
+  map<string, string> labels = 9;
+  // Compose project/service from the com.docker.compose.* labels.
+  string compose_project = 10;
+  string compose_service = 11;
+  uint32 restart_count = 12;
+}
+
+message ListContainersRequest {
+  string server_id = 1;
+  // all includes stopped containers.
+  bool all = 2;
+}
+
+message ListContainersResponse {
+  repeated Container containers = 1;
+}
+
+message InspectContainerRequest {
+  string server_id = 1;
+  string container_id = 2;
+}
+
+message ContainerDetails {
+  Container container = 1;
+  repeated string command = 2;
+  repeated string entrypoint = 3;
+  // Names of the environment variables only (values are redacted).
+  repeated string env_keys = 4;
+  repeated ContainerMount mounts = 5;
+  repeated string networks = 6;
+  string restart_policy = 7;
+  bool privileged = 8;
+  string health = 9;
+  google.protobuf.Timestamp started_at = 10;
+  google.protobuf.Timestamp finished_at = 11;
+  int32 exit_code = 12;
+  string user = 13;
+  string working_dir = 14;
+  string hostname = 15;
+}
+
+message InspectContainerResponse {
+  ContainerDetails details = 1;
+}
+
+message ContainerActionRequest {
+  string server_id = 1;
+  string container_id = 2;
+  // Stop/restart timeout in seconds (0 = runtime default, max 600).
+  uint32 timeout_seconds = 3;
+}
+
+message RemoveContainerRequest {
+  string server_id = 1;
+  string container_id = 2;
+  // Must equal the container name.
+  string confirm_name = 3;
+  bool force = 4;
+  bool remove_volumes = 5;
+}
+
+message ContainerActionResponse {
+  // Container after the action (empty after a removal).
+  Container container = 1;
+}
+
+// ---------------------------------------------------------------- images
+
+message ContainerImage {
+  string id = 1;
+  repeated string repo_tags = 2;
+  repeated string repo_digests = 3;
+  int64 size_bytes = 4;
+  google.protobuf.Timestamp created_at = 5;
+  // Number of containers using the image (-1 = unknown).
+  int32 containers = 6;
+  bool dangling = 7;
+}
+
+message ListContainerImagesRequest {
+  string server_id = 1;
+}
+
+message ListContainerImagesResponse {
+  repeated ContainerImage images = 1;
+}
+
+message PullContainerImageRequest {
+  string server_id = 1;
+  // Image reference, e.g. "docker.io/library/nginx:1.27".
+  string reference = 2;
+}
+
+message PullContainerImageResponse {
+  ContainerImage image = 1;
+  string output = 2;
+}
+
+message RemoveContainerImageRequest {
+  string server_id = 1;
+  string image_id = 2;
+  bool force = 3;
+}
+
+message RemoveContainerImageResponse {
+  repeated string deleted = 1;
+  repeated string untagged = 2;
+}
+
+message PruneContainerImagesRequest {
+  string server_id = 1;
+  // all = also unused (not only dangling) images.
+  bool all = 2;
+}
+
+message PruneContainerImagesResponse {
+  repeated string deleted = 1;
+  int64 reclaimed_bytes = 2;
+}
+
+// ---------------------------------------------------------------- volumes / networks
+
+message ContainerVolume {
+  string name = 1;
+  string driver = 2;
+  string mountpoint = 3;
+  map<string, string> labels = 4;
+  google.protobuf.Timestamp created_at = 5;
+  // -1 = unknown.
+  int64 size_bytes = 6;
+  int32 ref_count = 7;
+}
+
+message ListContainerVolumesRequest {
+  string server_id = 1;
+}
+
+message ListContainerVolumesResponse {
+  repeated ContainerVolume volumes = 1;
+}
+
+message ContainerNetwork {
+  string id = 1;
+  string name = 2;
+  string driver = 3;
+  string scope = 4;
+  bool internal = 5;
+  repeated string subnets = 6;
+  map<string, string> labels = 7;
+  int32 containers = 8;
+}
+
+message ListContainerNetworksRequest {
+  string server_id = 1;
+}
+
+message ListContainerNetworksResponse {
+  repeated ContainerNetwork networks = 1;
+}
+
+// ---------------------------------------------------------------- stats
+
+message ContainerStats {
+  string container_id = 1;
+  string name = 2;
+  double cpu_percent = 3;
+  uint64 memory_usage_bytes = 4;
+  uint64 memory_limit_bytes = 5;
+  uint64 net_rx_bytes = 6;
+  uint64 net_tx_bytes = 7;
+  uint64 block_read_bytes = 8;
+  uint64 block_write_bytes = 9;
+  uint32 pids = 10;
+}
+
+message GetContainerStatsRequest {
+  string server_id = 1;
+  // Empty = all running containers.
+  string container_id = 2;
+}
+
+message GetContainerStatsResponse {
+  repeated ContainerStats stats = 1;
+  google.protobuf.Timestamp collected_at = 2;
+}
+
+// ---------------------------------------------------------------- streams
+
+enum ContainerStreamKind {
+  CONTAINER_STREAM_KIND_UNSPECIFIED = 0;
+  CONTAINER_STREAM_KIND_LOGS = 1;
+  CONTAINER_STREAM_KIND_EXEC = 2;
+}
+
+message CreateContainerStreamTicketRequest {
+  string server_id = 1;
+  string container_id = 2;
+  ContainerStreamKind kind = 3;
+  // LOGS: number of lines before following (0 = default, max configured),
+  // timestamps.
+  uint32 tail_lines = 4;
+  bool timestamps = 5;
+  // EXEC: command (argument array, default ["/bin/sh"]), user, terminal size.
+  repeated string command = 6;
+  string user = 7;
+  uint32 cols = 8;
+  uint32 rows = 9;
+}
+
+message CreateContainerStreamTicketResponse {
+  string ticket = 1;
+  google.protobuf.Timestamp expires_at = 2;
+  // WebSocket path to connect to, e.g. "/ws/containers/logs".
+  string path = 3;
+}
+
+// ---------------------------------------------------------------- image updates
+
+message StartImageUpdateCheckRequest {
+  // Empty = all servers with a container runtime.
+  repeated string server_ids = 1;
+}
+
+message StartImageUpdateCheckResponse {
+  string job_id = 1;
+}
+
+// ---------------------------------------------------------------- compose
+
+message ComposeStack {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  string compose_yaml = 4;
+  // Names of the stored environment variables (values are never returned).
+  repeated string env_keys = 5;
+  repeated string target_server_ids = 6;
+  // privileged is true when the compose file uses privileged features;
+  // privileged_reasons explains which.
+  bool privileged = 7;
+  repeated string privileged_reasons = 8;
+  int32 version = 9;
+  string created_by = 10;
+  string updated_by = 11;
+  google.protobuf.Timestamp created_at = 12;
+  google.protobuf.Timestamp updated_at = 13;
+}
+
+message ComposeDeployment {
+  string id = 1;
+  string stack_id = 2;
+  string stack_name = 3;
+  string server_id = 4;
+  // pending, deploying, deployed, failed, stopping, stopped.
+  string state = 5;
+  int32 stack_version = 6;
+  string job_id = 7;
+  string error = 8;
+  google.protobuf.Timestamp last_deployed_at = 9;
+  string deployed_by = 10;
+  google.protobuf.Timestamp updated_at = 11;
+}
+
+message ListComposeStacksRequest {}
+
+message ListComposeStacksResponse {
+  repeated ComposeStack stacks = 1;
+}
+
+message GetComposeStackRequest {
+  string id = 1;
+}
+
+message GetComposeStackResponse {
+  ComposeStack stack = 1;
+  repeated ComposeDeployment deployments = 2;
+}
+
+message CreateComposeStackRequest {
+  string name = 1;
+  string description = 2;
+  string compose_yaml = 3;
+  map<string, string> env = 4;
+  repeated string target_server_ids = 5;
+  bool allow_privileged = 6;
+}
+
+message CreateComposeStackResponse {
+  ComposeStack stack = 1;
+}
+
+message UpdateComposeStackRequest {
+  string id = 1;
+  int32 expected_version = 2;
+  string description = 3;
+  string compose_yaml = 4;
+  map<string, string> env = 5;
+  repeated string remove_env_keys = 6;
+  repeated string target_server_ids = 7;
+  bool allow_privileged = 8;
+}
+
+message UpdateComposeStackResponse {
+  ComposeStack stack = 1;
+}
+
+message DeleteComposeStackRequest {
+  string id = 1;
+  string confirm_name = 2;
+}
+
+message DeleteComposeStackResponse {}
+
+message DeployComposeStackRequest {
+  string id = 1;
+  // Empty = the stack's target servers.
+  repeated string server_ids = 2;
+  // Pull images before starting (compose up --pull always).
+  bool pull = 3;
+  bool allow_privileged = 4;
+}
+
+message DeployComposeStackResponse {
+  repeated string job_ids = 1;
+  repeated ComposeDeployment deployments = 2;
+}
+
+message StopComposeStackRequest {
+  string id = 1;
+  string server_id = 2;
+  // Also deletes the named volumes of the stack (dangerous action: needs
+  // confirm_name and a fresh second factor).
+  bool remove_volumes = 3;
+  // Must equal the stack name when remove_volumes is set.
+  string confirm_name = 4;
+}
+
+message StopComposeStackResponse {
+  ComposeDeployment deployment = 1;
+  string output = 2;
+}
+
+message ListComposeDeploymentsRequest {
+  // Optional filters.
+  string stack_id = 1;
+  string server_id = 2;
+}
+
+message ListComposeDeploymentsResponse {
+  repeated ComposeDeployment deployments = 1;
+}
+
+message ComposePsRequest {
+  string id = 1;
+  string server_id = 2;
+}
+
+message ComposePsResponse {
+  repeated Container containers = 1;
+}

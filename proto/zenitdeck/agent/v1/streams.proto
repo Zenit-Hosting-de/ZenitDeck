@@ -21,6 +21,12 @@ enum StreamPurpose {
   STREAM_PURPOSE_FILE_DOWNLOAD = 3;
   STREAM_PURPOSE_FILE_UPLOAD = 4;
   STREAM_PURPOSE_K8S_TUNNEL = 5;
+  // Container log follow (ContainerAction.logs authorizes it).
+  STREAM_PURPOSE_CONTAINER_LOGS = 6;
+  // Interactive container exec (ContainerAction.exec authorizes it).
+  STREAM_PURPOSE_CONTAINER_EXEC = 7;
+  // Gameserver live console (GameserverAction console authorizes it).
+  STREAM_PURPOSE_GAMESERVER_CONSOLE = 8;
 }
 
 message StreamFrame {

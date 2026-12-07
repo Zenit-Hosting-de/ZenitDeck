@@ -1,0 +1,62 @@
+{
+  "id": "minecraft-java",
+  "name": "Minecraft (Java Edition)",
+  "description": "Official Minecraft Java Edition server (server.jar from Mojang, verified with the SHA-1 of the version manifest). Requires a Java runtime on the server (agent gameservers.java_path).",
+  "revision": 1,
+  "installer": "minecraft",
+  "minecraft": {
+    "manifest_url": "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+    "allowed_hosts": ["piston-meta.mojang.com", "piston-data.mojang.com", "launchermeta.mojang.com", "launcher.mojang.com"],
+    "jar": "server.jar"
+  },
+  "default_version": "latest",
+  "version_label": "Minecraft version (e.g. 1.21.4, \"latest\" = newest release)",
+  "min_memory_mb": 2048,
+  "settings": [
+    {"key": "eula", "label": "Minecraft EULA accepted", "description": "https://aka.ms/MinecraftEULA", "type": "enum", "options": ["true"], "required": true},
+    {"key": "motd", "label": "Message of the day", "type": "string", "default": "A ZenitDeck Minecraft server", "max_length": 59},
+    {"key": "max_players", "label": "Max. players", "type": "int", "default": "20", "min": 1, "max": 500},
+    {"key": "port", "label": "Game port", "type": "port", "default": "25565"},
+    {"key": "rcon_port", "label": "RCON port", "type": "port", "default": "25575"},
+    {"key": "rcon_password", "label": "RCON password", "type": "secret", "generate": true, "min_length": 12, "max_length": 64, "pattern": "^[A-Za-z0-9._-]+$"},
+    {"key": "difficulty", "label": "Difficulty", "type": "enum", "default": "normal", "options": ["peaceful", "easy", "normal", "hard"]},
+    {"key": "gamemode", "label": "Game mode", "type": "enum", "default": "survival", "options": ["survival", "creative", "adventure", "spectator"]},
+    {"key": "online_mode", "label": "Online mode (verify accounts)", "type": "bool", "default": "true"},
+    {"key": "pvp", "label": "PvP", "type": "bool", "default": "true"},
+    {"key": "white_list", "label": "Whitelist", "type": "bool", "default": "false"},
+    {"key": "view_distance", "label": "View distance", "type": "int", "default": "10", "min": 3, "max": 32},
+    {"key": "level_name", "label": "World name", "type": "string", "default": "world", "pattern": "^[A-Za-z0-9_-]{1,32}$", "immutable": true},
+    {"key": "level_seed", "label": "World seed", "type": "string", "default": "", "pattern": "^-?[A-Za-z0-9]{0,32}$", "immutable": true},
+    {"key": "memory_mb", "label": "Java heap (MiB)", "type": "int", "default": "2048", "min": 512, "max": 65536}
+  ],
+  "ports": [
+    {"name": "game", "protocol": "tcp", "setting": "port"},
+    {"name": "rcon", "protocol": "tcp", "setting": "rcon_port"}
+  ],
+  "console": {
+    "type": "rcon",
+    "port_setting": "rcon_port",
+    "password_setting": "rcon_password",
+    "players_command": "list",
+    "players_mode": "regex",
+    "players_regex": "There are (?P<online>[0-9]+) of a max of (?P<max>[0-9]+) players online"
+  },
+  "start": {
+    "command": "{{java}}",
+    "args": ["-Xms{{memory_mb}}M", "-Xmx{{memory_mb}}M", "-jar", "server.jar", "nogui"],
+    "stop_signal": "SIGTERM",
+    "stop_timeout_seconds": 90
+  },
+  "config_files": [
+    {
+      "path": "server.properties",
+      "format": "properties",
+      "content": "# Managed by ZenitDeck. Changes are overwritten; use the panel settings.\nmotd={{motd}}\nmax-players={{max_players}}\nserver-port={{port}}\nenable-rcon=true\nrcon.port={{rcon_port}}\nrcon.password={{rcon_password}}\nbroadcast-rcon-to-ops=false\ndifficulty={{difficulty}}\ngamemode={{gamemode}}\nonline-mode={{online_mode}}\npvp={{pvp}}\nwhite-list={{white_list}}\nenforce-whitelist={{white_list}}\nview-distance={{view_distance}}\nlevel-name={{level_name}}\nlevel-seed={{level_seed}}\nenable-query=false\n"
+    },
+    {
+      "path": "eula.txt",
+      "format": "text",
+      "content": "# Accepted in ZenitDeck by the operator who created the instance.\neula={{eula}}\n"
+    }
+  ]
+}

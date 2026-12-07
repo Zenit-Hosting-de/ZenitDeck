@@ -3285,6 +3285,52 @@ func (x *RebootAction) GetDelaySeconds() uint32 {
 	return 0
 }
 
+// PlaybookAction runs the steps of a playbook run on each server (read
+// only: playbook rollouts are started with PlaybookService.StartRun).
+type PlaybookAction struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RunId         string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PlaybookAction) Reset() {
+	*x = PlaybookAction{}
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[49]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PlaybookAction) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PlaybookAction) ProtoMessage() {}
+
+func (x *PlaybookAction) ProtoReflect() protoreflect.Message {
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[49]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PlaybookAction.ProtoReflect.Descriptor instead.
+func (*PlaybookAction) Descriptor() ([]byte, []int) {
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{49}
+}
+
+func (x *PlaybookAction) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
 type RolloutAction struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Action:
@@ -3293,6 +3339,7 @@ type RolloutAction struct {
 	//	*RolloutAction_RestartUnit
 	//	*RolloutAction_Reconcile
 	//	*RolloutAction_Reboot
+	//	*RolloutAction_Playbook
 	Action        isRolloutAction_Action `protobuf_oneof:"action"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -3300,7 +3347,7 @@ type RolloutAction struct {
 
 func (x *RolloutAction) Reset() {
 	*x = RolloutAction{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[49]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3312,7 +3359,7 @@ func (x *RolloutAction) String() string {
 func (*RolloutAction) ProtoMessage() {}
 
 func (x *RolloutAction) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[49]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3325,7 +3372,7 @@ func (x *RolloutAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RolloutAction.ProtoReflect.Descriptor instead.
 func (*RolloutAction) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{49}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *RolloutAction) GetAction() isRolloutAction_Action {
@@ -3371,6 +3418,15 @@ func (x *RolloutAction) GetReboot() *RebootAction {
 	return nil
 }
 
+func (x *RolloutAction) GetPlaybook() *PlaybookAction {
+	if x != nil {
+		if x, ok := x.Action.(*RolloutAction_Playbook); ok {
+			return x.Playbook
+		}
+	}
+	return nil
+}
+
 type isRolloutAction_Action interface {
 	isRolloutAction_Action()
 }
@@ -3391,6 +3447,10 @@ type RolloutAction_Reboot struct {
 	Reboot *RebootAction `protobuf:"bytes,4,opt,name=reboot,proto3,oneof"`
 }
 
+type RolloutAction_Playbook struct {
+	Playbook *PlaybookAction `protobuf:"bytes,5,opt,name=playbook,proto3,oneof"`
+}
+
 func (*RolloutAction_InstallUpdates) isRolloutAction_Action() {}
 
 func (*RolloutAction_RestartUnit) isRolloutAction_Action() {}
@@ -3398,6 +3458,8 @@ func (*RolloutAction_RestartUnit) isRolloutAction_Action() {}
 func (*RolloutAction_Reconcile) isRolloutAction_Action() {}
 
 func (*RolloutAction_Reboot) isRolloutAction_Action() {}
+
+func (*RolloutAction_Playbook) isRolloutAction_Action() {}
 
 type HealthCheck struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -3416,7 +3478,7 @@ type HealthCheck struct {
 
 func (x *HealthCheck) Reset() {
 	*x = HealthCheck{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[50]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3428,7 +3490,7 @@ func (x *HealthCheck) String() string {
 func (*HealthCheck) ProtoMessage() {}
 
 func (x *HealthCheck) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[50]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3441,7 +3503,7 @@ func (x *HealthCheck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthCheck.ProtoReflect.Descriptor instead.
 func (*HealthCheck) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{50}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *HealthCheck) GetRequireOnline() bool {
@@ -3486,7 +3548,7 @@ type RolloutStrategy struct {
 
 func (x *RolloutStrategy) Reset() {
 	*x = RolloutStrategy{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[51]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3498,7 +3560,7 @@ func (x *RolloutStrategy) String() string {
 func (*RolloutStrategy) ProtoMessage() {}
 
 func (x *RolloutStrategy) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[51]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3511,7 +3573,7 @@ func (x *RolloutStrategy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RolloutStrategy.ProtoReflect.Descriptor instead.
 func (*RolloutStrategy) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{51}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *RolloutStrategy) GetBatchSize() uint32 {
@@ -3553,7 +3615,7 @@ type HealthResult struct {
 
 func (x *HealthResult) Reset() {
 	*x = HealthResult{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[52]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3565,7 +3627,7 @@ func (x *HealthResult) String() string {
 func (*HealthResult) ProtoMessage() {}
 
 func (x *HealthResult) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[52]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3578,7 +3640,7 @@ func (x *HealthResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthResult.ProtoReflect.Descriptor instead.
 func (*HealthResult) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{52}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *HealthResult) GetHealthy() bool {
@@ -3625,7 +3687,7 @@ type RolloutStep struct {
 
 func (x *RolloutStep) Reset() {
 	*x = RolloutStep{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[53]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3637,7 +3699,7 @@ func (x *RolloutStep) String() string {
 func (*RolloutStep) ProtoMessage() {}
 
 func (x *RolloutStep) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[53]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3650,7 +3712,7 @@ func (x *RolloutStep) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RolloutStep.ProtoReflect.Descriptor instead.
 func (*RolloutStep) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{53}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *RolloutStep) GetId() string {
@@ -3754,7 +3816,7 @@ type RolloutBatch struct {
 
 func (x *RolloutBatch) Reset() {
 	*x = RolloutBatch{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[54]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3766,7 +3828,7 @@ func (x *RolloutBatch) String() string {
 func (*RolloutBatch) ProtoMessage() {}
 
 func (x *RolloutBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[54]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3779,7 +3841,7 @@ func (x *RolloutBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RolloutBatch.ProtoReflect.Descriptor instead.
 func (*RolloutBatch) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{54}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *RolloutBatch) GetIndex() uint32 {
@@ -3830,7 +3892,7 @@ type Rollout struct {
 
 func (x *Rollout) Reset() {
 	*x = Rollout{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[55]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3842,7 +3904,7 @@ func (x *Rollout) String() string {
 func (*Rollout) ProtoMessage() {}
 
 func (x *Rollout) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[55]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3855,7 +3917,7 @@ func (x *Rollout) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Rollout.ProtoReflect.Descriptor instead.
 func (*Rollout) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{55}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *Rollout) GetId() string {
@@ -4036,7 +4098,7 @@ type StartRolloutRequest struct {
 
 func (x *StartRolloutRequest) Reset() {
 	*x = StartRolloutRequest{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[56]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4048,7 +4110,7 @@ func (x *StartRolloutRequest) String() string {
 func (*StartRolloutRequest) ProtoMessage() {}
 
 func (x *StartRolloutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[56]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4061,7 +4123,7 @@ func (x *StartRolloutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartRolloutRequest.ProtoReflect.Descriptor instead.
 func (*StartRolloutRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{56}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *StartRolloutRequest) GetName() string {
@@ -4115,7 +4177,7 @@ type StartRolloutResponse struct {
 
 func (x *StartRolloutResponse) Reset() {
 	*x = StartRolloutResponse{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[57]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4127,7 +4189,7 @@ func (x *StartRolloutResponse) String() string {
 func (*StartRolloutResponse) ProtoMessage() {}
 
 func (x *StartRolloutResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[57]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4140,7 +4202,7 @@ func (x *StartRolloutResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartRolloutResponse.ProtoReflect.Descriptor instead.
 func (*StartRolloutResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{57}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *StartRolloutResponse) GetRollout() *Rollout {
@@ -4162,7 +4224,7 @@ type ListRolloutsRequest struct {
 
 func (x *ListRolloutsRequest) Reset() {
 	*x = ListRolloutsRequest{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[58]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4174,7 +4236,7 @@ func (x *ListRolloutsRequest) String() string {
 func (*ListRolloutsRequest) ProtoMessage() {}
 
 func (x *ListRolloutsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[58]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4187,7 +4249,7 @@ func (x *ListRolloutsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRolloutsRequest.ProtoReflect.Descriptor instead.
 func (*ListRolloutsRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{58}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *ListRolloutsRequest) GetClusterId() string {
@@ -4228,7 +4290,7 @@ type ListRolloutsResponse struct {
 
 func (x *ListRolloutsResponse) Reset() {
 	*x = ListRolloutsResponse{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[59]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4240,7 +4302,7 @@ func (x *ListRolloutsResponse) String() string {
 func (*ListRolloutsResponse) ProtoMessage() {}
 
 func (x *ListRolloutsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[59]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4253,7 +4315,7 @@ func (x *ListRolloutsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRolloutsResponse.ProtoReflect.Descriptor instead.
 func (*ListRolloutsResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{59}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *ListRolloutsResponse) GetRollouts() []*Rollout {
@@ -4279,7 +4341,7 @@ type GetRolloutRequest struct {
 
 func (x *GetRolloutRequest) Reset() {
 	*x = GetRolloutRequest{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[60]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4291,7 +4353,7 @@ func (x *GetRolloutRequest) String() string {
 func (*GetRolloutRequest) ProtoMessage() {}
 
 func (x *GetRolloutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[60]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4304,7 +4366,7 @@ func (x *GetRolloutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRolloutRequest.ProtoReflect.Descriptor instead.
 func (*GetRolloutRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{60}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *GetRolloutRequest) GetRolloutId() string {
@@ -4323,7 +4385,7 @@ type GetRolloutResponse struct {
 
 func (x *GetRolloutResponse) Reset() {
 	*x = GetRolloutResponse{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[61]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4335,7 +4397,7 @@ func (x *GetRolloutResponse) String() string {
 func (*GetRolloutResponse) ProtoMessage() {}
 
 func (x *GetRolloutResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[61]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4348,7 +4410,7 @@ func (x *GetRolloutResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRolloutResponse.ProtoReflect.Descriptor instead.
 func (*GetRolloutResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{61}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *GetRolloutResponse) GetRollout() *Rollout {
@@ -4367,7 +4429,7 @@ type PauseRolloutRequest struct {
 
 func (x *PauseRolloutRequest) Reset() {
 	*x = PauseRolloutRequest{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[62]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4379,7 +4441,7 @@ func (x *PauseRolloutRequest) String() string {
 func (*PauseRolloutRequest) ProtoMessage() {}
 
 func (x *PauseRolloutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[62]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4392,7 +4454,7 @@ func (x *PauseRolloutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PauseRolloutRequest.ProtoReflect.Descriptor instead.
 func (*PauseRolloutRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{62}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *PauseRolloutRequest) GetRolloutId() string {
@@ -4411,7 +4473,7 @@ type PauseRolloutResponse struct {
 
 func (x *PauseRolloutResponse) Reset() {
 	*x = PauseRolloutResponse{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[63]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4423,7 +4485,7 @@ func (x *PauseRolloutResponse) String() string {
 func (*PauseRolloutResponse) ProtoMessage() {}
 
 func (x *PauseRolloutResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[63]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4436,7 +4498,7 @@ func (x *PauseRolloutResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PauseRolloutResponse.ProtoReflect.Descriptor instead.
 func (*PauseRolloutResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{63}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *PauseRolloutResponse) GetRollout() *Rollout {
@@ -4457,7 +4519,7 @@ type ResumeRolloutRequest struct {
 
 func (x *ResumeRolloutRequest) Reset() {
 	*x = ResumeRolloutRequest{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[64]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4469,7 +4531,7 @@ func (x *ResumeRolloutRequest) String() string {
 func (*ResumeRolloutRequest) ProtoMessage() {}
 
 func (x *ResumeRolloutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[64]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4482,7 +4544,7 @@ func (x *ResumeRolloutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResumeRolloutRequest.ProtoReflect.Descriptor instead.
 func (*ResumeRolloutRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{64}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *ResumeRolloutRequest) GetRolloutId() string {
@@ -4508,7 +4570,7 @@ type ResumeRolloutResponse struct {
 
 func (x *ResumeRolloutResponse) Reset() {
 	*x = ResumeRolloutResponse{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[65]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4520,7 +4582,7 @@ func (x *ResumeRolloutResponse) String() string {
 func (*ResumeRolloutResponse) ProtoMessage() {}
 
 func (x *ResumeRolloutResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[65]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4533,7 +4595,7 @@ func (x *ResumeRolloutResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResumeRolloutResponse.ProtoReflect.Descriptor instead.
 func (*ResumeRolloutResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{65}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *ResumeRolloutResponse) GetRollout() *Rollout {
@@ -4552,7 +4614,7 @@ type AbortRolloutRequest struct {
 
 func (x *AbortRolloutRequest) Reset() {
 	*x = AbortRolloutRequest{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[66]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4564,7 +4626,7 @@ func (x *AbortRolloutRequest) String() string {
 func (*AbortRolloutRequest) ProtoMessage() {}
 
 func (x *AbortRolloutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[66]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4577,7 +4639,7 @@ func (x *AbortRolloutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AbortRolloutRequest.ProtoReflect.Descriptor instead.
 func (*AbortRolloutRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{66}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *AbortRolloutRequest) GetRolloutId() string {
@@ -4596,7 +4658,7 @@ type AbortRolloutResponse struct {
 
 func (x *AbortRolloutResponse) Reset() {
 	*x = AbortRolloutResponse{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[67]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4608,7 +4670,7 @@ func (x *AbortRolloutResponse) String() string {
 func (*AbortRolloutResponse) ProtoMessage() {}
 
 func (x *AbortRolloutResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[67]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4621,7 +4683,7 @@ func (x *AbortRolloutResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AbortRolloutResponse.ProtoReflect.Descriptor instead.
 func (*AbortRolloutResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{67}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *AbortRolloutResponse) GetRollout() *Rollout {
@@ -4640,7 +4702,7 @@ type WatchRolloutRequest struct {
 
 func (x *WatchRolloutRequest) Reset() {
 	*x = WatchRolloutRequest{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[68]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4652,7 +4714,7 @@ func (x *WatchRolloutRequest) String() string {
 func (*WatchRolloutRequest) ProtoMessage() {}
 
 func (x *WatchRolloutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[68]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4665,7 +4727,7 @@ func (x *WatchRolloutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchRolloutRequest.ProtoReflect.Descriptor instead.
 func (*WatchRolloutRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{68}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *WatchRolloutRequest) GetRolloutId() string {
@@ -4684,7 +4746,7 @@ type WatchRolloutResponse struct {
 
 func (x *WatchRolloutResponse) Reset() {
 	*x = WatchRolloutResponse{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[69]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4696,7 +4758,7 @@ func (x *WatchRolloutResponse) String() string {
 func (*WatchRolloutResponse) ProtoMessage() {}
 
 func (x *WatchRolloutResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[69]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4709,7 +4771,7 @@ func (x *WatchRolloutResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchRolloutResponse.ProtoReflect.Descriptor instead.
 func (*WatchRolloutResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{69}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *WatchRolloutResponse) GetRollout() *Rollout {
@@ -4732,7 +4794,7 @@ type MaintenanceWindow struct {
 
 func (x *MaintenanceWindow) Reset() {
 	*x = MaintenanceWindow{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[70]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4744,7 +4806,7 @@ func (x *MaintenanceWindow) String() string {
 func (*MaintenanceWindow) ProtoMessage() {}
 
 func (x *MaintenanceWindow) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[70]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4757,7 +4819,7 @@ func (x *MaintenanceWindow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MaintenanceWindow.ProtoReflect.Descriptor instead.
 func (*MaintenanceWindow) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{70}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *MaintenanceWindow) GetServerId() string {
@@ -4808,7 +4870,7 @@ type SetMaintenanceRequest struct {
 
 func (x *SetMaintenanceRequest) Reset() {
 	*x = SetMaintenanceRequest{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[71]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4820,7 +4882,7 @@ func (x *SetMaintenanceRequest) String() string {
 func (*SetMaintenanceRequest) ProtoMessage() {}
 
 func (x *SetMaintenanceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[71]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4833,7 +4895,7 @@ func (x *SetMaintenanceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetMaintenanceRequest.ProtoReflect.Descriptor instead.
 func (*SetMaintenanceRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{71}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *SetMaintenanceRequest) GetServerId() string {
@@ -4866,7 +4928,7 @@ type SetMaintenanceResponse struct {
 
 func (x *SetMaintenanceResponse) Reset() {
 	*x = SetMaintenanceResponse{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[72]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4878,7 +4940,7 @@ func (x *SetMaintenanceResponse) String() string {
 func (*SetMaintenanceResponse) ProtoMessage() {}
 
 func (x *SetMaintenanceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[72]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4891,7 +4953,7 @@ func (x *SetMaintenanceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetMaintenanceResponse.ProtoReflect.Descriptor instead.
 func (*SetMaintenanceResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{72}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *SetMaintenanceResponse) GetWindow() *MaintenanceWindow {
@@ -4910,7 +4972,7 @@ type ClearMaintenanceRequest struct {
 
 func (x *ClearMaintenanceRequest) Reset() {
 	*x = ClearMaintenanceRequest{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[73]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4922,7 +4984,7 @@ func (x *ClearMaintenanceRequest) String() string {
 func (*ClearMaintenanceRequest) ProtoMessage() {}
 
 func (x *ClearMaintenanceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[73]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4935,7 +4997,7 @@ func (x *ClearMaintenanceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearMaintenanceRequest.ProtoReflect.Descriptor instead.
 func (*ClearMaintenanceRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{73}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *ClearMaintenanceRequest) GetServerId() string {
@@ -4953,7 +5015,7 @@ type ClearMaintenanceResponse struct {
 
 func (x *ClearMaintenanceResponse) Reset() {
 	*x = ClearMaintenanceResponse{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[74]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4965,7 +5027,7 @@ func (x *ClearMaintenanceResponse) String() string {
 func (*ClearMaintenanceResponse) ProtoMessage() {}
 
 func (x *ClearMaintenanceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[74]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4978,7 +5040,7 @@ func (x *ClearMaintenanceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearMaintenanceResponse.ProtoReflect.Descriptor instead.
 func (*ClearMaintenanceResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{74}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{75}
 }
 
 type ListMaintenanceRequest struct {
@@ -4989,7 +5051,7 @@ type ListMaintenanceRequest struct {
 
 func (x *ListMaintenanceRequest) Reset() {
 	*x = ListMaintenanceRequest{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[75]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5001,7 +5063,7 @@ func (x *ListMaintenanceRequest) String() string {
 func (*ListMaintenanceRequest) ProtoMessage() {}
 
 func (x *ListMaintenanceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[75]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5014,7 +5076,7 @@ func (x *ListMaintenanceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMaintenanceRequest.ProtoReflect.Descriptor instead.
 func (*ListMaintenanceRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{75}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{76}
 }
 
 type ListMaintenanceResponse struct {
@@ -5026,7 +5088,7 @@ type ListMaintenanceResponse struct {
 
 func (x *ListMaintenanceResponse) Reset() {
 	*x = ListMaintenanceResponse{}
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[76]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5038,7 +5100,7 @@ func (x *ListMaintenanceResponse) String() string {
 func (*ListMaintenanceResponse) ProtoMessage() {}
 
 func (x *ListMaintenanceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[76]
+	mi := &file_zenitdeck_api_v1_clusters_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5051,7 +5113,7 @@ func (x *ListMaintenanceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMaintenanceResponse.ProtoReflect.Descriptor instead.
 func (*ListMaintenanceResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{76}
+	return file_zenitdeck_api_v1_clusters_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *ListMaintenanceResponse) GetWindows() []*MaintenanceWindow {
@@ -5318,12 +5380,15 @@ const file_zenitdeck_api_v1_clusters_proto_rawDesc = "" +
 	"cluster_id\x18\x01 \x01(\tR\tclusterId\x12\x19\n" +
 	"\bitem_ids\x18\x02 \x03(\tR\aitemIds\"3\n" +
 	"\fRebootAction\x12#\n" +
-	"\rdelay_seconds\x18\x01 \x01(\rR\fdelaySeconds\"\xb3\x02\n" +
+	"\rdelay_seconds\x18\x01 \x01(\rR\fdelaySeconds\"'\n" +
+	"\x0ePlaybookAction\x12\x15\n" +
+	"\x06run_id\x18\x01 \x01(\tR\x05runId\"\xf3\x02\n" +
 	"\rRolloutAction\x12Q\n" +
 	"\x0finstall_updates\x18\x01 \x01(\v2&.zenitdeck.api.v1.InstallUpdatesActionH\x00R\x0einstallUpdates\x12H\n" +
 	"\frestart_unit\x18\x02 \x01(\v2#.zenitdeck.api.v1.RestartUnitActionH\x00R\vrestartUnit\x12A\n" +
 	"\treconcile\x18\x03 \x01(\v2!.zenitdeck.api.v1.ReconcileActionH\x00R\treconcile\x128\n" +
-	"\x06reboot\x18\x04 \x01(\v2\x1e.zenitdeck.api.v1.RebootActionH\x00R\x06rebootB\b\n" +
+	"\x06reboot\x18\x04 \x01(\v2\x1e.zenitdeck.api.v1.RebootActionH\x00R\x06reboot\x12>\n" +
+	"\bplaybook\x18\x05 \x01(\v2 .zenitdeck.api.v1.PlaybookActionH\x00R\bplaybookB\b\n" +
 	"\x06action\"\xbb\x01\n" +
 	"\vHealthCheck\x12%\n" +
 	"\x0erequire_online\x18\x01 \x01(\bR\rrequireOnline\x12!\n" +
@@ -5530,7 +5595,7 @@ func file_zenitdeck_api_v1_clusters_proto_rawDescGZIP() []byte {
 }
 
 var file_zenitdeck_api_v1_clusters_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_zenitdeck_api_v1_clusters_proto_msgTypes = make([]protoimpl.MessageInfo, 78)
+var file_zenitdeck_api_v1_clusters_proto_msgTypes = make([]protoimpl.MessageInfo, 79)
 var file_zenitdeck_api_v1_clusters_proto_goTypes = []any{
 	(ClusterHealthState)(0),           // 0: zenitdeck.api.v1.ClusterHealthState
 	(RolloutStatus)(0),                // 1: zenitdeck.api.v1.RolloutStatus
@@ -5584,46 +5649,47 @@ var file_zenitdeck_api_v1_clusters_proto_goTypes = []any{
 	(*RestartUnitAction)(nil),         // 49: zenitdeck.api.v1.RestartUnitAction
 	(*ReconcileAction)(nil),           // 50: zenitdeck.api.v1.ReconcileAction
 	(*RebootAction)(nil),              // 51: zenitdeck.api.v1.RebootAction
-	(*RolloutAction)(nil),             // 52: zenitdeck.api.v1.RolloutAction
-	(*HealthCheck)(nil),               // 53: zenitdeck.api.v1.HealthCheck
-	(*RolloutStrategy)(nil),           // 54: zenitdeck.api.v1.RolloutStrategy
-	(*HealthResult)(nil),              // 55: zenitdeck.api.v1.HealthResult
-	(*RolloutStep)(nil),               // 56: zenitdeck.api.v1.RolloutStep
-	(*RolloutBatch)(nil),              // 57: zenitdeck.api.v1.RolloutBatch
-	(*Rollout)(nil),                   // 58: zenitdeck.api.v1.Rollout
-	(*StartRolloutRequest)(nil),       // 59: zenitdeck.api.v1.StartRolloutRequest
-	(*StartRolloutResponse)(nil),      // 60: zenitdeck.api.v1.StartRolloutResponse
-	(*ListRolloutsRequest)(nil),       // 61: zenitdeck.api.v1.ListRolloutsRequest
-	(*ListRolloutsResponse)(nil),      // 62: zenitdeck.api.v1.ListRolloutsResponse
-	(*GetRolloutRequest)(nil),         // 63: zenitdeck.api.v1.GetRolloutRequest
-	(*GetRolloutResponse)(nil),        // 64: zenitdeck.api.v1.GetRolloutResponse
-	(*PauseRolloutRequest)(nil),       // 65: zenitdeck.api.v1.PauseRolloutRequest
-	(*PauseRolloutResponse)(nil),      // 66: zenitdeck.api.v1.PauseRolloutResponse
-	(*ResumeRolloutRequest)(nil),      // 67: zenitdeck.api.v1.ResumeRolloutRequest
-	(*ResumeRolloutResponse)(nil),     // 68: zenitdeck.api.v1.ResumeRolloutResponse
-	(*AbortRolloutRequest)(nil),       // 69: zenitdeck.api.v1.AbortRolloutRequest
-	(*AbortRolloutResponse)(nil),      // 70: zenitdeck.api.v1.AbortRolloutResponse
-	(*WatchRolloutRequest)(nil),       // 71: zenitdeck.api.v1.WatchRolloutRequest
-	(*WatchRolloutResponse)(nil),      // 72: zenitdeck.api.v1.WatchRolloutResponse
-	(*MaintenanceWindow)(nil),         // 73: zenitdeck.api.v1.MaintenanceWindow
-	(*SetMaintenanceRequest)(nil),     // 74: zenitdeck.api.v1.SetMaintenanceRequest
-	(*SetMaintenanceResponse)(nil),    // 75: zenitdeck.api.v1.SetMaintenanceResponse
-	(*ClearMaintenanceRequest)(nil),   // 76: zenitdeck.api.v1.ClearMaintenanceRequest
-	(*ClearMaintenanceResponse)(nil),  // 77: zenitdeck.api.v1.ClearMaintenanceResponse
-	(*ListMaintenanceRequest)(nil),    // 78: zenitdeck.api.v1.ListMaintenanceRequest
-	(*ListMaintenanceResponse)(nil),   // 79: zenitdeck.api.v1.ListMaintenanceResponse
-	nil,                               // 80: zenitdeck.api.v1.LabelSelector.MatchEntry
-	(*timestamppb.Timestamp)(nil),     // 81: google.protobuf.Timestamp
-	(ServerStatus)(0),                 // 82: zenitdeck.api.v1.ServerStatus
-	(InstallMode)(0),                  // 83: zenitdeck.api.v1.InstallMode
-	(RebootPolicy)(0),                 // 84: zenitdeck.api.v1.RebootPolicy
+	(*PlaybookAction)(nil),            // 52: zenitdeck.api.v1.PlaybookAction
+	(*RolloutAction)(nil),             // 53: zenitdeck.api.v1.RolloutAction
+	(*HealthCheck)(nil),               // 54: zenitdeck.api.v1.HealthCheck
+	(*RolloutStrategy)(nil),           // 55: zenitdeck.api.v1.RolloutStrategy
+	(*HealthResult)(nil),              // 56: zenitdeck.api.v1.HealthResult
+	(*RolloutStep)(nil),               // 57: zenitdeck.api.v1.RolloutStep
+	(*RolloutBatch)(nil),              // 58: zenitdeck.api.v1.RolloutBatch
+	(*Rollout)(nil),                   // 59: zenitdeck.api.v1.Rollout
+	(*StartRolloutRequest)(nil),       // 60: zenitdeck.api.v1.StartRolloutRequest
+	(*StartRolloutResponse)(nil),      // 61: zenitdeck.api.v1.StartRolloutResponse
+	(*ListRolloutsRequest)(nil),       // 62: zenitdeck.api.v1.ListRolloutsRequest
+	(*ListRolloutsResponse)(nil),      // 63: zenitdeck.api.v1.ListRolloutsResponse
+	(*GetRolloutRequest)(nil),         // 64: zenitdeck.api.v1.GetRolloutRequest
+	(*GetRolloutResponse)(nil),        // 65: zenitdeck.api.v1.GetRolloutResponse
+	(*PauseRolloutRequest)(nil),       // 66: zenitdeck.api.v1.PauseRolloutRequest
+	(*PauseRolloutResponse)(nil),      // 67: zenitdeck.api.v1.PauseRolloutResponse
+	(*ResumeRolloutRequest)(nil),      // 68: zenitdeck.api.v1.ResumeRolloutRequest
+	(*ResumeRolloutResponse)(nil),     // 69: zenitdeck.api.v1.ResumeRolloutResponse
+	(*AbortRolloutRequest)(nil),       // 70: zenitdeck.api.v1.AbortRolloutRequest
+	(*AbortRolloutResponse)(nil),      // 71: zenitdeck.api.v1.AbortRolloutResponse
+	(*WatchRolloutRequest)(nil),       // 72: zenitdeck.api.v1.WatchRolloutRequest
+	(*WatchRolloutResponse)(nil),      // 73: zenitdeck.api.v1.WatchRolloutResponse
+	(*MaintenanceWindow)(nil),         // 74: zenitdeck.api.v1.MaintenanceWindow
+	(*SetMaintenanceRequest)(nil),     // 75: zenitdeck.api.v1.SetMaintenanceRequest
+	(*SetMaintenanceResponse)(nil),    // 76: zenitdeck.api.v1.SetMaintenanceResponse
+	(*ClearMaintenanceRequest)(nil),   // 77: zenitdeck.api.v1.ClearMaintenanceRequest
+	(*ClearMaintenanceResponse)(nil),  // 78: zenitdeck.api.v1.ClearMaintenanceResponse
+	(*ListMaintenanceRequest)(nil),    // 79: zenitdeck.api.v1.ListMaintenanceRequest
+	(*ListMaintenanceResponse)(nil),   // 80: zenitdeck.api.v1.ListMaintenanceResponse
+	nil,                               // 81: zenitdeck.api.v1.LabelSelector.MatchEntry
+	(*timestamppb.Timestamp)(nil),     // 82: google.protobuf.Timestamp
+	(ServerStatus)(0),                 // 83: zenitdeck.api.v1.ServerStatus
+	(InstallMode)(0),                  // 84: zenitdeck.api.v1.InstallMode
+	(RebootPolicy)(0),                 // 85: zenitdeck.api.v1.RebootPolicy
 }
 var file_zenitdeck_api_v1_clusters_proto_depIdxs = []int32{
-	81, // 0: zenitdeck.api.v1.LogicalCluster.created_at:type_name -> google.protobuf.Timestamp
-	81, // 1: zenitdeck.api.v1.LogicalCluster.updated_at:type_name -> google.protobuf.Timestamp
-	82, // 2: zenitdeck.api.v1.ClusterMember.status:type_name -> zenitdeck.api.v1.ServerStatus
-	81, // 3: zenitdeck.api.v1.ClusterMember.maintenance_until:type_name -> google.protobuf.Timestamp
-	81, // 4: zenitdeck.api.v1.ClusterMember.added_at:type_name -> google.protobuf.Timestamp
+	82, // 0: zenitdeck.api.v1.LogicalCluster.created_at:type_name -> google.protobuf.Timestamp
+	82, // 1: zenitdeck.api.v1.LogicalCluster.updated_at:type_name -> google.protobuf.Timestamp
+	83, // 2: zenitdeck.api.v1.ClusterMember.status:type_name -> zenitdeck.api.v1.ServerStatus
+	82, // 3: zenitdeck.api.v1.ClusterMember.maintenance_until:type_name -> google.protobuf.Timestamp
+	82, // 4: zenitdeck.api.v1.ClusterMember.added_at:type_name -> google.protobuf.Timestamp
 	3,  // 5: zenitdeck.api.v1.ListClustersResponse.clusters:type_name -> zenitdeck.api.v1.LogicalCluster
 	6,  // 6: zenitdeck.api.v1.ListClustersResponse.types:type_name -> zenitdeck.api.v1.ClusterType
 	3,  // 7: zenitdeck.api.v1.GetClusterResponse.cluster:type_name -> zenitdeck.api.v1.LogicalCluster
@@ -5639,113 +5705,114 @@ var file_zenitdeck_api_v1_clusters_proto_depIdxs = []int32{
 	24, // 17: zenitdeck.api.v1.ClusterHealth.cpu:type_name -> zenitdeck.api.v1.MetricAggregate
 	24, // 18: zenitdeck.api.v1.ClusterHealth.memory:type_name -> zenitdeck.api.v1.MetricAggregate
 	24, // 19: zenitdeck.api.v1.ClusterHealth.disk:type_name -> zenitdeck.api.v1.MetricAggregate
-	81, // 20: zenitdeck.api.v1.ClusterHealth.drift_checked_at:type_name -> google.protobuf.Timestamp
+	82, // 20: zenitdeck.api.v1.ClusterHealth.drift_checked_at:type_name -> google.protobuf.Timestamp
 	25, // 21: zenitdeck.api.v1.ClusterHealth.members:type_name -> zenitdeck.api.v1.MemberHealth
 	26, // 22: zenitdeck.api.v1.GetClusterHealthResponse.health:type_name -> zenitdeck.api.v1.ClusterHealth
-	81, // 23: zenitdeck.api.v1.ConfigItem.updated_at:type_name -> google.protobuf.Timestamp
+	82, // 23: zenitdeck.api.v1.ConfigItem.updated_at:type_name -> google.protobuf.Timestamp
 	28, // 24: zenitdeck.api.v1.ListConfigItemsResponse.items:type_name -> zenitdeck.api.v1.ConfigItem
 	29, // 25: zenitdeck.api.v1.ListConfigItemsResponse.kinds:type_name -> zenitdeck.api.v1.ConfigItemKind
 	28, // 26: zenitdeck.api.v1.PutConfigItemResponse.item:type_name -> zenitdeck.api.v1.ConfigItem
 	39, // 27: zenitdeck.api.v1.DriftEntry.diffs:type_name -> zenitdeck.api.v1.DriftDiff
-	81, // 28: zenitdeck.api.v1.DriftEntry.checked_at:type_name -> google.protobuf.Timestamp
+	82, // 28: zenitdeck.api.v1.DriftEntry.checked_at:type_name -> google.protobuf.Timestamp
 	40, // 29: zenitdeck.api.v1.GetDriftReportResponse.entries:type_name -> zenitdeck.api.v1.DriftEntry
-	54, // 30: zenitdeck.api.v1.ReconcileRequest.strategy:type_name -> zenitdeck.api.v1.RolloutStrategy
-	58, // 31: zenitdeck.api.v1.ReconcileResponse.rollout:type_name -> zenitdeck.api.v1.Rollout
+	55, // 30: zenitdeck.api.v1.ReconcileRequest.strategy:type_name -> zenitdeck.api.v1.RolloutStrategy
+	59, // 31: zenitdeck.api.v1.ReconcileResponse.rollout:type_name -> zenitdeck.api.v1.Rollout
 	45, // 32: zenitdeck.api.v1.RolloutTarget.cluster:type_name -> zenitdeck.api.v1.ClusterTarget
 	46, // 33: zenitdeck.api.v1.RolloutTarget.servers:type_name -> zenitdeck.api.v1.ServerIdList
 	47, // 34: zenitdeck.api.v1.RolloutTarget.labels:type_name -> zenitdeck.api.v1.LabelSelector
-	80, // 35: zenitdeck.api.v1.LabelSelector.match:type_name -> zenitdeck.api.v1.LabelSelector.MatchEntry
-	83, // 36: zenitdeck.api.v1.InstallUpdatesAction.mode:type_name -> zenitdeck.api.v1.InstallMode
-	84, // 37: zenitdeck.api.v1.InstallUpdatesAction.reboot_policy:type_name -> zenitdeck.api.v1.RebootPolicy
+	81, // 35: zenitdeck.api.v1.LabelSelector.match:type_name -> zenitdeck.api.v1.LabelSelector.MatchEntry
+	84, // 36: zenitdeck.api.v1.InstallUpdatesAction.mode:type_name -> zenitdeck.api.v1.InstallMode
+	85, // 37: zenitdeck.api.v1.InstallUpdatesAction.reboot_policy:type_name -> zenitdeck.api.v1.RebootPolicy
 	48, // 38: zenitdeck.api.v1.RolloutAction.install_updates:type_name -> zenitdeck.api.v1.InstallUpdatesAction
 	49, // 39: zenitdeck.api.v1.RolloutAction.restart_unit:type_name -> zenitdeck.api.v1.RestartUnitAction
 	50, // 40: zenitdeck.api.v1.RolloutAction.reconcile:type_name -> zenitdeck.api.v1.ReconcileAction
 	51, // 41: zenitdeck.api.v1.RolloutAction.reboot:type_name -> zenitdeck.api.v1.RebootAction
-	53, // 42: zenitdeck.api.v1.RolloutStrategy.health_check:type_name -> zenitdeck.api.v1.HealthCheck
-	81, // 43: zenitdeck.api.v1.HealthResult.checked_at:type_name -> google.protobuf.Timestamp
-	2,  // 44: zenitdeck.api.v1.RolloutStep.status:type_name -> zenitdeck.api.v1.RolloutStepStatus
-	55, // 45: zenitdeck.api.v1.RolloutStep.health:type_name -> zenitdeck.api.v1.HealthResult
-	81, // 46: zenitdeck.api.v1.RolloutStep.started_at:type_name -> google.protobuf.Timestamp
-	81, // 47: zenitdeck.api.v1.RolloutStep.finished_at:type_name -> google.protobuf.Timestamp
-	56, // 48: zenitdeck.api.v1.RolloutBatch.steps:type_name -> zenitdeck.api.v1.RolloutStep
-	1,  // 49: zenitdeck.api.v1.Rollout.status:type_name -> zenitdeck.api.v1.RolloutStatus
-	44, // 50: zenitdeck.api.v1.Rollout.target:type_name -> zenitdeck.api.v1.RolloutTarget
-	52, // 51: zenitdeck.api.v1.Rollout.action:type_name -> zenitdeck.api.v1.RolloutAction
-	54, // 52: zenitdeck.api.v1.Rollout.strategy:type_name -> zenitdeck.api.v1.RolloutStrategy
-	81, // 53: zenitdeck.api.v1.Rollout.created_at:type_name -> google.protobuf.Timestamp
-	81, // 54: zenitdeck.api.v1.Rollout.started_at:type_name -> google.protobuf.Timestamp
-	81, // 55: zenitdeck.api.v1.Rollout.finished_at:type_name -> google.protobuf.Timestamp
-	57, // 56: zenitdeck.api.v1.Rollout.batches:type_name -> zenitdeck.api.v1.RolloutBatch
-	44, // 57: zenitdeck.api.v1.StartRolloutRequest.target:type_name -> zenitdeck.api.v1.RolloutTarget
-	52, // 58: zenitdeck.api.v1.StartRolloutRequest.action:type_name -> zenitdeck.api.v1.RolloutAction
-	54, // 59: zenitdeck.api.v1.StartRolloutRequest.strategy:type_name -> zenitdeck.api.v1.RolloutStrategy
-	58, // 60: zenitdeck.api.v1.StartRolloutResponse.rollout:type_name -> zenitdeck.api.v1.Rollout
-	1,  // 61: zenitdeck.api.v1.ListRolloutsRequest.statuses:type_name -> zenitdeck.api.v1.RolloutStatus
-	58, // 62: zenitdeck.api.v1.ListRolloutsResponse.rollouts:type_name -> zenitdeck.api.v1.Rollout
-	58, // 63: zenitdeck.api.v1.GetRolloutResponse.rollout:type_name -> zenitdeck.api.v1.Rollout
-	58, // 64: zenitdeck.api.v1.PauseRolloutResponse.rollout:type_name -> zenitdeck.api.v1.Rollout
-	58, // 65: zenitdeck.api.v1.ResumeRolloutResponse.rollout:type_name -> zenitdeck.api.v1.Rollout
-	58, // 66: zenitdeck.api.v1.AbortRolloutResponse.rollout:type_name -> zenitdeck.api.v1.Rollout
-	58, // 67: zenitdeck.api.v1.WatchRolloutResponse.rollout:type_name -> zenitdeck.api.v1.Rollout
-	81, // 68: zenitdeck.api.v1.MaintenanceWindow.until:type_name -> google.protobuf.Timestamp
-	81, // 69: zenitdeck.api.v1.SetMaintenanceRequest.until:type_name -> google.protobuf.Timestamp
-	73, // 70: zenitdeck.api.v1.SetMaintenanceResponse.window:type_name -> zenitdeck.api.v1.MaintenanceWindow
-	73, // 71: zenitdeck.api.v1.ListMaintenanceResponse.windows:type_name -> zenitdeck.api.v1.MaintenanceWindow
-	7,  // 72: zenitdeck.api.v1.LogicalClusterService.ListClusters:input_type -> zenitdeck.api.v1.ListClustersRequest
-	9,  // 73: zenitdeck.api.v1.LogicalClusterService.GetCluster:input_type -> zenitdeck.api.v1.GetClusterRequest
-	11, // 74: zenitdeck.api.v1.LogicalClusterService.CreateCluster:input_type -> zenitdeck.api.v1.CreateClusterRequest
-	13, // 75: zenitdeck.api.v1.LogicalClusterService.UpdateCluster:input_type -> zenitdeck.api.v1.UpdateClusterRequest
-	15, // 76: zenitdeck.api.v1.LogicalClusterService.DeleteCluster:input_type -> zenitdeck.api.v1.DeleteClusterRequest
-	17, // 77: zenitdeck.api.v1.LogicalClusterService.AddMembers:input_type -> zenitdeck.api.v1.AddMembersRequest
-	19, // 78: zenitdeck.api.v1.LogicalClusterService.RemoveMembers:input_type -> zenitdeck.api.v1.RemoveMembersRequest
-	21, // 79: zenitdeck.api.v1.LogicalClusterService.UpdateMemberRoles:input_type -> zenitdeck.api.v1.UpdateMemberRolesRequest
-	23, // 80: zenitdeck.api.v1.LogicalClusterService.GetClusterHealth:input_type -> zenitdeck.api.v1.GetClusterHealthRequest
-	30, // 81: zenitdeck.api.v1.LogicalClusterService.ListConfigItems:input_type -> zenitdeck.api.v1.ListConfigItemsRequest
-	32, // 82: zenitdeck.api.v1.LogicalClusterService.PutConfigItem:input_type -> zenitdeck.api.v1.PutConfigItemRequest
-	34, // 83: zenitdeck.api.v1.LogicalClusterService.DeleteConfigItem:input_type -> zenitdeck.api.v1.DeleteConfigItemRequest
-	36, // 84: zenitdeck.api.v1.LogicalClusterService.CheckDrift:input_type -> zenitdeck.api.v1.CheckDriftRequest
-	38, // 85: zenitdeck.api.v1.LogicalClusterService.GetDriftReport:input_type -> zenitdeck.api.v1.GetDriftReportRequest
-	42, // 86: zenitdeck.api.v1.LogicalClusterService.Reconcile:input_type -> zenitdeck.api.v1.ReconcileRequest
-	59, // 87: zenitdeck.api.v1.RolloutService.StartRollout:input_type -> zenitdeck.api.v1.StartRolloutRequest
-	61, // 88: zenitdeck.api.v1.RolloutService.ListRollouts:input_type -> zenitdeck.api.v1.ListRolloutsRequest
-	63, // 89: zenitdeck.api.v1.RolloutService.GetRollout:input_type -> zenitdeck.api.v1.GetRolloutRequest
-	65, // 90: zenitdeck.api.v1.RolloutService.PauseRollout:input_type -> zenitdeck.api.v1.PauseRolloutRequest
-	67, // 91: zenitdeck.api.v1.RolloutService.ResumeRollout:input_type -> zenitdeck.api.v1.ResumeRolloutRequest
-	69, // 92: zenitdeck.api.v1.RolloutService.AbortRollout:input_type -> zenitdeck.api.v1.AbortRolloutRequest
-	71, // 93: zenitdeck.api.v1.RolloutService.WatchRollout:input_type -> zenitdeck.api.v1.WatchRolloutRequest
-	74, // 94: zenitdeck.api.v1.MaintenanceService.SetMaintenance:input_type -> zenitdeck.api.v1.SetMaintenanceRequest
-	76, // 95: zenitdeck.api.v1.MaintenanceService.ClearMaintenance:input_type -> zenitdeck.api.v1.ClearMaintenanceRequest
-	78, // 96: zenitdeck.api.v1.MaintenanceService.ListMaintenance:input_type -> zenitdeck.api.v1.ListMaintenanceRequest
-	8,  // 97: zenitdeck.api.v1.LogicalClusterService.ListClusters:output_type -> zenitdeck.api.v1.ListClustersResponse
-	10, // 98: zenitdeck.api.v1.LogicalClusterService.GetCluster:output_type -> zenitdeck.api.v1.GetClusterResponse
-	12, // 99: zenitdeck.api.v1.LogicalClusterService.CreateCluster:output_type -> zenitdeck.api.v1.CreateClusterResponse
-	14, // 100: zenitdeck.api.v1.LogicalClusterService.UpdateCluster:output_type -> zenitdeck.api.v1.UpdateClusterResponse
-	16, // 101: zenitdeck.api.v1.LogicalClusterService.DeleteCluster:output_type -> zenitdeck.api.v1.DeleteClusterResponse
-	18, // 102: zenitdeck.api.v1.LogicalClusterService.AddMembers:output_type -> zenitdeck.api.v1.AddMembersResponse
-	20, // 103: zenitdeck.api.v1.LogicalClusterService.RemoveMembers:output_type -> zenitdeck.api.v1.RemoveMembersResponse
-	22, // 104: zenitdeck.api.v1.LogicalClusterService.UpdateMemberRoles:output_type -> zenitdeck.api.v1.UpdateMemberRolesResponse
-	27, // 105: zenitdeck.api.v1.LogicalClusterService.GetClusterHealth:output_type -> zenitdeck.api.v1.GetClusterHealthResponse
-	31, // 106: zenitdeck.api.v1.LogicalClusterService.ListConfigItems:output_type -> zenitdeck.api.v1.ListConfigItemsResponse
-	33, // 107: zenitdeck.api.v1.LogicalClusterService.PutConfigItem:output_type -> zenitdeck.api.v1.PutConfigItemResponse
-	35, // 108: zenitdeck.api.v1.LogicalClusterService.DeleteConfigItem:output_type -> zenitdeck.api.v1.DeleteConfigItemResponse
-	37, // 109: zenitdeck.api.v1.LogicalClusterService.CheckDrift:output_type -> zenitdeck.api.v1.CheckDriftResponse
-	41, // 110: zenitdeck.api.v1.LogicalClusterService.GetDriftReport:output_type -> zenitdeck.api.v1.GetDriftReportResponse
-	43, // 111: zenitdeck.api.v1.LogicalClusterService.Reconcile:output_type -> zenitdeck.api.v1.ReconcileResponse
-	60, // 112: zenitdeck.api.v1.RolloutService.StartRollout:output_type -> zenitdeck.api.v1.StartRolloutResponse
-	62, // 113: zenitdeck.api.v1.RolloutService.ListRollouts:output_type -> zenitdeck.api.v1.ListRolloutsResponse
-	64, // 114: zenitdeck.api.v1.RolloutService.GetRollout:output_type -> zenitdeck.api.v1.GetRolloutResponse
-	66, // 115: zenitdeck.api.v1.RolloutService.PauseRollout:output_type -> zenitdeck.api.v1.PauseRolloutResponse
-	68, // 116: zenitdeck.api.v1.RolloutService.ResumeRollout:output_type -> zenitdeck.api.v1.ResumeRolloutResponse
-	70, // 117: zenitdeck.api.v1.RolloutService.AbortRollout:output_type -> zenitdeck.api.v1.AbortRolloutResponse
-	72, // 118: zenitdeck.api.v1.RolloutService.WatchRollout:output_type -> zenitdeck.api.v1.WatchRolloutResponse
-	75, // 119: zenitdeck.api.v1.MaintenanceService.SetMaintenance:output_type -> zenitdeck.api.v1.SetMaintenanceResponse
-	77, // 120: zenitdeck.api.v1.MaintenanceService.ClearMaintenance:output_type -> zenitdeck.api.v1.ClearMaintenanceResponse
-	79, // 121: zenitdeck.api.v1.MaintenanceService.ListMaintenance:output_type -> zenitdeck.api.v1.ListMaintenanceResponse
-	97, // [97:122] is the sub-list for method output_type
-	72, // [72:97] is the sub-list for method input_type
-	72, // [72:72] is the sub-list for extension type_name
-	72, // [72:72] is the sub-list for extension extendee
-	0,  // [0:72] is the sub-list for field type_name
+	52, // 42: zenitdeck.api.v1.RolloutAction.playbook:type_name -> zenitdeck.api.v1.PlaybookAction
+	54, // 43: zenitdeck.api.v1.RolloutStrategy.health_check:type_name -> zenitdeck.api.v1.HealthCheck
+	82, // 44: zenitdeck.api.v1.HealthResult.checked_at:type_name -> google.protobuf.Timestamp
+	2,  // 45: zenitdeck.api.v1.RolloutStep.status:type_name -> zenitdeck.api.v1.RolloutStepStatus
+	56, // 46: zenitdeck.api.v1.RolloutStep.health:type_name -> zenitdeck.api.v1.HealthResult
+	82, // 47: zenitdeck.api.v1.RolloutStep.started_at:type_name -> google.protobuf.Timestamp
+	82, // 48: zenitdeck.api.v1.RolloutStep.finished_at:type_name -> google.protobuf.Timestamp
+	57, // 49: zenitdeck.api.v1.RolloutBatch.steps:type_name -> zenitdeck.api.v1.RolloutStep
+	1,  // 50: zenitdeck.api.v1.Rollout.status:type_name -> zenitdeck.api.v1.RolloutStatus
+	44, // 51: zenitdeck.api.v1.Rollout.target:type_name -> zenitdeck.api.v1.RolloutTarget
+	53, // 52: zenitdeck.api.v1.Rollout.action:type_name -> zenitdeck.api.v1.RolloutAction
+	55, // 53: zenitdeck.api.v1.Rollout.strategy:type_name -> zenitdeck.api.v1.RolloutStrategy
+	82, // 54: zenitdeck.api.v1.Rollout.created_at:type_name -> google.protobuf.Timestamp
+	82, // 55: zenitdeck.api.v1.Rollout.started_at:type_name -> google.protobuf.Timestamp
+	82, // 56: zenitdeck.api.v1.Rollout.finished_at:type_name -> google.protobuf.Timestamp
+	58, // 57: zenitdeck.api.v1.Rollout.batches:type_name -> zenitdeck.api.v1.RolloutBatch
+	44, // 58: zenitdeck.api.v1.StartRolloutRequest.target:type_name -> zenitdeck.api.v1.RolloutTarget
+	53, // 59: zenitdeck.api.v1.StartRolloutRequest.action:type_name -> zenitdeck.api.v1.RolloutAction
+	55, // 60: zenitdeck.api.v1.StartRolloutRequest.strategy:type_name -> zenitdeck.api.v1.RolloutStrategy
+	59, // 61: zenitdeck.api.v1.StartRolloutResponse.rollout:type_name -> zenitdeck.api.v1.Rollout
+	1,  // 62: zenitdeck.api.v1.ListRolloutsRequest.statuses:type_name -> zenitdeck.api.v1.RolloutStatus
+	59, // 63: zenitdeck.api.v1.ListRolloutsResponse.rollouts:type_name -> zenitdeck.api.v1.Rollout
+	59, // 64: zenitdeck.api.v1.GetRolloutResponse.rollout:type_name -> zenitdeck.api.v1.Rollout
+	59, // 65: zenitdeck.api.v1.PauseRolloutResponse.rollout:type_name -> zenitdeck.api.v1.Rollout
+	59, // 66: zenitdeck.api.v1.ResumeRolloutResponse.rollout:type_name -> zenitdeck.api.v1.Rollout
+	59, // 67: zenitdeck.api.v1.AbortRolloutResponse.rollout:type_name -> zenitdeck.api.v1.Rollout
+	59, // 68: zenitdeck.api.v1.WatchRolloutResponse.rollout:type_name -> zenitdeck.api.v1.Rollout
+	82, // 69: zenitdeck.api.v1.MaintenanceWindow.until:type_name -> google.protobuf.Timestamp
+	82, // 70: zenitdeck.api.v1.SetMaintenanceRequest.until:type_name -> google.protobuf.Timestamp
+	74, // 71: zenitdeck.api.v1.SetMaintenanceResponse.window:type_name -> zenitdeck.api.v1.MaintenanceWindow
+	74, // 72: zenitdeck.api.v1.ListMaintenanceResponse.windows:type_name -> zenitdeck.api.v1.MaintenanceWindow
+	7,  // 73: zenitdeck.api.v1.LogicalClusterService.ListClusters:input_type -> zenitdeck.api.v1.ListClustersRequest
+	9,  // 74: zenitdeck.api.v1.LogicalClusterService.GetCluster:input_type -> zenitdeck.api.v1.GetClusterRequest
+	11, // 75: zenitdeck.api.v1.LogicalClusterService.CreateCluster:input_type -> zenitdeck.api.v1.CreateClusterRequest
+	13, // 76: zenitdeck.api.v1.LogicalClusterService.UpdateCluster:input_type -> zenitdeck.api.v1.UpdateClusterRequest
+	15, // 77: zenitdeck.api.v1.LogicalClusterService.DeleteCluster:input_type -> zenitdeck.api.v1.DeleteClusterRequest
+	17, // 78: zenitdeck.api.v1.LogicalClusterService.AddMembers:input_type -> zenitdeck.api.v1.AddMembersRequest
+	19, // 79: zenitdeck.api.v1.LogicalClusterService.RemoveMembers:input_type -> zenitdeck.api.v1.RemoveMembersRequest
+	21, // 80: zenitdeck.api.v1.LogicalClusterService.UpdateMemberRoles:input_type -> zenitdeck.api.v1.UpdateMemberRolesRequest
+	23, // 81: zenitdeck.api.v1.LogicalClusterService.GetClusterHealth:input_type -> zenitdeck.api.v1.GetClusterHealthRequest
+	30, // 82: zenitdeck.api.v1.LogicalClusterService.ListConfigItems:input_type -> zenitdeck.api.v1.ListConfigItemsRequest
+	32, // 83: zenitdeck.api.v1.LogicalClusterService.PutConfigItem:input_type -> zenitdeck.api.v1.PutConfigItemRequest
+	34, // 84: zenitdeck.api.v1.LogicalClusterService.DeleteConfigItem:input_type -> zenitdeck.api.v1.DeleteConfigItemRequest
+	36, // 85: zenitdeck.api.v1.LogicalClusterService.CheckDrift:input_type -> zenitdeck.api.v1.CheckDriftRequest
+	38, // 86: zenitdeck.api.v1.LogicalClusterService.GetDriftReport:input_type -> zenitdeck.api.v1.GetDriftReportRequest
+	42, // 87: zenitdeck.api.v1.LogicalClusterService.Reconcile:input_type -> zenitdeck.api.v1.ReconcileRequest
+	60, // 88: zenitdeck.api.v1.RolloutService.StartRollout:input_type -> zenitdeck.api.v1.StartRolloutRequest
+	62, // 89: zenitdeck.api.v1.RolloutService.ListRollouts:input_type -> zenitdeck.api.v1.ListRolloutsRequest
+	64, // 90: zenitdeck.api.v1.RolloutService.GetRollout:input_type -> zenitdeck.api.v1.GetRolloutRequest
+	66, // 91: zenitdeck.api.v1.RolloutService.PauseRollout:input_type -> zenitdeck.api.v1.PauseRolloutRequest
+	68, // 92: zenitdeck.api.v1.RolloutService.ResumeRollout:input_type -> zenitdeck.api.v1.ResumeRolloutRequest
+	70, // 93: zenitdeck.api.v1.RolloutService.AbortRollout:input_type -> zenitdeck.api.v1.AbortRolloutRequest
+	72, // 94: zenitdeck.api.v1.RolloutService.WatchRollout:input_type -> zenitdeck.api.v1.WatchRolloutRequest
+	75, // 95: zenitdeck.api.v1.MaintenanceService.SetMaintenance:input_type -> zenitdeck.api.v1.SetMaintenanceRequest
+	77, // 96: zenitdeck.api.v1.MaintenanceService.ClearMaintenance:input_type -> zenitdeck.api.v1.ClearMaintenanceRequest
+	79, // 97: zenitdeck.api.v1.MaintenanceService.ListMaintenance:input_type -> zenitdeck.api.v1.ListMaintenanceRequest
+	8,  // 98: zenitdeck.api.v1.LogicalClusterService.ListClusters:output_type -> zenitdeck.api.v1.ListClustersResponse
+	10, // 99: zenitdeck.api.v1.LogicalClusterService.GetCluster:output_type -> zenitdeck.api.v1.GetClusterResponse
+	12, // 100: zenitdeck.api.v1.LogicalClusterService.CreateCluster:output_type -> zenitdeck.api.v1.CreateClusterResponse
+	14, // 101: zenitdeck.api.v1.LogicalClusterService.UpdateCluster:output_type -> zenitdeck.api.v1.UpdateClusterResponse
+	16, // 102: zenitdeck.api.v1.LogicalClusterService.DeleteCluster:output_type -> zenitdeck.api.v1.DeleteClusterResponse
+	18, // 103: zenitdeck.api.v1.LogicalClusterService.AddMembers:output_type -> zenitdeck.api.v1.AddMembersResponse
+	20, // 104: zenitdeck.api.v1.LogicalClusterService.RemoveMembers:output_type -> zenitdeck.api.v1.RemoveMembersResponse
+	22, // 105: zenitdeck.api.v1.LogicalClusterService.UpdateMemberRoles:output_type -> zenitdeck.api.v1.UpdateMemberRolesResponse
+	27, // 106: zenitdeck.api.v1.LogicalClusterService.GetClusterHealth:output_type -> zenitdeck.api.v1.GetClusterHealthResponse
+	31, // 107: zenitdeck.api.v1.LogicalClusterService.ListConfigItems:output_type -> zenitdeck.api.v1.ListConfigItemsResponse
+	33, // 108: zenitdeck.api.v1.LogicalClusterService.PutConfigItem:output_type -> zenitdeck.api.v1.PutConfigItemResponse
+	35, // 109: zenitdeck.api.v1.LogicalClusterService.DeleteConfigItem:output_type -> zenitdeck.api.v1.DeleteConfigItemResponse
+	37, // 110: zenitdeck.api.v1.LogicalClusterService.CheckDrift:output_type -> zenitdeck.api.v1.CheckDriftResponse
+	41, // 111: zenitdeck.api.v1.LogicalClusterService.GetDriftReport:output_type -> zenitdeck.api.v1.GetDriftReportResponse
+	43, // 112: zenitdeck.api.v1.LogicalClusterService.Reconcile:output_type -> zenitdeck.api.v1.ReconcileResponse
+	61, // 113: zenitdeck.api.v1.RolloutService.StartRollout:output_type -> zenitdeck.api.v1.StartRolloutResponse
+	63, // 114: zenitdeck.api.v1.RolloutService.ListRollouts:output_type -> zenitdeck.api.v1.ListRolloutsResponse
+	65, // 115: zenitdeck.api.v1.RolloutService.GetRollout:output_type -> zenitdeck.api.v1.GetRolloutResponse
+	67, // 116: zenitdeck.api.v1.RolloutService.PauseRollout:output_type -> zenitdeck.api.v1.PauseRolloutResponse
+	69, // 117: zenitdeck.api.v1.RolloutService.ResumeRollout:output_type -> zenitdeck.api.v1.ResumeRolloutResponse
+	71, // 118: zenitdeck.api.v1.RolloutService.AbortRollout:output_type -> zenitdeck.api.v1.AbortRolloutResponse
+	73, // 119: zenitdeck.api.v1.RolloutService.WatchRollout:output_type -> zenitdeck.api.v1.WatchRolloutResponse
+	76, // 120: zenitdeck.api.v1.MaintenanceService.SetMaintenance:output_type -> zenitdeck.api.v1.SetMaintenanceResponse
+	78, // 121: zenitdeck.api.v1.MaintenanceService.ClearMaintenance:output_type -> zenitdeck.api.v1.ClearMaintenanceResponse
+	80, // 122: zenitdeck.api.v1.MaintenanceService.ListMaintenance:output_type -> zenitdeck.api.v1.ListMaintenanceResponse
+	98, // [98:123] is the sub-list for method output_type
+	73, // [73:98] is the sub-list for method input_type
+	73, // [73:73] is the sub-list for extension type_name
+	73, // [73:73] is the sub-list for extension extendee
+	0,  // [0:73] is the sub-list for field type_name
 }
 
 func init() { file_zenitdeck_api_v1_clusters_proto_init() }
@@ -5760,20 +5827,21 @@ func file_zenitdeck_api_v1_clusters_proto_init() {
 		(*RolloutTarget_Servers)(nil),
 		(*RolloutTarget_Labels)(nil),
 	}
-	file_zenitdeck_api_v1_clusters_proto_msgTypes[49].OneofWrappers = []any{
+	file_zenitdeck_api_v1_clusters_proto_msgTypes[50].OneofWrappers = []any{
 		(*RolloutAction_InstallUpdates)(nil),
 		(*RolloutAction_RestartUnit)(nil),
 		(*RolloutAction_Reconcile)(nil),
 		(*RolloutAction_Reboot)(nil),
+		(*RolloutAction_Playbook)(nil),
 	}
-	file_zenitdeck_api_v1_clusters_proto_msgTypes[50].OneofWrappers = []any{}
+	file_zenitdeck_api_v1_clusters_proto_msgTypes[51].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_zenitdeck_api_v1_clusters_proto_rawDesc), len(file_zenitdeck_api_v1_clusters_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   78,
+			NumMessages:   79,
 			NumExtensions: 0,
 			NumServices:   3,
 		},

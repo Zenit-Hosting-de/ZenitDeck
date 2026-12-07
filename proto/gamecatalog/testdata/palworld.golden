@@ -1,0 +1,12 @@
+command: /srv/zenitdeck/gameservers/demo/server/PalServer.sh
+arg: "-port=8211"
+arg: "-players=32"
+arg: "-useperfthreads"
+arg: "-NoAsyncLoadingThread"
+arg: "-UseMultithreadForDS"
+port: game udp/8211
+port: rcon tcp/25575
+--- file Pal/Saved/Config/LinuxServer/PalWorldSettings.ini
+; Managed by ZenitDeck. Changes are overwritten; use the panel settings.
+[/Script/Pal.PalGameWorldSettings]
+OptionSettings=(ServerName="ZenitDeck Palworld",ServerDescription="",ServerPassword="Secretxxxxxx",AdminPassword="Secretxxxxxxxxxxxx",ServerPlayerMaxNum=32,PublicPort=8211,RCONEnabled=True,RCONPort=25575,bIsPvP=False,DeathPenalty=All)

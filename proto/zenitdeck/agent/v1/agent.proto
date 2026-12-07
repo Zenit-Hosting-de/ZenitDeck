@@ -3,8 +3,12 @@ syntax = "proto3";
 package zenitdeck.agent.v1;
 
 import "google/protobuf/timestamp.proto";
+import "zenitdeck/agent/v1/backups.proto";
+import "zenitdeck/agent/v1/clustertools.proto";
 import "zenitdeck/agent/v1/config_state.proto";
+import "zenitdeck/agent/v1/containers.proto";
 import "zenitdeck/agent/v1/firewall.proto";
+import "zenitdeck/agent/v1/gameservers.proto";
 import "zenitdeck/agent/v1/kubernetes.proto";
 import "zenitdeck/agent/v1/metrics.proto";
 import "zenitdeck/agent/v1/packages.proto";
@@ -127,6 +131,15 @@ message Capabilities {
   string firewall_backend = 10;
   // sysctl and time synchronisation (policy.system).
   bool system = 11;
+  // Docker/Podman containers and Compose stacks (policy.containers).
+  bool containers = 12;
+  // Gameserver instances (policy.gameservers).
+  bool gameservers = 13;
+  // File and database backups (policy.backups).
+  bool backups = 14;
+  // Cluster tools: Proxmox VE, Ceph, keepalived, Patroni, Redis Sentinel
+  // (policy.clustertools).
+  bool clustertools = 15;
 }
 
 message Welcome {
@@ -277,6 +290,15 @@ message ActionEnvelope {
     FirewallAction firewall = 60;
     // Kubernetes provisioning (kubernetes.proto), fields 70-79.
     KubernetesAction kubernetes = 70;
+    // Containers: Docker/Podman (containers.proto), field 80 (80-89 reserved).
+    ContainerAction containers = 80;
+    // Gameservers (gameservers.proto), field 90 (90-99 reserved).
+    GameserverAction gameservers = 90;
+    // Backups (backups.proto), field 100 (100-109 reserved).
+    BackupAction backups = 100;
+    // Cluster tools: Proxmox VE, Ceph, keepalived, Patroni, Redis Sentinel
+    // (clustertools.proto), field 110 (110-119 reserved).
+    ClusterToolAction clustertools = 110;
   }
 }
 
@@ -344,6 +366,40 @@ message ActionResult {
     KubernetesEtcdSnapshots kubernetes_etcd_snapshots = 74;
     KubernetesEtcdRestoreResult kubernetes_etcd_restore = 75;
     KubernetesManifestApplyResult kubernetes_manifest = 76;
+    // Containers (containers.proto), fields 80-89.
+    ContainerRuntimeInfo container_runtime = 80;
+    ContainerList container_list = 81;
+    ContainerDetails container_details = 82;
+    ImageList image_list = 83;
+    ImageOperationResult image_operation = 84;
+    ContainerNetworkList container_networks = 85;
+    ContainerVolumeList container_volumes = 86;
+    ComposeProjectList compose_projects = 87;
+    ComposeResult compose_result = 88;
+    ContainerStatsList container_stats = 89;
+    // Gameservers (gameservers.proto), fields 90-99.
+    GameserverInstance gameserver_instance = 90;
+    GameserverInstanceList gameserver_instances = 91;
+    GameserverOperationResult gameserver_operation = 92;
+    GameserverConsoleResult gameserver_console = 93;
+    GameserverBuildInfo gameserver_build_info = 94;
+    // Backups (backups.proto), fields 100-109.
+    BackupEngineInfo backup_info = 100;
+    BackupRunResult backup_run = 101;
+    BackupSnapshotList backup_snapshots = 102;
+    BackupRestoreResult backup_restore = 103;
+    BackupRestoreTestResult backup_restore_test = 104;
+    BackupPruneResult backup_prune = 105;
+    // Cluster tools (clustertools.proto), fields 110-119.
+    ClusterToolCommandResult cluster_tool_command = 110;
+    PveClusterStatus pve_cluster_status = 111;
+    CephClusterStatus ceph_cluster_status = 112;
+    CephOsdTree ceph_osd_tree = 113;
+    CephOsdSafety ceph_osd_safety = 114;
+    KeepalivedRenderResult keepalived_render = 115;
+    KeepalivedState keepalived_state = 116;
+    PatroniClusterState patroni_cluster_state = 117;
+    RedisSentinelState redis_sentinel_state = 118;
   }
 }
 

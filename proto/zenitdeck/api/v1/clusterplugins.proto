@@ -1,0 +1,382 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// Cluster type plugins (Phase 3 step 4, docs/ARCHITECTURE.md 8,
+// docs/cluster-plugins.md)
+// ---------------------------------------------------------------------------
+
+// ClusterPluginService exposes the type specific status and the operations
+// of the Phase 3 cluster types that are not covered by the generic
+// clustertypes.Provider interface (create/join/remove/status):
+//
+//   - proxmox            Proxmox VE (pvecm): nodes and quorum
+//   - ceph               Ceph: health, monitors, PGs, OSDs; OSD out/in/purge
+//   - ha-keepalived      keepalived/VRRP: virtual IPs per member
+//   - ha-patroni         Patroni: members, leader, lag; switchover/failover
+//   - ha-redis-sentinel  Redis Sentinel: masters and replicas; failover
+//
+// All data is read through the node agents of the cluster members (typed,
+// signed actions, ActionEnvelope oneof 110 "clustertools"); the panel never
+// connects to the services itself.
+//
+// Access (panel/internal/clusterpluginsapi.Policy): GetPluginStatus
+// readonly; CephOsdAction out/in, PatroniSwitchover and RedisFailover
+// operator; CephOsdAction purge admin (checked in the handler, the policy
+// entry is operator). Purge needs confirm_name = "osd.<id>" and a fresh
+// second factor (SECURITY.md 4.6); switchover/failover need confirm_name =
+// cluster name. Every change is audited with its result.
+service ClusterPluginService {
+  // GetPluginStatus returns the common status (state, reasons, members) and
+  // the type specific detail of a logical cluster of one of the plugin types.
+  rpc GetPluginStatus(GetPluginStatusRequest) returns (GetPluginStatusResponse);
+  // CephOsdAction marks an OSD out or in, or purges it. Purge is only executed
+  // when "ceph osd safe-to-destroy" confirms that no data is lost (mark the
+  // OSD out first and wait for the rebalance); it stops the OSD daemon on its
+  // host and runs "ceph osd purge".
+  rpc CephOsdAction(CephOsdActionRequest) returns (CephOsdActionResponse);
+  // PatroniSwitchover runs a planned switchover (healthy leader) or, with
+  // failover = true, a manual failover to candidate (Patroni REST API).
+  rpc PatroniSwitchover(PatroniSwitchoverRequest) returns (PatroniSwitchoverResponse);
+  // RedisFailover forces a Sentinel failover of a master ("SENTINEL FAILOVER").
+  rpc RedisFailover(RedisFailoverRequest) returns (RedisFailoverResponse);
+  // PlanMembers renders the plugin's plan to join servers to the cluster or
+  // to remove members from it (preflight and live state included). Nothing
+  // is executed.
+  rpc PlanMembers(PlanPluginMembersRequest) returns (PlanPluginMembersResponse);
+  // ExecutePlan plans the same change again on the panel and runs it as a
+  // panel job (UpdateService.GetJob/WatchJob): the steps run in their
+  // batches on the agents, then the panel adds or removes the membership
+  // rows. Destructive plans (e.g. Proxmox VE node removal with pvecm
+  // delnode) need the role admin, confirm_name = cluster name and a fresh
+  // second factor.
+  rpc ExecutePlan(ExecutePluginPlanRequest) returns (ExecutePluginPlanResponse);
+}
+
+enum PluginMemberOperation {
+  PLUGIN_MEMBER_OPERATION_UNSPECIFIED = 0;
+  // Add servers to the cluster (e.g. pvecm add, Ceph host, keepalived peer).
+  PLUGIN_MEMBER_OPERATION_JOIN = 1;
+  // Remove members (e.g. pvecm delnode on a remaining node).
+  PLUGIN_MEMBER_OPERATION_REMOVE = 2;
+}
+
+message PluginPlanMember {
+  string server_id = 1;
+  // Cluster roles of a joining server (type specific, may be empty).
+  repeated string roles = 2;
+}
+
+message PluginPlanStep {
+  string name = 1;
+  // Steps of one batch run in parallel, batches in order.
+  uint32 batch = 2;
+  // agent, poll, wait, membership_add, membership_remove, finalize.
+  string kind = 3;
+  string server_id = 4;
+  string role = 5;
+  // The agent action as JSON (never contains secrets).
+  string action_json = 6;
+  // The step needs a secret supplied with ExecutePlan (pve_root_password).
+  bool needs_secret = 7;
+}
+
+message PluginPlan {
+  string cluster_type = 1;
+  // join or remove.
+  string operation = 2;
+  string summary = 3;
+  repeated PluginPlanStep steps = 4;
+  repeated string warnings = 5;
+  bool destructive = 6;
+}
+
+message PlanPluginMembersRequest {
+  string cluster_id = 1;
+  PluginMemberOperation operation = 2;
+  repeated PluginPlanMember members = 3;
+}
+
+message PlanPluginMembersResponse {
+  PluginPlan plan = 1;
+}
+
+message ExecutePluginPlanRequest {
+  string cluster_id = 1;
+  PluginMemberOperation operation = 2;
+  repeated PluginPlanMember members = 3;
+  // Required for destructive plans: the cluster name.
+  string confirm_name = 4;
+  // Proxmox VE join in password mode: the root password of the peer node. It
+  // is only kept in panel memory until the job used it; it is never stored,
+  // logged or audited.
+  string pve_root_password = 5;
+}
+
+message ExecutePluginPlanResponse {
+  string job_id = 1;
+  PluginPlan plan = 2;
+  string audit_id = 3;
+}
+
+enum PluginHealthState {
+  PLUGIN_HEALTH_STATE_UNSPECIFIED = 0;
+  PLUGIN_HEALTH_STATE_HEALTHY = 1;
+  PLUGIN_HEALTH_STATE_DEGRADED = 2;
+  PLUGIN_HEALTH_STATE_CRITICAL = 3;
+  PLUGIN_HEALTH_STATE_EMPTY = 4;
+  // No member could be asked (agents offline, tool not installed).
+  PLUGIN_HEALTH_STATE_UNKNOWN = 5;
+}
+
+message PluginMemberStatus {
+  string server_id = 1;
+  string server_name = 2;
+  bool healthy = 3;
+  repeated string reasons = 4;
+}
+
+message GetPluginStatusRequest {
+  string cluster_id = 1;
+}
+
+message GetPluginStatusResponse {
+  PluginStatus status = 1;
+}
+
+message PluginStatus {
+  string cluster_id = 1;
+  string cluster_name = 2;
+  // proxmox, ceph, ha-keepalived, ha-patroni, ha-redis-sentinel.
+  string cluster_type = 3;
+  PluginHealthState state = 4;
+  repeated string reasons = 5;
+  repeated PluginMemberStatus members = 6;
+  google.protobuf.Timestamp observed_at = 7;
+  oneof detail {
+    PveStatus pve = 10;
+    CephStatus ceph = 11;
+    KeepalivedStatus keepalived = 12;
+    PatroniStatus patroni = 13;
+    RedisSentinelStatus redis = 14;
+  }
+}
+
+// --- Proxmox VE ------------------------------------------------------------
+
+message PveStatus {
+  string cluster_name = 1;
+  bool quorate = 2;
+  // Sum of the configured votes of all nodes.
+  uint32 expected_votes = 3;
+  // Votes of the online nodes.
+  uint32 total_votes = 4;
+  // Votes needed for quorum (expected_votes / 2 + 1).
+  uint32 quorum = 5;
+  repeated PveNode nodes = 6;
+  // Member that answered (pvesh get /cluster/status).
+  string source_server_id = 7;
+  // Number of node failures the cluster tolerates without losing quorum.
+  uint32 tolerated_failures = 8;
+}
+
+message PveNode {
+  string name = 1;
+  uint32 node_id = 2;
+  bool online = 3;
+  string ip = 4;
+  uint32 votes = 5;
+  // Linked ZenitDeck server (member with the same server name), may be empty.
+  string server_id = 6;
+}
+
+// --- Ceph ------------------------------------------------------------------
+
+message CephHealthCheck {
+  string code = 1;
+  // HEALTH_WARN or HEALTH_ERR.
+  string severity = 2;
+  string summary = 3;
+}
+
+message CephPgState {
+  string state = 1;
+  uint64 count = 2;
+}
+
+message CephOsd {
+  uint32 id = 1;
+  // "osd.<id>" (the confirm name of a purge).
+  string name = 2;
+  string host = 3;
+  bool up = 4;
+  bool in = 5;
+  double reweight = 6;
+  double crush_weight = 7;
+  string device_class = 8;
+  // Linked ZenitDeck server (member whose name equals the CRUSH host).
+  string server_id = 9;
+}
+
+message CephStatus {
+  string fsid = 1;
+  // HEALTH_OK, HEALTH_WARN or HEALTH_ERR.
+  string health = 2;
+  repeated CephHealthCheck checks = 3;
+  uint32 mons = 4;
+  repeated string quorum_names = 5;
+  uint32 osds_total = 6;
+  uint32 osds_up = 7;
+  uint32 osds_in = 8;
+  uint64 pgs_total = 9;
+  repeated CephPgState pg_states = 10;
+  uint64 bytes_used = 11;
+  uint64 bytes_avail = 12;
+  uint64 bytes_total = 13;
+  repeated CephOsd osds = 14;
+  string source_server_id = 15;
+}
+
+// --- keepalived ------------------------------------------------------------
+
+message KeepalivedVip {
+  string instance = 1;
+  uint32 virtual_router_id = 2;
+  string interface = 3;
+  // Address with prefix, e.g. 10.0.0.10/24.
+  string address = 4;
+  // Members that currently hold the address (exactly one is healthy).
+  repeated string holder_server_ids = 5;
+}
+
+message KeepalivedMember {
+  string server_id = 1;
+  string server_name = 2;
+  bool reachable = 3;
+  bool service_active = 4;
+  // Configured priority of the member (highest = preferred master).
+  uint32 priority = 5;
+  // VIPs (address with prefix) held by the member.
+  repeated string held_vips = 6;
+  string error = 7;
+}
+
+message KeepalivedStatus {
+  repeated KeepalivedVip vips = 1;
+  repeated KeepalivedMember members = 2;
+}
+
+// --- Patroni ---------------------------------------------------------------
+
+message PatroniMember {
+  string name = 1;
+  // leader, replica, sync_standby, standby_leader.
+  string role = 2;
+  // running, streaming, stopped, starting, ...
+  string state = 3;
+  string host = 4;
+  uint32 port = 5;
+  uint64 timeline = 6;
+  // Replication lag in bytes, -1 = unknown.
+  int64 lag_bytes = 7;
+  // Linked ZenitDeck server (member whose Patroni name matches), may be empty.
+  string server_id = 8;
+}
+
+message PatroniStatus {
+  string scope = 1;
+  string leader = 2;
+  bool paused = 3;
+  repeated PatroniMember members = 4;
+  string source_server_id = 5;
+}
+
+// --- Redis Sentinel --------------------------------------------------------
+
+message RedisMaster {
+  string name = 1;
+  string ip = 2;
+  uint32 port = 3;
+  // Sentinel flags, e.g. "master", "s_down", "o_down".
+  repeated string flags = 4;
+  uint32 num_replicas = 5;
+  uint32 num_other_sentinels = 6;
+  uint32 quorum = 7;
+  // SENTINEL CKQUORUM succeeded.
+  bool quorum_ok = 8;
+  string quorum_message = 9;
+  // No s_down/o_down/disconnected flag and quorum_ok.
+  bool ok = 10;
+  // Sentinels (members) that monitor this master.
+  uint32 seen_by_sentinels = 11;
+}
+
+message RedisSentinelMember {
+  string server_id = 1;
+  string server_name = 2;
+  bool reachable = 3;
+  string error = 4;
+  // Number of masters this sentinel monitors.
+  uint32 masters = 5;
+}
+
+message RedisSentinelStatus {
+  repeated RedisMaster masters = 1;
+  repeated RedisSentinelMember sentinels = 2;
+  string source_server_id = 3;
+}
+
+// --- Operations ------------------------------------------------------------
+
+enum CephOsdOp {
+  CEPH_OSD_OP_UNSPECIFIED = 0;
+  CEPH_OSD_OP_OUT = 1;
+  CEPH_OSD_OP_IN = 2;
+  // Destructive: admin, confirm_name = "osd.<id>", fresh second factor.
+  CEPH_OSD_OP_PURGE = 3;
+}
+
+message CephOsdActionRequest {
+  string cluster_id = 1;
+  uint32 osd_id = 2;
+  CephOsdOp op = 3;
+  // Required for PURGE: "osd.<id>".
+  string confirm_name = 4;
+}
+
+message CephOsdActionResponse {
+  string message = 1;
+  string audit_id = 2;
+}
+
+message PatroniSwitchoverRequest {
+  string cluster_id = 1;
+  // Member name of the new leader. Optional for a switchover (Patroni picks
+  // the healthiest replica), required for a failover.
+  string candidate = 2;
+  // Cluster name (logical cluster).
+  string confirm_name = 3;
+  // Manual failover (no healthy leader needed) instead of a switchover.
+  bool failover = 4;
+}
+
+message PatroniSwitchoverResponse {
+  string message = 1;
+  string audit_id = 2;
+}
+
+message RedisFailoverRequest {
+  string cluster_id = 1;
+  // Sentinel master name.
+  string master_name = 2;
+  // Cluster name (logical cluster).
+  string confirm_name = 3;
+}
+
+message RedisFailoverResponse {
+  string message = 1;
+  string audit_id = 2;
+}

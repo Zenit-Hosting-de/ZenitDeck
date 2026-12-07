@@ -441,12 +441,19 @@ message RebootAction {
   uint32 delay_seconds = 1;
 }
 
+// PlaybookAction runs the steps of a playbook run on each server (read
+// only: playbook rollouts are started with PlaybookService.StartRun).
+message PlaybookAction {
+  string run_id = 1;
+}
+
 message RolloutAction {
   oneof action {
     InstallUpdatesAction install_updates = 1;
     RestartUnitAction restart_unit = 2;
     ReconcileAction reconcile = 3;
     RebootAction reboot = 4;
+    PlaybookAction playbook = 5;
   }
 }
 

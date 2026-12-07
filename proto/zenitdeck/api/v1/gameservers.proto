@@ -1,0 +1,310 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// Gameservers on standalone servers (Phase 3 step 3): Minecraft, Palworld,
+// Valheim, Rust, ... installed via SteamCMD or a verified download, each as a
+// dedicated unprivileged system user with a hardened systemd unit. The panel
+// never sends commands or files to the server; every operation is a signed
+// agent action naming a template and validated setting values
+// (panel/internal/gameservers, agent/internal/gameservers).
+//
+// Access:
+//   - read-only: ListTemplates, ListInstances, GetInstance.
+//   - operator: CreateInstance, UpdateInstance, DeleteInstance (confirm_name
+//     must equal the instance name), Start/Stop/RestartInstance, UpdateGame,
+//     CheckGameUpdates, SendConsoleCommand, CreateConsoleTicket (role
+//     gameservers.console_min_role, default operator).
+//
+// Install, update and delete run as jobs of the panel job engine; their
+// progress is streamed with UpdateService.WatchJob. Every state-changing call
+// is audited with its result. Secret settings (passwords) are only sent to
+// the agent; the panel stores their keys, never their values.
+// ---------------------------------------------------------------------------
+
+service GameserverService {
+  rpc ListTemplates(ListGameserverTemplatesRequest) returns (ListGameserverTemplatesResponse);
+  rpc ListInstances(ListGameserverInstancesRequest) returns (ListGameserverInstancesResponse);
+  // GetInstance returns the stored instance and refreshes its status from the
+  // agent when the server is connected.
+  rpc GetInstance(GetGameserverInstanceRequest) returns (GetGameserverInstanceResponse);
+  // CreateInstance validates the settings against the template and queues a
+  // "gameservers.install" job.
+  rpc CreateInstance(CreateGameserverInstanceRequest) returns (CreateGameserverInstanceResponse);
+  // UpdateInstance changes settings on the agent (config files and unit are
+  // rendered again) and stores them. expected_version guards against lost
+  // updates.
+  rpc UpdateInstance(UpdateGameserverInstanceRequest) returns (UpdateGameserverInstanceResponse);
+  // DeleteInstance queues a "gameservers.uninstall" job; the instance row is
+  // removed when it succeeds. confirm_name must equal the instance name.
+  rpc DeleteInstance(DeleteGameserverInstanceRequest) returns (DeleteGameserverInstanceResponse);
+  rpc StartInstance(GameserverInstanceActionRequest) returns (GameserverInstanceActionResponse);
+  rpc StopInstance(GameserverInstanceActionRequest) returns (GameserverInstanceActionResponse);
+  rpc RestartInstance(GameserverInstanceActionRequest) returns (GameserverInstanceActionResponse);
+  // UpdateGame queues a "gameservers.update" job (stop, update the game
+  // files, start again if it was running) and returns the job id.
+  rpc UpdateGame(UpdateGameRequest) returns (UpdateGameResponse);
+  // CheckGameUpdates queues a "gameservers.update_check" job comparing the
+  // installed build with the latest build (SteamCMD build id of the branch,
+  // Minecraft: latest release of the version manifest).
+  rpc CheckGameUpdates(CheckGameUpdatesRequest) returns (CheckGameUpdatesResponse);
+  // SendConsoleCommand sends one console command (RCON or stdin).
+  rpc SendConsoleCommand(SendGameserverConsoleCommandRequest) returns (SendGameserverConsoleCommandResponse);
+  // CreateConsoleTicket issues a one-time ticket for the WebSocket endpoint
+  // /ws/gameservers/console (live console: journal output, command input).
+  rpc CreateConsoleTicket(CreateGameserverConsoleTicketRequest) returns (CreateGameserverConsoleTicketResponse);
+}
+
+// ---------------------------------------------------------------------------
+// Templates
+// ---------------------------------------------------------------------------
+
+enum GameserverSettingType {
+  GAMESERVER_SETTING_TYPE_UNSPECIFIED = 0;
+  GAMESERVER_SETTING_TYPE_STRING = 1;
+  GAMESERVER_SETTING_TYPE_INT = 2;
+  GAMESERVER_SETTING_TYPE_BOOL = 3;
+  GAMESERVER_SETTING_TYPE_ENUM = 4;
+  GAMESERVER_SETTING_TYPE_PORT = 5;
+  // Secret values (passwords) are never returned; empty = generated.
+  GAMESERVER_SETTING_TYPE_SECRET = 6;
+}
+
+message GameserverSettingSchema {
+  string key = 1;
+  string label = 2;
+  string description = 3;
+  GameserverSettingType type = 4;
+  string default_value = 5;
+  bool required = 6;
+  // INT / PORT bounds.
+  int64 min = 7;
+  int64 max = 8;
+  // STRING / SECRET: length bounds and the pattern (RE2, anchored) the value
+  // must match in addition to the global safe character set.
+  uint32 min_length = 9;
+  uint32 max_length = 10;
+  string pattern = 11;
+  // ENUM options.
+  repeated string options = 12;
+  // Changing the setting after the installation is not supported (e.g. the
+  // world name).
+  bool immutable = 13;
+}
+
+message GameserverTemplatePort {
+  string name = 1;
+  string protocol = 2;
+  // Setting holding the port number.
+  string setting = 3;
+}
+
+message GameserverTemplate {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  // "steamcmd" or "minecraft".
+  string installer = 4;
+  uint32 steam_app_id = 5;
+  // "rcon", "webrcon", "stdin" or "none".
+  string console = 6;
+  bool players_supported = 7;
+  // Version / branch hint shown in the wizard (e.g. "latest" or "public").
+  string default_version = 8;
+  string version_label = 9;
+  repeated GameserverSettingSchema settings = 10;
+  repeated GameserverTemplatePort ports = 11;
+  uint32 revision = 12;
+  // Recommended minimum memory in MiB.
+  uint32 min_memory_mb = 13;
+}
+
+message ListGameserverTemplatesRequest {}
+
+message ListGameserverTemplatesResponse {
+  repeated GameserverTemplate templates = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Instances
+// ---------------------------------------------------------------------------
+
+enum GameserverInstanceState {
+  GAMESERVER_INSTANCE_STATE_UNSPECIFIED = 0;
+  GAMESERVER_INSTANCE_STATE_INSTALLING = 1;
+  GAMESERVER_INSTANCE_STATE_INSTALLED = 2;
+  GAMESERVER_INSTANCE_STATE_INSTALL_FAILED = 3;
+  GAMESERVER_INSTANCE_STATE_UPDATING = 4;
+  GAMESERVER_INSTANCE_STATE_UPDATE_FAILED = 5;
+  GAMESERVER_INSTANCE_STATE_UNINSTALLING = 6;
+  GAMESERVER_INSTANCE_STATE_UNINSTALL_FAILED = 7;
+}
+
+enum GameserverRunStatus {
+  GAMESERVER_RUN_STATUS_UNSPECIFIED = 0;
+  GAMESERVER_RUN_STATUS_RUNNING = 1;
+  GAMESERVER_RUN_STATUS_STOPPED = 2;
+  GAMESERVER_RUN_STATUS_STARTING = 3;
+  GAMESERVER_RUN_STATUS_STOPPING = 4;
+  GAMESERVER_RUN_STATUS_FAILED = 5;
+  GAMESERVER_RUN_STATUS_NOT_INSTALLED = 6;
+}
+
+message GameserverInstancePort {
+  string name = 1;
+  string protocol = 2;
+  uint32 port = 3;
+}
+
+message GameserverInstance {
+  string id = 1;
+  string server_id = 2;
+  string server_name = 3;
+  // Instance name, also the agent instance id (unit zd-gs-<name>.service).
+  string name = 4;
+  string template_id = 5;
+  string template_name = 6;
+  string game_version = 7;
+  GameserverInstanceState state = 8;
+  // Last observed run status (status_at).
+  GameserverRunStatus status = 9;
+  google.protobuf.Timestamp status_at = 10;
+  repeated GameserverInstancePort ports = 11;
+  // Non-secret settings.
+  map<string, string> settings = 12;
+  // Keys of secret settings that have a value on the agent.
+  repeated string secret_keys = 13;
+  bool players_known = 14;
+  uint32 players_online = 15;
+  uint32 players_max = 16;
+  string installed_build = 17;
+  string latest_build = 18;
+  bool update_available = 19;
+  google.protobuf.Timestamp update_checked_at = 20;
+  // Job of the last install/update/uninstall.
+  string job_id = 21;
+  string error = 22;
+  int32 version = 23;
+  bool server_connected = 24;
+  string created_by = 25;
+  google.protobuf.Timestamp created_at = 26;
+  google.protobuf.Timestamp updated_at = 27;
+}
+
+message ListGameserverInstancesRequest {
+  // Only instances on this server.
+  string server_id = 1;
+  // Refresh the run status from the connected agents first.
+  bool refresh = 2;
+}
+
+message ListGameserverInstancesResponse {
+  repeated GameserverInstance instances = 1;
+}
+
+message GetGameserverInstanceRequest {
+  string id = 1;
+  // Query the player count (RCON) during the refresh.
+  bool players = 2;
+}
+
+message GetGameserverInstanceResponse {
+  GameserverInstance instance = 1;
+}
+
+message CreateGameserverInstanceRequest {
+  string server_id = 1;
+  string name = 2;
+  string template_id = 3;
+  // Game version / branch (empty: template default).
+  string game_version = 4;
+  map<string, string> settings = 5;
+  // Start after the installation.
+  bool start = 6;
+}
+
+message CreateGameserverInstanceResponse {
+  GameserverInstance instance = 1;
+  string job_id = 2;
+}
+
+message UpdateGameserverInstanceRequest {
+  string id = 1;
+  int32 expected_version = 2;
+  // Settings to set (secret settings: new value).
+  map<string, string> settings = 3;
+  // Settings to reset to their default.
+  repeated string reset_keys = 4;
+  // Restart a running instance to apply the change.
+  bool restart = 5;
+}
+
+message UpdateGameserverInstanceResponse {
+  GameserverInstance instance = 1;
+}
+
+message DeleteGameserverInstanceRequest {
+  string id = 1;
+  string confirm_name = 2;
+  // Remove the instance directory (worlds, saves) as well.
+  bool remove_data = 3;
+}
+
+message DeleteGameserverInstanceResponse {
+  string job_id = 1;
+}
+
+message GameserverInstanceActionRequest {
+  string id = 1;
+}
+
+message GameserverInstanceActionResponse {
+  GameserverInstance instance = 1;
+}
+
+message UpdateGameRequest {
+  string id = 1;
+  // New version / branch (empty: keep, Minecraft "latest" follows the newest
+  // release).
+  string game_version = 2;
+  // SteamCMD: verify all files.
+  bool validate = 3;
+}
+
+message UpdateGameResponse {
+  string job_id = 1;
+}
+
+message CheckGameUpdatesRequest {
+  // Only instances on this server (all when empty).
+  string server_id = 1;
+}
+
+message CheckGameUpdatesResponse {
+  string job_id = 1;
+}
+
+message SendGameserverConsoleCommandRequest {
+  string id = 1;
+  string command = 2;
+}
+
+message SendGameserverConsoleCommandResponse {
+  string output = 1;
+}
+
+message CreateGameserverConsoleTicketRequest {
+  string id = 1;
+  // Journal lines replayed before following (default 200).
+  uint32 tail_lines = 2;
+}
+
+message CreateGameserverConsoleTicketResponse {
+  string ticket = 1;
+  google.protobuf.Timestamp expires_at = 2;
+  // WebSocket path, "/ws/gameservers/console".
+  string path = 3;
+}

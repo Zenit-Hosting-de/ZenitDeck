@@ -30,6 +30,12 @@ const (
 	StreamPurpose_STREAM_PURPOSE_FILE_DOWNLOAD StreamPurpose = 3
 	StreamPurpose_STREAM_PURPOSE_FILE_UPLOAD   StreamPurpose = 4
 	StreamPurpose_STREAM_PURPOSE_K8S_TUNNEL    StreamPurpose = 5
+	// Container log follow (ContainerAction.logs authorizes it).
+	StreamPurpose_STREAM_PURPOSE_CONTAINER_LOGS StreamPurpose = 6
+	// Interactive container exec (ContainerAction.exec authorizes it).
+	StreamPurpose_STREAM_PURPOSE_CONTAINER_EXEC StreamPurpose = 7
+	// Gameserver live console (GameserverAction console authorizes it).
+	StreamPurpose_STREAM_PURPOSE_GAMESERVER_CONSOLE StreamPurpose = 8
 )
 
 // Enum value maps for StreamPurpose.
@@ -41,14 +47,20 @@ var (
 		3: "STREAM_PURPOSE_FILE_DOWNLOAD",
 		4: "STREAM_PURPOSE_FILE_UPLOAD",
 		5: "STREAM_PURPOSE_K8S_TUNNEL",
+		6: "STREAM_PURPOSE_CONTAINER_LOGS",
+		7: "STREAM_PURPOSE_CONTAINER_EXEC",
+		8: "STREAM_PURPOSE_GAMESERVER_CONSOLE",
 	}
 	StreamPurpose_value = map[string]int32{
-		"STREAM_PURPOSE_UNSPECIFIED":   0,
-		"STREAM_PURPOSE_LOG_FOLLOW":    1,
-		"STREAM_PURPOSE_TERMINAL":      2,
-		"STREAM_PURPOSE_FILE_DOWNLOAD": 3,
-		"STREAM_PURPOSE_FILE_UPLOAD":   4,
-		"STREAM_PURPOSE_K8S_TUNNEL":    5,
+		"STREAM_PURPOSE_UNSPECIFIED":        0,
+		"STREAM_PURPOSE_LOG_FOLLOW":         1,
+		"STREAM_PURPOSE_TERMINAL":           2,
+		"STREAM_PURPOSE_FILE_DOWNLOAD":      3,
+		"STREAM_PURPOSE_FILE_UPLOAD":        4,
+		"STREAM_PURPOSE_K8S_TUNNEL":         5,
+		"STREAM_PURPOSE_CONTAINER_LOGS":     6,
+		"STREAM_PURPOSE_CONTAINER_EXEC":     7,
+		"STREAM_PURPOSE_GAMESERVER_CONSOLE": 8,
 	}
 )
 
@@ -453,14 +465,17 @@ const file_zenitdeck_agent_v1_streams_proto_rawDesc = "" +
 	"\x05error\x18\x02 \x01(\tR\x05error\"6\n" +
 	"\fStreamResize\x12\x12\n" +
 	"\x04cols\x18\x01 \x01(\rR\x04cols\x12\x12\n" +
-	"\x04rows\x18\x02 \x01(\rR\x04rows*\xcc\x01\n" +
+	"\x04rows\x18\x02 \x01(\rR\x04rows*\xb9\x02\n" +
 	"\rStreamPurpose\x12\x1e\n" +
 	"\x1aSTREAM_PURPOSE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19STREAM_PURPOSE_LOG_FOLLOW\x10\x01\x12\x1b\n" +
 	"\x17STREAM_PURPOSE_TERMINAL\x10\x02\x12 \n" +
 	"\x1cSTREAM_PURPOSE_FILE_DOWNLOAD\x10\x03\x12\x1e\n" +
 	"\x1aSTREAM_PURPOSE_FILE_UPLOAD\x10\x04\x12\x1d\n" +
-	"\x19STREAM_PURPOSE_K8S_TUNNEL\x10\x05B\xdc\x01\n" +
+	"\x19STREAM_PURPOSE_K8S_TUNNEL\x10\x05\x12!\n" +
+	"\x1dSTREAM_PURPOSE_CONTAINER_LOGS\x10\x06\x12!\n" +
+	"\x1dSTREAM_PURPOSE_CONTAINER_EXEC\x10\a\x12%\n" +
+	"!STREAM_PURPOSE_GAMESERVER_CONSOLE\x10\bB\xdc\x01\n" +
 	"\x16com.zenitdeck.agent.v1B\fStreamsProtoP\x01ZJgithub.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1;agentv1\xa2\x02\x03ZAX\xaa\x02\x12Zenitdeck.Agent.V1\xca\x02\x12Zenitdeck\\Agent\\V1\xe2\x02\x1eZenitdeck\\Agent\\V1\\GPBMetadata\xea\x02\x14Zenitdeck::Agent::V1b\x06proto3"
 
 var (
