@@ -316,6 +316,8 @@ Generated code (`proto/gen`, `panel/internal/db/sqlc`) is not linted.
 | `make build-panel-release` | `dist/zenitdeck-panel-linux-{amd64,arm64}` |
 | `make build-agent` | `dist/zenitdeck-agent-linux-{amd64,arm64}` (`AGENT_PLATFORMS` to change) |
 | `make build-release-sign` | `dist/zenitdeck-release-sign` (keygen / sign / verify) |
+| `make build-cli` | `dist/zenitdeck` (CLI, host platform; commands and flags: [cli.md](cli.md)) |
+| `make build-cli-release` | `dist/zenitdeck-cli-{linux,darwin}-{amd64,arm64}`, `dist/zenitdeck-cli-windows-amd64.exe` (`CLI_PLATFORMS` to change) |
 | `make release-dir` | signed local releases directory, see [2.5](#25-local-agent-release-directory) |
 | `make docker` | image `ghcr.io/zenit-hosting-de/zenitdeck-panel:<version>` |
 | `make docker-cluster-agent` | cluster agent image `zenitdeck-cluster-agent:<version>` (`CLUSTER_AGENT_IMAGE`; deploy by digest) |

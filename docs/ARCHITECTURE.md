@@ -176,6 +176,23 @@ Weitere Serien des Metrik-Listeners:
 - Terminal und Daten-Streams: `zenitdeck_terminal_sessions_active`, `zenitdeck_terminal_tickets_outstanding`, `zenitdeck_terminal_sessions_total{reason}` (Endgrund, z. B. `exit`, `idle_timeout`, `recording_limit`, `session_ended`), `zenitdeck_data_streams{state}` (`pending`, `active`) und `zenitdeck_data_stream_open_failures_total{reason}` (`limit`, `timeout`, `not_connected`, `rejected`).
 - Rollouts, Drift, Updates, Dienste: `zenitdeck_rollouts_finished_total{status}` (`succeeded`, `failed`, `aborted`), `zenitdeck_rollouts_active{status}` (`pending`, `running`, `paused`, `paused_on_failure`; Workflows aller Instanzen, beim Scrape gelesen, begrenzt durch `jobs.metrics_query_timeout`), `zenitdeck_drift_checks_total{result}` (`clean`, `drift`, `error`; eine Beobachtung je Konfigurationselement und Server, abgebrochene Prüfungen zählen nicht), `zenitdeck_update_refreshes_total{result}` (`ok`, `error`), `zenitdeck_update_installs_total{result}` (`succeeded`, `failed`, `canceled`, `unknown`), `zenitdeck_servers_security_updates_pending` (Server, deren letzte Aktualisierung mindestens ein Sicherheitsupdate meldete, beim Scrape gelesen) und `zenitdeck_service_control_total{op,result}` (`start`, `stop`, `restart`, `reload`, `enable`, `disable` × `ok`, `error`).
 
+- API-Tokens: `zenitdeck_api_token_authentications_total{result}` (`ok`, `invalid`, `rate_limited` – Budget des Tokens, `ip_limited` – zu viele Fehlschläge von der Adresse, `unavailable` – Datenbankfehler). Der Request-Log-Eintrag (`rpc`) trägt bei Token-Anfragen zusätzlich `api_token` (Token-ID).
+- Backups (Phase 3): `zenitdeck_backup_runs_finished_total{kind,result}` (`backup`, `restore`, `restore_test` × `succeeded`, `failed`, `canceled`; nach einem Panel-Absturz als `failed` markierte Läufe zählen mit), `zenitdeck_backup_scheduled_skipped_total{kind}` (`backup`, `restore_test`: geplante Aktivierung ohne Lauf auf einem Server, weil der vorige Lauf noch aktiv ist oder die Server des Jobs nicht ermittelt werden konnten), `zenitdeck_backup_scheduler_ticks_total{result}` (`ok`, `error`), `zenitdeck_backup_scheduler_job_errors_total{kind}` (einzelne Jobs, deren Aktivierung in einem Tick scheiterte; ihr nächster Termin wird trotzdem weitergeschoben), `zenitdeck_backup_scheduler_last_success_timestamp_seconds`, `zenitdeck_backup_jobs_overdue` (aktive geplante Jobs, deren letztes erfolgreiches Backup – ohne eines: ihre Anlage – älter ist als `backups.overdue_factor`, Standard 2, mal ihr Zeitplan-Intervall; beim Scrape gelesen, begrenzt durch `jobs.metrics_query_timeout`) und `zenitdeck_backup_events_dropped_total` (Backup-Alarmereignisse, die wegen voller Warteschlange verworfen wurden). Beispiel-Alarme:
+
+  ```promql
+  # Ein Backup-Job ist überfällig (läuft nicht oder scheitert dauerhaft)
+  zenitdeck_backup_jobs_overdue > 0
+  # Der Scheduler läuft nicht mehr erfolgreich
+  time() - zenitdeck_backup_scheduler_last_success_timestamp_seconds > 600
+  # Geplante Backups werden übersprungen (Lauf hängt in "running")
+  increase(zenitdeck_backup_scheduled_skipped_total[6h]) > 2
+  # Einzelne Jobs scheitern im Scheduler oder Backups schlagen fehl
+  increase(zenitdeck_backup_scheduler_job_errors_total[1h]) > 0
+  increase(zenitdeck_backup_runs_finished_total{result="failed"}[1h]) > 0
+  # Alarmereignisse gehen verloren
+  increase(zenitdeck_backup_events_dropped_total[1h]) > 0
+  ```
+
 Alle Zähler mit festen Label-Werten sind ab dem Start mit 0 vorhanden, damit `rate()` und Alarme ohne vorheriges Ereignis funktionieren.
 
 Öffentliches TLS-Zertifikat: Ist `http.tls_cert_file`/`http.tls_key_file` gesetzt, prüft das Panel höchstens alle `http.tls_reload_interval` (Standard 1 min) beim TLS-Handshake Änderungszeit und Größe beider Dateien und lädt sie bei einer Änderung neu (z. B. nach einer Erneuerung durch certbot, ohne Neustart). Eine ungültige Ersetzung (halb geschrieben, Schlüssel passt nicht, Datei fehlt) behält das bisherige Zertifikat, wird als Fehler protokolliert und in `zenitdeck_tls_reload_errors_total` gezählt; derselbe fehlerhafte Dateistand wird nur einmal gemeldet. Ohne Dateien stellt die interne CA ein Zertifikat für den Host von `public_url` aus (365 Tage, erneuert 30 Tage vor Ablauf). Das Serverzertifikat des Agent-Listeners gilt `agent.server_cert_validity` (Standard 365 Tage) und wird `agent.server_cert_renew_before` (Standard 30 Tage) vor Ablauf erneuert.
@@ -202,6 +219,14 @@ Cluster-Agents nutzen denselben Agent-Listener: Neben `AgentGatewayService` ist 
 ### 2.6 CLI (`zenitdeck`, Phase 3)
 
 Nutzt dieselbe Connect-API mit API-Tokens. Liegt im Panel-Modul unter `cmd/zenitdeck`.
+
+- Authentifizierung: `Authorization: Bearer zdp_…` (API-Token aus `APITokenService.CreateToken`, in der UI oder mit `zenitdeck tokens create`). `zenitdeck login --panel URL` speichert Panel-URL, CA-Pin und (optional) das Token im Benutzer-Konfigurationsverzeichnis (Linux: `~/.config/zenitdeck/config.json`, Modus 0600); `ZENITDECK_TOKEN` und `ZENITDECK_CONFIG` überschreiben das.
+- Befehle: `servers list|get|ping`, `services list|restart`, `updates plan|apply`, `clusters list`, `rollouts status`, `alerts list|ack`, `jobs watch`, `k8s clusters list`, `kubeconfig get [--exec]`, `kube-credential` (exec-Credential-Plugin für kubectl), `tokens list|create|revoke`, `playbooks list|plan|run`, `playbooks runs get`, `whoami`. Ausgabe als Tabelle oder mit `-o json`. Referenz aller Befehle, Flags und Exit-Codes: [cli.md](cli.md).
+- Das Panel lehnt API-Tokens für einmalige WebSocket-Tickets ab (Terminal, Pod-Exec, Container-Logs/-Exec, Gameserver-Konsole); gefährliche Aktionen mit frischer 2FA gehen nur mit Tokens, die als „gefährlich“ markiert sind (SECURITY.md 4.5).
+- Playbooks (Plan → Run → Status) aus der CLI: `zenitdeck playbooks plan PLAYBOOK --server|--label|--cluster [--param k=v]`, dann `zenitdeck playbooks run RUN-ID [--confirm-name NAME] [--wait]`. Destruktive Playbooks scheitern ohne passendes `--confirm-name` schon in der CLI; Schritte, die Admin plus frische 2FA verlangen (Benutzer, sudo), brauchen ein „gefährliches“ Token. Playbook-Format und Ablauf: [playbooks.md](playbooks.md).
+- Build: `make build-cli` (`dist/zenitdeck`), Release-Artefakte `zenitdeck-cli-<os>-<arch>` für Linux, macOS und Windows (`make build-cli-release`, RELEASES.md).
+
+Die übrigen Phase-3-Funktionen sind in eigenen Dokumenten beschrieben: Gameserver in [gameservers.md](gameservers.md), Backups (inkl. Velero) in [backups.md](backups.md), Cluster-Typ-Plugins (Proxmox VE, Ceph, keepalived, Patroni, Redis Sentinel) in [cluster-plugins.md](cluster-plugins.md).
 
 ---
 
@@ -297,7 +322,11 @@ message ActionEnvelope {
     SSHKeyAction       ssh_keys            = 51;
     FirewallAction     firewall            = 60;  // 60-69
     KubernetesAction   kubernetes          = 70;  // 70-79
-    // Später: Dateien, Agent-Update, Phase 3 (Container, Gameserver, Proxmox, Ceph, Backup …)
+    ContainerAction    containers          = 80;  // Docker/Podman, Compose 80-89 (policy.containers)
+    GameserverAction   gameservers         = 90;  // 90-99 (policy.gameservers)
+    BackupAction       backups             = 100; // 100-109 (policy.backups)
+    ClusterToolsAction clustertools        = 110; // Proxmox, Ceph, keepalived, Patroni, Redis 110-119 (policy.clustertools)
+    // Später: Dateien, Agent-Update
   }
 }
 ```
@@ -320,7 +349,7 @@ Ablauf (Beispiel Terminal):
 3. Panel verbindet diesen Stream mit dem WebSocket des Browsers. Frames: `Data`, `Resize`, `Close{exit_code}`.
 4. Panel zeichnet Ein-/Ausgabe als asciicast v2 auf (komprimiert, verschlüsselt gespeichert).
 
-Dasselbe Muster gilt für `LOG_FOLLOW`, `FILE_DOWNLOAD`, `FILE_UPLOAD` und `K8S_TUNNEL`.
+Dasselbe Muster gilt für `LOG_FOLLOW`, `FILE_DOWNLOAD`, `FILE_UPLOAD`, `K8S_TUNNEL` und (Phase 3) `CONTAINER_LOGS`, `CONTAINER_EXEC` (WebSockets `/ws/containers/logs` und `/ws/containers/exec`, Ticket aus `ContainerService.CreateContainerStreamTicket`) sowie `GAMESERVER_CONSOLE` (`/ws/gameservers/console`, Ticket aus `GameserverService.CreateConsoleTicket`). Die Autorisierung eines Streams ist eine signierte Aktion der jeweiligen Fähigkeit; der Agent prüft sie mit derselben lokalen Policy wie andere Aktionen.
 
 Umsetzung (Phase 1): Der Panel-Broker (`panel/internal/streams`) vergibt `stream_id`, sendet `OpenStream` über den Steuer-Stream und ordnet den eingehenden `Stream()`-Aufruf anhand von Zertifikat (Agent-ID) und `StreamHello.stream_id` zu; ein `ActionAck` REJECTED beendet das Warten sofort. Der Browser verbindet sich für das Terminal per WebSocket mit `GET /ws/terminal?ticket=…` (Ticket aus `TerminalService.CreateTerminalTicket`, einmalig, kurzlebig, an Benutzer, Sitzung, Server und Login-Benutzer gebunden; `Origin` muss `public_url` sein). Log-Follow läuft als Connect-Server-Stream (`ServiceUnitService.FollowJournal`).
 
@@ -465,7 +494,9 @@ agent_events(id, server_id, time, kind, message, details jsonb)
               -- neueste agent.events_keep pro Server
 
 logical_clusters(id, name, type, description, config jsonb, created_at)
-              -- type = 'generic' | später 'proxmox' | 'ceph' | 'ha-…'
+              -- type = 'generic' | 'k3s' | 'rke2' | 'proxmox' | 'ceph' |
+              --        'ha-keepalived' | 'ha-patroni' | 'ha-redis-sentinel'
+              --        (panel/internal/clustertypes, cluster-plugins.md)
 logical_cluster_members(cluster_id, server_id, roles text[])  -- frei definierbare Rollen
 cluster_config_items(id, cluster_id, kind[ssh_keys|firewall|packages|sysctl|ntp],
                      desired jsonb, version)
@@ -517,7 +548,7 @@ Migrationen: `00012_kubernetes` (Cluster, Cluster-Agents, Import- und kubeconfig
 
 ### 6.3 Betrieb
 
-Skizze; das verbindliche Schema steht in `panel/internal/db/migrations` (Phase 1: `00005_updates_jobs`, `00006_clusters`, `00007_rollouts`, `00008_alerts`, `00009_terminal`, `00010_accounts`, `00011_firewall`; Phase 2: `00012`–`00015`). Migrationsnummern dürfen Lücken haben, aber nie doppelt vorkommen.
+Skizze; das verbindliche Schema steht in `panel/internal/db/migrations` (Phase 1: `00005_updates_jobs`, `00006_clusters`, `00007_rollouts`, `00008_alerts`, `00009_terminal`, `00010_accounts`, `00011_firewall`; Phase 2: `00012`–`00015`; Phase 3: `00016`–`00020` mit u. a. `api_tokens`, Container-/Compose-Bibliothek, Playbooks, Gameservern und Backups). Migrationsnummern dürfen Lücken haben, aber nie doppelt vorkommen.
 
 ```
 jobs(id, kind, payload jsonb, status, run_at, attempts, locked_by, locked_until,
@@ -537,6 +568,9 @@ alert_events(id, rule_id, target, state[firing|resolved], started_at, resolved_a
 audit_log(id, ts, actor_user_id, actor_ip, action, target_kind, target_id,
           request jsonb, result[ok|error|denied], error, prev_hash, hash)
 terminal_sessions(id, user_id, target, started_at, ended_at, recording_enc_ref)
+api_tokens(id, user_id, name, prefix, token_hash unique, role, dangerous,
+           created_at, expires_at, last_used_at, last_used_ip, revoked_at, revoked_by)
+                                               -- nur SHA-256 des Tokens; Rolle = min(Token, Benutzer)
 encryption_keys(id, wrapped_dek, kek_id, created_at, retired_at)
 ```
 
@@ -641,6 +675,7 @@ type Step struct {
 - Dienste (umgesetzt, Phase 1): `AuthService`, `ServerService`, `MetricsService`, `ServiceUnitService` (Units, Journal, Log-Follow), `UpdateService` (Updates, Neustart, Jobs), `LogicalClusterService` (Cluster, Mitglieder, Konfigurations-Items, Drift), `RolloutService`, `MaintenanceService`, `AlertService`, `TerminalService`. Die Zugriffsregeln stehen in `panel/internal/api/policy.go` (Standard: verweigern; ein Test prüft, dass jede Prozedur der eingebundenen Dienste einen Eintrag hat).
 - Dienste (umgesetzt, Phase 1 Schritte 8–9): `AccountService` (Linux-Benutzer, Gruppen, sudo, `authorized_keys` je Server), `SSHKeyLibraryService` (Schlüsselbibliothek, Zuordnung zu Servern und logischen Clustern, Abgleich), `FirewallService` (Zustand, Plan mit Aussperr-Warnungen, geschützter Apply, Rollback, Vorlagen). Handler in `panel/internal/accountsapi` und `panel/internal/firewallapi`.
 - Dienste (umgesetzt, Phase 2): `KubernetesService` (Import, Cluster, kubeconfig-Tokens, Rollenbindungen, Node-Verknüpfung; `panel/internal/k8sapi`), `ProvisioningService` (k3s/RKE2 aufsetzen, Join, Entfernen, Upgrade, etcd-Snapshots; `panel/internal/provisioningapi`), `HelmService` (`panel/internal/helmapi`), `K8sResourceService` (Ressourcen-Explorer, Logs, Exec-Tickets; `panel/internal/k8sresourcesapi`), `K8sNodeService` (cordon, drain, Labels, Taints; `panel/internal/k8snodesapi`) und `K8sMonitoringService` (Cluster-Zustand, Probleme, Kennzahlen; `panel/internal/k8smonitorapi`). Ihre Zugriffsregeln werden in `api.Policy()` zusammengeführt.
+- Dienste (umgesetzt, Phase 3): `GameserverService` (`panel/internal/gameserversapi`, [gameservers.md](gameservers.md)), `BackupService` und `VeleroService` (`panel/internal/backupsapi`, [backups.md](backups.md)), `ClusterPluginService` (`panel/internal/clusterpluginsapi`, [cluster-plugins.md](cluster-plugins.md)), `ContainerService` und `ComposeService` (`panel/internal/containersapi`), `PlaybookService` (`panel/internal/playbooksapi`, [playbooks.md](playbooks.md)) und `APITokenService` (`panel/internal/apitokensapi`, für die CLI [cli.md](cli.md)). Ihre Zugriffsregeln werden ebenfalls in `api.Policy()` zusammengeführt.
 - Dienste (geplant, Auszug): `PackageService`, `FileService`, `WorkflowService`, `AuditService`.
 - Jede schreibende RPC: Rollenprüfung → Audit-Eintrag (`pending`) → Ausführung → Audit-Ergebnis.
 

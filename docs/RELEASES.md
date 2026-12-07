@@ -82,8 +82,11 @@ sha256sum zenitdeck-agent-linux-amd64 zenitdeck-agent-linux-arm64 > SHA256SUMS
 openssl pkeyutl -sign -inkey release.key -rawin -in SHA256SUMS -out SHA256SUMS.sig
 ```
 
+Der Release-Workflow (`.github/workflows/release.yml`) hängt zusätzlich die Panel-Binaries (`SHA256SUMS.panel`) und die CLI `zenitdeck` für Linux, macOS und Windows (`zenitdeck-cli-<os>-<arch>[.exe]`, `make build-cli-release`, Prüfsummen in `SHA256SUMS.cli`) an das GitHub-Release an. Die CLI wird nicht vom Panel verteilt und nicht mit dem Agent-Release-Schlüssel signiert.
+
 Bereitstellung auf dem Panel-Host: Versionsverzeichnis nach `<releases_dir>/agent/<version>/` kopieren, dann `agent/latest` atomar ersetzen (`printf '1.4.2\n' > latest.tmp && mv latest.tmp latest`). `release.pub` wird nur bei einer Schlüsselrotation geändert.
 
 ## Upgrade-Hinweise
 
 - **Lokale Policy (`agent.json`)**: Die Fähigkeiten `policy.services` (Units und Journal) und `policy.system` (Sysctl, Zeitsynchronisation) kamen nach der ersten Version hinzu. Ein Agent, dessen `agent.json` bereits einen `policy`-Abschnitt ohne diese Schlüssel hat (z. B. von `enroll` geschrieben oder vorab restriktiv angelegt), lässt sie nach dem Update **aus** und meldet beim Start `capability disabled … key=policy.services`. Zum Freischalten die Schlüssel ausdrücklich auf `true` setzen und den Agent neu starten (SECURITY.md 4.3).
+- **Phase 3 (`containers`, `gameservers`, `backups`, `clustertools`)**: Für die neuen Fähigkeiten gilt dasselbe. Bestehende `policy`-Abschnitte ohne diese Schlüssel lassen sie aus; `clustertools` ist auch bei Neuinstallationen aus und wird nur auf Proxmox-, Ceph- oder HA-Knoten eingeschaltet. Container-Ereignisse (Neustart-Schleifen-Alarm) meldet der Agent nur mit `policy.containers = true`.
