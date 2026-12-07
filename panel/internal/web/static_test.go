@@ -207,7 +207,10 @@ func TestInstallScriptHandler(t *testing.T) {
 				"PANEL_URL='https://deck.example.org'",
 				strings.TrimSpace(string(pub)),
 				"openssl pkeyutl -verify -pubin",
-				`"$INSTALL_PATH" enroll --panel`,
+				`ENROLL_ARGS=(enroll --panel "$PANEL_URL" --ca "$CA")`,
+				`ZENITDECK_ENROLL_TOKEN="$TOKEN" "$INSTALL_PATH" "${ENROLL_ARGS[@]}"`,
+				"--force",
+				"restore_previous",
 			} {
 				if !strings.Contains(body, want) {
 					t.Errorf("script does not contain %q", want)

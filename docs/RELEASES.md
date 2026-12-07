@@ -34,12 +34,12 @@ Fehlt `release.pub` (oder ist ungültig) bzw. lässt sich die Version nicht aufl
 
 Ablauf des Scripts (`curl -fsSL https://deck/install.sh | sudo bash -s -- --token zdt_… --ca sha256:…`):
 
-1. Argumente prüfen (`--token`, `--ca`, optional `--version`), root erforderlich, Architektur `amd64`/`arm64`, benötigt `curl`, `sha256sum`, `openssl` (≥ 3.0 wegen `-rawin`), `systemctl`.
+1. Argumente prüfen (`--token`, `--ca`, optional `--version` und `--force`), root erforderlich. Ist der Host bereits registriert (`/var/lib/zenitdeck/identity.json`), bricht das Script ohne `--force` hier ab, ohne den laufenden Agent anzufassen; mit `--force` wird neu registriert (z. B. nachdem der Server im Panel gelöscht wurde). Weiter: Architektur `amd64`/`arm64`, benötigt `curl`, `sha256sum`, `openssl` (≥ 3.0 wegen `-rawin`), `systemctl`.
 2. `zenitdeck-agent-linux-<arch>`, `SHA256SUMS`, `SHA256SUMS.sig` aus `/releases/agent/<version>/` laden.
 3. Signatur prüfen: `openssl pkeyutl -verify -pubin -inkey release.pub -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig`.
 4. Checksumme des Binaries gegen `SHA256SUMS` prüfen.
 5. Nach `/usr/local/bin/zenitdeck-agent` installieren, `/etc/systemd/system/zenitdeck-agent.service` schreiben (`Restart=always`, Härtung: `ProtectKernelModules`, `ProtectClock`, `LockPersonality`, `RestrictRealtime`, `SystemCallArchitectures=native`; `NoNewPrivileges` bewusst **nicht**, da spätere Aktionen privilegierte Hilfsprozesse starten).
-6. `zenitdeck-agent enroll --panel <url> --token <token> --ca <fingerprint>`, danach `systemctl daemon-reload` und `systemctl enable --now zenitdeck-agent` (Unit startet `zenitdeck-agent run`).
+6. `zenitdeck-agent enroll --panel <url> --ca <fingerprint> [--force]` mit dem Token in `ZENITDECK_ENROLL_TOKEN` (nicht in der Prozessliste), danach `systemctl daemon-reload` und `systemctl enable --now zenitdeck-agent` (Unit startet `zenitdeck-agent run`). Schlägt die Registrierung fehl, stellt das Script das vorherige Binary wieder her und startet den zuvor laufenden Agent erneut.
 
 Für maximale Sicherheit kann das Script statt vom Panel aus dem GitHub-Release bezogen und der eingebettete Public-Key mit dem veröffentlichten verglichen werden (SECURITY.md 6).
 
