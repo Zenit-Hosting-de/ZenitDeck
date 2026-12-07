@@ -30,8 +30,22 @@ type Config struct {
 	// not available.
 	CleanupInterval Duration `json:"cleanup_interval"`
 
+	// IngestTimeout bounds storing one MetricsBatch of an agent.
+	IngestTimeout Duration `json:"ingest_timeout"`
 	// MaxSamplesPerBatch rejects larger MetricsBatch messages entirely.
 	MaxSamplesPerBatch int `json:"max_samples_per_batch"`
+	// MaxBatchBytes rejects larger MetricsBatch messages (encoded size)
+	// entirely, well below the 8 MiB message limit of the gateway.
+	MaxBatchBytes int `json:"max_batch_bytes"`
+	// IngestRowsPerMinute and IngestBurstRows are the per server budget for
+	// stored rows (one per sample plus one per disk and interface), a token
+	// bucket. Batches beyond the budget are rejected, so a compromised agent
+	// cannot fill the database. The burst must hold one full batch.
+	IngestRowsPerMinute int `json:"ingest_rows_per_minute"`
+	IngestBurstRows     int `json:"ingest_burst_rows"`
+	// MinSampleSpacing drops samples of a batch that are closer in time than
+	// this to the previous accepted sample.
+	MinSampleSpacing Duration `json:"min_sample_spacing"`
 	// MaxDisks and MaxInterfaces reject samples with more entries.
 	MaxDisks      int `json:"max_disks"`
 	MaxInterfaces int `json:"max_interfaces"`
@@ -56,12 +70,19 @@ type Config struct {
 // DefaultConfig returns the defaults from docs/ARCHITECTURE.md.
 func DefaultConfig() Config {
 	return Config{
-		RetentionRaw:         Duration{7 * day},
-		Retention1m:          Duration{30 * day},
-		Retention1h:          Duration{400 * day},
-		CompressAfter:        Duration{7 * day},
-		CleanupInterval:      Duration{time.Hour},
-		MaxSamplesPerBatch:   720, // two hours of 10 s samples
+		RetentionRaw:       Duration{7 * day},
+		Retention1m:        Duration{30 * day},
+		Retention1h:        Duration{400 * day},
+		CompressAfter:      Duration{7 * day},
+		CleanupInterval:    Duration{time.Hour},
+		IngestTimeout:      Duration{10 * time.Second},
+		MaxSamplesPerBatch: 720, // two hours of 10 s samples
+		MaxBatchBytes:      4 << 20,
+		// About four times the rows of a 10 s interval with 64 disks and
+		// 64 interfaces (129 rows per sample); the burst holds one full batch.
+		IngestRowsPerMinute:  3000,
+		IngestBurstRows:      100000,
+		MinSampleSpacing:     Duration{time.Second},
 		MaxDisks:             64,
 		MaxInterfaces:        64,
 		MaxFutureSkew:        Duration{5 * time.Minute},
@@ -98,8 +119,23 @@ func (c Config) Validate() error {
 	if c.CleanupInterval.Duration < time.Minute {
 		errs = append(errs, errors.New("metrics.cleanup_interval must be at least 1m"))
 	}
+	if c.IngestTimeout.Duration < time.Second {
+		errs = append(errs, errors.New("metrics.ingest_timeout must be at least 1s"))
+	}
 	if c.MaxSamplesPerBatch < 1 || c.MaxSamplesPerBatch > 100000 {
 		errs = append(errs, errors.New("metrics.max_samples_per_batch must be between 1 and 100000"))
+	}
+	if c.MaxBatchBytes < 64<<10 || c.MaxBatchBytes > 8<<20 {
+		errs = append(errs, errors.New("metrics.max_batch_bytes must be between 65536 and 8388608"))
+	}
+	if c.IngestRowsPerMinute < 1 {
+		errs = append(errs, errors.New("metrics.ingest_rows_per_minute must be positive"))
+	}
+	if full := c.MaxSamplesPerBatch * (1 + c.MaxDisks + c.MaxInterfaces); c.IngestBurstRows < full {
+		errs = append(errs, fmt.Errorf("metrics.ingest_burst_rows must hold one full batch (max_samples_per_batch * (1 + max_disks + max_interfaces) = %d)", full))
+	}
+	if c.MinSampleSpacing.Duration < 0 || c.MinSampleSpacing.Duration > time.Hour {
+		errs = append(errs, errors.New("metrics.min_sample_spacing must be between 0 and 1h"))
 	}
 	if c.MaxDisks < 1 || c.MaxDisks > 4096 {
 		errs = append(errs, errors.New("metrics.max_disks must be between 1 and 4096"))

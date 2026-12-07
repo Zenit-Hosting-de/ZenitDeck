@@ -21,10 +21,12 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/keystore"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/metrics"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/pki"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
@@ -46,6 +48,15 @@ type Options struct {
 	CertValidity      time.Duration
 	ActionTTL         time.Duration
 	HelloTimeout      time.Duration
+	// Metrics stores MetricsBatch messages of agents; nil drops them.
+	Metrics MetricsIngester
+	// MetricsIngestTimeout bounds the storage of one MetricsBatch.
+	MetricsIngestTimeout time.Duration
+}
+
+// MetricsIngester stores agent metrics (implemented by *metrics.Ingester).
+type MetricsIngester interface {
+	Ingest(ctx context.Context, serverID uuid.UUID, batch *agentv1.MetricsBatch) (metrics.Result, error)
 }
 
 // Gateway is the agent gateway.
@@ -73,6 +84,9 @@ func New(pool *pgxpool.Pool, ca *pki.CA, signer *keystore.Signer, log *slog.Logg
 	}
 	if opts.MissedHeartbeats == 0 {
 		opts.MissedHeartbeats = 3
+	}
+	if opts.MetricsIngestTimeout == 0 {
+		opts.MetricsIngestTimeout = 10 * time.Second
 	}
 	return &Gateway{pool: pool, q: sqlc.New(pool), ca: ca, signer: signer, log: log, opts: opts, conns: map[uuid.UUID]*conn{}}
 }
@@ -204,16 +218,32 @@ func (g *Gateway) Control(stream agentv1.AgentGatewayService_ControlServer) erro
 	}
 	c.touch()
 
-	invJSON, _ := protojson.Marshal(hello.GetInventory())
-	capsJSON, _ := protojson.Marshal(hello.GetCapabilities())
-	if err := g.q.SetServerOnline(ctx, sqlc.SetServerOnlineParams{
+	invJSON, capsJSON, err := helloJSON(hello)
+	if err != nil {
+		log.Warn("agent hello rejected", "err", err)
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+
+	// The status write and the registration happen in one critical section
+	// (the cleanup of a replaced connection writes "offline" under the same
+	// lock), so the database status always matches the registered conn.
+	g.mu.Lock()
+	n, err := g.q.SetServerOnline(ctx, sqlc.SetServerOnlineParams{
 		ID: agentID, AgentVersion: truncate(hello.GetAgentVersion(), 64), Inventory: invJSON, Capabilities: capsJSON,
-	}); err != nil {
+	})
+	if err != nil {
+		g.mu.Unlock()
 		log.Error("mark server online", "err", err)
 		return status.Error(codes.Internal, "internal error")
 	}
-
-	g.mu.Lock()
+	if n == 0 {
+		// The server was deleted after identify() (DeleteServer revokes the
+		// certificates and deletes the row in one transaction, then calls
+		// Disconnect, which may have run before this registration).
+		g.mu.Unlock()
+		log.Warn("agent connection rejected: server deleted")
+		return status.Error(codes.PermissionDenied, "certificate not accepted")
+	}
 	if old := g.conns[agentID]; old != nil {
 		old.close(errors.New("replaced by new connection"))
 	}
@@ -237,12 +267,18 @@ func (g *Gateway) Control(stream agentv1.AgentGatewayService_ControlServer) erro
 		log.Info("agent disconnected", "reason", context.Cause(ctx))
 	}()
 
+	now := time.Now()
+	keySet, err := g.signer.SignKeySet(agentID.String(), now)
+	if err != nil {
+		log.Error("sign key set", "err", err)
+		return status.Error(codes.Internal, "internal error")
+	}
 	c.send <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Welcome{Welcome: &agentv1.Welcome{
 		AgentId:                  agentID.String(),
-		PanelTime:                timestamppb.Now(),
+		PanelTime:                timestamppb.New(now),
 		HeartbeatIntervalSeconds: uint32(g.opts.HeartbeatInterval / time.Second),
 		MetricsIntervalSeconds:   uint32(g.opts.MetricsInterval / time.Second),
-		SigningKeys:              g.signer.PublicKeys(),
+		SignedSigningKeys:        keySet,
 	}}}
 
 	sendErr := make(chan error, 1)
@@ -295,11 +331,13 @@ func (g *Gateway) handle(ctx context.Context, log *slog.Logger, c *conn, msg *ag
 			}
 		}
 	case *agentv1.AgentMessage_Inventory:
-		b, _ := protojson.Marshal(m.Inventory)
-		if len(b) <= 64<<10 {
-			if err := g.q.SetServerInventory(ctx, sqlc.SetServerInventoryParams{ID: c.agentID, Inventory: b}); err != nil {
-				log.Warn("store inventory", "err", err)
-			}
+		b, err := boundedJSON(m.Inventory, MaxInventoryBytes)
+		if err != nil {
+			log.Warn("inventory dropped", "err", err)
+			return
+		}
+		if err := g.q.SetServerInventory(ctx, sqlc.SetServerInventoryParams{ID: c.agentID, Inventory: b}); err != nil {
+			log.Warn("store inventory", "err", err)
 		}
 	case *agentv1.AgentMessage_ActionAck:
 		if m.ActionAck.GetStatus() == agentv1.AckStatus_ACK_STATUS_REJECTED {
@@ -309,12 +347,39 @@ func (g *Gateway) handle(ctx context.Context, log *slog.Logger, c *conn, msg *ag
 		c.resolve(m.ActionResult.GetActionId(), outcome{result: m.ActionResult})
 	case *agentv1.AgentMessage_ActionProgress:
 		// Progress is surfaced to workflows in later milestones.
+	case *agentv1.AgentMessage_Metrics:
+		g.ingestMetrics(ctx, log, c, m.Metrics)
 	case *agentv1.AgentMessage_Event:
-		log.Info("agent event", "kind", m.Event.GetKind(), "message", m.Event.GetMessage())
+		logEvent(log, m.Event)
 	case *agentv1.AgentMessage_CertificateRequest:
 		g.renewCertificate(ctx, log, c, m.CertificateRequest.GetCsrPem())
 	case *agentv1.AgentMessage_Hello:
 		log.Warn("unexpected second hello")
+	}
+}
+
+// ingestMetrics stores a metrics batch of the connected agent. The server id is
+// the authenticated agent id, never a value from the message.
+func (g *Gateway) ingestMetrics(ctx context.Context, log *slog.Logger, c *conn, batch *agentv1.MetricsBatch) {
+	if g.opts.Metrics == nil {
+		return
+	}
+	ictx, cancel := context.WithTimeout(ctx, g.opts.MetricsIngestTimeout)
+	defer cancel()
+	res, err := g.opts.Metrics.Ingest(ictx, c.agentID, batch)
+	switch {
+	case errors.Is(err, metrics.ErrRateLimited):
+		if c.allowWarn() {
+			log.Warn("metrics batch rejected", "err", err, "samples", len(batch.GetSamples()))
+		}
+	case errors.Is(err, metrics.ErrBatchTooLarge):
+		log.Warn("metrics batch rejected", "err", err, "samples", len(batch.GetSamples()))
+	case err != nil:
+		if ctx.Err() == nil {
+			log.Warn("store metrics", "err", err)
+		}
+	case res.Rejected > 0:
+		log.Debug("metric samples rejected", "rejected", res.Rejected, "accepted", res.Accepted, "first_error", res.FirstError)
 	}
 }
 
@@ -437,7 +502,11 @@ func (g *Gateway) Execute(ctx context.Context, r Request) (*agentv1.ActionResult
 	if err != nil {
 		return nil, err
 	}
-	ch := c.register(env.ActionId)
+	ch, ok := c.register(env.ActionId)
+	if !ok {
+		// The connection was torn down between the lookup and now.
+		return nil, ErrDisconnected
+	}
 	defer c.unregister(env.ActionId)
 	if !c.enqueue(&agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Action{Action: signed}}) {
 		return nil, ErrDisconnected
@@ -472,8 +541,10 @@ type conn struct {
 
 	mu            sync.Mutex
 	pending       map[string]chan outcome
+	closed        bool // set by failPending; no new actions are registered
 	seen          time.Time
 	lastPersisted time.Time
+	lastWarn      time.Time
 }
 
 func (c *conn) touch() {
@@ -501,7 +572,26 @@ func (c *conn) shouldPersistHeartbeat() bool {
 
 func (c *conn) close(cause error) { c.cancel(cause) }
 
+// allowWarn throttles warnings caused by the agent to one per minute.
+func (c *conn) allowWarn() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if time.Since(c.lastWarn) < time.Minute {
+		return false
+	}
+	c.lastWarn = time.Now()
+	return true
+}
+
+// enqueue queues a message for the agent. It never accepts a message once the
+// connection is closed: a select with both cases ready picks one at random,
+// so done is checked first.
 func (c *conn) enqueue(m *agentv1.PanelMessage) bool {
+	select {
+	case <-c.done:
+		return false
+	default:
+	}
 	select {
 	case c.send <- m:
 		return true
@@ -510,12 +600,17 @@ func (c *conn) enqueue(m *agentv1.PanelMessage) bool {
 	}
 }
 
-func (c *conn) register(id string) chan outcome {
+// register adds a pending action. It fails once the connection has been torn
+// down (failPending ran), because nobody would resolve the action.
+func (c *conn) register(id string) (chan outcome, bool) {
 	ch := make(chan outcome, 1)
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, false
+	}
 	c.pending[id] = ch
-	c.mu.Unlock()
-	return ch
+	return ch, true
 }
 
 func (c *conn) unregister(id string) {
@@ -537,6 +632,7 @@ func (c *conn) resolve(id string, o outcome) {
 func (c *conn) failPending(err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.closed = true
 	for id, ch := range c.pending {
 		ch <- outcome{err: err}
 		delete(c.pending, id)
@@ -548,4 +644,66 @@ func truncate(s string, n int) string {
 		return s[:n]
 	}
 	return s
+}
+
+// Size limits for data an agent stores in the panel (SECURITY.md 5.2/5.3).
+const (
+	MaxInventoryBytes    = 64 << 10
+	MaxCapabilitiesBytes = 16 << 10
+	MaxFileRoots         = 64
+	MaxFileRootLen       = 4096
+	maxEventKindLen      = 64
+	maxEventMessageLen   = 1024
+	maxEventAttributes   = 16
+	maxEventAttrLen      = 256
+)
+
+// boundedJSON encodes m as JSON and rejects results larger than limit.
+func boundedJSON(m proto.Message, limit int) ([]byte, error) {
+	if n := proto.Size(m); n > limit {
+		return nil, fmt.Errorf("%s too large (%d bytes)", m.ProtoReflect().Descriptor().Name(), n)
+	}
+	b, err := protojson.Marshal(m)
+	if err != nil {
+		return nil, fmt.Errorf("encode %s: %w", m.ProtoReflect().Descriptor().Name(), err)
+	}
+	if len(b) > limit {
+		return nil, fmt.Errorf("%s too large (%d bytes JSON)", m.ProtoReflect().Descriptor().Name(), len(b))
+	}
+	return b, nil
+}
+
+// helloJSON validates and encodes inventory and capabilities of a Hello.
+func helloJSON(h *agentv1.Hello) (inv, caps []byte, err error) {
+	roots := h.GetCapabilities().GetFileRoots()
+	if len(roots) > MaxFileRoots {
+		return nil, nil, fmt.Errorf("too many file roots (%d)", len(roots))
+	}
+	for _, r := range roots {
+		if len(r) > MaxFileRootLen {
+			return nil, nil, errors.New("file root too long")
+		}
+	}
+	if inv, err = boundedJSON(h.GetInventory(), MaxInventoryBytes); err != nil {
+		return nil, nil, err
+	}
+	if caps, err = boundedJSON(h.GetCapabilities(), MaxCapabilitiesBytes); err != nil {
+		return nil, nil, err
+	}
+	return inv, caps, nil
+}
+
+// logEvent logs an agent event with all agent controlled strings truncated.
+func logEvent(log *slog.Logger, ev *agentv1.Event) {
+	args := []any{"kind", truncate(ev.GetKind(), maxEventKindLen), "message", truncate(ev.GetMessage(), maxEventMessageLen)}
+	n := 0
+	for k, v := range ev.GetAttributes() {
+		if n == maxEventAttributes {
+			args = append(args, "attributes_truncated", true)
+			break
+		}
+		args = append(args, "attr."+truncate(k, maxEventKindLen), truncate(v, maxEventAttrLen))
+		n++
+	}
+	log.Info("agent event", args...)
 }

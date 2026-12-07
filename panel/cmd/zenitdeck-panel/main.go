@@ -31,18 +31,20 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/config"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/crypto"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/server"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/version"
 )
 
 // defaultConfigPath is used when --config is not given; it may be absent.
 const defaultConfigPath = "/etc/zenitdeck/panel.json"
 
 // adminPasswordEnv provides the password for "admin create" non-interactively.
-const adminPasswordEnv = "ZENITDECK_ADMIN_PASSWORD"
+const adminPasswordEnv = "ZENITDECK_ADMIN_PASSWORD" // #nosec G101 -- name of an environment variable, not a credential
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	os.Exit(run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv))
+	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv)
+	stop()
+	os.Exit(code)
 }
 
 // env bundles the process environment so commands are testable.
@@ -67,6 +69,7 @@ commands:
                                  from ZENITDECK_ADMIN_PASSWORD or prompted for
   gen-master-key                 print a new random master key (ZENITDECK_MASTER_KEY)
   audit verify                   verify the audit log hash chain
+  version                        print the build version
 `)
 }
 
@@ -96,6 +99,9 @@ func run(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.W
 		err = e.genMasterKey(rest[1:])
 	case "audit":
 		err = e.audit(ctx, rest[1:])
+	case "version", "--version":
+		fmt.Fprintln(stdout, "zenitdeck-panel", version.String())
+		return 0
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0

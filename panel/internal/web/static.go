@@ -199,22 +199,22 @@ var versionRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$`)
 func LoadInstallScriptData(opts InstallScriptOptions) (InstallScriptData, error) {
 	root, err := os.OpenRoot(opts.ReleasesDir)
 	if err != nil {
-		return InstallScriptData{}, fmt.Errorf("%w: releases directory: %v", ErrReleaseUnavailable, err)
+		return InstallScriptData{}, fmt.Errorf("%w: releases directory: %w", ErrReleaseUnavailable, err)
 	}
 	defer root.Close()
 	pubPEM, err := readSmall(root, "release.pub")
 	if err != nil {
-		return InstallScriptData{}, fmt.Errorf("%w: release.pub: %v", ErrReleaseUnavailable, err)
+		return InstallScriptData{}, fmt.Errorf("%w: release.pub: %w", ErrReleaseUnavailable, err)
 	}
 	pub, err := ParseReleasePublicKey(pubPEM)
 	if err != nil {
-		return InstallScriptData{}, fmt.Errorf("%w: release.pub: %v", ErrReleaseUnavailable, err)
+		return InstallScriptData{}, fmt.Errorf("%w: release.pub: %w", ErrReleaseUnavailable, err)
 	}
 	version := opts.AgentVersion
 	if version == "" || version == "latest" {
 		b, err := readSmall(root, filepath.Join("agent", "latest"))
 		if err != nil {
-			return InstallScriptData{}, fmt.Errorf("%w: agent/latest: %v", ErrReleaseUnavailable, err)
+			return InstallScriptData{}, fmt.Errorf("%w: agent/latest: %w", ErrReleaseUnavailable, err)
 		}
 		version = strings.TrimSpace(string(b))
 	}

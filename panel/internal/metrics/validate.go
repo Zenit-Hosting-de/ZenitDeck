@@ -24,8 +24,12 @@ const (
 	maxNameLen       = 256
 )
 
-// ErrBatchTooLarge is returned for batches with more than MaxSamplesPerBatch samples.
-var ErrBatchTooLarge = errors.New("metrics batch has too many samples")
+// ErrBatchTooLarge is returned for batches with more than MaxSamplesPerBatch
+// samples or more than MaxBatchBytes.
+var ErrBatchTooLarge = errors.New("metrics batch too large")
+
+// ErrRateLimited is returned for batches beyond the per server ingest budget.
+var ErrRateLimited = errors.New("metrics ingest budget of the server exceeded")
 
 // validSample is a checked sample with derived values, ready to be stored.
 type validSample struct {

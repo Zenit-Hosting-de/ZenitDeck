@@ -4,10 +4,14 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/time/rate"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 
@@ -27,11 +31,33 @@ type Ingester struct {
 	cfg Config
 	log *slog.Logger
 	now func() time.Time
+
+	mu      sync.Mutex
+	budgets map[uuid.UUID]*rate.Limiter
 }
 
 // NewIngester returns an ingester. hub may be nil.
 func NewIngester(db TxBeginner, hub *Hub, cfg Config, log *slog.Logger) *Ingester {
-	return &Ingester{db: db, hub: hub, cfg: cfg, log: log, now: time.Now}
+	return &Ingester{db: db, hub: hub, cfg: cfg, log: log, now: time.Now, budgets: map[uuid.UUID]*rate.Limiter{}}
+}
+
+// allowRows takes n rows from the server's ingest budget.
+func (in *Ingester) allowRows(serverID uuid.UUID, n int, now time.Time) bool {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	l := in.budgets[serverID]
+	if l == nil {
+		l = rate.NewLimiter(rate.Limit(float64(in.cfg.IngestRowsPerMinute)/60), in.cfg.IngestBurstRows)
+		in.budgets[serverID] = l
+	}
+	return l.AllowN(now, n)
+}
+
+// Forget drops the ingest budget of a deleted server.
+func (in *Ingester) Forget(serverID uuid.UUID) {
+	in.mu.Lock()
+	delete(in.budgets, serverID)
+	in.mu.Unlock()
 }
 
 // Result summarizes an ingested batch.
@@ -59,30 +85,43 @@ func (in *Ingester) Ingest(ctx context.Context, serverID uuid.UUID, batch *agent
 		return res, nil
 	}
 	if len(samples) > in.cfg.MaxSamplesPerBatch {
-		return res, fmt.Errorf("%w (%d > %d)", ErrBatchTooLarge, len(samples), in.cfg.MaxSamplesPerBatch)
+		return res, fmt.Errorf("%w (%d > %d samples)", ErrBatchTooLarge, len(samples), in.cfg.MaxSamplesPerBatch)
+	}
+	if n := proto.Size(batch); n > in.cfg.MaxBatchBytes {
+		return res, fmt.Errorf("%w (%d > %d bytes)", ErrBatchTooLarge, n, in.cfg.MaxBatchBytes)
 	}
 
-	v := validator{cfg: in.cfg, now: in.now()}
-	valid := make([]validSample, 0, len(samples))
-	seen := make(map[time.Time]struct{}, len(samples))
+	now := in.now()
+	v := validator{cfg: in.cfg, now: now}
+	checked := make([]validSample, 0, len(samples))
+	reject := func(err error) {
+		res.Rejected++
+		if res.FirstError == nil {
+			res.FirstError = err
+		}
+	}
 	for _, s := range samples {
 		vs, err := v.check(s)
 		if err != nil {
-			res.Rejected++
-			if res.FirstError == nil {
-				res.FirstError = err
-			}
+			reject(err)
 			continue
 		}
-		if _, dup := seen[vs.time]; dup {
-			res.Rejected++
-			if res.FirstError == nil {
-				res.FirstError = fmt.Errorf("duplicate sample time %s", vs.time.Format(time.RFC3339Nano))
+		checked = append(checked, vs)
+	}
+	// Samples closer together than MinSampleSpacing (including exact
+	// duplicates) are dropped, keeping the earliest.
+	sort.SliceStable(checked, func(i, j int) bool { return checked[i].time.Before(checked[j].time) })
+	valid := make([]validSample, 0, len(checked))
+	rows := 0
+	for _, vs := range checked {
+		if len(valid) > 0 {
+			if prev := valid[len(valid)-1].time; vs.time.Sub(prev) < in.cfg.MinSampleSpacing.Duration || vs.time.Equal(prev) {
+				reject(fmt.Errorf("sample time %s too close to the previous sample", vs.time.Format(time.RFC3339Nano)))
+				continue
 			}
-			continue
 		}
-		seen[vs.time] = struct{}{}
 		valid = append(valid, vs)
+		rows += 1 + len(vs.disks) + len(vs.nets)
 	}
 	res.Accepted = len(valid)
 	if res.Rejected > 0 && in.log != nil {
@@ -90,6 +129,10 @@ func (in *Ingester) Ingest(ctx context.Context, serverID uuid.UUID, batch *agent
 	}
 	if len(valid) == 0 {
 		return res, nil
+	}
+	if !in.allowRows(serverID, rows, now) {
+		res.Rejected, res.Accepted = len(samples), 0
+		return res, fmt.Errorf("%w (%d rows)", ErrRateLimited, rows)
 	}
 
 	p := buildParams(serverID, valid)

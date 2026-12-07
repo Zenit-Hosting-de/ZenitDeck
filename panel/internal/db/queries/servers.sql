@@ -12,7 +12,7 @@ SELECT * FROM servers ORDER BY name;
 -- name: ServerNameExists :one
 SELECT EXISTS (SELECT 1 FROM servers WHERE name = $1);
 
--- name: SetServerOnline :exec
+-- name: SetServerOnline :execrows
 UPDATE servers
 SET status = 'online', last_seen_at = now(), agent_version = $2, inventory = $3, capabilities = $4
 WHERE id = $1;

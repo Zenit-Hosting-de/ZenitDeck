@@ -59,11 +59,13 @@ SELECT unnest(@times::timestamptz[]),
 ON CONFLICT DO NOTHING;
 
 -- name: LatestServerMetrics :many
--- Newest sample per requested server that is not older than @since.
+-- Newest sample per requested (still registered) server that is not older than
+-- @since. Metrics of deleted servers stay until retention but are not served.
 -- One index lookup per server (LATERAL ... LIMIT 1) instead of DISTINCT ON over
 -- the whole window.
 SELECT m.*
 FROM unnest(@server_ids::uuid[]) AS s(id)
+JOIN servers ON servers.id = s.id
 CROSS JOIN LATERAL (
     SELECT *
     FROM server_metrics

@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
+	"time"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 )
 
 // SessionCookie is the name of the session cookie. The __Host- prefix forces
@@ -59,10 +62,36 @@ func WithDeniedHook(h DeniedHook) InterceptorOption {
 	return func(i *interceptor) { i.denied = h }
 }
 
+// StreamLimits bounds long-lived streaming procedures (SECURITY.md 4.8).
+type StreamLimits struct {
+	// RecheckInterval is how often the session is validated again; the stream
+	// ends with Unauthenticated once it is no longer valid. Zero disables it.
+	RecheckInterval time.Duration
+	// MaxDuration ends a stream after this time (clients reconnect). Zero: no limit.
+	MaxDuration time.Duration
+	// MaxPerUser bounds the concurrent streams of one user. Zero: no limit.
+	MaxPerUser int
+}
+
+// WithStreamLimits applies limits to streaming procedures.
+func WithStreamLimits(l StreamLimits) InterceptorOption {
+	return func(i *interceptor) { i.streams = l }
+}
+
+// sessionValidator is the part of *Service the interceptor needs.
+type sessionValidator interface {
+	Authenticate(ctx context.Context, token string) (Principal, error)
+	Revalidate(ctx context.Context, token string) (Principal, error)
+}
+
 // Interceptor enforces the access policy for every procedure. Procedures missing
 // from the policy are denied (default deny).
 func Interceptor(svc *Service, policy map[string]Access, opts ...InterceptorOption) connect.Interceptor {
-	i := &interceptor{svc: svc, policy: policy}
+	return newInterceptor(svc, policy, opts...)
+}
+
+func newInterceptor(svc sessionValidator, policy map[string]Access, opts ...InterceptorOption) *interceptor {
+	i := &interceptor{svc: svc, policy: policy, active: map[uuid.UUID]int{}}
 	for _, o := range opts {
 		o(i)
 	}
@@ -70,10 +99,17 @@ func Interceptor(svc *Service, policy map[string]Access, opts ...InterceptorOpti
 }
 
 type interceptor struct {
-	svc    *Service
-	policy map[string]Access
-	denied DeniedHook
+	svc     sessionValidator
+	policy  map[string]Access
+	denied  DeniedHook
+	streams StreamLimits
+
+	mu     sync.Mutex
+	active map[uuid.UUID]int // open streams per user
 }
+
+// errSessionEnded ends a stream whose session is no longer valid.
+var errSessionEnded = errors.New("session no longer valid")
 
 // Decide applies an access policy entry to a (possibly nil) principal. It is the
 // pure decision function used by the interceptor and is exported for tests.
@@ -135,11 +171,76 @@ func (i *interceptor) WrapStreamingClient(next connect.StreamingClientFunc) conn
 
 func (i *interceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
 	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
-		ctx, err := i.authorize(ctx, conn.Spec().Procedure, conn.RequestHeader())
+		procedure := conn.Spec().Procedure
+		ctx, err := i.authorize(ctx, procedure, conn.RequestHeader())
 		if err != nil {
 			return err
 		}
-		return next(ctx, conn)
+		p, ok := PrincipalFrom(ctx)
+		if !ok {
+			// Public procedure: nothing to re-validate.
+			return next(ctx, conn)
+		}
+		if !i.acquire(p.UserID) {
+			return connect.NewError(connect.CodeResourceExhausted, errors.New("too many open streams"))
+		}
+		defer i.release(p.UserID)
+
+		ctx, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+		if i.streams.MaxDuration > 0 {
+			var stop context.CancelFunc
+			ctx, stop = context.WithTimeout(ctx, i.streams.MaxDuration)
+			defer stop()
+		}
+		if i.streams.RecheckInterval > 0 {
+			go i.recheck(ctx, cancel, i.policy[procedure], TokenFrom(ctx))
+		}
+		err = next(ctx, conn)
+		if errors.Is(context.Cause(ctx), errSessionEnded) {
+			return connect.NewError(connect.CodeUnauthenticated, ErrUnauthenticated)
+		}
+		return err
+	}
+}
+
+// recheck validates the session of a stream periodically and cancels the
+// stream once it is no longer valid or no longer allowed.
+func (i *interceptor) recheck(ctx context.Context, cancel context.CancelCauseFunc, access Access, token string) {
+	t := time.NewTicker(i.streams.RecheckInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		p, err := i.svc.Revalidate(ctx, token)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil || Decide(access, true, &p) != nil {
+			cancel(errSessionEnded)
+			return
+		}
+	}
+}
+
+func (i *interceptor) acquire(user uuid.UUID) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.streams.MaxPerUser > 0 && i.active[user] >= i.streams.MaxPerUser {
+		return false
+	}
+	i.active[user]++
+	return true
+}
+
+func (i *interceptor) release(user uuid.UUID) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.active[user]--; i.active[user] <= 0 {
+		delete(i.active, user)
 	}
 }
 

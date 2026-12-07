@@ -222,7 +222,7 @@ func (q *Queries) SetServerOffline(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
-const setServerOnline = `-- name: SetServerOnline :exec
+const setServerOnline = `-- name: SetServerOnline :execrows
 UPDATE servers
 SET status = 'online', last_seen_at = now(), agent_version = $2, inventory = $3, capabilities = $4
 WHERE id = $1
@@ -235,14 +235,17 @@ type SetServerOnlineParams struct {
 	Capabilities []byte
 }
 
-func (q *Queries) SetServerOnline(ctx context.Context, arg SetServerOnlineParams) error {
-	_, err := q.db.Exec(ctx, setServerOnline,
+func (q *Queries) SetServerOnline(ctx context.Context, arg SetServerOnlineParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setServerOnline,
 		arg.ID,
 		arg.AgentVersion,
 		arg.Inventory,
 		arg.Capabilities,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const touchServer = `-- name: TouchServer :exec

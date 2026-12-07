@@ -23,6 +23,7 @@ func TestRun(t *testing.T) {
 	}{
 		{"no command", nil, nil, 2, "", "usage:"},
 		{"help", []string{"help"}, nil, 0, "usage:", ""},
+		{"version", []string{"version"}, nil, 0, "zenitdeck-panel dev", ""},
 		{"unknown command", []string{"bogus"}, nil, 2, "", "unknown command"},
 		{"admin without subcommand", []string{"admin"}, nil, 2, "", "admin create"},
 		{"admin missing flags", []string{"admin", "create", "--username", "x"}, nil, 2, "", "--role are required"},

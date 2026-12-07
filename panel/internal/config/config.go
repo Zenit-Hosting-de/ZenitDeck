@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/metrics"
 )
 
 // Config is the panel configuration.
@@ -23,6 +25,8 @@ type Config struct {
 	Secrets SecretsConfig `json:"secrets"`
 	Auth    AuthConfig    `json:"auth"`
 	Enroll  EnrollConfig  `json:"enroll"`
+	// Metrics configures metric ingestion, retention and queries.
+	Metrics metrics.Config `json:"metrics"`
 
 	// ReleasesDir holds mirrored, signed agent releases served to agents and install.sh.
 	ReleasesDir string `json:"releases_dir"`
@@ -102,6 +106,14 @@ type AuthConfig struct {
 	FreshMFAWindow Duration `json:"fresh_mfa_window"`
 	// Issuer is the TOTP issuer shown in authenticator apps.
 	Issuer string `json:"totp_issuer"`
+	// StreamRecheckInterval is how often the session behind a long-lived API
+	// stream (e.g. live metrics) is validated again; the stream ends once the
+	// session is gone (logout, disabled user, expiry).
+	StreamRecheckInterval Duration `json:"stream_recheck_interval"`
+	// MaxStreamDuration ends API streams after this time; clients reconnect.
+	MaxStreamDuration Duration `json:"max_stream_duration"`
+	// MaxStreamsPerUser bounds the concurrent API streams of one user.
+	MaxStreamsPerUser int `json:"max_streams_per_user"`
 }
 
 // Argon2Config are argon2id cost parameters.
@@ -177,12 +189,16 @@ func Default() Config {
 			Argon2:                 Argon2Config{MemoryKiB: 64 * 1024, Time: 3, Threads: 2},
 			FreshMFAWindow:         Duration{10 * time.Minute},
 			Issuer:                 "ZenitDeck",
+			StreamRecheckInterval:  Duration{time.Minute},
+			MaxStreamDuration:      Duration{time.Hour},
+			MaxStreamsPerUser:      16,
 		},
 		Enroll: EnrollConfig{
 			TokenTTL:    Duration{time.Hour},
 			MaxTokenTTL: Duration{24 * time.Hour},
 			RateLimit:   RateLimit{Every: Duration{6 * time.Second}, Burst: 10},
 		},
+		Metrics:      metrics.DefaultConfig(),
 		ReleasesDir:  "/var/lib/zenitdeck/releases",
 		AgentVersion: "latest",
 		Log:          LogConfig{Level: "info", Format: "json"},
@@ -247,6 +263,13 @@ func splitList(s string) []string {
 	return out
 }
 
+// Bounds for agent.cert_validity: agents renew well before expiry, so very
+// short lifetimes would never allow a stable connection.
+const (
+	minCertValidity = 24 * time.Hour
+	maxCertValidity = 5 * 365 * 24 * time.Hour
+)
+
 func (c *Config) finalize() error {
 	u, err := url.Parse(c.PublicURL)
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
@@ -288,6 +311,18 @@ func (c *Config) finalize() error {
 	if c.Auth.FreshMFAWindow.Duration <= 0 {
 		return errors.New("auth.fresh_mfa_window must be positive")
 	}
+	if c.Auth.StreamRecheckInterval.Duration < time.Second || c.Auth.StreamRecheckInterval.Duration > c.Auth.SessionIdleTimeout.Duration {
+		return errors.New("auth.stream_recheck_interval must be between 1s and auth.session_idle_timeout")
+	}
+	if c.Auth.MaxStreamDuration.Duration < time.Minute || c.Auth.MaxStreamDuration.Duration > c.Auth.SessionMaxAge.Duration {
+		return errors.New("auth.max_stream_duration must be between 1m and auth.session_max_age")
+	}
+	if c.Auth.MaxStreamsPerUser < 1 {
+		return errors.New("auth.max_streams_per_user must be positive")
+	}
+	if c.Agent.CertValidity.Duration < minCertValidity || c.Agent.CertValidity.Duration > maxCertValidity {
+		return fmt.Errorf("agent.cert_validity must be between %s and %s", minCertValidity, maxCertValidity)
+	}
 	if c.HTTP.MaxBodyBytes <= 0 {
 		return errors.New("http.max_body_bytes must be positive")
 	}
@@ -301,6 +336,15 @@ func (c *Config) finalize() error {
 	}
 	if c.Agent.ActionTTL.Duration <= 0 || c.Agent.ActionTTL.Duration > 10*time.Minute {
 		return errors.New("agent.action_ttl must be between 0 and 10m")
+	}
+	if c.Agent.HeartbeatIntervalSeconds < 1 || c.Agent.OfflineAfterMissedHeartbeats < 1 {
+		return errors.New("agent.heartbeat_interval_seconds and agent.offline_after_missed_heartbeats must be positive")
+	}
+	if c.Agent.MetricsIntervalSeconds < 1 || c.Agent.MetricsIntervalSeconds > 3600 {
+		return errors.New("agent.metrics_interval_seconds must be between 1 and 3600")
+	}
+	if err := c.Metrics.Validate(); err != nil {
+		return err
 	}
 	return nil
 }

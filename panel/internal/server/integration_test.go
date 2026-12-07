@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -192,6 +193,19 @@ func enrollFakeAgent(t *testing.T, ctx context.Context, base string, roots *x509
 	if !security.FingerprintMatches(caCerts[0].Raw, caFingerprint) {
 		t.Fatal("CA bundle does not match the pinned fingerprint from the install command")
 	}
+	// The action signing keys are signed with the pinned CA key.
+	caPub, ok := caCerts[0].PublicKey.(ed25519.PublicKey)
+	if !ok {
+		t.Fatal("CA key is not Ed25519")
+	}
+	caVerifier, err := security.NewVerifier([]*agentv1.SigningKey{{KeyId: caFingerprint, PublicKey: caPub}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keySet, err := caVerifier.VerifyKeySet(m.GetSignedSigningKeys(), m.GetAgentId())
+	if err != nil {
+		t.Fatalf("signing keys not signed by the pinned CA: %v", err)
+	}
 	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
 	if err != nil {
 		t.Fatal(err)
@@ -205,7 +219,7 @@ func enrollFakeAgent(t *testing.T, ctx context.Context, base string, roots *x509
 	return &fakeAgent{
 		id:   m.GetAgentId(),
 		addr: agentAddr,
-		keys: m.GetSigningKeys(),
+		keys: keySet.GetKeys(),
 		tlsConf: &tls.Config{
 			Certificates: []tls.Certificate{cert}, RootCAs: pool, ServerName: "127.0.0.1",
 			MinVersion: tls.VersionTLS13,
@@ -248,12 +262,17 @@ func (f *fakeAgent) serve(t *testing.T, stream agentv1.AgentGatewayService_Contr
 	if w == nil || w.GetAgentId() != f.id {
 		return errors.New("expected welcome for this agent")
 	}
-	if len(w.GetSigningKeys()) != len(f.keys) || !proto.Equal(w.GetSigningKeys()[0], f.keys[0]) {
-		return errors.New("welcome signing keys differ from registration")
-	}
-	verifier, err := security.NewVerifier(w.GetSigningKeys())
+	// The key set in the Welcome must be signed with a key from registration.
+	verifier, err := security.NewVerifier(f.keys)
 	if err != nil {
 		return err
+	}
+	set, err := verifier.VerifyKeySet(w.GetSignedSigningKeys(), f.id)
+	if err != nil {
+		return fmt.Errorf("welcome signing keys: %w", err)
+	}
+	if len(set.GetKeys()) != len(f.keys) || !proto.Equal(set.GetKeys()[0], f.keys[0]) {
+		return errors.New("welcome signing keys differ from registration")
 	}
 	close(welcomed)
 	seen := map[string]bool{}

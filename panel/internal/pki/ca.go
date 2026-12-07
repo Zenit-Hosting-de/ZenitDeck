@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 
+	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 	"github.com/zenit-hosting-de/zenitdeck/proto/security"
 )
 
@@ -105,6 +106,17 @@ func (c *CA) Certificate() *x509.Certificate { return c.cert }
 // CertPEM returns the PEM encoded CA certificate.
 func (c *CA) CertPEM() []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.cert.Raw})
+}
+
+// SignKeySet signs an action signing key set with the CA key. The key id is
+// the CA fingerprint, which agents pin at enrollment: they verify the set with
+// the public key of the pinned CA certificate (SECURITY.md 4.1/4.2).
+func (c *CA) SignKeySet(set *agentv1.SigningKeySet) (*agentv1.SignedKeySet, error) {
+	sk, err := security.SignKeySet(c.key, c.Fingerprint(), set)
+	if err != nil {
+		return nil, fmt.Errorf("sign key set with CA key: %w", err)
+	}
+	return sk, nil
 }
 
 // Fingerprint returns the pinning fingerprint agents are given.

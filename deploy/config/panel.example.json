@@ -54,6 +54,27 @@
       "burst": 10
     }
   },
+  "metrics": {
+    "retention_raw": "7d",
+    "retention_1m": "30d",
+    "retention_1h": "400d",
+    "compress_after": "7d",
+    "cleanup_interval": "1h",
+    "ingest_timeout": "10s",
+    "max_samples_per_batch": 720,
+    "max_batch_bytes": 4194304,
+    "ingest_rows_per_minute": 3000,
+    "ingest_burst_rows": 100000,
+    "min_sample_spacing": "1s",
+    "max_disks": 64,
+    "max_interfaces": 64,
+    "max_future_skew": "5m",
+    "max_sample_age": "75m",
+    "latest_max_age": "24h",
+    "max_points": 500,
+    "max_servers_per_request": 1000,
+    "subscriber_buffer": 64
+  },
   "releases_dir": "/var/lib/zenitdeck/releases",
   "agent_version": "latest",
   "log": {

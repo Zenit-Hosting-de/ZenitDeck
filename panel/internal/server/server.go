@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 	"google.golang.org/grpc"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/api"
@@ -23,7 +24,9 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/enroll"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/keystore"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/metrics"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/pki"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/version"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
 	"github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1/agentv1connect"
@@ -44,6 +47,13 @@ type App struct {
 	Signer  *keystore.Signer
 	Enroll  *enroll.Service
 	Gateway *gateway.Gateway
+
+	// Metrics components: live hub, ingester (fed by the gateway), query store
+	// and the storage mode detected at startup.
+	MetricsHub      *metrics.Hub
+	MetricsIngester *metrics.Ingester
+	MetricsStore    *metrics.Store
+	MetricsMode     metrics.Mode
 
 	handler   http.Handler
 	publicTLS *tls.Config
@@ -86,6 +96,14 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 		return nil, fmt.Errorf("action signing key: %w", err)
 	}
 	a := &App{Deps: d, CA: ca, Signer: signer}
+	mlog := d.Log.With("component", "metrics")
+	if a.MetricsMode, err = metrics.ApplyRetention(ctx, d.Pool, cfg.Metrics, mlog); err != nil {
+		return nil, fmt.Errorf("metrics retention: %w", err)
+	}
+	mlog.Info("metrics storage", "mode", a.MetricsMode.String(), "retention_raw", cfg.Metrics.RetentionRaw.String())
+	a.MetricsHub = metrics.NewHub(cfg.Metrics.SubscriberBuffer)
+	a.MetricsIngester = metrics.NewIngester(d.Pool, a.MetricsHub, cfg.Metrics, mlog)
+	a.MetricsStore = metrics.NewStore(d.Pool, cfg.Metrics)
 	a.Enroll = enroll.NewService(d.Pool, ca, signer, d.Audit, d.Log.With("component", "enroll"), enroll.Options{
 		PublicURL:       cfg.PublicURL,
 		GatewayEndpoint: cfg.Agent.Endpoint,
@@ -103,6 +121,9 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 		CertValidity:      cfg.Agent.CertValidity.Duration,
 		ActionTTL:         cfg.Agent.ActionTTL.Duration,
 		HelloTimeout:      cfg.Agent.HelloTimeout.Duration,
+
+		Metrics:              a.MetricsIngester,
+		MetricsIngestTimeout: cfg.Metrics.IngestTimeout.Duration,
 	})
 	if !cfg.HTTP.Insecure {
 		if a.publicTLS, err = publicTLSConfig(cfg, ca); err != nil {
@@ -122,7 +143,12 @@ func (a *App) PublicTLSConfig() *tls.Config { return a.publicTLS }
 
 func (a *App) buildHandler() http.Handler {
 	cfg := a.Cfg
-	interceptors := connect.WithInterceptors(auth.Interceptor(a.Auth, api.Policy(), auth.WithDeniedHook(a.auditDenied)))
+	interceptors := connect.WithInterceptors(auth.Interceptor(a.Auth, api.Policy(), auth.WithDeniedHook(a.auditDenied),
+		auth.WithStreamLimits(auth.StreamLimits{
+			RecheckInterval: cfg.Auth.StreamRecheckInterval.Duration,
+			MaxDuration:     cfg.Auth.MaxStreamDuration.Duration,
+			MaxPerUser:      cfg.Auth.MaxStreamsPerUser,
+		})))
 	authHandler := api.NewAuthHandler(a.Auth, a.Q, a.Audit, a.Log.With("component", "api"), api.AuthOptions{
 		SessionMaxAge:     cfg.Auth.SessionMaxAge.Duration,
 		PendingMFATimeout: cfg.Auth.PendingMFATimeout.Duration,
@@ -132,13 +158,21 @@ func (a *App) buildHandler() http.Handler {
 	serverHandler := api.NewServerHandler(a.Pool, a.Enroll, a.Gateway, a.Audit, a.Log.With("component", "api"), api.ServerOptions{
 		PingTimeout:    cfg.Agent.ActionTTL.Duration,
 		FreshMFAWindow: cfg.Auth.FreshMFAWindow.Duration,
+		OnDeleted: func(id uuid.UUID) {
+			a.MetricsHub.Forget(id)
+			a.MetricsIngester.Forget(id)
+		},
 	})
+	metricsHandler := metrics.NewHandler(a.MetricsStore, a.MetricsHub, cfg.Metrics, a.Log.With("component", "api"))
 
 	mux := http.NewServeMux()
 	limit := func(h http.Handler) http.Handler { return web.MaxBody(cfg.HTTP.MaxBodyBytes, h) }
 	path, h := apiv1connect.NewAuthServiceHandler(authHandler, interceptors)
 	mux.Handle(path, limit(h))
 	path, h = apiv1connect.NewServerServiceHandler(serverHandler, interceptors)
+	mux.Handle(path, limit(h))
+	// WatchLatest is a long-lived server stream; http.Server sets no WriteTimeout.
+	path, h = apiv1connect.NewMetricsServiceHandler(metricsHandler, interceptors)
 	mux.Handle(path, limit(h))
 	// Enrollment authenticates with the one-time token itself, not with a session.
 	path, h = agentv1connect.NewEnrollmentServiceHandler(a.Enroll)
@@ -260,6 +294,9 @@ func (a *App) Serve(ctx context.Context) error {
 		return fmt.Errorf("start gateway: %w", err)
 	}
 	go a.sessionCleanupLoop(ctx)
+	if a.MetricsMode == metrics.ModePlain {
+		go metrics.RunCleanup(ctx, a.Pool, a.Cfg.Metrics, a.Log.With("component", "metrics"))
+	}
 
 	httpSrv := &http.Server{
 		Handler:           a.handler,
@@ -288,7 +325,7 @@ func (a *App) Serve(ctx context.Context) error {
 			errCh <- fmt.Errorf("agent listener: %w", err)
 		}
 	}()
-	a.Log.Info("panel started", "public_url", a.Cfg.PublicURL, "http", a.httpLn.Addr().String(),
+	a.Log.Info("panel started", "version", version.Version, "commit", version.Commit, "public_url", a.Cfg.PublicURL, "http", a.httpLn.Addr().String(),
 		"agent", a.agentLn.Addr().String(), "tls", a.publicTLS != nil, "ca_fingerprint", a.CA.Fingerprint())
 
 	var runErr error

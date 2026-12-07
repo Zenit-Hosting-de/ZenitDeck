@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
@@ -90,11 +91,11 @@ func (s *Service) CreateToken(ctx context.Context, q *sqlc.Queries, name string,
 	}
 	if name != "" {
 		if err := ValidateName(name); err != nil {
-			return Token{}, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
+			return Token{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 		}
 	}
 	if err := ValidateLabels(labels); err != nil {
-		return Token{}, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
+		return Token{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
@@ -158,6 +159,7 @@ func (s *Service) Register(ctx context.Context, req *connect.Request[agentv1.Reg
 		serverID   uuid.UUID
 		serverName string
 		issued     pki.IssuedCert
+		keySet     *agentv1.SignedKeySet
 	)
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
@@ -198,6 +200,15 @@ func (s *Service) Register(ctx context.Context, req *connect.Request[agentv1.Reg
 		if err := q.InsertAgentCert(ctx, sqlc.InsertAgentCertParams{Serial: issued.Serial, AgentID: serverID, AgentKind: pki.KindNode, NotAfter: issued.NotAfter}); err != nil {
 			return err
 		}
+		// The action signing keys are signed with the CA key the agent pins,
+		// so they do not depend on the (possibly only publicly trusted) HTTPS
+		// channel of this request.
+		keySet, err = s.ca.SignKeySet(&agentv1.SigningKeySet{
+			AgentId: serverID.String(), IssuedAt: timestamppb.Now(), Keys: s.signer.PublicKeys(),
+		})
+		if err != nil {
+			return err
+		}
 		// The registration only commits together with its audit record.
 		return s.audit.WriteTx(ctx, tx, audit.Entry{
 			Actor: "agent:" + serverID.String(), IP: ip, Action: "agent.register", TargetKind: "server", TargetID: serverID.String(),
@@ -213,11 +224,11 @@ func (s *Service) Register(ctx context.Context, req *connect.Request[agentv1.Reg
 	}
 	s.log.Info("agent registered", "server_id", serverID, "name", serverName, "ip", ip)
 	return connect.NewResponse(&agentv1.RegisterResponse{
-		AgentId:         serverID.String(),
-		CertificatePem:  issued.PEM,
-		CaBundlePem:     s.ca.CertPEM(),
-		GatewayEndpoint: s.opts.GatewayEndpoint,
-		SigningKeys:     s.signer.PublicKeys(),
+		AgentId:           serverID.String(),
+		CertificatePem:    issued.PEM,
+		CaBundlePem:       s.ca.CertPEM(),
+		GatewayEndpoint:   s.opts.GatewayEndpoint,
+		SignedSigningKeys: keySet,
 	}), nil
 }
 

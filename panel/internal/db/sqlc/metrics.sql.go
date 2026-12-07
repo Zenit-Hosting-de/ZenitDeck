@@ -268,6 +268,7 @@ func (q *Queries) InsertServerNetMetrics(ctx context.Context, arg InsertServerNe
 const latestServerMetrics = `-- name: LatestServerMetrics :many
 SELECT m.time, m.server_id, m.cpu, m.cpu_iowait, m.cpu_steal, m.load1, m.load5, m.load15, m.mem_total, m.mem_used, m.mem_available, m.swap_total, m.swap_used, m.net_rx, m.net_tx, m.disk_read, m.disk_write, m.disk_used_percent_max, m.uptime, m.processes
 FROM unnest($1::uuid[]) AS s(id)
+JOIN servers ON servers.id = s.id
 CROSS JOIN LATERAL (
     SELECT time, server_id, cpu, cpu_iowait, cpu_steal, load1, load5, load15, mem_total, mem_used, mem_available, swap_total, swap_used, net_rx, net_tx, disk_read, disk_write, disk_used_percent_max, uptime, processes
     FROM server_metrics
@@ -283,7 +284,8 @@ type LatestServerMetricsParams struct {
 	Since     time.Time
 }
 
-// Newest sample per requested server that is not older than @since.
+// Newest sample per requested (still registered) server that is not older than
+// @since. Metrics of deleted servers stay until retention but are not served.
 // One index lookup per server (LATERAL ... LIMIT 1) instead of DISTINCT ON over
 // the whole window.
 func (q *Queries) LatestServerMetrics(ctx context.Context, arg LatestServerMetricsParams) ([]ServerMetric, error) {

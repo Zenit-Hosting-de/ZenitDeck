@@ -7,6 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/zenit-hosting-de/zenitdeck/proto/security"
 
@@ -52,4 +55,15 @@ func (s *Signer) PublicKeys() []*agentv1.SigningKey {
 // Sign signs an action envelope.
 func (s *Signer) Sign(env *agentv1.ActionEnvelope) (*agentv1.SignedAction, error) {
 	return security.SignAction(s.priv, s.keyID, env)
+}
+
+// SignKeySet signs the current public keys for one agent. Agents only accept a
+// key set signed by a key they already trust (SECURITY.md 4.2), so a party that
+// controls only the TLS channel cannot install its own signing key.
+func (s *Signer) SignKeySet(agentID string, issuedAt time.Time) (*agentv1.SignedKeySet, error) {
+	return security.SignKeySet(s.priv, s.keyID, &agentv1.SigningKeySet{
+		AgentId:  agentID,
+		IssuedAt: timestamppb.New(issuedAt),
+		Keys:     s.PublicKeys(),
+	})
 }

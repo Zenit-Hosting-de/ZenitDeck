@@ -39,6 +39,8 @@ var _ AgentGateway = (*gateway.Gateway)(nil)
 
 // ServerOptions configures the ServerHandler.
 type ServerOptions struct {
+	// OnDeleted is called after a server was deleted (e.g. to drop cached live data).
+	OnDeleted func(serverID uuid.UUID)
 	// PingTimeout bounds a PingServer round trip.
 	PingTimeout time.Duration
 	// FreshMFAWindow is how recent the last second factor verification must be for
@@ -245,6 +247,9 @@ func (h *ServerHandler) DeleteServer(ctx context.Context, req *connect.Request[a
 	}
 	// Revocation is effective for new connections immediately; close the current one.
 	h.gw.Disconnect(id, "server deleted")
+	if h.opts.OnDeleted != nil {
+		h.opts.OnDeleted(id)
+	}
 	h.log.Info("server deleted", "server_id", id, "by", p.Username)
 	return connect.NewResponse(&apiv1.DeleteServerResponse{}), nil
 }
