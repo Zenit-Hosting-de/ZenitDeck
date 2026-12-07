@@ -1,0 +1,58 @@
+syntax = "proto3";
+
+package zenitdeck.agent.v1;
+
+import "zenitdeck/agent/v1/services.proto";
+
+// ---------------------------------------------------------------------------
+// Data streams (docs/ARCHITECTURE.md 3.2, 3.5)
+//
+// The panel asks the agent on the control stream with PanelMessage.open_stream
+// (OpenStream, defined in agent.proto because it embeds a SignedAction). The
+// agent verifies the authorization action, opens AgentGatewayService.Stream and
+// sends StreamHello as its first frame. Either side ends the stream with
+// StreamClose (or by closing the RPC).
+// ---------------------------------------------------------------------------
+
+enum StreamPurpose {
+  STREAM_PURPOSE_UNSPECIFIED = 0;
+  STREAM_PURPOSE_LOG_FOLLOW = 1;
+  STREAM_PURPOSE_TERMINAL = 2;
+  STREAM_PURPOSE_FILE_DOWNLOAD = 3;
+  STREAM_PURPOSE_FILE_UPLOAD = 4;
+  STREAM_PURPOSE_K8S_TUNNEL = 5;
+}
+
+message StreamFrame {
+  string stream_id = 1;
+  oneof frame {
+    StreamHello hello = 2;
+    StreamData data = 3;
+    JournalEntries journal = 4;
+    StreamClose close = 5;
+    StreamResize resize = 6;
+  }
+}
+
+// StreamHello is the first frame the agent sends on a new data stream.
+message StreamHello {
+  string stream_id = 1;
+  // action_id of the authorizing SignedAction.
+  string action_id = 2;
+  StreamPurpose purpose = 3;
+}
+
+message StreamData {
+  bytes data = 1;
+}
+
+message StreamClose {
+  int32 exit_code = 1;
+  // Empty on a regular end.
+  string error = 2;
+}
+
+message StreamResize {
+  uint32 cols = 1;
+  uint32 rows = 2;
+}

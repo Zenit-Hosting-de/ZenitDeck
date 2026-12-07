@@ -1,0 +1,435 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// AlertService manages alert rules, notification channels, alerts and
+// silences (docs/ARCHITECTURE.md, internal/alerts).
+//
+// Rules are evaluated by the panel every evaluation_interval (default 30s)
+// against the 1 minute metric aggregate, the server status and agent events.
+// An alert instance moves pending -> firing -> resolved; notifications go to
+// the rule's channels (SMTP, Discord, Telegram). Silences and a server's
+// maintenance window suppress notifications, not state changes.
+//
+// Channel secrets (SMTP password, Discord webhook URL, Telegram bot token) are
+// write-only: requests may set them, responses only carry has_* flags. On
+// UpdateChannel an empty secret keeps the stored one.
+//
+// Access: list/get/watch read-only; acknowledge, silence and channel tests
+// operator; rule and channel changes admin.
+service AlertService {
+  rpc ListRules(ListAlertRulesRequest) returns (ListAlertRulesResponse);
+  rpc GetRule(GetAlertRuleRequest) returns (GetAlertRuleResponse);
+  rpc CreateRule(CreateAlertRuleRequest) returns (CreateAlertRuleResponse);
+  // UpdateRule replaces the rule (all fields). Open alerts of the rule keep
+  // their state; they are re-evaluated with the new condition.
+  rpc UpdateRule(UpdateAlertRuleRequest) returns (UpdateAlertRuleResponse);
+  // DeleteRule deletes the rule and all its alerts.
+  rpc DeleteRule(DeleteAlertRuleRequest) returns (DeleteAlertRuleResponse);
+
+  rpc ListChannels(ListAlertChannelsRequest) returns (ListAlertChannelsResponse);
+  rpc CreateChannel(CreateAlertChannelRequest) returns (CreateAlertChannelResponse);
+  // UpdateChannel replaces the channel configuration. The kind cannot change.
+  rpc UpdateChannel(UpdateAlertChannelRequest) returns (UpdateAlertChannelResponse);
+  rpc DeleteChannel(DeleteAlertChannelRequest) returns (DeleteAlertChannelResponse);
+  // TestChannel sends a test message synchronously and reports the outcome.
+  rpc TestChannel(TestAlertChannelRequest) returns (TestAlertChannelResponse);
+
+  // ListAlerts lists alert instances, newest first.
+  rpc ListAlerts(ListAlertsRequest) returns (ListAlertsResponse);
+  // AcknowledgeAlert marks an open alert as acknowledged; repeat
+  // notifications stop until it resolves.
+  rpc AcknowledgeAlert(AcknowledgeAlertRequest) returns (AcknowledgeAlertResponse);
+  // SilenceAlerts suppresses notifications of a rule and/or a server until
+  // the given time. With both rule_id and server_id only alerts matching both
+  // are silenced.
+  rpc SilenceAlerts(SilenceAlertsRequest) returns (SilenceAlertsResponse);
+  // ListSilences lists active (and with include_expired also past) silences.
+  rpc ListSilences(ListAlertSilencesRequest) returns (ListAlertSilencesResponse);
+  // DeleteSilence ends a silence immediately.
+  rpc DeleteSilence(DeleteAlertSilenceRequest) returns (DeleteAlertSilenceResponse);
+  // WatchAlerts streams alert state changes (created, firing, resolved,
+  // acknowledged) as they happen. It does not replay history; call
+  // ListAlerts first.
+  rpc WatchAlerts(WatchAlertsRequest) returns (stream AlertEvent);
+}
+
+enum AlertSeverity {
+  ALERT_SEVERITY_UNSPECIFIED = 0;
+  ALERT_SEVERITY_INFO = 1;
+  ALERT_SEVERITY_WARNING = 2;
+  ALERT_SEVERITY_CRITICAL = 3;
+}
+
+// AlertScope selects the servers a rule applies to. Exactly one must be set.
+message AlertScope {
+  oneof selector {
+    // All servers (value must be true).
+    bool all_servers = 1;
+    // Servers carrying all of these labels.
+    AlertLabelSelector labels = 2;
+    // Explicit list of servers.
+    AlertServerIDs server_ids = 3;
+  }
+}
+
+message AlertLabelSelector {
+  // At least one entry; all entries must match.
+  map<string, string> match = 1;
+}
+
+message AlertServerIDs {
+  repeated string ids = 1;
+}
+
+enum AlertMetric {
+  ALERT_METRIC_UNSPECIFIED = 0;
+  // CPU usage in percent (0..100).
+  ALERT_METRIC_CPU = 1;
+  // Used memory in percent of total memory.
+  ALERT_METRIC_MEM_USED_PERCENT = 2;
+  // Used space of a filesystem in percent (any mount, or mountpoint).
+  ALERT_METRIC_DISK_USED_PERCENT = 3;
+  // 1 minute load average divided by the number of CPUs.
+  ALERT_METRIC_LOAD1_PER_CPU = 4;
+  // Used swap in percent of total swap (0 without swap).
+  ALERT_METRIC_SWAP_USED_PERCENT = 5;
+  // Received bytes per second, all interfaces.
+  ALERT_METRIC_NET_RX = 6;
+  // Transmitted bytes per second, all interfaces.
+  ALERT_METRIC_NET_TX = 7;
+}
+
+enum AlertOperator {
+  ALERT_OPERATOR_UNSPECIFIED = 0;
+  ALERT_OPERATOR_GT = 1;
+  ALERT_OPERATOR_GTE = 2;
+  ALERT_OPERATOR_LT = 3;
+  ALERT_OPERATOR_LTE = 4;
+}
+
+// AlertMetricThreshold fires when the metric of the newest 1 minute aggregate
+// compares true against threshold continuously for for_seconds.
+message AlertMetricThreshold {
+  AlertMetric metric = 1;
+  // Only for ALERT_METRIC_DISK_USED_PERCENT: an absolute mountpoint such as
+  // "/var". Empty: every filesystem is checked and alerts separately.
+  string mountpoint = 2;
+  AlertOperator operator = 3;
+  double threshold = 4;
+  // 0 fires on the first evaluation that breaches the threshold.
+  uint32 for_seconds = 5;
+}
+
+// AlertServerOffline fires when a server has been offline for for_seconds.
+message AlertServerOffline {
+  uint32 for_seconds = 1;
+}
+
+// AlertUnitFailed fires on agent events of kind "unit_failed" whose unit
+// matches one of the patterns (shell glob: *, ?, [...]). It resolves on an
+// event of kind "unit_recovered" for the same unit or after
+// auto_resolve_seconds without a new failure event.
+message AlertUnitFailed {
+  repeated string unit_patterns = 1;
+  // 0 = default of the panel configuration (alerts.event_auto_resolve).
+  uint32 auto_resolve_seconds = 2;
+}
+
+// AlertAgentEvent fires on agent events of the given kind (e.g.
+// "metrics_dropped") and resolves after auto_resolve_seconds without a new
+// event of that kind.
+message AlertAgentEvent {
+  string kind = 1;
+  // 0 = default of the panel configuration (alerts.event_auto_resolve).
+  uint32 auto_resolve_seconds = 2;
+}
+
+message AlertCondition {
+  oneof kind {
+    AlertMetricThreshold metric = 1;
+    AlertServerOffline server_offline = 2;
+    AlertUnitFailed unit_failed = 3;
+    AlertAgentEvent agent_event = 4;
+  }
+}
+
+message AlertRule {
+  // Output only (ignored on create).
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  AlertScope scope = 4;
+  AlertCondition condition = 5;
+  AlertSeverity severity = 6;
+  repeated string channel_ids = 7;
+  // Re-notify a firing, unacknowledged alert at this interval; 0 = never.
+  uint32 repeat_interval_seconds = 8;
+  bool enabled = 9;
+  // Also notify when the alert resolves.
+  bool send_resolved = 10;
+  // Output only.
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp updated_at = 12;
+}
+
+enum AlertChannelKind {
+  ALERT_CHANNEL_KIND_UNSPECIFIED = 0;
+  ALERT_CHANNEL_KIND_SMTP = 1;
+  ALERT_CHANNEL_KIND_DISCORD = 2;
+  ALERT_CHANNEL_KIND_TELEGRAM = 3;
+}
+
+enum AlertSmtpSecurity {
+  ALERT_SMTP_SECURITY_UNSPECIFIED = 0;
+  // Plain connection upgraded with STARTTLS (mandatory), usually port 587.
+  ALERT_SMTP_SECURITY_STARTTLS = 1;
+  // Implicit TLS, usually port 465.
+  ALERT_SMTP_SECURITY_TLS = 2;
+}
+
+message AlertSmtpConfig {
+  string host = 1;
+  uint32 port = 2;
+  AlertSmtpSecurity security = 3;
+  // Optional; authentication (PLAIN) is used when username is set.
+  string username = 4;
+  // Write-only. Empty on update keeps the stored password, unless host, port,
+  // security or username change: then it must be sent again.
+  string password = 5;
+  // Output only.
+  bool has_password = 6;
+  string from = 7;
+  repeated string to = 8;
+}
+
+message AlertDiscordConfig {
+  // Write-only: https://discord.com/api/webhooks/<id>/<token>.
+  // Empty on update keeps the stored URL.
+  string webhook_url = 1;
+  // Output only.
+  bool has_webhook_url = 2;
+}
+
+message AlertTelegramConfig {
+  // Write-only. Empty on update keeps the stored token.
+  string bot_token = 1;
+  // Output only.
+  bool has_bot_token = 2;
+  // Numeric chat id (groups are negative) or @channelusername.
+  string chat_id = 3;
+}
+
+message AlertChannel {
+  // Output only (ignored on create).
+  string id = 1;
+  string name = 2;
+  // Output only, derived from config.
+  AlertChannelKind kind = 3;
+  bool enabled = 4;
+  oneof config {
+    AlertSmtpConfig smtp = 5;
+    AlertDiscordConfig discord = 6;
+    AlertTelegramConfig telegram = 7;
+  }
+  // Output only.
+  google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp updated_at = 9;
+}
+
+enum AlertState {
+  ALERT_STATE_UNSPECIFIED = 0;
+  // Condition holds but for_seconds has not elapsed yet.
+  ALERT_STATE_PENDING = 1;
+  ALERT_STATE_FIRING = 2;
+  ALERT_STATE_RESOLVED = 3;
+}
+
+message Alert {
+  string id = 1;
+  string rule_id = 2;
+  string rule_name = 3;
+  string server_id = 4;
+  string server_name = 5;
+  AlertState state = 6;
+  AlertSeverity severity = 7;
+  // Identifies the alert instance (rule, server and e.g. mountpoint / unit).
+  string fingerprint = 8;
+  // Last observed value (metric rules), else 0.
+  double value = 9;
+  // Instance details, e.g. {"mountpoint": "/var"} or {"unit": "nginx.service"}.
+  map<string, string> details = 10;
+  google.protobuf.Timestamp started_at = 11;
+  google.protobuf.Timestamp firing_at = 12;
+  google.protobuf.Timestamp resolved_at = 13;
+  google.protobuf.Timestamp last_notified_at = 14;
+  string acknowledged_by = 15;
+  google.protobuf.Timestamp acknowledged_at = 16;
+  string acknowledge_comment = 17;
+  // True while a silence or the server's maintenance window suppresses
+  // notifications (as of the last evaluation).
+  bool suppressed = 18;
+}
+
+message AlertSilence {
+  string id = 1;
+  string rule_id = 2;
+  string server_id = 3;
+  google.protobuf.Timestamp starts_at = 4;
+  google.protobuf.Timestamp ends_at = 5;
+  string comment = 6;
+  string created_by = 7;
+  google.protobuf.Timestamp created_at = 8;
+}
+
+message ListAlertRulesRequest {}
+
+message ListAlertRulesResponse {
+  repeated AlertRule rules = 1;
+}
+
+message GetAlertRuleRequest {
+  string id = 1;
+}
+
+message GetAlertRuleResponse {
+  AlertRule rule = 1;
+}
+
+message CreateAlertRuleRequest {
+  AlertRule rule = 1;
+}
+
+message CreateAlertRuleResponse {
+  AlertRule rule = 1;
+}
+
+message UpdateAlertRuleRequest {
+  // rule.id selects the rule.
+  AlertRule rule = 1;
+}
+
+message UpdateAlertRuleResponse {
+  AlertRule rule = 1;
+}
+
+message DeleteAlertRuleRequest {
+  string id = 1;
+}
+
+message DeleteAlertRuleResponse {}
+
+message ListAlertChannelsRequest {}
+
+message ListAlertChannelsResponse {
+  repeated AlertChannel channels = 1;
+}
+
+message CreateAlertChannelRequest {
+  AlertChannel channel = 1;
+}
+
+message CreateAlertChannelResponse {
+  AlertChannel channel = 1;
+}
+
+message UpdateAlertChannelRequest {
+  // channel.id selects the channel.
+  AlertChannel channel = 1;
+}
+
+message UpdateAlertChannelResponse {
+  AlertChannel channel = 1;
+}
+
+message DeleteAlertChannelRequest {
+  string id = 1;
+}
+
+message DeleteAlertChannelResponse {}
+
+message TestAlertChannelRequest {
+  string channel_id = 1;
+}
+
+message TestAlertChannelResponse {
+  bool ok = 1;
+  // Error description when ok is false (no secrets).
+  string error = 2;
+}
+
+message ListAlertsRequest {
+  // Only alerts in these states (all when empty).
+  repeated AlertState states = 1;
+  string server_id = 2;
+  string rule_id = 3;
+  // 1..200, 0 = default (50).
+  uint32 page_size = 4;
+  // next_page_token of the previous response.
+  string page_token = 5;
+}
+
+message ListAlertsResponse {
+  repeated Alert alerts = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+message AcknowledgeAlertRequest {
+  string alert_id = 1;
+  string comment = 2;
+}
+
+message AcknowledgeAlertResponse {
+  Alert alert = 1;
+}
+
+message SilenceAlertsRequest {
+  // At least one of rule_id and server_id.
+  string rule_id = 1;
+  string server_id = 2;
+  google.protobuf.Timestamp until = 3;
+  string comment = 4;
+}
+
+message SilenceAlertsResponse {
+  AlertSilence silence = 1;
+}
+
+message ListAlertSilencesRequest {
+  bool include_expired = 1;
+}
+
+message ListAlertSilencesResponse {
+  repeated AlertSilence silences = 1;
+}
+
+message DeleteAlertSilenceRequest {
+  string id = 1;
+}
+
+message DeleteAlertSilenceResponse {}
+
+message WatchAlertsRequest {
+  // Only events of this server / rule (all when empty).
+  string server_id = 1;
+  string rule_id = 2;
+}
+
+enum AlertEventType {
+  ALERT_EVENT_TYPE_UNSPECIFIED = 0;
+  ALERT_EVENT_TYPE_PENDING = 1;
+  ALERT_EVENT_TYPE_FIRING = 2;
+  ALERT_EVENT_TYPE_RESOLVED = 3;
+  ALERT_EVENT_TYPE_ACKNOWLEDGED = 4;
+  // A pending alert whose condition cleared before it fired (removed).
+  ALERT_EVENT_TYPE_CLEARED = 5;
+}
+
+message AlertEvent {
+  AlertEventType type = 1;
+  Alert alert = 2;
+  google.protobuf.Timestamp time = 3;
+}

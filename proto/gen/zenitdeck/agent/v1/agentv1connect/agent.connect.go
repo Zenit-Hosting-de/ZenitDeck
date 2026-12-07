@@ -38,6 +38,9 @@ const (
 	// AgentGatewayServiceControlProcedure is the fully-qualified name of the AgentGatewayService's
 	// Control RPC.
 	AgentGatewayServiceControlProcedure = "/zenitdeck.agent.v1.AgentGatewayService/Control"
+	// AgentGatewayServiceStreamProcedure is the fully-qualified name of the AgentGatewayService's
+	// Stream RPC.
+	AgentGatewayServiceStreamProcedure = "/zenitdeck.agent.v1.AgentGatewayService/Stream"
 	// EnrollmentServiceRegisterProcedure is the fully-qualified name of the EnrollmentService's
 	// Register RPC.
 	EnrollmentServiceRegisterProcedure = "/zenitdeck.agent.v1.EnrollmentService/Register"
@@ -48,6 +51,10 @@ type AgentGatewayServiceClient interface {
 	// Control is the single long-lived control stream of an agent.
 	// The agent opens it and keeps it open; the first message must be Hello.
 	Control(context.Context) *connect.BidiStreamForClient[v1.AgentMessage, v1.PanelMessage]
+	// Data streams (log follow, terminal, file transfer, Kubernetes tunnel),
+	// opened by the agent on request of the panel (PanelMessage.open_stream).
+	// The first frame sent by the agent is StreamHello.
+	Stream(context.Context) *connect.BidiStreamForClient[v1.StreamFrame, v1.StreamFrame]
 }
 
 // NewAgentGatewayServiceClient constructs a client for the zenitdeck.agent.v1.AgentGatewayService
@@ -67,17 +74,29 @@ func NewAgentGatewayServiceClient(httpClient connect.HTTPClient, baseURL string,
 			connect.WithSchema(agentGatewayServiceMethods.ByName("Control")),
 			connect.WithClientOptions(opts...),
 		),
+		stream: connect.NewClient[v1.StreamFrame, v1.StreamFrame](
+			httpClient,
+			baseURL+AgentGatewayServiceStreamProcedure,
+			connect.WithSchema(agentGatewayServiceMethods.ByName("Stream")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // agentGatewayServiceClient implements AgentGatewayServiceClient.
 type agentGatewayServiceClient struct {
 	control *connect.Client[v1.AgentMessage, v1.PanelMessage]
+	stream  *connect.Client[v1.StreamFrame, v1.StreamFrame]
 }
 
 // Control calls zenitdeck.agent.v1.AgentGatewayService.Control.
 func (c *agentGatewayServiceClient) Control(ctx context.Context) *connect.BidiStreamForClient[v1.AgentMessage, v1.PanelMessage] {
 	return c.control.CallBidiStream(ctx)
+}
+
+// Stream calls zenitdeck.agent.v1.AgentGatewayService.Stream.
+func (c *agentGatewayServiceClient) Stream(ctx context.Context) *connect.BidiStreamForClient[v1.StreamFrame, v1.StreamFrame] {
+	return c.stream.CallBidiStream(ctx)
 }
 
 // AgentGatewayServiceHandler is an implementation of the zenitdeck.agent.v1.AgentGatewayService
@@ -86,6 +105,10 @@ type AgentGatewayServiceHandler interface {
 	// Control is the single long-lived control stream of an agent.
 	// The agent opens it and keeps it open; the first message must be Hello.
 	Control(context.Context, *connect.BidiStream[v1.AgentMessage, v1.PanelMessage]) error
+	// Data streams (log follow, terminal, file transfer, Kubernetes tunnel),
+	// opened by the agent on request of the panel (PanelMessage.open_stream).
+	// The first frame sent by the agent is StreamHello.
+	Stream(context.Context, *connect.BidiStream[v1.StreamFrame, v1.StreamFrame]) error
 }
 
 // NewAgentGatewayServiceHandler builds an HTTP handler from the service implementation. It returns
@@ -101,10 +124,18 @@ func NewAgentGatewayServiceHandler(svc AgentGatewayServiceHandler, opts ...conne
 		connect.WithSchema(agentGatewayServiceMethods.ByName("Control")),
 		connect.WithHandlerOptions(opts...),
 	)
+	agentGatewayServiceStreamHandler := connect.NewBidiStreamHandler(
+		AgentGatewayServiceStreamProcedure,
+		svc.Stream,
+		connect.WithSchema(agentGatewayServiceMethods.ByName("Stream")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/zenitdeck.agent.v1.AgentGatewayService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AgentGatewayServiceControlProcedure:
 			agentGatewayServiceControlHandler.ServeHTTP(w, r)
+		case AgentGatewayServiceStreamProcedure:
+			agentGatewayServiceStreamHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -116,6 +147,10 @@ type UnimplementedAgentGatewayServiceHandler struct{}
 
 func (UnimplementedAgentGatewayServiceHandler) Control(context.Context, *connect.BidiStream[v1.AgentMessage, v1.PanelMessage]) error {
 	return connect.NewError(connect.CodeUnimplemented, errors.New("zenitdeck.agent.v1.AgentGatewayService.Control is not implemented"))
+}
+
+func (UnimplementedAgentGatewayServiceHandler) Stream(context.Context, *connect.BidiStream[v1.StreamFrame, v1.StreamFrame]) error {
+	return connect.NewError(connect.CodeUnimplemented, errors.New("zenitdeck.agent.v1.AgentGatewayService.Stream is not implemented"))
 }
 
 // EnrollmentServiceClient is a client for the zenitdeck.agent.v1.EnrollmentService service.

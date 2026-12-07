@@ -20,6 +20,7 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	AgentGatewayService_Control_FullMethodName = "/zenitdeck.agent.v1.AgentGatewayService/Control"
+	AgentGatewayService_Stream_FullMethodName  = "/zenitdeck.agent.v1.AgentGatewayService/Stream"
 )
 
 // AgentGatewayServiceClient is the client API for AgentGatewayService service.
@@ -32,6 +33,10 @@ type AgentGatewayServiceClient interface {
 	// Control is the single long-lived control stream of an agent.
 	// The agent opens it and keeps it open; the first message must be Hello.
 	Control(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[AgentMessage, PanelMessage], error)
+	// Data streams (log follow, terminal, file transfer, Kubernetes tunnel),
+	// opened by the agent on request of the panel (PanelMessage.open_stream).
+	// The first frame sent by the agent is StreamHello.
+	Stream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[StreamFrame, StreamFrame], error)
 }
 
 type agentGatewayServiceClient struct {
@@ -55,6 +60,19 @@ func (c *agentGatewayServiceClient) Control(ctx context.Context, opts ...grpc.Ca
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AgentGatewayService_ControlClient = grpc.BidiStreamingClient[AgentMessage, PanelMessage]
 
+func (c *agentGatewayServiceClient) Stream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[StreamFrame, StreamFrame], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &AgentGatewayService_ServiceDesc.Streams[1], AgentGatewayService_Stream_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[StreamFrame, StreamFrame]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AgentGatewayService_StreamClient = grpc.BidiStreamingClient[StreamFrame, StreamFrame]
+
 // AgentGatewayServiceServer is the server API for AgentGatewayService service.
 // All implementations must embed UnimplementedAgentGatewayServiceServer
 // for forward compatibility.
@@ -65,6 +83,10 @@ type AgentGatewayServiceServer interface {
 	// Control is the single long-lived control stream of an agent.
 	// The agent opens it and keeps it open; the first message must be Hello.
 	Control(grpc.BidiStreamingServer[AgentMessage, PanelMessage]) error
+	// Data streams (log follow, terminal, file transfer, Kubernetes tunnel),
+	// opened by the agent on request of the panel (PanelMessage.open_stream).
+	// The first frame sent by the agent is StreamHello.
+	Stream(grpc.BidiStreamingServer[StreamFrame, StreamFrame]) error
 	mustEmbedUnimplementedAgentGatewayServiceServer()
 }
 
@@ -77,6 +99,9 @@ type UnimplementedAgentGatewayServiceServer struct{}
 
 func (UnimplementedAgentGatewayServiceServer) Control(grpc.BidiStreamingServer[AgentMessage, PanelMessage]) error {
 	return status.Error(codes.Unimplemented, "method Control not implemented")
+}
+func (UnimplementedAgentGatewayServiceServer) Stream(grpc.BidiStreamingServer[StreamFrame, StreamFrame]) error {
+	return status.Error(codes.Unimplemented, "method Stream not implemented")
 }
 func (UnimplementedAgentGatewayServiceServer) mustEmbedUnimplementedAgentGatewayServiceServer() {}
 func (UnimplementedAgentGatewayServiceServer) testEmbeddedByValue()                             {}
@@ -106,6 +131,13 @@ func _AgentGatewayService_Control_Handler(srv interface{}, stream grpc.ServerStr
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AgentGatewayService_ControlServer = grpc.BidiStreamingServer[AgentMessage, PanelMessage]
 
+func _AgentGatewayService_Stream_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(AgentGatewayServiceServer).Stream(&grpc.GenericServerStream[StreamFrame, StreamFrame]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AgentGatewayService_StreamServer = grpc.BidiStreamingServer[StreamFrame, StreamFrame]
+
 // AgentGatewayService_ServiceDesc is the grpc.ServiceDesc for AgentGatewayService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -117,6 +149,12 @@ var AgentGatewayService_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "Control",
 			Handler:       _AgentGatewayService_Control_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+		{
+			StreamName:    "Stream",
+			Handler:       _AgentGatewayService_Stream_Handler,
 			ServerStreams: true,
 			ClientStreams: true,
 		},

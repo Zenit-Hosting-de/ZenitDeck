@@ -135,6 +135,8 @@ message RevokeEnrollTokenResponse {}
 message ListServersRequest {
   // Label selector, e.g. {"env": "prod"}; all entries must match.
   map<string, string> labels = 1;
+  // Only members of this logical cluster (UUID); empty lists all servers.
+  string cluster_id = 2;
 }
 
 message ListServersResponse {

@@ -1,0 +1,668 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+import "zenitdeck/api/v1/server.proto";
+import "zenitdeck/api/v1/updates.proto";
+
+// ---------------------------------------------------------------------------
+// Logical clusters (Phase 1 step 5, docs/ARCHITECTURE.md 6.1, 7 and 8)
+// ---------------------------------------------------------------------------
+
+// LogicalClusterService groups servers into logical clusters (independent of
+// Kubernetes; a server can be a member of several clusters, with free-form
+// roles per membership), aggregates their health, and manages configuration
+// shared by the members (sysctl, NTP, packages; later SSH keys and firewall)
+// with drift detection and reconcile on demand.
+//
+// Access: reads read-only; members, config items, drift checks and reconcile
+// operator; DeleteCluster admin plus confirm_name. Every write is audited.
+service LogicalClusterService {
+  rpc ListClusters(ListClustersRequest) returns (ListClustersResponse);
+  rpc GetCluster(GetClusterRequest) returns (GetClusterResponse);
+  rpc CreateCluster(CreateClusterRequest) returns (CreateClusterResponse);
+  // UpdateCluster changes name, description and type configuration.
+  rpc UpdateCluster(UpdateClusterRequest) returns (UpdateClusterResponse);
+  // DeleteCluster removes the cluster, its memberships, config items and drift
+  // reports (servers stay). confirm_name must equal the cluster name.
+  rpc DeleteCluster(DeleteClusterRequest) returns (DeleteClusterResponse);
+
+  // AddMembers adds servers (or updates the roles of existing members).
+  rpc AddMembers(AddMembersRequest) returns (AddMembersResponse);
+  rpc RemoveMembers(RemoveMembersRequest) returns (RemoveMembersResponse);
+  rpc UpdateMemberRoles(UpdateMemberRolesRequest) returns (UpdateMemberRolesResponse);
+
+  // GetClusterHealth aggregates member state, latest metrics, firing alerts,
+  // maintenance windows and the last drift report.
+  rpc GetClusterHealth(GetClusterHealthRequest) returns (GetClusterHealthResponse);
+
+  // ListConfigItems returns the shared configuration items of a cluster and
+  // the item kinds the panel supports (with their JSON schema).
+  rpc ListConfigItems(ListConfigItemsRequest) returns (ListConfigItemsResponse);
+  // PutConfigItem creates (item_id empty) or updates an item. Updates use
+  // optimistic concurrency (expected_version).
+  rpc PutConfigItem(PutConfigItemRequest) returns (PutConfigItemResponse);
+  rpc DeleteConfigItem(DeleteConfigItemRequest) returns (DeleteConfigItemResponse);
+
+  // CheckDrift enqueues a "drift.check" job that observes every item on every
+  // (matching) member and stores the drift report. Progress via
+  // UpdateService.WatchJob.
+  rpc CheckDrift(CheckDriftRequest) returns (CheckDriftResponse);
+  // GetDriftReport returns the latest observation per item and member.
+  rpc GetDriftReport(GetDriftReportRequest) returns (GetDriftReportResponse);
+  // Reconcile starts a staged rollout that applies the selected items to the
+  // selected members (RolloutService for progress, pause, resume, abort).
+  rpc Reconcile(ReconcileRequest) returns (ReconcileResponse);
+}
+
+message LogicalCluster {
+  string id = 1;
+  string name = 2;
+  // Cluster type (clustertypes provider), currently always "generic".
+  string type = 3;
+  string description = 4;
+  // Type specific configuration as JSON object (schema: ClusterType.config_schema_json).
+  string config_json = 5;
+  uint32 member_count = 6;
+  string created_by = 7;
+  google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp updated_at = 9;
+}
+
+message ClusterMember {
+  string server_id = 1;
+  string server_name = 2;
+  // Free-form roles, e.g. "web", "db-primary" (max 16 per member).
+  repeated string roles = 3;
+  ServerStatus status = 4;
+  // Agent currently connected to this panel instance.
+  bool connected = 5;
+  // Set while the server is in maintenance mode.
+  google.protobuf.Timestamp maintenance_until = 6;
+  string maintenance_reason = 7;
+  google.protobuf.Timestamp added_at = 8;
+}
+
+// MemberSpec selects a server and its roles.
+message MemberSpec {
+  string server_id = 1;
+  repeated string roles = 2;
+}
+
+// ClusterType describes a registered cluster type.
+message ClusterType {
+  string type = 1;
+  // JSON schema of LogicalCluster.config_json for this type.
+  string config_schema_json = 2;
+  // Supported operations, e.g. "status", "drift", "join", "remove".
+  repeated string capabilities = 3;
+}
+
+message ListClustersRequest {
+  // Only clusters the server is a member of (optional).
+  string server_id = 1;
+}
+
+message ListClustersResponse {
+  repeated LogicalCluster clusters = 1;
+  repeated ClusterType types = 2;
+}
+
+message GetClusterRequest {
+  string cluster_id = 1;
+}
+
+message GetClusterResponse {
+  LogicalCluster cluster = 1;
+  repeated ClusterMember members = 2;
+}
+
+message CreateClusterRequest {
+  // 1..63 characters [A-Za-z0-9._-], starting alphanumeric; unique.
+  string name = 1;
+  // Empty means "generic".
+  string type = 2;
+  string description = 3;
+  // Empty means "{}".
+  string config_json = 4;
+  repeated MemberSpec members = 5;
+}
+
+message CreateClusterResponse {
+  LogicalCluster cluster = 1;
+}
+
+message UpdateClusterRequest {
+  string cluster_id = 1;
+  string name = 2;
+  string description = 3;
+  string config_json = 4;
+}
+
+message UpdateClusterResponse {
+  LogicalCluster cluster = 1;
+}
+
+message DeleteClusterRequest {
+  string cluster_id = 1;
+  string confirm_name = 2;
+}
+
+message DeleteClusterResponse {}
+
+message AddMembersRequest {
+  string cluster_id = 1;
+  repeated MemberSpec members = 2;
+}
+
+message AddMembersResponse {
+  repeated ClusterMember members = 1;
+}
+
+message RemoveMembersRequest {
+  string cluster_id = 1;
+  repeated string server_ids = 2;
+}
+
+message RemoveMembersResponse {
+  repeated ClusterMember members = 1;
+}
+
+message UpdateMemberRolesRequest {
+  string cluster_id = 1;
+  string server_id = 2;
+  repeated string roles = 3;
+}
+
+message UpdateMemberRolesResponse {
+  ClusterMember member = 1;
+}
+
+enum ClusterHealthState {
+  CLUSTER_HEALTH_STATE_UNSPECIFIED = 0;
+  // All members online, no firing alerts, no drift.
+  CLUSTER_HEALTH_STATE_HEALTHY = 1;
+  // Some members offline (not in maintenance), alerts firing or drift.
+  CLUSTER_HEALTH_STATE_DEGRADED = 2;
+  // No member online (or more offline than the configured threshold).
+  CLUSTER_HEALTH_STATE_CRITICAL = 3;
+  // Cluster without members.
+  CLUSTER_HEALTH_STATE_EMPTY = 4;
+}
+
+message GetClusterHealthRequest {
+  string cluster_id = 1;
+}
+
+// MetricAggregate is the average and maximum over the members with recent
+// metrics (percent 0..100).
+message MetricAggregate {
+  double avg = 1;
+  double max = 2;
+  // Members that contributed (recent sample available).
+  uint32 samples = 3;
+}
+
+message MemberHealth {
+  string server_id = 1;
+  string server_name = 2;
+  bool online = 3;
+  bool in_maintenance = 4;
+  // Percent values of the latest sample; has_metrics false = no recent sample.
+  bool has_metrics = 5;
+  double cpu_percent = 6;
+  double mem_percent = 7;
+  double disk_percent = 8;
+  uint32 alerts_firing = 9;
+  uint32 drifted_items = 10;
+  repeated string roles = 11;
+}
+
+message ClusterHealth {
+  string cluster_id = 1;
+  ClusterHealthState state = 2;
+  uint32 members_total = 3;
+  uint32 members_online = 4;
+  uint32 members_offline = 5;
+  uint32 members_in_maintenance = 6;
+  uint32 alerts_firing = 7;
+  MetricAggregate cpu = 8;
+  MetricAggregate memory = 9;
+  // Highest used filesystem per member.
+  MetricAggregate disk = 10;
+  // Drift summary of the last check: (item, member) pairs.
+  uint32 drift_in_sync = 11;
+  uint32 drift_out_of_sync = 12;
+  uint32 drift_errors = 13;
+  google.protobuf.Timestamp drift_checked_at = 14;
+  repeated MemberHealth members = 15;
+  // Human readable reasons for a non-healthy state.
+  repeated string reasons = 16;
+}
+
+message GetClusterHealthResponse {
+  ClusterHealth health = 1;
+}
+
+// ConfigItem is one piece of shared configuration. spec_json is validated by
+// the item kind:
+//   sysctl:   {"values": {"net.ipv4.ip_forward": "1", ...}}
+//   ntp:      {"servers": ["0.pool.ntp.org", ...], "require_synchronized": true}
+//   packages: {"installed": ["htop", ...], "absent": ["telnet", ...]}
+message ConfigItem {
+  string id = 1;
+  string cluster_id = 2;
+  string name = 3;
+  string kind = 4;
+  string spec_json = 5;
+  // Only members with at least one of these roles; empty = all members.
+  repeated string roles = 6;
+  uint32 version = 7;
+  string updated_by = 8;
+  google.protobuf.Timestamp updated_at = 9;
+}
+
+message ConfigItemKind {
+  string kind = 1;
+  string description = 2;
+  string schema_json = 3;
+}
+
+message ListConfigItemsRequest {
+  string cluster_id = 1;
+}
+
+message ListConfigItemsResponse {
+  repeated ConfigItem items = 1;
+  repeated ConfigItemKind kinds = 2;
+}
+
+message PutConfigItemRequest {
+  string cluster_id = 1;
+  // Empty creates a new item.
+  string item_id = 2;
+  string name = 3;
+  // Immutable after creation.
+  string kind = 4;
+  string spec_json = 5;
+  repeated string roles = 6;
+  // Required for updates: the version the client edited.
+  uint32 expected_version = 7;
+}
+
+message PutConfigItemResponse {
+  ConfigItem item = 1;
+}
+
+message DeleteConfigItemRequest {
+  string cluster_id = 1;
+  string item_id = 2;
+}
+
+message DeleteConfigItemResponse {}
+
+message CheckDriftRequest {
+  string cluster_id = 1;
+  // Optional restriction; empty = all items / all members.
+  repeated string item_ids = 2;
+  repeated string server_ids = 3;
+}
+
+message CheckDriftResponse {
+  string job_id = 1;
+}
+
+message GetDriftReportRequest {
+  string cluster_id = 1;
+}
+
+// DriftDiff is one difference between desired and observed state.
+message DriftDiff {
+  // Path inside the spec, e.g. "values.net.ipv4.ip_forward", "installed.htop".
+  string path = 1;
+  string expected = 2;
+  string actual = 3;
+}
+
+message DriftEntry {
+  string server_id = 1;
+  string server_name = 2;
+  string item_id = 3;
+  string item_name = 4;
+  string kind = 5;
+  bool in_sync = 6;
+  // The report was made for an older item version.
+  bool stale = 7;
+  // Observation failed (agent offline, unsupported, ...).
+  string error = 8;
+  string observed_json = 9;
+  repeated DriftDiff diffs = 10;
+  google.protobuf.Timestamp checked_at = 11;
+}
+
+message GetDriftReportResponse {
+  repeated DriftEntry entries = 1;
+  uint32 in_sync = 2;
+  uint32 out_of_sync = 3;
+  uint32 errors = 4;
+  // (item, member) pairs never checked.
+  uint32 unchecked = 5;
+}
+
+message ReconcileRequest {
+  string cluster_id = 1;
+  // Empty = all items of the cluster.
+  repeated string item_ids = 2;
+  // Empty = all members the items apply to.
+  repeated string server_ids = 3;
+  RolloutStrategy strategy = 4;
+  // Only members with drift (or an observation error) in the last report.
+  bool only_drifted = 5;
+  // Include servers in maintenance (skipped by default).
+  bool include_maintenance = 6;
+}
+
+message ReconcileResponse {
+  Rollout rollout = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Staged rollouts (docs/ARCHITECTURE.md 7)
+// ---------------------------------------------------------------------------
+
+// RolloutService runs an action over many servers in batches of batch_size
+// with a health check between batches. When failures exceed max_failures the
+// rollout stops with status PAUSED_ON_FAILURE and can be resumed or aborted.
+// State is stored in the database; a panel restart continues the rollout.
+//
+// Access: reads/watch read-only; everything else operator. Rollouts with a
+// reboot (action reboot, or install_updates with a reboot policy other than
+// NEVER) require the admin role and a fresh second factor (configurable).
+service RolloutService {
+  rpc StartRollout(StartRolloutRequest) returns (StartRolloutResponse);
+  rpc ListRollouts(ListRolloutsRequest) returns (ListRolloutsResponse);
+  rpc GetRollout(GetRolloutRequest) returns (GetRolloutResponse);
+  // PauseRollout lets the running batch finish and starts no further batch.
+  rpc PauseRollout(PauseRolloutRequest) returns (PauseRolloutResponse);
+  // ResumeRollout continues a paused rollout (optionally retrying failed steps).
+  rpc ResumeRollout(ResumeRolloutRequest) returns (ResumeRolloutResponse);
+  // AbortRollout stops the rollout; running agent actions are canceled on a
+  // best-effort basis, open steps become ABORTED.
+  rpc AbortRollout(AbortRolloutRequest) returns (AbortRolloutResponse);
+  // WatchRollout sends the current state and then every change until the
+  // rollout reached a final state.
+  rpc WatchRollout(WatchRolloutRequest) returns (stream WatchRolloutResponse);
+}
+
+message RolloutTarget {
+  oneof target {
+    ClusterTarget cluster = 1;
+    ServerIdList servers = 2;
+    LabelSelector labels = 3;
+  }
+}
+
+message ClusterTarget {
+  string cluster_id = 1;
+  // Only members with at least one of these roles; empty = all members.
+  repeated string roles = 2;
+}
+
+message ServerIdList {
+  repeated string server_ids = 1;
+}
+
+message LabelSelector {
+  // All entries must match; must not be empty.
+  map<string, string> match = 1;
+}
+
+message InstallUpdatesAction {
+  InstallMode mode = 1;
+  repeated string names = 2;
+  bool autoremove = 3;
+  RebootPolicy reboot_policy = 4;
+}
+
+message RestartUnitAction {
+  // systemd unit, e.g. "nginx.service".
+  string unit = 1;
+}
+
+message ReconcileAction {
+  string cluster_id = 1;
+  // Empty = all items of the cluster.
+  repeated string item_ids = 2;
+}
+
+message RebootAction {
+  // 0 = agent default; otherwise 5..max.
+  uint32 delay_seconds = 1;
+}
+
+message RolloutAction {
+  oneof action {
+    InstallUpdatesAction install_updates = 1;
+    RestartUnitAction restart_unit = 2;
+    ReconcileAction reconcile = 3;
+    RebootAction reboot = 4;
+  }
+}
+
+message HealthCheck {
+  // The agent must be connected.
+  bool require_online = 1;
+  // These systemd units must be active.
+  repeated string units_active = 2;
+  // Latest CPU usage (percent) must not exceed this value.
+  optional double max_cpu_percent = 3;
+  // How long to wait for the batch to become healthy before it counts as a
+  // failure (0 = check once).
+  uint32 wait_seconds = 4;
+}
+
+message RolloutStrategy {
+  // Servers per batch (0 = configured default).
+  uint32 batch_size = 1;
+  // Failed steps tolerated before the rollout pauses (0 = pause on the first).
+  uint32 max_failures = 2;
+  uint32 pause_between_seconds = 3;
+  HealthCheck health_check = 4;
+}
+
+enum RolloutStatus {
+  ROLLOUT_STATUS_UNSPECIFIED = 0;
+  ROLLOUT_STATUS_PENDING = 1;
+  ROLLOUT_STATUS_RUNNING = 2;
+  ROLLOUT_STATUS_PAUSED = 3;
+  ROLLOUT_STATUS_PAUSED_ON_FAILURE = 4;
+  ROLLOUT_STATUS_SUCCEEDED = 5;
+  ROLLOUT_STATUS_FAILED = 6;
+  ROLLOUT_STATUS_ABORTED = 7;
+}
+
+enum RolloutStepStatus {
+  ROLLOUT_STEP_STATUS_UNSPECIFIED = 0;
+  ROLLOUT_STEP_STATUS_PENDING = 1;
+  ROLLOUT_STEP_STATUS_RUNNING = 2;
+  ROLLOUT_STEP_STATUS_SUCCEEDED = 3;
+  ROLLOUT_STEP_STATUS_FAILED = 4;
+  ROLLOUT_STEP_STATUS_SKIPPED = 5;
+  ROLLOUT_STEP_STATUS_ABORTED = 6;
+}
+
+message HealthResult {
+  bool healthy = 1;
+  repeated string reasons = 2;
+  google.protobuf.Timestamp checked_at = 3;
+}
+
+message RolloutStep {
+  string id = 1;
+  uint32 index = 2;
+  uint32 batch = 3;
+  string server_id = 4;
+  string server_name = 5;
+  RolloutStepStatus status = 6;
+  string message = 7;
+  string error = 8;
+  // Delegated job (e.g. updates.install), watchable with UpdateService.WatchJob.
+  string child_job_id = 9;
+  HealthResult health = 10;
+  google.protobuf.Timestamp started_at = 11;
+  google.protobuf.Timestamp finished_at = 12;
+  // Action specific result as JSON (e.g. drift items applied).
+  string result_json = 13;
+}
+
+message RolloutBatch {
+  uint32 index = 1;
+  repeated RolloutStep steps = 2;
+}
+
+message Rollout {
+  string id = 1;
+  string name = 2;
+  // Workflow kind, e.g. "rollout" or "cluster.reconcile".
+  string kind = 3;
+  RolloutStatus status = 4;
+  RolloutTarget target = 5;
+  RolloutAction action = 6;
+  RolloutStrategy strategy = 7;
+  string cluster_id = 8;
+  bool include_maintenance = 9;
+  // 0-based index of the batch being (or last) executed.
+  uint32 current_batch = 10;
+  uint32 total_batches = 11;
+  uint32 failures = 12;
+  uint32 steps_total = 13;
+  uint32 steps_succeeded = 14;
+  uint32 steps_failed = 15;
+  uint32 steps_skipped = 16;
+  string error = 17;
+  repeated string warnings = 18;
+  string created_by = 19;
+  google.protobuf.Timestamp created_at = 20;
+  google.protobuf.Timestamp started_at = 21;
+  google.protobuf.Timestamp finished_at = 22;
+  // Only filled by GetRollout, WatchRollout and StartRollout.
+  repeated RolloutBatch batches = 23;
+}
+
+message StartRolloutRequest {
+  // Optional display name.
+  string name = 1;
+  RolloutTarget target = 2;
+  RolloutAction action = 3;
+  RolloutStrategy strategy = 4;
+  // Include servers in maintenance (skipped by default).
+  bool include_maintenance = 5;
+  // Only plan: return the batches without starting anything.
+  bool dry_run = 6;
+}
+
+message StartRolloutResponse {
+  Rollout rollout = 1;
+}
+
+message ListRolloutsRequest {
+  string cluster_id = 1;
+  repeated RolloutStatus statuses = 2;
+  uint32 page_size = 3;
+  string page_token = 4;
+}
+
+message ListRolloutsResponse {
+  repeated Rollout rollouts = 1;
+  string next_page_token = 2;
+}
+
+message GetRolloutRequest {
+  string rollout_id = 1;
+}
+
+message GetRolloutResponse {
+  Rollout rollout = 1;
+}
+
+message PauseRolloutRequest {
+  string rollout_id = 1;
+}
+
+message PauseRolloutResponse {
+  Rollout rollout = 1;
+}
+
+message ResumeRolloutRequest {
+  string rollout_id = 1;
+  // Run failed steps again.
+  bool retry_failed = 2;
+}
+
+message ResumeRolloutResponse {
+  Rollout rollout = 1;
+}
+
+message AbortRolloutRequest {
+  string rollout_id = 1;
+}
+
+message AbortRolloutResponse {
+  Rollout rollout = 1;
+}
+
+message WatchRolloutRequest {
+  string rollout_id = 1;
+}
+
+message WatchRolloutResponse {
+  Rollout rollout = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Maintenance mode
+// ---------------------------------------------------------------------------
+
+// MaintenanceService puts servers into maintenance mode: alerts are silenced
+// and rollouts skip the server unless explicitly included. For Kubernetes
+// nodes (Phase 2) entering maintenance drains the node first.
+//
+// Access: ListMaintenance read-only; Set/Clear operator. Audited.
+service MaintenanceService {
+  rpc SetMaintenance(SetMaintenanceRequest) returns (SetMaintenanceResponse);
+  rpc ClearMaintenance(ClearMaintenanceRequest) returns (ClearMaintenanceResponse);
+  rpc ListMaintenance(ListMaintenanceRequest) returns (ListMaintenanceResponse);
+}
+
+message MaintenanceWindow {
+  string server_id = 1;
+  string server_name = 2;
+  google.protobuf.Timestamp until = 3;
+  string reason = 4;
+  string set_by = 5;
+}
+
+message SetMaintenanceRequest {
+  string server_id = 1;
+  // End of the window; must lie in the future (max. maintenance.max_duration).
+  google.protobuf.Timestamp until = 2;
+  // Required, max. 500 characters.
+  string reason = 3;
+}
+
+message SetMaintenanceResponse {
+  MaintenanceWindow window = 1;
+}
+
+message ClearMaintenanceRequest {
+  string server_id = 1;
+}
+
+message ClearMaintenanceResponse {}
+
+message ListMaintenanceRequest {}
+
+message ListMaintenanceResponse {
+  repeated MaintenanceWindow windows = 1;
+}

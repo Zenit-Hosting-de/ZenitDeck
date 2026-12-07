@@ -1,0 +1,109 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// TerminalService issues tickets for interactive web terminals and gives
+// access to the recorded sessions (docs/ARCHITECTURE.md 3.5, SECURITY.md 4.3).
+//
+// Opening a terminal is a two step flow:
+//  1. CreateTerminalTicket checks the role (admin by default, configurable to
+//     operator), a fresh second factor and the server's "terminal" capability
+//     and returns a one-time ticket valid for a few seconds.
+//  2. The browser opens the WebSocket GET {websocket_path}?ticket=<ticket>
+//     with the session cookie. The panel checks the ticket (single use, bound
+//     to user, session and client IP) and the Origin header, then asks the
+//     agent with a signed TerminalOpen action to start the PTY.
+//
+// WebSocket protocol: binary frames carry raw terminal bytes in both
+// directions (browser -> server: keyboard input, server -> browser: output).
+// Text frames carry small JSON control messages:
+//   browser -> panel: {"type":"resize","cols":120,"rows":40}
+//                     {"type":"input","data":"ls\r"}  (text input, UTF-8)
+//   panel -> browser: {"type":"ready","session_id":"..."}
+//                     {"type":"exit","code":0}
+//                     {"type":"error","message":"..."}
+//                     {"type":"notice","message":"recording truncated"}
+//
+// Every session is recorded as asciicast v2 (including input), compressed and
+// encrypted in the panel database, and audited at start and end.
+//
+// Authorization: CreateTerminalTicket: configured minimum role (default
+// admin) + fresh second factor; ListSessions: operator (non-admins only see
+// their own sessions); GetRecording: admin (+ fresh second factor unless
+// disabled in the configuration), audited.
+service TerminalService {
+  rpc CreateTerminalTicket(CreateTerminalTicketRequest) returns (CreateTerminalTicketResponse);
+  rpc ListSessions(ListTerminalSessionsRequest) returns (ListTerminalSessionsResponse);
+  // GetRecording streams the decrypted, decompressed asciicast v2 recording.
+  // The concatenated data of all chunks is the .cast file.
+  rpc GetRecording(GetTerminalRecordingRequest) returns (stream TerminalRecordingChunk);
+}
+
+message CreateTerminalTicketRequest {
+  string server_id = 1;
+  // Initial terminal size; 0 uses 80x24. At most 1000.
+  uint32 cols = 2;
+  uint32 rows = 3;
+  // Local account the shell runs as; empty uses the agent's default. Must be
+  // a valid Linux user name ([a-z_][a-z0-9_-]{0,31}).
+  string login_user = 4;
+}
+
+message CreateTerminalTicketResponse {
+  // One-time ticket for the WebSocket (query parameter "ticket").
+  string ticket = 1;
+  google.protobuf.Timestamp expires_at = 2;
+  // Path of the WebSocket endpoint, e.g. "/ws/terminal".
+  string websocket_path = 3;
+}
+
+message ListTerminalSessionsRequest {
+  // Optional filters.
+  string server_id = 1;
+  string user_id = 2;
+  // 0 uses the default (50); at most 200.
+  uint32 page_size = 3;
+  // next_page_token of the previous response.
+  string page_token = 4;
+}
+
+message TerminalSession {
+  string id = 1;
+  string server_id = 2;
+  // Server name at the time of the session.
+  string server_name = 3;
+  string user_id = 4;
+  string username = 5;
+  string login_user = 6;
+  string client_ip = 7;
+  google.protobuf.Timestamp started_at = 8;
+  // Unset while the session is running.
+  google.protobuf.Timestamp ended_at = 9;
+  // Exit code of the shell; unset when unknown.
+  optional int32 exit_code = 10;
+  // Why the session ended, e.g. "exit", "client_closed", "idle_timeout".
+  string end_reason = 11;
+  uint64 input_bytes = 12;
+  uint64 output_bytes = 13;
+  // Uncompressed size of the recording.
+  uint64 recording_bytes = 14;
+  bool recording_truncated = 15;
+  uint32 cols = 16;
+  uint32 rows = 17;
+}
+
+message ListTerminalSessionsResponse {
+  repeated TerminalSession sessions = 1;
+  string next_page_token = 2;
+}
+
+message GetTerminalRecordingRequest {
+  string session_id = 1;
+}
+
+message TerminalRecordingChunk {
+  // Part of the asciicast v2 file.
+  bytes data = 1;
+}

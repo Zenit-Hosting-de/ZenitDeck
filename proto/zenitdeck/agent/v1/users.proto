@@ -1,0 +1,249 @@
+syntax = "proto3";
+
+package zenitdeck.agent.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// Local Linux users, groups, sudo rights and SSH keys
+// (Phase 1 step 8, docs/ARCHITECTURE.md 2.2 module "users").
+//
+// Local policy: both actions require the capability "users". The agent's
+// "accounts" section of agent.json adds further limits (protected accounts,
+// system accounts, allowed shells, home roots, SSH key types, ...); the panel
+// cannot change them.
+//
+// Names of users and groups must match ^[a-z_][a-z0-9_-]{0,31}$. Only local
+// accounts (/etc/passwd, /etc/group) are managed; directory users (LDAP, SSSD)
+// are neither listed nor changed.
+// ---------------------------------------------------------------------------
+
+// SudoLevel is the sudo right granted through the managed drop-in
+// /etc/sudoers.d/zenitdeck-<user>. Sudo rights granted elsewhere (other
+// sudoers files, membership in sudo/wheel) are not reflected here.
+enum SudoLevel {
+  // Unknown; rejected by SetSudo.
+  SUDO_LEVEL_UNSPECIFIED = 0;
+  // No managed sudo right (the drop-in is removed).
+  SUDO_LEVEL_NONE = 1;
+  // sudo with password.
+  SUDO_LEVEL_FULL = 2;
+  // sudo without password.
+  SUDO_LEVEL_NOPASSWD = 3;
+}
+
+// UserAction lists, creates, changes and deletes local users and groups.
+//
+// Results: list_users, create_user, modify_user, set_sudo -> UserList
+// (for the changing operations the list holds only the affected user);
+// delete_user -> UserList (empty); list_groups, create_group -> GroupList
+// (create_group: only the new group); delete_group -> GroupList (empty).
+message UserAction {
+  // ListUsers returns the local users. System accounts (uid below UID_MIN of
+  // /etc/login.defs or above UID_MAX) are only included with include_system.
+  message ListUsers {
+    bool include_system = 1;
+  }
+
+  // ListGroups returns all local groups.
+  message ListGroups {}
+
+  // CreateUser runs useradd.
+  message CreateUser {
+    string name = 1;
+    // Explicit uid; unset lets useradd choose. Must be in the regular (or,
+    // with system, the system) uid range; 0 is always rejected.
+    optional uint32 uid = 2;
+    // Existing primary group. Empty creates a group named like the user.
+    string primary_group = 3;
+    // Supplementary groups (must exist; the agent may deny some, e.g. shadow).
+    repeated string groups = 4;
+    // Absolute home directory below one of the agent's home roots.
+    // Empty means <home root>/<name>.
+    string home = 5;
+    // Login shell; must be listed in /etc/shells or allowed by the agent
+    // (e.g. /usr/sbin/nologin). Empty uses the agent's default shell.
+    string shell = 6;
+    // GECOS comment: printable, no ':' , at most 256 bytes.
+    string comment = 7;
+    bool create_home = 8;
+    // Create a system account (useradd -r). Only if the agent allows system
+    // accounts (accounts.allow_system_accounts).
+    bool system = 9;
+  }
+
+  // ModifyUser changes an existing user. Unset fields stay unchanged.
+  // At most one of lock and unlock; replace_groups excludes add_groups and
+  // remove_groups.
+  message ModifyUser {
+    string name = 1;
+    // New complete list of supplementary groups; only used with
+    // replace_groups (so that an empty list removes all groups).
+    repeated string groups = 2;
+    repeated string add_groups = 3;
+    repeated string remove_groups = 4;
+    optional string shell = 5;
+    optional string comment = 6;
+    // Lock: lock the password (passwd -l) and expire the account
+    // (chage -E 0) so that SSH key logins are refused as well.
+    bool lock = 7;
+    // Unlock: unlock the password (passwd -u) and remove the expiry
+    // (unless expire_date is set).
+    bool unlock = 8;
+    // Account expiry date "YYYY-MM-DD"; "" removes the expiry.
+    optional string expire_date = 9;
+    bool replace_groups = 10;
+    // Must be set to change a system account (uid outside the regular range);
+    // the agent additionally requires accounts.allow_system_accounts.
+    bool system = 11;
+  }
+
+  // DeleteUser runs userdel. Also removes the managed sudo drop-in.
+  message DeleteUser {
+    string name = 1;
+    bool remove_home = 2;
+    // See ModifyUser.system.
+    bool system = 3;
+  }
+
+  // SetSudo writes (or, with SUDO_LEVEL_NONE, removes) the managed drop-in
+  // /etc/sudoers.d/zenitdeck-<user>. The file is checked with visudo -cf
+  // before it is installed atomically with mode 0440.
+  message SetSudo {
+    string name = 1;
+    SudoLevel level = 2;
+    // Optional restriction to commands: absolute program path, optionally
+    // followed by arguments; characters [A-Za-z0-9/._+@=-] and single
+    // spaces only (no sudoers wildcards or special characters).
+    // Empty means ALL. At most 64 commands of at most 256 bytes.
+    repeated string commands = 3;
+    // See ModifyUser.system.
+    bool system = 4;
+  }
+
+  // CreateGroup runs groupadd.
+  message CreateGroup {
+    string name = 1;
+    optional uint32 gid = 2;
+    // Create a system group (groupadd -r); requires accounts.allow_system_accounts.
+    bool system = 3;
+  }
+
+  // DeleteGroup runs groupdel. Protected and system groups are refused.
+  message DeleteGroup {
+    string name = 1;
+    // Must be set to delete a system group; requires accounts.allow_system_accounts.
+    bool system = 2;
+  }
+
+  oneof op {
+    ListUsers list_users = 1;
+    ListGroups list_groups = 2;
+    CreateUser create_user = 3;
+    ModifyUser modify_user = 4;
+    DeleteUser delete_user = 5;
+    SetSudo set_sudo = 6;
+    CreateGroup create_group = 7;
+    DeleteGroup delete_group = 8;
+  }
+}
+
+message LocalUser {
+  string name = 1;
+  uint32 uid = 2;
+  uint32 gid = 3;
+  // Name of the primary group ("" if the gid has no group entry).
+  string primary_group = 4;
+  // Supplementary groups, sorted.
+  repeated string groups = 5;
+  string home = 6;
+  string shell = 7;
+  string comment = 8;
+  // Password locked ("!" prefix in /etc/shadow) or account expired.
+  bool locked = 9;
+  // uid outside the regular range of /etc/login.defs.
+  bool system = 10;
+  // Last login from lastlog; unset if unknown or never.
+  optional google.protobuf.Timestamp last_login = 11;
+  // Sudo right from the managed drop-in.
+  SudoLevel sudo = 12;
+  // Commands of a restricted managed sudo right (empty = ALL).
+  repeated string sudo_commands = 13;
+  // Account expiry "YYYY-MM-DD" from /etc/shadow; "" if none.
+  string expire_date = 14;
+  // Protected by the agent (root, uid 0, configured list): read-only.
+  bool protected = 15;
+}
+
+message UserList {
+  repeated LocalUser users = 1;
+}
+
+message LocalGroup {
+  string name = 1;
+  uint32 gid = 2;
+  // Explicit members from /etc/group, sorted (users with this primary group
+  // are not repeated here).
+  repeated string members = 3;
+  bool system = 4;
+  bool protected = 5;
+}
+
+message GroupList {
+  repeated LocalGroup groups = 1;
+}
+
+// SSHKeyAction reads or replaces the ZenitDeck-managed keys in a user's
+// ~/.ssh/authorized_keys. The managed keys live in a block between
+// "# BEGIN ZENITDECK MANAGED KEYS" and "# END ZENITDECK MANAGED KEYS";
+// all other lines of the file are kept byte for byte.
+//
+// Result: AuthorizedKeys (after the change for set_managed_keys).
+message SSHKeyAction {
+  message ListKeys {
+    string user = 1;
+  }
+
+  // SetManagedKeys replaces the managed block. An empty list removes it.
+  // ~/.ssh (0700) and the file (0600) are created with the user's ownership;
+  // a symlinked ~/.ssh or authorized_keys is refused.
+  message SetManagedKeys {
+    string user = 1;
+    // At most accounts.max_keys (default 100), no duplicates.
+    repeated AuthorizedKey keys = 2;
+    // See UserAction.ModifyUser.system.
+    bool system = 3;
+  }
+
+  oneof op {
+    ListKeys list_keys = 1;
+    SetManagedKeys set_managed_keys = 2;
+  }
+}
+
+// AuthorizedKey is one public key line.
+message AuthorizedKey {
+  // Key type, e.g. "ssh-ed25519". The agent only accepts its allowed types
+  // (default ed25519, ecdsa, security-key variants and RSA with >= 3072 bits).
+  string type = 1;
+  // Base64 encoded public key blob (as in authorized_keys).
+  string key = 2;
+  // Comment: printable, no newline, at most 256 bytes.
+  string comment = 3;
+  // Options, each "name" or "name=value" (value without quotes; the agent
+  // quotes it). Allowed: from=<patterns>, no-port-forwarding,
+  // no-agent-forwarding, no-X11-forwarding, no-pty and, only if the agent's
+  // accounts.allow_command_option is set, command=<command>.
+  repeated string options = 4;
+  // SHA256 fingerprint ("SHA256:..."); output only, ignored in requests.
+  string fingerprint = 5;
+}
+
+message AuthorizedKeys {
+  string user = 1;
+  // Keys in the managed block.
+  repeated AuthorizedKey managed = 2;
+  // Keys outside the managed block (read-only); only comment and fingerprint
+  // are filled in.
+  repeated AuthorizedKey foreign = 3;
+}

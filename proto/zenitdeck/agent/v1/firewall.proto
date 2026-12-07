@@ -1,0 +1,211 @@
+syntax = "proto3";
+
+package zenitdeck.agent.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// Firewall (Phase 1 step 9, docs/ARCHITECTURE.md 3.4, docs/SECURITY.md 4.3)
+// ---------------------------------------------------------------------------
+//
+// The model is backend neutral; the agent renders it for nftables (managed
+// table "inet zenitdeck"), ufw (rules tagged with the comment
+// "zenitdeck:<id>") or firewalld (rich rules with a reserved priority band in
+// one zone). Rules outside the managed part are never changed and are
+// reported read-only (FirewallState.foreign_rules).
+//
+// Rules are evaluated in order, the first matching rule decides. Rules that
+// match no packet fall through to the default policy. Established/related
+// traffic and loopback are always accepted by the managed part (nftables)
+// or by the backend's own base rules (ufw, firewalld).
+
+// FirewallPolicy is the default policy of a hook.
+enum FirewallPolicy {
+  // nftables: ACCEPT. ufw/firewalld: leave the backend setting unchanged.
+  FIREWALL_POLICY_UNSPECIFIED = 0;
+  FIREWALL_POLICY_ACCEPT = 1;
+  FIREWALL_POLICY_DROP = 2;
+}
+
+enum FirewallDirection {
+  FIREWALL_DIRECTION_UNSPECIFIED = 0;
+  // Incoming traffic to this host (input hook).
+  FIREWALL_DIRECTION_IN = 1;
+  // Outgoing traffic of this host (output hook; not supported by firewalld).
+  FIREWALL_DIRECTION_OUT = 2;
+}
+
+enum FirewallVerdict {
+  FIREWALL_VERDICT_UNSPECIFIED = 0;
+  FIREWALL_VERDICT_ACCEPT = 1;
+  FIREWALL_VERDICT_DROP = 2;
+  FIREWALL_VERDICT_REJECT = 3;
+}
+
+enum FirewallProtocol {
+  FIREWALL_PROTOCOL_UNSPECIFIED = 0;
+  FIREWALL_PROTOCOL_TCP = 1;
+  FIREWALL_PROTOCOL_UDP = 2;
+  // ICMP and ICMPv6. Not supported by ufw.
+  FIREWALL_PROTOCOL_ICMP = 3;
+  // Any protocol; ports must be empty.
+  FIREWALL_PROTOCOL_ANY = 4;
+}
+
+// FirewallRuleset is the complete managed firewall configuration of a host.
+// At most 500 rules.
+message FirewallRuleset {
+  FirewallPolicy input_policy = 1;
+  // Policy for forwarded (routed) traffic. Not supported by firewalld.
+  FirewallPolicy forward_policy = 2;
+  repeated FirewallRule rules = 3;
+}
+
+// FirewallPortRange is an inclusive port range; to = 0 means a single port.
+message FirewallPortRange {
+  uint32 from = 1;
+  uint32 to = 2;
+}
+
+message FirewallRule {
+  // Stable id of the managed rule: [a-z0-9][a-z0-9-]{0,31}, unique in the ruleset.
+  string id = 1;
+  FirewallDirection direction = 2;
+  FirewallVerdict action = 3;
+  FirewallProtocol protocol = 4;
+  // Destination ports (TCP/UDP only). Empty means all ports. At most 15.
+  repeated FirewallPortRange ports = 5;
+  // Source addresses as CIDR or plain IP. Empty means any. At most 32.
+  repeated string sources = 6;
+  // Destination addresses as CIDR or plain IP. Empty means any. At most 32.
+  repeated string destinations = 7;
+  // Interface name (in: incoming, out: outgoing). Empty means any.
+  // Not supported by firewalld.
+  string interface = 8;
+  // Free text, at most 64 characters of [A-Za-z0-9 _.,:/()+-].
+  string comment = 9;
+  // Log matching packets (prefix "zenitdeck:<id> ").
+  bool log = 10;
+}
+
+// FirewallAction is the "firewall" action of ActionEnvelope.
+message FirewallAction {
+  oneof op {
+    FirewallGet get = 1;
+    FirewallApply apply = 2;
+    FirewallConfirm confirm = 3;
+    FirewallRollback rollback = 4;
+    FirewallPlan plan = 5;
+  }
+}
+
+// FirewallGet returns the current state (ActionResult.firewall_state).
+message FirewallGet {}
+
+// FirewallApply replaces the managed ruleset. The agent first takes a
+// snapshot, then applies the ruleset and starts a rollback timer. Unless a
+// FirewallConfirm arrives over a control connection established after the
+// apply (proving the panel is still reachable) within rollback_after_seconds,
+// the snapshot is restored (event "firewall_rollback").
+// Result: ActionResult.firewall_apply.
+message FirewallApply {
+  FirewallRuleset ruleset = 1;
+  // 30..600; 0 means the agent default (60).
+  uint32 rollback_after_seconds = 2;
+  // Id chosen by the panel: [A-Za-z0-9-]{8,64}.
+  string apply_id = 3;
+  // Apply even if the ruleset would certainly block the connection to the panel.
+  bool force = 4;
+}
+
+// FirewallConfirm makes a pending apply permanent. Only accepted over a
+// control connection established after the apply.
+// Result: ActionResult.firewall_state.
+message FirewallConfirm {
+  string apply_id = 1;
+}
+
+// FirewallRollback restores the snapshot of a pending apply immediately.
+// Result: ActionResult.firewall_state.
+message FirewallRollback {
+  string apply_id = 1;
+}
+
+// FirewallPlan renders the ruleset without applying it.
+// Result: ActionResult.firewall_plan.
+message FirewallPlan {
+  FirewallRuleset ruleset = 1;
+}
+
+enum FirewallWarningKind {
+  FIREWALL_WARNING_KIND_UNSPECIFIED = 0;
+  // SSH port blocked from all sources.
+  FIREWALL_WARNING_KIND_SSH = 1;
+  // Outgoing connection to the panel blocked.
+  FIREWALL_WARNING_KIND_PANEL = 2;
+  // Port needed by the local Kubernetes distribution (k3s/RKE2) blocked.
+  FIREWALL_WARNING_KIND_KUBERNETES = 3;
+  // Other notes (backend limitations, inactive firewall, ...).
+  FIREWALL_WARNING_KIND_OTHER = 4;
+}
+
+message FirewallWarning {
+  FirewallWarningKind kind = 1;
+  // English description; the panel shows a translated text by kind/port.
+  string message = 2;
+  // True if Apply refuses the ruleset without force.
+  bool blocking = 3;
+  // Rule that causes the block; empty for the default policy.
+  string rule_id = 4;
+  // Affected port and protocol ("tcp"/"udp"), if any.
+  uint32 port = 5;
+  string protocol = 6;
+  // True if the block is certain; false if it depends on addresses or
+  // interfaces the agent cannot know (e.g. "blocked except for some sources").
+  bool certain = 7;
+}
+
+// FirewallPending describes an apply waiting for confirmation.
+message FirewallPending {
+  string apply_id = 1;
+  google.protobuf.Timestamp rollback_deadline = 2;
+}
+
+message FirewallState {
+  // "nftables", "ufw", "firewalld" or "none".
+  string backend = 1;
+  // Whether the backend enforces rules (ufw enabled, firewalld running, nftables present).
+  bool active = 2;
+  // The managed ruleset as read back from the backend.
+  FirewallRuleset managed = 3;
+  // Rules outside the managed part (and managed rules modified outside
+  // ZenitDeck), rendered as native text. Read-only.
+  repeated string foreign_rules = 4;
+  // Native dump of the backend, at most 256 KiB.
+  string raw = 5;
+  bool raw_truncated = 6;
+  // Set while an apply waits for confirmation.
+  FirewallPending pending = 7;
+}
+
+message FirewallApplyResult {
+  string apply_id = 1;
+  google.protobuf.Timestamp rollback_deadline = 2;
+  // Human readable warnings (same content as warning_details).
+  repeated string warnings = 3;
+  repeated FirewallWarning warning_details = 4;
+  string backend = 5;
+}
+
+message FirewallPlanResult {
+  string backend = 1;
+  // Native commands or configuration that Apply would execute/load.
+  string rendered = 2;
+  // Unified diff of the current managed configuration against the rendered one.
+  string diff = 3;
+  // Human readable warnings (same content as warning_details).
+  repeated string warnings = 4;
+  repeated FirewallWarning warning_details = 5;
+  // True if Apply would refuse the ruleset without force.
+  bool blocked = 6;
+}

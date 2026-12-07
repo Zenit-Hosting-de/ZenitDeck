@@ -1,0 +1,32 @@
+syntax = "proto3";
+
+package zenitdeck.agent.v1;
+
+// ---------------------------------------------------------------------------
+// Web terminal (Phase 1 step 7, docs/ARCHITECTURE.md 3.5, docs/SECURITY.md 4.3)
+// ---------------------------------------------------------------------------
+
+// TerminalOpen authorizes an interactive PTY shell on the server. It is only
+// valid as OpenStream.authorization with purpose STREAM_PURPOSE_TERMINAL; sent
+// as a plain action it is verified like any action but its execution fails.
+//
+// The agent requires the local policy capability "terminal" and checks:
+//   - cols/rows: 1..1000 (0 means the default 80x24),
+//   - login_user: empty means "root"; must match ^[a-z_][a-z0-9_.-]{0,31}$,
+//     be listed in the local policy (policy.terminal_users) and exist in
+//     /etc/passwd at the time the stream is opened,
+//   - shell: empty means the login shell of login_user from /etc/passwd;
+//     an explicit shell must be an absolute path listed in /etc/shells,
+//   - env: at most 16 entries; keys limited to TERM, LANG and LC_*, values
+//     printable ASCII without spaces, at most 128 bytes.
+//
+// Data frames (StreamData) carry raw terminal bytes in both directions;
+// StreamResize changes the window size; StreamClose from the agent reports
+// the exit code of the shell.
+message TerminalOpen {
+  uint32 cols = 1;
+  uint32 rows = 2;
+  string login_user = 3;
+  string shell = 4;
+  map<string, string> env = 5;
+}

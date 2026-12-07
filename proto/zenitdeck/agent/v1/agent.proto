@@ -3,7 +3,14 @@ syntax = "proto3";
 package zenitdeck.agent.v1;
 
 import "google/protobuf/timestamp.proto";
+import "zenitdeck/agent/v1/config_state.proto";
+import "zenitdeck/agent/v1/firewall.proto";
 import "zenitdeck/agent/v1/metrics.proto";
+import "zenitdeck/agent/v1/packages.proto";
+import "zenitdeck/agent/v1/services.proto";
+import "zenitdeck/agent/v1/streams.proto";
+import "zenitdeck/agent/v1/terminal.proto";
+import "zenitdeck/agent/v1/users.proto";
 
 // AgentGateway is served by the panel on the dedicated mTLS listener.
 // Every call requires a client certificate issued by the ZenitDeck CA.
@@ -11,6 +18,11 @@ service AgentGatewayService {
   // Control is the single long-lived control stream of an agent.
   // The agent opens it and keeps it open; the first message must be Hello.
   rpc Control(stream AgentMessage) returns (stream PanelMessage);
+
+  // Data streams (log follow, terminal, file transfer, Kubernetes tunnel),
+  // opened by the agent on request of the panel (PanelMessage.open_stream).
+  // The first frame sent by the agent is StreamHello.
+  rpc Stream(stream StreamFrame) returns (stream StreamFrame);
 }
 
 // Enrollment is served on the public HTTPS listener without client certificate.
@@ -82,6 +94,7 @@ message PanelMessage {
     Cancel cancel = 3;
     CertificateRenewal certificate_renewal = 4;
     SigningKeysUpdate signing_keys_update = 5;
+    OpenStream open_stream = 6;
   }
 }
 
@@ -111,6 +124,8 @@ message Capabilities {
   repeated string file_roots = 8;
   string package_manager = 9;
   string firewall_backend = 10;
+  // sysctl and time synchronisation (policy.system).
+  bool system = 11;
 }
 
 message Welcome {
@@ -205,6 +220,16 @@ message SignedKeySet {
   string key_id = 3;
 }
 
+// OpenStream asks the agent to open a data stream (AgentGatewayService.Stream).
+// The authorization is a SignedAction whose action must match the purpose
+// (LOG_FOLLOW: journal_follow). It passes the same checks as any action.
+// Defined here rather than in streams.proto because SignedAction lives in this file.
+message OpenStream {
+  string stream_id = 1;
+  StreamPurpose purpose = 2;
+  SignedAction authorization = 3;
+}
+
 message Cancel {
   string action_id = 1;
 }
@@ -232,6 +257,23 @@ message ActionEnvelope {
   oneof action {
     PingAction ping = 10;
     InventoryAction inventory = 11;
+    ServiceAction service = 12;
+    JournalQuery journal = 13;
+    // Only valid as OpenStream.authorization (purpose LOG_FOLLOW).
+    JournalFollow journal_follow = 14;
+    PackageAction packages = 20;
+    // Only valid as OpenStream.authorization (purpose TERMINAL).
+    TerminalOpen terminal_open = 30;
+    // Configuration state (config_state.proto), fields 40-49.
+    SysctlAction sysctl = 40;
+    TimeSyncAction time_sync = 41;
+    PackageStateAction package_state = 42;
+    TimeSyncConfigure time_sync_configure = 43;
+    // Users and SSH keys (users.proto), fields 50-59.
+    UserAction users = 50;
+    SSHKeyAction ssh_keys = 51;
+    // Firewall (firewall.proto), fields 60-69.
+    FirewallAction firewall = 60;
   }
 }
 
@@ -273,6 +315,24 @@ message ActionResult {
   oneof result {
     PingResult ping = 10;
     Inventory inventory = 11;
+    UnitList units = 12;
+    Unit unit = 13;
+    JournalEntries journal = 14;
+    UpgradeList upgrades = 20;
+    UpgradeReport upgrade_report = 21;
+    RebootInfo reboot_info = 22;
+    // Configuration state (config_state.proto), fields 40-49.
+    SysctlValues sysctl_values = 40;
+    TimeSyncStatus time_sync_status = 41;
+    PackageStates package_states = 42;
+    // Users and SSH keys (users.proto), fields 50-59.
+    UserList user_list = 50;
+    GroupList group_list = 51;
+    AuthorizedKeys authorized_keys = 52;
+    // Firewall (firewall.proto), fields 60-69.
+    FirewallState firewall_state = 60;
+    FirewallApplyResult firewall_apply = 61;
+    FirewallPlanResult firewall_plan = 62;
   }
 }
 

@@ -720,7 +720,9 @@ func (*RevokeEnrollTokenResponse) Descriptor() ([]byte, []int) {
 type ListServersRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Label selector, e.g. {"env": "prod"}; all entries must match.
-	Labels        map[string]string `protobuf:"bytes,1,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Labels map[string]string `protobuf:"bytes,1,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Only members of this logical cluster (UUID); empty lists all servers.
+	ClusterId     string `protobuf:"bytes,2,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -760,6 +762,13 @@ func (x *ListServersRequest) GetLabels() map[string]string {
 		return x.Labels
 	}
 	return nil
+}
+
+func (x *ListServersRequest) GetClusterId() string {
+	if x != nil {
+		return x.ClusterId
+	}
+	return ""
 }
 
 type ListServersResponse struct {
@@ -1510,9 +1519,11 @@ const file_zenitdeck_api_v1_server_proto_rawDesc = "" +
 	"\x06tokens\x18\x01 \x03(\v2\x1d.zenitdeck.api.v1.EnrollTokenR\x06tokens\"*\n" +
 	"\x18RevokeEnrollTokenRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"\x1b\n" +
-	"\x19RevokeEnrollTokenResponse\"\x99\x01\n" +
+	"\x19RevokeEnrollTokenResponse\"\xb8\x01\n" +
 	"\x12ListServersRequest\x12H\n" +
-	"\x06labels\x18\x01 \x03(\v20.zenitdeck.api.v1.ListServersRequest.LabelsEntryR\x06labels\x1a9\n" +
+	"\x06labels\x18\x01 \x03(\v20.zenitdeck.api.v1.ListServersRequest.LabelsEntryR\x06labels\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x02 \x01(\tR\tclusterId\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"I\n" +

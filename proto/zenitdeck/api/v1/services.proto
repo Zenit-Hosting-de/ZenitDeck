@@ -1,0 +1,105 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+import "zenitdeck/agent/v1/services.proto";
+
+// ServiceUnitService lists and controls systemd units of a server and reads its
+// journal. Every call is forwarded to the node agent as a signed action
+// (docs/ARCHITECTURE.md 3.4); the server must announce the "services"
+// capability. Unit names are validated by the panel and again by the agent:
+// [A-Za-z0-9:_.\-@\\]+ with one of the suffixes .service .socket .timer
+// .target .mount .path, at most 256 characters.
+//
+// Authorization: ListUnits, GetUnit, QueryJournal, FollowJournal: readonly;
+// ControlUnit: operator. ControlUnit and FollowJournal are audited.
+service ServiceUnitService {
+  // ListUnits returns the loaded units matching the filters.
+  rpc ListUnits(ListUnitsRequest) returns (ListUnitsResponse);
+  // GetUnit returns the details of a single unit (incl. memory, CPU, restarts).
+  rpc GetUnit(GetUnitRequest) returns (GetUnitResponse);
+  // ControlUnit starts, stops, restarts, reloads, enables or disables a unit
+  // and returns the unit status afterwards.
+  rpc ControlUnit(ControlUnitRequest) returns (ControlUnitResponse);
+  // QueryJournal reads a bounded range of journal entries.
+  rpc QueryJournal(QueryJournalRequest) returns (QueryJournalResponse);
+  // FollowJournal streams new journal entries (live log) until the client
+  // cancels, the agent ends the stream or the panel's stream limits apply.
+  rpc FollowJournal(FollowJournalRequest) returns (stream FollowJournalResponse);
+}
+
+message ListUnitsRequest {
+  string server_id = 1;
+  // Glob patterns (* ? [..]) matched against unit names, e.g. "nginx*.service".
+  // Empty means all units. At most 32 patterns of at most 256 characters.
+  repeated string patterns = 2;
+  // Filter on active, sub or load state (e.g. "active", "failed", "running").
+  // Empty means all states. At most 16 entries.
+  repeated string states = 3;
+}
+
+message ListUnitsResponse {
+  repeated zenitdeck.agent.v1.Unit units = 1;
+}
+
+message GetUnitRequest {
+  string server_id = 1;
+  string unit = 2;
+}
+
+message GetUnitResponse {
+  zenitdeck.agent.v1.Unit unit = 1;
+}
+
+message ControlUnitRequest {
+  string server_id = 1;
+  string unit = 2;
+  zenitdeck.agent.v1.UnitOperation op = 3;
+}
+
+message ControlUnitResponse {
+  // Unit status after the operation.
+  zenitdeck.agent.v1.Unit unit = 1;
+}
+
+message QueryJournalRequest {
+  string server_id = 1;
+  // Unit to filter on; empty for all units.
+  string unit = 2;
+  google.protobuf.Timestamp since = 3;
+  google.protobuf.Timestamp until = 4;
+  // Maximum number of entries (0 = panel default, capped by the panel maximum).
+  uint32 limit = 5;
+  // Only entries with priority <= max_priority (0 emerg .. 7 debug). Unset: all.
+  optional uint32 max_priority = 6;
+  // Case-insensitive plain substring filter on the message (max 256 chars).
+  string grep = 7;
+  // Continue after this cursor (QueryJournalResponse.next_cursor).
+  string cursor = 8;
+  // Only entries of the current boot.
+  bool boot_current = 9;
+}
+
+message QueryJournalResponse {
+  repeated zenitdeck.agent.v1.JournalEntry entries = 1;
+  string next_cursor = 2;
+  // True if entries were cut off by the limit.
+  bool truncated = 3;
+}
+
+message FollowJournalRequest {
+  string server_id = 1;
+  // Unit to follow; empty for all units.
+  string unit = 2;
+  optional uint32 max_priority = 3;
+  string grep = 4;
+  // Number of past entries sent before following (0..1000).
+  uint32 backlog = 5;
+}
+
+message FollowJournalResponse {
+  repeated zenitdeck.agent.v1.JournalEntry entries = 1;
+  // Entries dropped (agent rate limit or slow client) since the previous message.
+  uint64 dropped = 2;
+}

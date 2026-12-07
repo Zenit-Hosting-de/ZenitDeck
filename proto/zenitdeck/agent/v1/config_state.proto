@@ -1,0 +1,114 @@
+syntax = "proto3";
+
+package zenitdeck.agent.v1;
+
+// Actions reading and changing host configuration state that logical
+// clusters keep in sync across their members (docs/ARCHITECTURE.md 8,
+// generic cluster type: shared configuration with drift detection).
+//
+// Local policy: sysctl, time_sync and time_sync_configure require the
+// capability "system"; package_state requires "packages".
+
+// SysctlAction reads or sets kernel parameters (/proc/sys).
+//
+// Keys use the dotted sysctl notation ("net.ipv4.ip_forward"); "/" is
+// accepted as separator as well. Every key must match [a-z0-9_.-/]+ (max 128
+// characters, no "..", no leading or trailing separator), the parameter file
+// below /proc/sys must exist, and the key must not be on the agent's local
+// deny list (sysctl.deny, default kernel.modprobe, kernel.core_pattern, ...).
+message SysctlAction {
+  // Get reads the current values. Result: SysctlValues.
+  message Get {
+    // 1..500 keys.
+    repeated string keys = 1;
+  }
+
+  // Apply writes the values to /proc/sys. With persist the values are also
+  // written to the managed drop-in /etc/sysctl.d/90-zenitdeck.conf (merged
+  // with the values already managed there; written atomically). Result:
+  // SysctlValues with the values read back after writing.
+  message Apply {
+    // 1..500 entries; values max 4096 bytes, printable, no newline.
+    map<string, string> values = 1;
+    bool persist = 2;
+  }
+
+  oneof op {
+    Get get = 1;
+    Apply apply = 2;
+  }
+}
+
+// SysctlValues is the result of SysctlAction. Values are normalized the way
+// "sysctl -n" prints them: surrounding whitespace trimmed, tabs and runs of
+// blanks collapsed to a single space.
+message SysctlValues {
+  map<string, string> values = 1;
+}
+
+// TimeSyncAction reads the state of the time synchronization.
+message TimeSyncAction {
+  // Status reports the active service. Result: TimeSyncStatus.
+  message Status {}
+
+  oneof op {
+    Status status = 1;
+  }
+}
+
+// TimeSyncStatus is the result of TimeSyncAction.status and TimeSyncConfigure.
+message TimeSyncStatus {
+  // "chrony", "systemd-timesyncd", "ntpd" or "none".
+  string service = 1;
+  bool synchronized = 2;
+  // Offset of the local clock to the reference (positive: local clock is
+  // ahead), 0 if unknown.
+  double offset_seconds = 3;
+  // Configured / used time servers.
+  repeated string servers = 4;
+  // IANA time zone ("Europe/Berlin"), empty if unknown.
+  string timezone = 5;
+}
+
+// TimeSyncConfigure sets the NTP servers of the active time service through
+// a managed drop-in (chrony: /etc/chrony/conf.d or /etc/chrony.d
+// zenitdeck.conf, systemd-timesyncd: /etc/systemd/timesyncd.conf.d/
+// 90-zenitdeck.conf) and restarts the service. ntpd is not supported.
+// Result: TimeSyncStatus after the restart.
+message TimeSyncConfigure {
+  // 1..10 host names or IP addresses.
+  repeated string servers = 1;
+}
+
+// PackageStateAction queries and enforces the installed / absent state of
+// packages (requires capability "packages"; shares the agent's package lock,
+// a concurrent package operation fails with "busy").
+message PackageStateAction {
+  // Query returns the installed version of each package. Result: PackageStates.
+  message Query {
+    // 1..500 package names.
+    repeated string names = 1;
+  }
+
+  // Ensure installs and removes packages. Result: UpgradeReport (upgraded =
+  // packages that reached the desired state, failed = the others).
+  message Ensure {
+    repeated string install = 1;
+    repeated string remove = 2;
+    // Execution timeout requested by the panel; 0 uses the agent default.
+    uint32 timeout_seconds = 3;
+  }
+
+  oneof op {
+    Query query = 1;
+    Ensure ensure = 2;
+  }
+}
+
+// PackageStates is the result of PackageStateAction.query.
+message PackageStates {
+  // Name -> installed version; an empty version means the package is absent.
+  map<string, string> installed_versions = 1;
+  // Package manager backend: "apt", "dnf" or "pacman".
+  string manager = 2;
+}

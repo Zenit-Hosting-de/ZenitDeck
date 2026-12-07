@@ -1,0 +1,264 @@
+syntax = "proto3";
+
+package zenitdeck.api.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// UpdateService lists available package updates per server, installs them now
+// or scheduled (as jobs of the panel job engine), detects pending reboots and
+// reboots servers. Long running work is a Job; progress is streamed by WatchJob.
+//
+// Access: list/get/watch read-only; refresh/install/cancel operator;
+// RebootServer admin plus confirm_name and a fresh second factor.
+service UpdateService {
+  // ListUpdates returns the cached update state per server (as of the last
+  // refresh). Without server_ids and labels all servers are returned.
+  rpc ListUpdates(ListUpdatesRequest) returns (ListUpdatesResponse);
+  // RefreshUpdates enqueues an "updates.refresh" job (refresh package lists,
+  // list upgrades, reboot status). An already queued/running refresh of the
+  // same server is reused.
+  rpc RefreshUpdates(RefreshUpdatesRequest) returns (RefreshUpdatesResponse);
+  // InstallUpdates enqueues an "updates.install" job, now or at schedule_at.
+  rpc InstallUpdates(InstallUpdatesRequest) returns (InstallUpdatesResponse);
+  // RebootServer enqueues an "updates.reboot" job: pre-reboot hooks, reboot,
+  // wait for the agent to reconnect, post-reboot hooks, refresh.
+  // confirm_name must equal the server name.
+  rpc RebootServer(RebootServerRequest) returns (RebootServerResponse);
+  // ListJobs lists jobs, newest first.
+  rpc ListJobs(ListJobsRequest) returns (ListJobsResponse);
+  rpc GetJob(GetJobRequest) returns (GetJobResponse);
+  // CancelJob cancels a queued or running job. A running agent action is
+  // canceled on a best-effort basis.
+  rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
+  // WatchJob streams the events of a job (stored ones after after_seq first)
+  // and ends after the job reached a final state.
+  rpc WatchJob(WatchJobRequest) returns (stream JobEvent);
+}
+
+// PackageUpdate is one upgradable package.
+message PackageUpdate {
+  string name = 1;
+  string arch = 2;
+  string current_version = 3;
+  string new_version = 4;
+  // Repository / origin the new version comes from (e.g. "bookworm-security").
+  string origin = 5;
+  bool security = 6;
+  // Severity as reported by the distribution; empty if unknown.
+  string severity = 7;
+}
+
+enum UpgradeStatus {
+  UPGRADE_STATUS_UNSPECIFIED = 0;
+  UPGRADE_STATUS_SUCCEEDED = 1;
+  UPGRADE_STATUS_FAILED = 2;
+  UPGRADE_STATUS_CANCELED = 3;
+}
+
+// UpgradeSummary describes the last update installation on a server.
+message UpgradeSummary {
+  string job_id = 1;
+  UpgradeStatus status = 2;
+  google.protobuf.Timestamp started_at = 3;
+  google.protobuf.Timestamp finished_at = 4;
+  reserved 6, 7;
+  // Number of upgraded packages.
+  uint32 upgraded_count = 5;
+  // Names of the upgraded packages (truncated to a sane maximum).
+  repeated string upgraded = 8;
+  string error = 9;
+  bool reboot_required = 10;
+  bool rebooted = 11;
+  string requested_by = 12;
+  // Packages the package manager failed to upgrade.
+  repeated string failed = 13;
+}
+
+// ServerUpdates is the cached update state of one server.
+message ServerUpdates {
+  string server_id = 1;
+  string server_name = 2;
+  bool connected = 3;
+  // Package manager reported by the agent ("apt", "dnf", ...).
+  string manager = 4;
+  repeated PackageUpdate updates = 5;
+  uint32 security_count = 6;
+  uint32 total_count = 7;
+  bool reboot_required = 8;
+  // Packages / reasons that require the reboot.
+  repeated string reboot_reasons = 9;
+  // Unset when the server was never refreshed.
+  google.protobuf.Timestamp refreshed_at = 10;
+  // Error of the last refresh, empty on success.
+  string refresh_error = 11;
+  UpgradeSummary last_upgrade = 12;
+  // False when the package manager cannot classify security updates.
+  bool security_info_available = 13;
+}
+
+message ListUpdatesRequest {
+  // Restrict to these servers. Combined with labels (both must match).
+  repeated string server_ids = 1;
+  // Label selector, e.g. {"env": "prod"}; all entries must match.
+  map<string, string> labels = 2;
+  // Do not include the package lists (counts only).
+  bool summary_only = 3;
+}
+
+message ListUpdatesResponse {
+  repeated ServerUpdates servers = 1;
+}
+
+message RefreshUpdatesRequest {
+  string server_id = 1;
+}
+
+message RefreshUpdatesResponse {
+  string job_id = 1;
+}
+
+enum InstallMode {
+  INSTALL_MODE_UNSPECIFIED = 0;
+  // All available upgrades.
+  INSTALL_MODE_ALL = 1;
+  // Security upgrades only.
+  INSTALL_MODE_SECURITY = 2;
+  // Only the packages listed in names.
+  INSTALL_MODE_NAMES = 3;
+}
+
+enum RebootPolicy {
+  REBOOT_POLICY_UNSPECIFIED = 0;
+  REBOOT_POLICY_NEVER = 1;
+  REBOOT_POLICY_IF_REQUIRED = 2;
+  REBOOT_POLICY_ALWAYS = 3;
+}
+
+message InstallUpdatesRequest {
+  string server_id = 1;
+  InstallMode mode = 2;
+  // Package names for INSTALL_MODE_NAMES (must be empty otherwise).
+  repeated string names = 3;
+  // Remove no longer needed dependencies afterwards.
+  bool autoremove = 4;
+  RebootPolicy reboot_policy = 5;
+  // Start time; unset = now. Must not lie in the past (small skew allowed).
+  google.protobuf.Timestamp schedule_at = 6;
+}
+
+message InstallUpdatesResponse {
+  string job_id = 1;
+}
+
+message RebootServerRequest {
+  string server_id = 1;
+  // Must equal the server name.
+  string confirm_name = 2;
+  // Delay before the agent reboots (bounded by the panel configuration).
+  uint32 delay_seconds = 3;
+}
+
+message RebootServerResponse {
+  string job_id = 1;
+}
+
+enum JobState {
+  JOB_STATE_UNSPECIFIED = 0;
+  JOB_STATE_QUEUED = 1;
+  JOB_STATE_RUNNING = 2;
+  JOB_STATE_SUCCEEDED = 3;
+  JOB_STATE_FAILED = 4;
+  JOB_STATE_CANCELED = 5;
+}
+
+// Job is a unit of work of the panel job engine.
+message Job {
+  string id = 1;
+  // e.g. "updates.refresh", "updates.install", "updates.reboot".
+  string kind = 2;
+  JobState state = 3;
+  // Target of the job, e.g. target_kind "server" and the server id.
+  string target_kind = 4;
+  string target_id = 5;
+  string created_by = 6;
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp run_at = 8;
+  google.protobuf.Timestamp started_at = 9;
+  google.protobuf.Timestamp finished_at = 10;
+  uint32 attempts = 11;
+  uint32 max_attempts = 12;
+  string error = 13;
+  // Job parameters and result as JSON (kind specific, no secrets).
+  string payload_json = 14;
+  string result_json = 15;
+  string canceled_by = 16;
+  // Parent job (e.g. a rollout), empty for top level jobs.
+  string parent_id = 17;
+  // Last progress message and percentage (-1 = unknown).
+  string last_message = 18;
+  int32 percent = 19;
+}
+
+message ListJobsRequest {
+  // Only jobs targeting this server.
+  string server_id = 1;
+  // Only jobs of this kind.
+  string kind = 2;
+  // Only jobs in one of these states (all when empty).
+  repeated JobState states = 3;
+  // 1..200, 0 = default (50).
+  uint32 page_size = 4;
+  // next_page_token of the previous response.
+  string page_token = 5;
+}
+
+message ListJobsResponse {
+  repeated Job jobs = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+message GetJobRequest {
+  string job_id = 1;
+}
+
+message GetJobResponse {
+  Job job = 1;
+}
+
+message CancelJobRequest {
+  string job_id = 1;
+}
+
+message CancelJobResponse {
+  Job job = 1;
+}
+
+message WatchJobRequest {
+  string job_id = 1;
+  // Only events with a larger seq (0 = all stored events).
+  uint64 after_seq = 2;
+}
+
+enum JobEventKind {
+  JOB_EVENT_KIND_UNSPECIFIED = 0;
+  JOB_EVENT_KIND_PROGRESS = 1;
+  JOB_EVENT_KIND_STATE = 2;
+  JOB_EVENT_KIND_LOG = 3;
+}
+
+// JobEvent is a progress line, a log line or a state change of a job.
+message JobEvent {
+  string job_id = 1;
+  // Monotonically increasing per job (not necessarily gapless).
+  uint64 seq = 2;
+  google.protobuf.Timestamp time = 3;
+  JobEventKind kind = 4;
+  // State after a state event; the current state otherwise (may be unspecified).
+  JobState state = 5;
+  string message = 6;
+  // 0..100, -1 = unknown.
+  int32 percent = 7;
+  // Set on the final state event: the job result as JSON.
+  string result_json = 8;
+}
