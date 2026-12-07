@@ -144,6 +144,8 @@ func TestEndToEndRealAgent(t *testing.T) {
 	cfg.HTTP.Listen = fmt.Sprintf("127.0.0.1:%d", httpPort)
 	cfg.Agent.Listen = fmt.Sprintf("127.0.0.1:%d", agentPort)
 	cfg.Agent.Endpoint = fmt.Sprintf("127.0.0.1:%d", agentPort)
+	cfg.Firewall.PanelPort = agentPort
+	cfg.Kubernetes.ClusterAgentImage = e2eClusterAgentImage
 	cfg.Agent.Hostnames = []string{"127.0.0.1"}
 	// Short intervals so offline detection and metrics happen within seconds.
 	cfg.Agent.HeartbeatIntervalSeconds = 1
@@ -214,7 +216,7 @@ func TestEndToEndRealAgent(t *testing.T) {
 	}
 	seed, err := json.Marshal(map[string]any{
 		"metrics":  map[string]any{"interval_seconds": 1, "buffer_max_minutes": 5},
-		"policy":   map[string]any{"terminal": true, "terminal_users": []string{me.Username}, "services": true, "system": true, "firewall": false},
+		"policy":   map[string]any{"terminal": true, "terminal_users": []string{me.Username}, "services": true, "system": true, "firewall": false, "users": false},
 		"packages": map[string]any{"manager": "none"},
 		"services": map[string]any{"journal": map[string]any{"journalctl_path": writeFakeJournalctl(t, dir)}},
 		"log":      map[string]any{"level": "debug"},
@@ -351,6 +353,10 @@ func TestEndToEndRealAgent(t *testing.T) {
 	checkUpdates(t, ctx, viewerC.http, adminC.http, base, serverID)
 	checkClusters(t, ctx, viewerC.http, adminC.http, base, serverID)
 	checkTerminal(t, ctx, adminC, base, serverID, me.Username)
+	// --- Phase 1 steps 8-9 and Phase 2 -------------------------------------------
+	checkAccounts(t, ctx, viewerC.http, adminC.http, base, serverID)
+	checkFirewall(t, ctx, viewerC.http, adminC.http, base, serverID)
+	checkKubernetes(t, ctx, viewerC.http, adminC.http, base, app.CA.Fingerprint())
 	ruleID := setupOfflineAlert(t, ctx, adminC.http, base, serverID, tg)
 
 	// --- kill -> OFFLINE (alert fires), restart -> ONLINE (alert resolves) -------

@@ -1,0 +1,25 @@
+operation: upgrade
+type: k3s
+destructive: false
+max_failures: 1
+target_version: v1.32.1+k3s1
+summary: Upgrade k3s from v1.31.4+k3s1 to v1.32.1+k3s1: 3 control-plane server(s) one by one, 5 worker(s) in batches of 2
+warning: Nodes are upgraded in place without drain; pods restart with the kubelet.
+00 batch=01 agent             server=1 "etcd snapshot before the upgrade on cp-1" op={"kind":"etcd_snapshot","distribution":"k3s","snapshot":{"name":"pre-upgrade","storage":"local"}} timeout=600
+01 batch=02 agent             server=1 "upgrade k3s on cp-1 to v1.32.1+k3s1" op={"kind":"upgrade","distribution":"k3s","version":"v1.32.1+k3s1","role":"control-plane","node_name":"cp-1"} timeout=900
+02 batch=03 wait_ready        server=1 "wait until cp-1 is Ready" role=control-plane node=cp-1 timeout=600
+03 batch=04 agent             server=2 "upgrade k3s on cp-2 to v1.32.1+k3s1" op={"kind":"upgrade","distribution":"k3s","version":"v1.32.1+k3s1","role":"control-plane","node_name":"cp-2"} timeout=900
+04 batch=05 wait_ready        server=2 "wait until cp-2 is Ready" role=control-plane node=cp-2 timeout=600
+05 batch=06 agent             server=3 "upgrade k3s on cp-3 to v1.32.1+k3s1" op={"kind":"upgrade","distribution":"k3s","version":"v1.32.1+k3s1","role":"control-plane","node_name":"cp-3"} timeout=900
+06 batch=07 wait_ready        server=3 "wait until cp-3 is Ready" role=control-plane node=cp-3 timeout=600 pause_after=30
+07 batch=08 agent             server=4 "upgrade k3s on w-1 to v1.32.1+k3s1" op={"kind":"upgrade","distribution":"k3s","version":"v1.32.1+k3s1","role":"worker","node_name":"w-1"} timeout=900 tolerable
+08 batch=08 agent             server=5 "upgrade k3s on w-2 to v1.32.1+k3s1" op={"kind":"upgrade","distribution":"k3s","version":"v1.32.1+k3s1","role":"worker","node_name":"w-2"} timeout=900 tolerable
+09 batch=09 wait_ready        server=4 "wait until w-1 is Ready" role=worker node=w-1 timeout=600 tolerable
+10 batch=09 wait_ready        server=5 "wait until w-2 is Ready" role=worker node=w-2 timeout=600 tolerable pause_after=30
+11 batch=10 agent             server=6 "upgrade k3s on w-3 to v1.32.1+k3s1" op={"kind":"upgrade","distribution":"k3s","version":"v1.32.1+k3s1","role":"worker","node_name":"w-3"} timeout=900 tolerable
+12 batch=10 agent             server=7 "upgrade k3s on w-4 to v1.32.1+k3s1" op={"kind":"upgrade","distribution":"k3s","version":"v1.32.1+k3s1","role":"worker","node_name":"w-4"} timeout=900 tolerable
+13 batch=11 wait_ready        server=6 "wait until w-3 is Ready" role=worker node=w-3 timeout=600 tolerable
+14 batch=11 wait_ready        server=7 "wait until w-4 is Ready" role=worker node=w-4 timeout=600 tolerable pause_after=30
+15 batch=12 agent             server=8 "upgrade k3s on w-5 to v1.32.1+k3s1" op={"kind":"upgrade","distribution":"k3s","version":"v1.32.1+k3s1","role":"worker","node_name":"w-5"} timeout=900 tolerable
+16 batch=13 wait_ready        server=8 "wait until w-5 is Ready" role=worker node=w-5 timeout=600 tolerable
+17 batch=14 finalize          server=- "record version v1.32.1+k3s1" timeout=0

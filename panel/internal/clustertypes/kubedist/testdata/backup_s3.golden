@@ -1,0 +1,7 @@
+operation: backup
+type: rke2
+destructive: false
+max_failures: 0
+target_version: 
+summary: etcd snapshot "manual" (s3) on cp-1
+00 batch=01 agent             server=1 "etcd snapshot on cp-1" op={"kind":"etcd_snapshot","distribution":"rke2","snapshot":{"name":"manual","storage":"s3","s3":{"endpoint":"s3.example.org","bucket":"etcd-backups","region":"eu-central-1","folder":"prod"}}} timeout=600

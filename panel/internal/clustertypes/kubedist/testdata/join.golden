@@ -1,0 +1,18 @@
+operation: join
+type: k3s
+destructive: false
+max_failures: 0
+target_version: 
+summary: Join 2 control-plane server(s) and 2 worker(s) to the k3s cluster (v1.31.4+k3s1)
+00 batch=01 agent             server=11 "install k3s server v1.31.4+k3s1 on new-cp-1 (join)" op={"kind":"install","distribution":"k3s","version":"v1.31.4+k3s1","role":"control-plane","node_name":"new-cp-1","join_server_id":"00000000-0000-0000-0000-000000000001","install":{"cni":"flannel","cluster_cidr":"10.42.0.0/16","service_cidr":"10.43.0.0/16","ingress":"traefik","storage_class":"local-path","secrets_encryption":true}} timeout=900
+01 batch=02 wait_ready        server=11 "wait until new-cp-1 is Ready" role=control-plane node=new-cp-1 timeout=600
+02 batch=03 agent             server=12 "install k3s server v1.31.4+k3s1 on new-cp-2 (join)" op={"kind":"install","distribution":"k3s","version":"v1.31.4+k3s1","role":"control-plane","node_name":"new-cp-2","join_server_id":"00000000-0000-0000-0000-000000000001","install":{"cni":"flannel","cluster_cidr":"10.42.0.0/16","service_cidr":"10.43.0.0/16","ingress":"traefik","storage_class":"local-path","secrets_encryption":true}} timeout=900
+03 batch=04 wait_ready        server=12 "wait until new-cp-2 is Ready" role=control-plane node=new-cp-2 timeout=600
+04 batch=05 agent             server=13 "install k3s agent v1.31.4+k3s1 on new-w-1 (join)" op={"kind":"install","distribution":"k3s","version":"v1.31.4+k3s1","role":"worker","node_name":"new-w-1","join_server_id":"00000000-0000-0000-0000-000000000001"} timeout=900
+05 batch=05 agent             server=14 "install k3s agent v1.31.4+k3s1 on new-w-2 (join)" op={"kind":"install","distribution":"k3s","version":"v1.31.4+k3s1","role":"worker","node_name":"new-w-2","join_server_id":"00000000-0000-0000-0000-000000000001"} timeout=900
+06 batch=06 wait_ready        server=13 "wait until new-w-1 is Ready" role=worker node=new-w-1 timeout=600
+07 batch=06 wait_ready        server=14 "wait until new-w-2 is Ready" role=worker node=new-w-2 timeout=600
+08 batch=07 membership_add    server=11 "add membership new-cp-1 (control-plane)" role=control-plane node=new-cp-1 timeout=0
+09 batch=07 membership_add    server=12 "add membership new-cp-2 (control-plane)" role=control-plane node=new-cp-2 timeout=0
+10 batch=07 membership_add    server=13 "add membership new-w-1 (worker)" role=worker node=new-w-1 timeout=0
+11 batch=07 membership_add    server=14 "add membership new-w-2 (worker)" role=worker node=new-w-2 timeout=0

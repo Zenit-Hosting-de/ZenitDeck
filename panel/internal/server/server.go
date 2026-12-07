@@ -27,6 +27,8 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/enroll"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/importer"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/kubeproxy"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/keystore"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/maintenance"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/metrics"
@@ -44,6 +46,7 @@ import (
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 	"github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1/agentv1connect"
 	"github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1/apiv1connect"
+	clusteragentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/clusteragent/v1"
 )
 
 // caSecretName is the keystore entry of the internal CA.
@@ -106,6 +109,9 @@ type App struct {
 	// terminalRetention deletes expired terminal recordings
 	// (terminal.recording_retention).
 	terminalRetention terminal.RetentionOptions
+
+	// Users and SSH keys, firewall and Kubernetes (features_phase2.go).
+	phase2Features
 
 	handler   http.Handler
 	publicTLS *tls.Config
@@ -190,6 +196,9 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 	progress := updates.NewProgressRouter()
 	connections := updates.NewConnections()
 	a.AlertEvents = alerts.NewEventHub(cfg.Alerts.EventBuffer)
+	// Agent events go to the alerts hub and (rollback events) to the
+	// firewall manager, which is created in buildFeatures.
+	a.agentEvents = &agentEventFanout{hub: a.AlertEvents, dbTimeout: cfg.Agent.DBTimeout.Duration}
 	a.Gateway = gateway.New(d.Pool, ca, signer, d.Log.With("component", "gateway"), gateway.Options{
 		Hostnames:         cfg.Agent.Hostnames,
 		HeartbeatInterval: time.Duration(cfg.Agent.HeartbeatIntervalSeconds) * time.Second,
@@ -215,18 +224,21 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 		HandshakeTimeout:        cfg.Agent.HandshakeTimeout.Duration,
 		MaxConnections:          cfg.Agent.MaxConnections,
 		MaxStreamsPerConnection: cfg.Agent.MaxStreamsPerConnection,
-		MaxMessageBytes:         cfg.Agent.MaxMessageBytes,
-		KeepaliveTime:           cfg.Agent.KeepaliveTime.Duration,
-		KeepaliveTimeout:        cfg.Agent.KeepaliveTimeout.Duration,
-		ServerCertValidity:      cfg.Agent.ServerCertValidity.Duration,
-		ServerCertRenewBefore:   cfg.Agent.ServerCertRenewBefore.Duration,
+		// A cluster agent connection carries its control stream and up to
+		// kubernetes.max_tunnels_per_cluster tunnels.
+		TransportMaxStreams:   uint32(min(cfg.Kubernetes.MaxTunnelsPerCluster, 100_000)) + 1, //nolint:gosec // G115: validated 1..100000
+		MaxMessageBytes:       cfg.Agent.MaxMessageBytes,
+		KeepaliveTime:         cfg.Agent.KeepaliveTime.Duration,
+		KeepaliveTimeout:      cfg.Agent.KeepaliveTimeout.Duration,
+		ServerCertValidity:    cfg.Agent.ServerCertValidity.Duration,
+		ServerCertRenewBefore: cfg.Agent.ServerCertRenewBefore.Duration,
 
 		Audit:     d.Audit,
 		Telemetry: a.Telemetry,
 
 		Progress:    progress,
 		Connections: connections,
-		Events:      a.AlertEvents,
+		Events:      a.agentEvents,
 	})
 	if err := a.buildFeatures(ctx, progress, connections); err != nil {
 		return nil, err
@@ -299,8 +311,15 @@ func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRoute
 	a.UpdateScheduler = updates.NewScheduler(d.Q, a.Jobs, d.Pool, cfg.Updates, d.Log)
 	a.Telemetry.RegisterSecurityUpdatesPending(cfg.Jobs.MetricsQueryTimeout.Duration, d.Q.CountServersWithSecurityUpdates)
 
+	// Linux users and SSH keys, firewall (job kinds and drift kinds
+	// ssh_keys and firewall).
+	driftKinds := drift.DefaultRegistry()
+	if err := a.buildAccountsFirewall(connections, driftKinds); err != nil {
+		return err
+	}
+
 	// Logical clusters: drift checks, rollouts, maintenance windows.
-	if a.Drift, err = drift.NewChecker(d.Q, a.Gateway, drift.DefaultRegistry(), cfg.Drift, d.Log.With("component", "drift")); err != nil {
+	if a.Drift, err = drift.NewChecker(d.Q, a.Gateway, driftKinds, cfg.Drift, d.Log.With("component", "drift")); err != nil {
 		return fmt.Errorf("drift: %w", err)
 	}
 	a.Drift.SetMetrics(a.Telemetry)
@@ -331,8 +350,13 @@ func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRoute
 	if a.Maintenance, err = maintenance.New(d.Q, d.Audit, cfg.Maintenance, d.Log.With("component", "maintenance")); err != nil {
 		return fmt.Errorf("maintenance: %w", err)
 	}
+	// Kubernetes; provisioning registers the k3s and RKE2 cluster types.
+	clusterTypes := clustertypes.DefaultRegistry()
+	if err := a.buildKubernetes(clusterTypes); err != nil {
+		return err
+	}
 	if a.Clusters, err = clusterapi.New(clusterapi.Deps{
-		Pool: d.Pool, Jobs: a.Jobs, Drift: a.Drift, Types: clustertypes.DefaultRegistry(), Rollouts: a.Rollouts,
+		Pool: d.Pool, Jobs: a.Jobs, Drift: a.Drift, Types: clusterTypes, Rollouts: a.Rollouts,
 		Maintenance: a.Maintenance, Agents: a.Gateway, Audit: d.Audit, Log: d.Log.With("component", "api"),
 	}, cfg.Clusters); err != nil {
 		return fmt.Errorf("clusters: %w", err)
@@ -371,6 +395,9 @@ func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRoute
 		PublicURL: cfg.PublicURL, Log: d.Log.With("component", "api"),
 	}); err != nil {
 		return fmt.Errorf("alerts: %w", err)
+	}
+	if err := a.buildK8sAlerts(ctx); err != nil {
+		return err
 	}
 
 	// Terminal. Sessions left open by a previous run (crash, kill) are closed.
@@ -484,8 +511,40 @@ func (a *App) buildHandler() http.Handler {
 	// The terminal WebSocket authenticates with a single-use ticket bound to
 	// the session and client IP (inside ClientIPMiddleware); no body limit.
 	mux.Handle("GET "+terminal.WebSocketPath, a.TerminalWS)
-	// Enrollment authenticates with the one-time token itself, not with a session.
-	path, h = agentv1connect.NewEnrollmentServiceHandler(a.Enroll,
+	// Users and SSH keys, firewall.
+	path, h = apiv1connect.NewAccountServiceHandler(a.AccountsAPI, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewSSHKeyLibraryServiceHandler(a.SSHKeysAPI, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewFirewallServiceHandler(a.FirewallAPI, interceptors)
+	mux.Handle(path, limit(h))
+	// Kubernetes. WatchResources, StreamPodLogs, WatchClusterHealth are
+	// long-lived server streams.
+	path, h = apiv1connect.NewKubernetesServiceHandler(a.K8sAPI, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewProvisioningServiceHandler(a.ProvisioningAPI, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewHelmServiceHandler(a.HelmAPI, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewK8SResourceServiceHandler(a.K8sResourcesAPI, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewK8SNodeServiceHandler(a.K8sNodesAPI, interceptors)
+	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewK8SMonitoringServiceHandler(a.K8sMonitorAPI, interceptors)
+	mux.Handle(path, limit(h))
+	// Pod exec: same ticket scheme as the terminal WebSocket, no body limit.
+	mux.Handle("GET "+a.Cfg.KubernetesResources.Exec.WebSocketPath, a.K8sExecWS)
+	// Import YAML of a cluster: authenticated by the single-use token in the
+	// path, rate-limited inside.
+	mux.Handle("GET "+importer.PathPrefix, limit(a.K8sImport.Handler()))
+	// kubectl proxy: authenticated with kubeconfig tokens. No MaxBody: it
+	// applies kubernetes.proxy_max_request_bytes itself and needs Hijack for
+	// exec, attach and port-forward upgrades.
+	mux.Handle(kubeproxy.PathPrefix, a.K8sProxy)
+	// Enrollment authenticates with the one-time token itself, not with a
+	// session; cluster agent registrations (AGENT_KIND_CLUSTER) go to the
+	// Kubernetes importer.
+	path, h = agentv1connect.NewEnrollmentServiceHandler(importer.Dispatch(a.Enroll, a.K8sImport),
 		connect.WithInterceptors(rpcMetrics, rpclog.Interceptor(rlog)), rpclog.Recover(rlog))
 	mux.Handle(path, limit(h))
 
@@ -606,6 +665,7 @@ func (a *App) Serve(ctx context.Context) error {
 	bg.Go(func() { a.DriftScheduler.Run(ctx) })
 	bg.Go(func() { terminal.RunRecordingCleanup(ctx, a.terminalRetention) })
 	bg.Go(func() { a.Maintenance.Run(ctx) })
+	a.runPhase2(ctx, &bg)
 	// Single panel instance: the evaluator is the only writer of alert state.
 	if a.Cfg.Alerts.Enabled {
 		bg.Go(func() {
@@ -634,6 +694,9 @@ func (a *App) Serve(ctx context.Context) error {
 	// Unavailable, clients reconnect).
 	httpSrv.RegisterOnShutdown(a.streams.trigger)
 	grpcSrv := a.Gateway.GRPCServer()
+	// Cluster agents share the mTLS agent listener; the tunnel gateway only
+	// accepts certificates of kind "cluster" (the node gateway rejects them).
+	clusteragentv1.RegisterClusterAgentGatewayServiceServer(grpcSrv, a.K8sGateway)
 
 	var telemetrySrv *http.Server
 	errCh := make(chan error, 3)
@@ -691,12 +754,19 @@ func (a *App) Serve(ctx context.Context) error {
 	if err := a.TerminalWS.Shutdown(sctx); err != nil {
 		a.Log.Warn("terminal shutdown", "err", err)
 	}
+	if err := a.K8sExecWS.Shutdown(sctx); err != nil {
+		a.Log.Warn("kubernetes exec shutdown", "err", err)
+	}
 	// Running jobs (updates, reboots, rollouts) get jobs.shutdown_grace to
 	// finish before the engine interrupts them; the agent connections must
 	// outlive that, otherwise their pending actions fail at once with
 	// "agent disconnected" and the jobs record a failure while the agents
 	// keep working.
-	drainThenClose(a.Log, jobsDone, a.Cfg.Jobs.ShutdownGrace.Duration+a.Cfg.HTTP.ShutdownTimeout.Duration, a.Gateway.Shutdown)
+	drainThenClose(a.Log, jobsDone, a.Cfg.Jobs.ShutdownGrace.Duration+a.Cfg.HTTP.ShutdownTimeout.Duration, func() {
+		a.K8sGateway.Shutdown()
+		a.Gateway.Shutdown()
+	})
+	a.agentEvents.stop()
 	grpcSrv.Stop()
 	if err := httpSrv.Shutdown(sctx); err != nil {
 		a.Log.Warn("http shutdown", "err", err)
@@ -801,7 +871,9 @@ func (a *App) ReloadSigningKeys(ctx context.Context) error {
 	}
 	active, next := a.Signer.KeyIDs()
 	n := a.Gateway.PushSigningKeys(ctx)
-	a.Log.Warn("action signing keys changed, key set sent to connected agents", "active_key_id", active, "next_key_id", next, "agents", n)
+	nc := a.K8sGateway.PushSigningKeys(ctx)
+	a.Log.Warn("action signing keys changed, key set sent to connected agents", "active_key_id", active, "next_key_id", next,
+		"agents", n, "cluster_agents", nc)
 	return nil
 }
 

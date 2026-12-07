@@ -1,0 +1,12 @@
+operation: upgrade
+type: k3s
+destructive: false
+max_failures: 0
+target_version: v1.32.1+k3s1
+summary: Upgrade k3s from v1.31.4+k3s1 to v1.32.1+k3s1: 1 control-plane server(s) one by one, 0 worker(s) in batches of 1
+warning: Single control-plane server: the Kubernetes API is unavailable while it restarts.
+warning: Nodes are upgraded in place without drain; pods restart with the kubelet.
+00 batch=01 agent             server=1 "etcd snapshot before the upgrade on cp-1" op={"kind":"etcd_snapshot","distribution":"k3s","snapshot":{"name":"pre-upgrade","storage":"local"}} timeout=600
+01 batch=02 agent             server=1 "upgrade k3s on cp-1 to v1.32.1+k3s1" op={"kind":"upgrade","distribution":"k3s","version":"v1.32.1+k3s1","role":"control-plane","node_name":"cp-1"} timeout=900
+02 batch=03 wait_ready        server=1 "wait until cp-1 is Ready" role=control-plane node=cp-1 timeout=600
+03 batch=04 finalize          server=- "record version v1.32.1+k3s1" timeout=0

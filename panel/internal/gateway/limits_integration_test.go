@@ -309,40 +309,53 @@ func TestMaxStreamsPerConnection(t *testing.T) {
 	pool := startDB(t)
 	q := sqlc.New(pool)
 	ca := testCA(t)
-	env := startLimitedGateway(t, pool, ca, Options{MaxStreamsPerConnection: 1})
-	a := newTestAgent(t, ca, pki.KindNode)
-	a.register(t, q, a.id, pki.KindNode)
-	cc := env.dial(t, a)
-	client := agentv1.NewAgentGatewayServiceClient(cc)
+	tests := []struct {
+		name string
+		opts Options
+	}{
+		{"transport limit", Options{MaxStreamsPerConnection: 1}},
+		// Cluster agent tunnels raise the transport limit; node agent
+		// streams are still bounded per connection.
+		{"per connection count", Options{MaxStreamsPerConnection: 1, TransportMaxStreams: 8}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := startLimitedGateway(t, pool, ca, tt.opts)
+			a := newTestAgent(t, ca, pki.KindNode)
+			a.register(t, q, a.id, pki.KindNode)
+			cc := env.dial(t, a)
+			client := agentv1.NewAgentGatewayServiceClient(cc)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	first, err := client.Control(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hello(t, first, &agentv1.Hello{})
-	go answerPings(first)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			first, err := client.Control(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello(t, first, &agentv1.Hello{})
+			go answerPings(first)
 
-	sctx, scancel := context.WithTimeout(ctx, time.Second)
-	defer scancel()
-	second, err := client.Control(sctx)
-	if err == nil {
-		err = second.Send(helloMsg(&agentv1.Hello{}))
-		if err == nil {
-			_, err = second.Recv()
-		}
-	}
-	if code := status.Code(err); code != codes.DeadlineExceeded && code != codes.Unavailable && code != codes.ResourceExhausted {
-		t.Fatalf("second stream: %v, want it refused", err)
-	}
-	if got := testutil.ToFloat64(env.g.tm.AgentConnections.WithLabelValues("accepted")); got != 1 {
-		t.Fatalf("connections_total{accepted} = %v, want 1", got)
-	}
-	pctx, pcancel := context.WithTimeout(ctx, 5*time.Second)
-	defer pcancel()
-	if err := ping(pctx, env.g, a.id); err != nil {
-		t.Fatalf("first stream no longer usable: %v", err)
+			sctx, scancel := context.WithTimeout(ctx, time.Second)
+			defer scancel()
+			second, err := client.Control(sctx)
+			if err == nil {
+				err = second.Send(helloMsg(&agentv1.Hello{}))
+				if err == nil {
+					_, err = second.Recv()
+				}
+			}
+			if code := status.Code(err); code != codes.DeadlineExceeded && code != codes.Unavailable && code != codes.ResourceExhausted {
+				t.Fatalf("second stream: %v, want it refused", err)
+			}
+			if got := testutil.ToFloat64(env.g.tm.AgentConnections.WithLabelValues("accepted")); got != 1 {
+				t.Fatalf("connections_total{accepted} = %v, want 1", got)
+			}
+			pctx, pcancel := context.WithTimeout(ctx, 5*time.Second)
+			defer pcancel()
+			if err := ping(pctx, env.g, a.id); err != nil {
+				t.Fatalf("first stream no longer usable: %v", err)
+			}
+		})
 	}
 }
 

@@ -111,6 +111,16 @@ type AuditLog struct {
 	Hash        []byte
 }
 
+type ClusterAgent struct {
+	ID           uuid.UUID
+	K8sClusterID uuid.UUID
+	AgentVersion string
+	PodName      string
+	RegisteredAt time.Time
+	LastSeenAt   *time.Time
+	RetiredAt    *time.Time
+}
+
 type ClusterConfigItem struct {
 	ID        uuid.UUID
 	ClusterID uuid.UUID
@@ -149,6 +159,90 @@ type EnrollToken struct {
 	ServerID  uuid.NullUUID
 }
 
+type EtcdSnapshot struct {
+	ID           uuid.UUID
+	K8sClusterID uuid.UUID
+	Name         string
+	Location     string
+	Storage      string
+	ServerID     uuid.NullUUID
+	Size         int64
+	Kind         string
+	CreatedBy    string
+	CreatedAt    time.Time
+}
+
+type FirewallApply struct {
+	ID                   uuid.UUID
+	ServerID             uuid.UUID
+	Ruleset              []byte
+	RulesetHash          string
+	PreviousRuleset      []byte
+	TemplateName         string
+	State                string
+	Warnings             []byte
+	RollbackAfterSeconds int32
+	RollbackDeadline     *time.Time
+	JobID                uuid.NullUUID
+	RevertsApplyID       uuid.NullUUID
+	Error                string
+	CreatedBy            string
+	CreatedByUserID      uuid.NullUUID
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
+	AppliedAt            *time.Time
+	FinishedAt           *time.Time
+}
+
+type FirewallTemplate struct {
+	ID          uuid.UUID
+	Name        string
+	Description string
+	Ruleset     []byte
+	CreatedBy   string
+	UpdatedBy   string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type HelmOperationValue struct {
+	JobID     uuid.UUID
+	ValuesEnc []byte
+	CreatedAt time.Time
+}
+
+type HelmRepository struct {
+	ID             uuid.UUID
+	Name           string
+	Url            string
+	CredentialsEnc []byte
+	Oci            bool
+	CreatedBy      uuid.NullUUID
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+type HelmRepositoryIndex struct {
+	RepositoryID  uuid.UUID
+	Content       []byte
+	Digest        string
+	ChartCount    int32
+	VersionCount  int32
+	FetchedAt     *time.Time
+	LastAttemptAt *time.Time
+	LastError     string
+}
+
+type ImportToken struct {
+	ID           uuid.UUID
+	TokenHash    []byte
+	K8sClusterID uuid.UUID
+	ExpiresAt    time.Time
+	UsedAt       *time.Time
+	CreatedBy    uuid.NullUUID
+	CreatedAt    time.Time
+}
+
 type Job struct {
 	ID              uuid.UUID
 	Kind            string
@@ -184,6 +278,152 @@ type JobEvent struct {
 	State   string
 	Message string
 	Percent int32
+}
+
+type K8sAlert struct {
+	ID             uuid.UUID
+	Rule           string
+	Kind           string
+	K8sClusterID   uuid.UUID
+	Object         string
+	Fingerprint    string
+	State          string
+	Severity       string
+	StartedAt      time.Time
+	FiringAt       *time.Time
+	ResolvedAt     *time.Time
+	LastSeenAt     time.Time
+	LastNotifiedAt *time.Time
+	NotifyCount    int32
+	Value          float64
+	Details        []byte
+}
+
+type K8sCluster struct {
+	ID           uuid.UUID
+	Name         string
+	Origin       string
+	Distribution string
+	Version      string
+	AgentMode    string
+	Status       string
+	ApiHealth    []byte
+	Config       []byte
+	SecretsEnc   []byte
+	NodeCount    int32
+	CreatedBy    uuid.NullUUID
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	LastSeenAt   *time.Time
+}
+
+type K8sClusterHealth struct {
+	K8sClusterID uuid.UUID
+	State        string
+	CheckedAt    time.Time
+	Health       []byte
+}
+
+type K8sMembership struct {
+	ServerID     uuid.UUID
+	K8sClusterID uuid.UUID
+	Role         string
+	NodeName     string
+	ConfirmedBy  string
+	JoinedAt     time.Time
+}
+
+type K8sMetric struct {
+	Time                   time.Time
+	K8sClusterID           uuid.UUID
+	Scope                  string
+	Namespace              string
+	Name                   string
+	CpuCores               float64
+	MemoryBytes            int64
+	CpuAllocatableCores    float64
+	MemoryAllocatableBytes int64
+	NodesTotal             int32
+	NodesReady             int32
+	PodsRunning            int32
+	PodsFailing            int32
+	WarningEventsPerMinute float64
+}
+
+type K8sProvisioning struct {
+	ClusterID         uuid.UUID
+	Distribution      string
+	Spec              []byte
+	SecretsEnc        []byte
+	State             string
+	InitServerID      uuid.NullUUID
+	Error             string
+	SnapshotsSyncedAt *time.Time
+	CreatedBy         string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+type K8sProvisioningRun struct {
+	ID              uuid.UUID
+	ClusterID       uuid.UUID
+	ClusterName     string
+	Distribution    string
+	Operation       string
+	Status          string
+	Plan            []byte
+	Params          []byte
+	Spec            []byte
+	SecretsEnc      []byte
+	Destructive     bool
+	CurrentBatch    int32
+	Failures        int32
+	Error           string
+	JobID           uuid.NullUUID
+	CreatedBy       string
+	CreatedByUserID uuid.NullUUID
+	ConfirmedBy     string
+	CreatedAt       time.Time
+	ExpiresAt       time.Time
+	StartedAt       *time.Time
+	FinishedAt      *time.Time
+}
+
+type K8sProvisioningStep struct {
+	RunID      uuid.UUID
+	Idx        int32
+	Batch      int32
+	Kind       string
+	Name       string
+	ServerID   uuid.NullUUID
+	Status     string
+	Message    string
+	Error      string
+	StartedAt  *time.Time
+	FinishedAt *time.Time
+}
+
+type K8sRoleBinding struct {
+	ID             uuid.UUID
+	K8sClusterID   uuid.UUID
+	Namespace      pgtype.Text
+	SubjectKind    string
+	Subject        string
+	K8sClusterRole string
+	CreatedBy      string
+	CreatedAt      time.Time
+}
+
+type KubeconfigToken struct {
+	ID           uuid.UUID
+	UserID       uuid.UUID
+	K8sClusterID uuid.UUID
+	TokenHash    []byte
+	Name         string
+	ExpiresAt    time.Time
+	RevokedAt    *time.Time
+	LastUsedAt   *time.Time
+	CreatedAt    time.Time
 }
 
 type LogicalCluster struct {
@@ -364,6 +604,51 @@ type Session struct {
 	MfaAt      *time.Time
 	Ip         string
 	UserAgent  string
+}
+
+type SshInlineKey struct {
+	ServerID    uuid.UUID
+	UnixUser    string
+	Fingerprint string
+	Type        string
+	PublicKey   string
+	Comment     string
+	CreatedBy   string
+	CreatedAt   time.Time
+}
+
+type SshKey struct {
+	ID                uuid.UUID
+	Name              string
+	OwnerUserID       uuid.NullUUID
+	Type              string
+	PublicKey         string
+	Fingerprint       string
+	Bits              int32
+	Comment           string
+	ExpiresAt         *time.Time
+	ExpiryProcessedAt *time.Time
+	CreatedBy         string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+type SshKeyAssignment struct {
+	KeyID      uuid.UUID
+	TargetKind string
+	TargetID   uuid.UUID
+	UnixUser   string
+	ServerID   uuid.NullUUID
+	ClusterID  uuid.NullUUID
+	CreatedBy  string
+	CreatedAt  time.Time
+}
+
+type SshKeySyncState struct {
+	ServerID     uuid.UUID
+	UnixUser     string
+	Fingerprints []string
+	SyncedAt     time.Time
 }
 
 type TerminalRecordingChunk struct {

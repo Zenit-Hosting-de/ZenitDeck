@@ -1,0 +1,21 @@
+operation: restore
+type: k3s
+destructive: true
+max_failures: 1
+target_version: 
+summary: Restore the k3s cluster from etcd snapshot manual-cp-1-1733500000 on cp-1
+warning: All cluster changes made after the snapshot are lost.
+warning: The Kubernetes API is unavailable until the restore has finished.
+warning: Workers keep running and reconnect; workloads are reconciled to the snapshot state.
+00 batch=01 agent             server=1 "stop k3s on cp-1" op={"kind":"stop","distribution":"k3s","role":"control-plane","node_name":"cp-1"} timeout=120
+01 batch=01 agent             server=2 "stop k3s on cp-2" op={"kind":"stop","distribution":"k3s","role":"control-plane","node_name":"cp-2"} timeout=120
+02 batch=01 agent             server=3 "stop k3s on cp-3" op={"kind":"stop","distribution":"k3s","role":"control-plane","node_name":"cp-3"} timeout=120
+03 batch=02 agent             server=1 "restore etcd snapshot on cp-1" op={"kind":"etcd_restore","distribution":"k3s","role":"control-plane","node_name":"cp-1","restore":{"storage":"local","snapshot":"manual-cp-1-1733500000"}} timeout=1200
+04 batch=03 agent             server=1 "start k3s on cp-1" op={"kind":"start","distribution":"k3s","role":"control-plane","node_name":"cp-1"} timeout=120
+05 batch=04 wait_ready        server=1 "wait until cp-1 is Ready" role=control-plane node=cp-1 timeout=600
+06 batch=05 agent             server=2 "move local etcd data aside and rejoin cp-2" op={"kind":"rejoin","distribution":"k3s","role":"control-plane","node_name":"cp-2"} timeout=900
+07 batch=06 wait_ready        server=2 "wait until cp-2 is Ready" role=control-plane node=cp-2 timeout=600
+08 batch=07 agent             server=3 "move local etcd data aside and rejoin cp-3" op={"kind":"rejoin","distribution":"k3s","role":"control-plane","node_name":"cp-3"} timeout=900
+09 batch=08 wait_ready        server=3 "wait until cp-3 is Ready" role=control-plane node=cp-3 timeout=600
+10 batch=09 wait_ready        server=4 "wait until w-1 is Ready" role=worker node=w-1 timeout=600 tolerable
+11 batch=10 finalize          server=- "mark cluster active" timeout=0

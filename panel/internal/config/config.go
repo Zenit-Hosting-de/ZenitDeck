@@ -12,12 +12,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/accounts"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/alerts"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clusterapi"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/drift"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/firewall"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/helm"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/informers"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/k8sconfig"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/k8smonitor"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/nodes"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8sresourcesapi"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/maintenance"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/metrics"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/provisioning"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/rollout"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/serviceunits"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/streams"
@@ -61,6 +70,26 @@ type Config struct {
 	Alerts alerts.Config `json:"alerts"`
 	// Terminal configures the web terminal.
 	Terminal terminal.Config `json:"terminal"`
+	// Accounts configures Linux user and SSH key management.
+	Accounts accounts.Config `json:"accounts"`
+	// Firewall configures firewall planning and rollback-protected applies.
+	Firewall firewall.Config `json:"firewall"`
+	// Kubernetes configures cluster import, the cluster agent tunnel, the
+	// kubeconfig proxy and RBAC.
+	Kubernetes k8sconfig.Config `json:"kubernetes"`
+	// Provisioning configures k3s/RKE2 cluster provisioning and etcd snapshots.
+	Provisioning provisioning.Config `json:"provisioning"`
+	// Helm configures Helm repositories, charts and releases.
+	Helm helm.Config `json:"helm"`
+	// KubernetesInformers configures the shared watch caches of the
+	// resource explorer.
+	KubernetesInformers informers.Config `json:"kubernetes_informers"`
+	// KubernetesResources configures the resource explorer API and pod exec.
+	KubernetesResources k8sresourcesapi.Config `json:"kubernetes_resources"`
+	// KubernetesNodes configures node management (cordon, drain, labels).
+	KubernetesNodes nodes.Config `json:"kubernetes_nodes"`
+	// K8sMonitoring configures the Kubernetes health monitoring and metrics.
+	K8sMonitoring k8smonitor.Config `json:"k8s_monitoring"`
 
 	// ReleasesDir holds mirrored, signed agent releases served to agents and install.sh.
 	ReleasesDir string `json:"releases_dir"`
@@ -342,6 +371,17 @@ func Default() Config {
 		Clusters:     clusterapi.DefaultConfig(),
 		Alerts:       alerts.DefaultConfig(),
 		Terminal:     terminal.DefaultConfig(),
+
+		Accounts:            accounts.DefaultConfig(),
+		Firewall:            firewall.DefaultConfig(),
+		Kubernetes:          k8sconfig.Default(),
+		Provisioning:        provisioning.DefaultConfig(),
+		Helm:                helm.DefaultConfig(),
+		KubernetesInformers: informers.DefaultConfig(),
+		KubernetesResources: k8sresourcesapi.DefaultConfig(),
+		KubernetesNodes:     nodes.DefaultConfig(),
+		K8sMonitoring:       k8smonitor.DefaultConfig(),
+
 		ReleasesDir:  "/var/lib/zenitdeck/releases",
 		AgentVersion: "latest",
 		Log:          LogConfig{Level: "info", Format: "json"},
@@ -535,6 +575,13 @@ func (c *Config) finalize() error {
 	}
 	// Reboot rollouts need the same fresh second factor as RebootServer.
 	c.Clusters.FreshMFAWindow = c.Auth.FreshMFAWindow.Duration
+	// panel_port 0 and an empty panel_addresses list derive the panel
+	// connection the firewall lockout check protects from agent.endpoint.
+	fw, err := c.Firewall.WithAgentEndpoint(c.Agent.Endpoint)
+	if err != nil {
+		return err
+	}
+	c.Firewall = fw
 	// Each section prefixes its errors with its JSON name.
 	return errors.Join(
 		c.Streams.Validate(),
@@ -547,6 +594,16 @@ func (c *Config) finalize() error {
 		c.Clusters.Validate(),
 		c.Alerts.Validate(),
 		c.Terminal.Validate(),
+		c.Alerts.KubernetesRules.Validate(),
+		c.Accounts.Validate(),
+		c.Firewall.Validate(),
+		c.Kubernetes.Validate(),
+		c.Provisioning.Validate(),
+		c.Helm.Validate(),
+		c.KubernetesInformers.Validate(),
+		c.KubernetesResources.Validate(),
+		c.KubernetesNodes.Validate(),
+		c.K8sMonitoring.Validate(),
 		c.validateCrossLimits(),
 	)
 }

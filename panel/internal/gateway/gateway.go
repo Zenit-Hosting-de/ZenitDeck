@@ -129,9 +129,14 @@ type Options struct {
 	HandshakeTimeout        time.Duration
 	MaxConnections          int
 	MaxStreamsPerConnection uint32
-	MaxMessageBytes         int
-	KeepaliveTime           time.Duration
-	KeepaliveTimeout        time.Duration
+	// TransportMaxStreams is the HTTP/2 stream limit of a connection when it
+	// is higher than MaxStreamsPerConnection (cluster agent tunnels served
+	// on the same listener need more). AgentGatewayService streams stay
+	// bounded by MaxStreamsPerConnection per connection. 0 = no extra.
+	TransportMaxStreams uint32
+	MaxMessageBytes     int
+	KeepaliveTime       time.Duration
+	KeepaliveTimeout    time.Duration
 	// ServerCertValidity is the lifetime of the gateway server certificate
 	// issued from the internal CA; it is replaced ServerCertRenewBefore its expiry.
 	ServerCertValidity    time.Duration
@@ -373,17 +378,27 @@ func (g *Gateway) PrepareServerCertificate() error {
 // handshake of a new connection must finish within agent.handshake_timeout,
 // and a connection may carry at most agent.max_streams_per_connection
 // concurrent streams (HTTP/2 SETTINGS_MAX_CONCURRENT_STREAMS; excess streams
-// are refused). Serve it on Listener(l) to also bound the number of
+// are refused). With a higher Options.TransportMaxStreams the transport limit
+// is raised for the cluster agent tunnels and AgentGatewayService streams are
+// refused with ResourceExhausted beyond max_streams_per_connection. Serve it on Listener(l) to also bound the number of
 // connections.
 func (g *Gateway) GRPCServer() *grpc.Server {
-	s := grpc.NewServer(
+	maxStreams := g.opts.MaxStreamsPerConnection
+	opts := []grpc.ServerOption{
 		grpc.Creds(credentials.NewTLS(g.TLSConfig())),
 		grpc.ConnectionTimeout(g.opts.HandshakeTimeout),
-		grpc.MaxConcurrentStreams(g.opts.MaxStreamsPerConnection),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: keepaliveMinTime, PermitWithoutStream: true}),
 		grpc.KeepaliveParams(keepalive.ServerParameters{Time: g.opts.KeepaliveTime, Timeout: g.opts.KeepaliveTimeout}),
 		grpc.MaxRecvMsgSize(g.opts.MaxMessageBytes),
-	)
+	}
+	if g.opts.TransportMaxStreams > maxStreams {
+		// The transport allows the cluster agent tunnels; node agent
+		// streams are counted per connection instead.
+		maxStreams = g.opts.TransportMaxStreams
+		opts = append(opts, grpc.ChainStreamInterceptor(newStreamLimiter(g.opts.MaxStreamsPerConnection).intercept))
+	}
+	opts = append(opts, grpc.MaxConcurrentStreams(maxStreams))
+	s := grpc.NewServer(opts...)
 	agentv1.RegisterAgentGatewayServiceServer(s, g)
 	return s
 }

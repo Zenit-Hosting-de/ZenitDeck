@@ -1,0 +1,7 @@
+operation: backup
+type: k3s
+destructive: false
+max_failures: 0
+target_version: 
+summary: etcd snapshot "manual" (local) on cp-1
+00 batch=01 agent             server=1 "etcd snapshot on cp-1" op={"kind":"etcd_snapshot","distribution":"k3s","snapshot":{"name":"manual","storage":"local"}} timeout=600

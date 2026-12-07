@@ -90,6 +90,9 @@ func testConfig(t *testing.T, dsn, releases string) config.Config {
 		"ZENITDECK_PUBLIC_URL":   "https://127.0.0.1",
 		"ZENITDECK_HTTP_LISTEN":  "127.0.0.1:0",
 		"ZENITDECK_AGENT_LISTEN": "127.0.0.1:0",
+		// The listen port is dynamic: the endpoint (and the firewall panel
+		// port derived from it) needs a fixed one. Tests dial AgentAddr.
+		"ZENITDECK_AGENT_ENDPOINT": "127.0.0.1:8443",
 		// Never the default 127.0.0.1:9100: tests run in parallel packages.
 		"ZENITDECK_TELEMETRY_LISTEN": "127.0.0.1:0",
 		"ZENITDECK_RELEASES_DIR":     releases,

@@ -72,6 +72,10 @@ type Config struct {
 	// SecurityNotifications sends security events (account lockouts) to
 	// alert channels.
 	SecurityNotifications SecurityNotificationsConfig `json:"security_notifications"`
+	// KubernetesRules are the alert rules of the Kubernetes monitoring
+	// (evaluated per cluster by K8sEvaluator). Validated by the caller
+	// (K8sRulesConfig.Validate normalizes the rules in place).
+	KubernetesRules K8sRulesConfig `json:"kubernetes_rules"`
 }
 
 // SecurityNotificationsConfig configures the admin notification of security
@@ -202,9 +206,10 @@ func DefaultConfig() Config {
 			Timeout:     Duration{Duration: 30 * time.Second},
 			HeloName:    "",
 		},
-		Discord:   DiscordConfig{AllowedHosts: []string{"discord.com", "discordapp.com"}},
-		Telegram:  TelegramConfig{APIBaseURL: "https://api.telegram.org"},
-		Templates: Templates{},
+		Discord:         DiscordConfig{AllowedHosts: []string{"discord.com", "discordapp.com"}},
+		Telegram:        TelegramConfig{APIBaseURL: "https://api.telegram.org"},
+		Templates:       Templates{},
+		KubernetesRules: DefaultK8sRulesConfig(),
 	}
 }
 

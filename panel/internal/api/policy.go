@@ -7,8 +7,16 @@ import (
 
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/accountsapi"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clusterapi"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/firewallapi"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/helmapi"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8sapi"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8smonitorapi"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8snodesapi"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8sresourcesapi"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/provisioningapi"
 
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
 	"github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1/apiv1connect"
@@ -29,6 +37,15 @@ func Services() []protoreflect.ServiceDescriptor {
 		apiv1.File_zenitdeck_api_v1_clusters_proto.Services().ByName("MaintenanceService"),
 		apiv1.File_zenitdeck_api_v1_alerts_proto.Services().ByName("AlertService"),
 		apiv1.File_zenitdeck_api_v1_terminal_proto.Services().ByName("TerminalService"),
+		apiv1.File_zenitdeck_api_v1_accounts_proto.Services().ByName("AccountService"),
+		apiv1.File_zenitdeck_api_v1_accounts_proto.Services().ByName("SSHKeyLibraryService"),
+		apiv1.File_zenitdeck_api_v1_firewall_proto.Services().ByName("FirewallService"),
+		apiv1.File_zenitdeck_api_v1_kubernetes_proto.Services().ByName("KubernetesService"),
+		apiv1.File_zenitdeck_api_v1_provisioning_proto.Services().ByName("ProvisioningService"),
+		apiv1.File_zenitdeck_api_v1_helm_proto.Services().ByName("HelmService"),
+		apiv1.File_zenitdeck_api_v1_k8sresources_proto.Services().ByName("K8sResourceService"),
+		apiv1.File_zenitdeck_api_v1_k8snodes_proto.Services().ByName("K8sNodeService"),
+		apiv1.File_zenitdeck_api_v1_k8smonitoring_proto.Services().ByName("K8sMonitoringService"),
 	}
 }
 
@@ -108,5 +125,16 @@ func Policy() map[string]auth.Access {
 	}
 	// LogicalClusterService, RolloutService, MaintenanceService.
 	maps.Copy(m, clusterapi.Policy())
+	// Phase 1 steps 8-9: Linux users and SSH keys, firewall.
+	maps.Copy(m, accountsapi.Policy())
+	maps.Copy(m, firewallapi.Policy())
+	// Phase 2: Kubernetes clusters, provisioning, Helm, resources, nodes and
+	// monitoring.
+	maps.Copy(m, k8sapi.Policy())
+	maps.Copy(m, provisioningapi.Policy())
+	maps.Copy(m, helmapi.Policy())
+	maps.Copy(m, k8sresourcesapi.Policy())
+	maps.Copy(m, k8snodesapi.Policy())
+	maps.Copy(m, k8smonitorapi.Policy())
 	return m
 }

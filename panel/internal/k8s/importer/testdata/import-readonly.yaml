@@ -1,0 +1,378 @@
+# ZenitDeck cluster agent for cluster "prod-eu" (01938f2e-7c1a-7d3e-9b4f-2a6c8d0e1f23), mode readonly.
+# Review before applying. The Secret contains a one-time import token.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app.kubernetes.io/name: zenitdeck-cluster-agent
+    app.kubernetes.io/part-of: zenitdeck
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+  name: zenitdeck-system
+spec: {}
+status: {}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  annotations:
+    zenitdeck.io/cluster-id: 01938f2e-7c1a-7d3e-9b4f-2a6c8d0e1f23
+  labels:
+    app.kubernetes.io/name: zenitdeck-cluster-agent
+    app.kubernetes.io/part-of: zenitdeck
+  name: zenitdeck-cluster-agent
+  namespace: zenitdeck-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  annotations:
+    zenitdeck.io/cluster-id: 01938f2e-7c1a-7d3e-9b4f-2a6c8d0e1f23
+  labels:
+    app.kubernetes.io/name: zenitdeck-cluster-agent
+    app.kubernetes.io/part-of: zenitdeck
+  name: zenitdeck-cluster-agent-readonly
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - bindings
+  - componentstatuses
+  - configmaps
+  - endpoints
+  - events
+  - limitranges
+  - namespaces
+  - namespaces/status
+  - nodes
+  - nodes/status
+  - persistentvolumeclaims
+  - persistentvolumeclaims/status
+  - persistentvolumes
+  - persistentvolumes/status
+  - pods
+  - pods/log
+  - pods/status
+  - podtemplates
+  - replicationcontrollers
+  - replicationcontrollers/scale
+  - replicationcontrollers/status
+  - resourcequotas
+  - resourcequotas/status
+  - serviceaccounts
+  - services
+  - services/status
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - admissionregistration.k8s.io
+  - apiextensions.k8s.io
+  - apiregistration.k8s.io
+  - apps
+  - autoscaling
+  - batch
+  - certificates.k8s.io
+  - coordination.k8s.io
+  - discovery.k8s.io
+  - events.k8s.io
+  - flowcontrol.apiserver.k8s.io
+  - helm.cattle.io
+  - k3s.cattle.io
+  - metrics.k8s.io
+  - networking.k8s.io
+  - node.k8s.io
+  - policy
+  - rbac.authorization.k8s.io
+  - resource.k8s.io
+  - scheduling.k8s.io
+  - snapshot.storage.k8s.io
+  - storage.k8s.io
+  - storagemigration.k8s.io
+  resources:
+  - '*'
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - authorization.k8s.io
+  resources:
+  - selfsubjectaccessreviews
+  - selfsubjectrulesreviews
+  verbs:
+  - create
+- nonResourceURLs:
+  - /api
+  - /api/*
+  - /apis
+  - /apis/*
+  - /healthz
+  - /livez
+  - /readyz
+  - /openapi
+  - /openapi/*
+  - /version
+  - /version/
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  annotations:
+    zenitdeck.io/cluster-id: 01938f2e-7c1a-7d3e-9b4f-2a6c8d0e1f23
+  labels:
+    app.kubernetes.io/name: zenitdeck-cluster-agent
+    app.kubernetes.io/part-of: zenitdeck
+  name: zenitdeck-cluster-agent-readonly
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: zenitdeck-cluster-agent-readonly
+subjects:
+- kind: ServiceAccount
+  name: zenitdeck-cluster-agent
+  namespace: zenitdeck-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  annotations:
+    zenitdeck.io/cluster-id: 01938f2e-7c1a-7d3e-9b4f-2a6c8d0e1f23
+  labels:
+    app.kubernetes.io/name: zenitdeck-cluster-agent
+    app.kubernetes.io/part-of: zenitdeck
+  name: zenitdeck-cluster-agent-impersonate
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - users
+  verbs:
+  - impersonate
+- apiGroups:
+  - ""
+  resourceNames:
+  - zenitdeck:role:admin
+  - zenitdeck:role:operator
+  - zenitdeck:role:readonly
+  resources:
+  - groups
+  verbs:
+  - impersonate
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  annotations:
+    zenitdeck.io/cluster-id: 01938f2e-7c1a-7d3e-9b4f-2a6c8d0e1f23
+  labels:
+    app.kubernetes.io/name: zenitdeck-cluster-agent
+    app.kubernetes.io/part-of: zenitdeck
+  name: zenitdeck-cluster-agent-impersonate
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: zenitdeck-cluster-agent-impersonate
+subjects:
+- kind: ServiceAccount
+  name: zenitdeck-cluster-agent
+  namespace: zenitdeck-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  annotations:
+    zenitdeck.io/cluster-id: 01938f2e-7c1a-7d3e-9b4f-2a6c8d0e1f23
+  labels:
+    app.kubernetes.io/name: zenitdeck-cluster-agent
+    app.kubernetes.io/part-of: zenitdeck
+  name: zenitdeck-cluster-agent-secret
+  namespace: zenitdeck-system
+rules:
+- apiGroups:
+  - ""
+  resourceNames:
+  - zenitdeck-cluster-agent
+  resources:
+  - secrets
+  verbs:
+  - get
+  - update
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  annotations:
+    zenitdeck.io/cluster-id: 01938f2e-7c1a-7d3e-9b4f-2a6c8d0e1f23
+  labels:
+    app.kubernetes.io/name: zenitdeck-cluster-agent
+    app.kubernetes.io/part-of: zenitdeck
+  name: zenitdeck-cluster-agent-secret
+  namespace: zenitdeck-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: zenitdeck-cluster-agent-secret
+subjects:
+- kind: ServiceAccount
+  name: zenitdeck-cluster-agent
+  namespace: zenitdeck-system
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  annotations:
+    zenitdeck.io/cluster-id: 01938f2e-7c1a-7d3e-9b4f-2a6c8d0e1f23
+  labels:
+    app.kubernetes.io/name: zenitdeck-cluster-agent
+    app.kubernetes.io/part-of: zenitdeck
+  name: zenitdeck-cluster-agent
+  namespace: zenitdeck-system
+stringData:
+  config.json: |
+    {
+      "panel_url": "https://deck.example.org",
+      "agent_endpoint": "deck.example.org:8443",
+      "ca_fingerprint": "sha256:abababababababababababababababababababababababababababababababab",
+      "enroll_token": "zdi_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "cluster_id": "01938f2e-7c1a-7d3e-9b4f-2a6c8d0e1f23",
+      "mode": "readonly"
+    }
+type: Opaque
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    zenitdeck.io/cluster-id: 01938f2e-7c1a-7d3e-9b4f-2a6c8d0e1f23
+  labels:
+    app.kubernetes.io/name: zenitdeck-cluster-agent
+    app.kubernetes.io/part-of: zenitdeck
+  name: zenitdeck-cluster-agent
+  namespace: zenitdeck-system
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: zenitdeck-cluster-agent
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: zenitdeck-cluster-agent
+    spec:
+      automountServiceAccountToken: true
+      containers:
+      - args:
+        - run
+        - --config
+        - /etc/zenitdeck-cluster-agent/config.json
+        env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        image: registry.example.org/zenitdeck/cluster-agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        imagePullPolicy: IfNotPresent
+        name: agent
+        resources:
+          limits:
+            cpu: 500m
+            memory: 256Mi
+          requests:
+            cpu: 50m
+            memory: 64Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - mountPath: /etc/zenitdeck-cluster-agent
+          name: config
+          readOnly: true
+        - mountPath: /tmp
+          name: tmp
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: zenitdeck-cluster-agent
+      volumes:
+      - name: config
+        secret:
+          secretName: zenitdeck-cluster-agent
+      - emptyDir:
+          medium: Memory
+        name: tmp
+status: {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  annotations:
+    zenitdeck.io/cluster-id: 01938f2e-7c1a-7d3e-9b4f-2a6c8d0e1f23
+  labels:
+    app.kubernetes.io/name: zenitdeck-cluster-agent
+    app.kubernetes.io/part-of: zenitdeck
+  name: zenitdeck-cluster-agent
+  namespace: zenitdeck-system
+spec:
+  egress:
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - ports:
+    - port: 443
+      protocol: TCP
+    - port: 8443
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+    - ipBlock:
+        cidr: ::/0
+  - ports:
+    - port: 443
+      protocol: TCP
+    - port: 6443
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+    - ipBlock:
+        cidr: ::/0
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: zenitdeck-cluster-agent
+  policyTypes:
+  - Ingress
+  - Egress

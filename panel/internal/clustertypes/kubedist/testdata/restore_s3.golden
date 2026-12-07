@@ -1,0 +1,15 @@
+operation: restore
+type: k3s
+destructive: true
+max_failures: 1
+target_version: 
+summary: Restore the k3s cluster from etcd snapshot etcd-snapshot-cp-1-1733500000 on cp-1
+warning: All cluster changes made after the snapshot are lost.
+warning: The Kubernetes API is unavailable until the restore has finished.
+warning: Workers keep running and reconnect; workloads are reconciled to the snapshot state.
+00 batch=01 agent             server=1 "stop k3s on cp-1" op={"kind":"stop","distribution":"k3s","role":"control-plane","node_name":"cp-1"} timeout=120
+01 batch=02 agent             server=1 "restore etcd snapshot on cp-1" op={"kind":"etcd_restore","distribution":"k3s","role":"control-plane","node_name":"cp-1","restore":{"storage":"s3","snapshot":"etcd-snapshot-cp-1-1733500000","s3":{"endpoint":"s3.example.org","bucket":"etcd-backups","region":"eu-central-1","folder":"prod"}}} timeout=1200
+02 batch=03 agent             server=1 "start k3s on cp-1" op={"kind":"start","distribution":"k3s","role":"control-plane","node_name":"cp-1"} timeout=120
+03 batch=04 wait_ready        server=1 "wait until cp-1 is Ready" role=control-plane node=cp-1 timeout=600
+04 batch=05 wait_ready        server=2 "wait until w-1 is Ready" role=worker node=w-1 timeout=600 tolerable
+05 batch=06 finalize          server=- "mark cluster active" timeout=0

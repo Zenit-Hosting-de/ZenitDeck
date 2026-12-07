@@ -1,0 +1,12 @@
+operation: create
+type: k3s
+destructive: false
+max_failures: 0
+target_version: v1.31.4+k3s1
+summary: Create k3s cluster v1.31.4+k3s1 with 1 control-plane server(s) and 0 worker(s)
+00 batch=01 agent             server=1 "install k3s server v1.31.4+k3s1 on cp-1 (cluster-init)" op={"kind":"install","distribution":"k3s","version":"v1.31.4+k3s1","role":"control-plane","node_name":"cp-1","cluster_init":true,"install":{"cni":"flannel","cluster_cidr":"10.42.0.0/16","service_cidr":"10.43.0.0/16","ingress":"traefik","storage_class":"local-path","secrets_encryption":true}} timeout=900
+01 batch=02 wait_ready        server=1 "wait until cp-1 is Ready" role=control-plane node=cp-1 timeout=600
+02 batch=03 agent             server=1 "read join token from cp-1 (stored encrypted)" op={"kind":"read_join_token","distribution":"k3s"} timeout=120
+03 batch=04 bootstrap         server=1 "install the ZenitDeck cluster agent (full) via cp-1" role=control-plane node=cp-1 timeout=300
+04 batch=05 membership_add    server=1 "add membership cp-1 (control-plane)" role=control-plane node=cp-1 timeout=0
+05 batch=06 finalize          server=- "mark cluster active" timeout=0

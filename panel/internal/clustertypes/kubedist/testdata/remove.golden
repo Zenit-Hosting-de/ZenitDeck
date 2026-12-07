@@ -1,0 +1,17 @@
+operation: remove
+type: k3s
+destructive: true
+max_failures: 0
+target_version: 
+summary: Remove 1 control-plane server(s) and 2 worker(s) from the k3s cluster
+warning: The nodes are not drained: cordon and drain them first, workloads on them are terminated.
+warning: 2 control-plane servers: an even number does not improve etcd fault tolerance; use an odd number.
+00 batch=01 delete_node       server=1 "delete node cp-1 (removes the etcd member)" role=control-plane node=cp-1 timeout=120
+01 batch=02 agent             server=1 "uninstall k3s on cp-1" op={"kind":"uninstall","distribution":"k3s","role":"control-plane","node_name":"cp-1"} timeout=600
+02 batch=03 agent             server=5 "uninstall k3s on w-2" op={"kind":"uninstall","distribution":"k3s","role":"worker","node_name":"w-2"} timeout=600
+03 batch=03 agent             server=6 "uninstall k3s on w-3" op={"kind":"uninstall","distribution":"k3s","role":"worker","node_name":"w-3"} timeout=600
+04 batch=04 delete_node       server=5 "delete node w-2" role=worker node=w-2 timeout=120
+05 batch=04 delete_node       server=6 "delete node w-3" role=worker node=w-3 timeout=120
+06 batch=05 membership_remove server=1 "remove membership cp-1 (control-plane)" role=control-plane node=cp-1 timeout=0
+07 batch=05 membership_remove server=5 "remove membership w-2 (worker)" role=worker node=w-2 timeout=0
+08 batch=05 membership_remove server=6 "remove membership w-3 (worker)" role=worker node=w-3 timeout=0
