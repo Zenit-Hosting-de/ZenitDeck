@@ -29,6 +29,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions"
@@ -283,6 +284,9 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 		Capabilities: caps,
 		AgentTime:    timestamppb.Now(),
 		Inventory:    c.opts.Inventory(ctx),
+		// Lets the panel tell whether signed actions are accepted at the
+		// measured clock offset (clock.max_correction_seconds).
+		ClockMaxCorrectionSeconds: proto.Uint32(uint32(max(c.opts.Config.Clock.MaxCorrectionSeconds, 0))), // #nosec G115 -- validated 0..86400
 	}
 	if err := stream.Send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_Hello{Hello: hello}}); err != nil {
 		if errors.Is(err, io.EOF) {
