@@ -1,0 +1,403 @@
+syntax = "proto3";
+
+package zenitdeck.agent.v1;
+
+// ---------------------------------------------------------------------------
+// Kubernetes provisioning (Phase 2 step 2, docs/ARCHITECTURE.md 4.3, 8, 8.1,
+// docs/SECURITY.md 4.3)
+// ---------------------------------------------------------------------------
+//
+// KubernetesAction is executed by the node agent (agent/internal/k8sprov,
+// handler agent/internal/actions/k8sprov) and requires the local policy
+// capability "kubernetes". It installs, joins, upgrades and removes k3s or
+// RKE2 on the server and manages etcd snapshots.
+//
+// Security properties:
+//   - Never runs the official install scripts (no curl | sh). The agent
+//     downloads the release artifact and its sha256sum file from the
+//     artifact base URL configured locally in agent.json, verifies the
+//     SHA-256 and installs the binary, a systemd unit and a config.yaml
+//     rendered from the validated structured fields below. There is no raw
+//     configuration passthrough.
+//   - Versions must be well-formed (v1.31.4+k3s1, v1.31.4+rke2r1) and allowed
+//     by the local configuration.
+//   - Secrets (join token, S3 secret key, bootstrap manifest) are marked
+//     debug_redact and never appear in logs, progress messages or errors.
+
+// KubernetesDistribution is the Kubernetes distribution.
+enum KubernetesDistribution {
+  KUBERNETES_DISTRIBUTION_UNSPECIFIED = 0;
+  KUBERNETES_DISTRIBUTION_K3S = 1;
+  KUBERNETES_DISTRIBUTION_RKE2 = 2;
+}
+
+// KubernetesNodeRole is the role of the node in the distribution.
+enum KubernetesNodeRole {
+  KUBERNETES_NODE_ROLE_UNSPECIFIED = 0;
+  // Control plane with embedded etcd (k3s server, rke2-server).
+  KUBERNETES_NODE_ROLE_SERVER = 1;
+  // Worker (k3s agent, rke2-agent).
+  KUBERNETES_NODE_ROLE_AGENT = 2;
+}
+
+enum KubernetesPortProtocol {
+  KUBERNETES_PORT_PROTOCOL_UNSPECIFIED = 0;
+  KUBERNETES_PORT_PROTOCOL_TCP = 1;
+  KUBERNETES_PORT_PROTOCOL_UDP = 2;
+}
+
+enum KubernetesTaintEffect {
+  KUBERNETES_TAINT_EFFECT_UNSPECIFIED = 0;
+  KUBERNETES_TAINT_EFFECT_NO_SCHEDULE = 1;
+  KUBERNETES_TAINT_EFFECT_PREFER_NO_SCHEDULE = 2;
+  KUBERNETES_TAINT_EFFECT_NO_EXECUTE = 3;
+}
+
+message KubernetesAction {
+  oneof op {
+    KubernetesPreflight preflight = 1;
+    KubernetesInstallServer install_server = 2;
+    KubernetesInstallAgent install_agent = 3;
+    KubernetesReadJoinToken read_join_token = 4;
+    KubernetesUninstall uninstall = 5;
+    KubernetesUpgrade upgrade = 6;
+    KubernetesNodeStatusRequest node_status = 7;
+    KubernetesEtcdSnapshot etcd_snapshot = 8;
+    KubernetesEtcdSnapshotList etcd_snapshot_list = 9;
+    KubernetesEtcdRestore etcd_restore = 10;
+    KubernetesApplyBootstrapManifest apply_bootstrap_manifest = 11;
+    KubernetesServiceControl service_control = 12;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Preflight
+// ---------------------------------------------------------------------------
+
+message KubernetesPort {
+  // 1-65535.
+  uint32 port = 1;
+  // 0 = single port, otherwise inclusive end of a range (at most 64 ports).
+  uint32 to = 2;
+  KubernetesPortProtocol protocol = 3;
+}
+
+// KubernetesPreflight checks whether the server can become a node. It has no
+// side effects.
+message KubernetesPreflight {
+  KubernetesDistribution distribution = 1;
+  KubernetesNodeRole role = 2;
+  // Ports that must be free. Empty = the defaults of the agent configuration
+  // for distribution and role. At most 32 entries.
+  repeated KubernetesPort ports = 3;
+}
+
+enum KubernetesCheckStatus {
+  KUBERNETES_CHECK_STATUS_UNSPECIFIED = 0;
+  KUBERNETES_CHECK_STATUS_OK = 1;
+  KUBERNETES_CHECK_STATUS_WARNING = 2;
+  KUBERNETES_CHECK_STATUS_FAILED = 3;
+}
+
+// KubernetesCheck is one preflight check. Names: os, arch, kernel, swap,
+// time_sync, ports, existing_install, cgroup, cpu, memory, disk.
+message KubernetesCheck {
+  string name = 1;
+  KubernetesCheckStatus status = 2;
+  string message = 3;
+}
+
+message KubernetesPortCheck {
+  KubernetesPort port = 1;
+  // False if a socket is listening (TCP) or bound (UDP) on the port.
+  bool free = 2;
+}
+
+message KubernetesExistingInstall {
+  KubernetesDistribution distribution = 1;
+  KubernetesNodeRole role = 2;
+  // Version reported by the installed binary ("" if unknown).
+  string version = 3;
+  // systemd ActiveState of the unit ("active", "inactive", ...).
+  string unit_state = 4;
+}
+
+message KubernetesPreflightResult {
+  // True if no check FAILED.
+  bool passed = 1;
+  repeated KubernetesCheck checks = 2;
+  string os_id = 3;
+  string os_version = 4;
+  string kernel = 5;
+  string arch = 6;
+  bool swap_enabled = 7;
+  uint64 swap_total_bytes = 8;
+  bool time_synchronized = 9;
+  string time_sync_service = 10;
+  repeated KubernetesPortCheck ports = 11;
+  // Set if a k3s or RKE2 installation was found.
+  KubernetesExistingInstall existing_install = 12;
+  // 1 or 2 (0 = unknown).
+  uint32 cgroup_version = 13;
+  // Required cgroup controllers that are not available (cgroup v2).
+  repeated string cgroup_missing_controllers = 14;
+  uint32 cpu_count = 15;
+  uint64 memory_total_bytes = 16;
+  // Free space of the file system that holds /var/lib/rancher.
+  uint64 disk_free_bytes = 17;
+}
+
+// ---------------------------------------------------------------------------
+// Node configuration (rendered into /etc/rancher/{k3s,rke2}/config.yaml)
+// ---------------------------------------------------------------------------
+
+message KubernetesTaint {
+  // Label-key syntax: [prefix/]name.
+  string key = 1;
+  // Label-value syntax, may be empty.
+  string value = 2;
+  KubernetesTaintEffect effect = 3;
+}
+
+// KubernetesS3Config is an S3 target for etcd snapshots.
+message KubernetesS3Config {
+  // host or host:port, without scheme.
+  string endpoint = 1;
+  string bucket = 2;
+  // Optional folder inside the bucket.
+  string folder = 3;
+  string region = 4;
+  string access_key = 5;
+  string secret_key = 6 [debug_redact = true];
+  // Plain HTTP instead of HTTPS (only for endpoints in a trusted network).
+  bool insecure_http = 7;
+}
+
+// KubernetesEtcdConfig configures the scheduled etcd snapshots of a server.
+message KubernetesEtcdConfig {
+  // Five-field cron expression, "" = distribution default.
+  string snapshot_schedule_cron = 1;
+  // Number of snapshots kept, 0 = distribution default, at most 1000.
+  uint32 snapshot_retention = 2;
+  bool disable_snapshots = 3;
+  // Optional S3 target for the scheduled snapshots.
+  KubernetesS3Config s3 = 4;
+}
+
+// KubernetesNodeConfig holds the validated configuration of a node. Every
+// field is checked strictly by the agent; server-only fields must be empty
+// for agents (workers).
+message KubernetesNodeConfig {
+  // RFC 1123 DNS label/subdomain, lowercase, at most 63 characters. "" = hostname.
+  string node_name = 1;
+  // At most two addresses (dual stack, one per family).
+  repeated string node_ip = 2;
+  repeated string node_external_ip = 3;
+  // Server only: at most two CIDRs each (dual stack).
+  repeated string cluster_cidr = 4;
+  repeated string service_cidr = 5;
+  repeated string cluster_dns = 6;
+  // Server only. k3s: "flannel" (default) or "none"; rke2: allowed list of
+  // the agent configuration (canal, calico, cilium, flannel, none).
+  string cni = 7;
+  // Server only, k3s: vxlan, host-gw, wireguard-native.
+  string flannel_backend = 8;
+  // Server only: packaged components to disable (allowlist of the agent configuration).
+  repeated string disable = 9;
+  // Server only: additional API server certificate SANs (DNS names or IPs), at most 16.
+  repeated string tls_san = 10;
+  // At most 32 labels (Kubernetes label syntax).
+  map<string, string> node_labels = 11;
+  // At most 16 taints.
+  repeated KubernetesTaint node_taints = 12;
+  // Server only.
+  KubernetesEtcdConfig etcd = 13;
+  // Server only, k3s: enable secrets encryption at rest (always on for rke2).
+  bool secrets_encryption = 14;
+}
+
+// ---------------------------------------------------------------------------
+// Install, upgrade, uninstall
+// ---------------------------------------------------------------------------
+
+// KubernetesInstallServer installs a control plane node (embedded etcd).
+message KubernetesInstallServer {
+  KubernetesDistribution distribution = 1;
+  // v1.31.4+k3s1 (k3s) or v1.31.4+rke2r1 (rke2).
+  string version = 2;
+  // First server of a new cluster (k3s: cluster-init; rke2: no server URL).
+  bool cluster_init = 3;
+  // https://host:port of an existing server; required unless cluster_init.
+  string server_url = 4;
+  // Join token. Required unless cluster_init (then optional: the
+  // distribution generates one, read it with ReadJoinToken).
+  string token = 5 [debug_redact = true];
+  KubernetesNodeConfig config = 6;
+  // Also download and install the airgap image archive.
+  bool airgap_images = 7;
+}
+
+// KubernetesInstallAgent installs a worker node.
+message KubernetesInstallAgent {
+  KubernetesDistribution distribution = 1;
+  string version = 2;
+  string server_url = 3;
+  string token = 4 [debug_redact = true];
+  KubernetesNodeConfig config = 5;
+  bool airgap_images = 6;
+}
+
+message KubernetesUpgrade {
+  KubernetesDistribution distribution = 1;
+  // Target version; downgrades are rejected.
+  string version = 2;
+  bool airgap_images = 3;
+}
+
+// KubernetesUninstall stops the node and removes binaries, units,
+// configuration, network interfaces and data of the distribution.
+message KubernetesUninstall {
+  // Must match the installed distribution (guard against wrong targets).
+  KubernetesDistribution distribution = 1;
+}
+
+enum KubernetesServiceOperation {
+  KUBERNETES_SERVICE_OPERATION_UNSPECIFIED = 0;
+  KUBERNETES_SERVICE_OPERATION_START = 1;
+  KUBERNETES_SERVICE_OPERATION_STOP = 2;
+  KUBERNETES_SERVICE_OPERATION_RESTART = 3;
+}
+
+// KubernetesServiceControl starts, stops or restarts the distribution's unit
+// (steps of restore plans).
+message KubernetesServiceControl {
+  KubernetesDistribution distribution = 1;
+  KubernetesServiceOperation operation = 2;
+}
+
+message KubernetesInstallResult {
+  KubernetesDistribution distribution = 1;
+  KubernetesNodeRole role = 2;
+  string version = 3;
+  // systemd unit name, e.g. "k3s.service".
+  string unit = 4;
+  // ActiveState of the unit after the operation.
+  string unit_state = 5;
+  // False if the requested state was already in place.
+  bool changed = 6;
+  // SHA-256 of the installed binary.
+  string binary_sha256 = 7;
+}
+
+// ---------------------------------------------------------------------------
+// Join token, status
+// ---------------------------------------------------------------------------
+
+// KubernetesReadJoinToken reads the server token of a server node. The token
+// is only returned in the (signed-channel) result and stored encrypted by
+// the panel.
+message KubernetesReadJoinToken {
+  KubernetesDistribution distribution = 1;
+}
+
+message KubernetesJoinToken {
+  KubernetesDistribution distribution = 1;
+  string token = 2 [debug_redact = true];
+}
+
+message KubernetesNodeStatusRequest {}
+
+message KubernetesNodeStatus {
+  bool installed = 1;
+  KubernetesDistribution distribution = 2;
+  KubernetesNodeRole role = 3;
+  string version = 4;
+  string unit = 5;
+  string unit_state = 6;
+  // Servers: /readyz of the local API server answered "ok".
+  bool api_ready = 7;
+  // node-name from the managed config.yaml ("" = hostname).
+  string node_name = 8;
+  // config.yaml was written by ZenitDeck.
+  bool managed_config = 9;
+}
+
+// ---------------------------------------------------------------------------
+// etcd snapshots
+// ---------------------------------------------------------------------------
+
+// KubernetesEtcdSnapshot takes an on-demand snapshot on a server node.
+message KubernetesEtcdSnapshot {
+  KubernetesDistribution distribution = 1;
+  // Snapshot name prefix: [a-z0-9][a-z0-9-]{0,62}.
+  string name = 2;
+  // Optional: upload to S3 instead of keeping it locally only.
+  KubernetesS3Config s3 = 3;
+}
+
+message KubernetesEtcdSnapshotList {
+  KubernetesDistribution distribution = 1;
+  // Optional: list the snapshots in S3.
+  KubernetesS3Config s3 = 2;
+}
+
+message KubernetesEtcdSnapshotInfo {
+  string name = 1;
+  // file:///... or s3://...
+  string location = 2;
+  uint64 size_bytes = 3;
+  // RFC 3339 as reported by the distribution.
+  string created = 4;
+}
+
+message KubernetesEtcdSnapshots {
+  repeated KubernetesEtcdSnapshotInfo snapshots = 1;
+  // Name of the snapshot created by KubernetesEtcdSnapshot ("" for lists).
+  string created_name = 2;
+}
+
+enum KubernetesRestoreMode {
+  KUBERNETES_RESTORE_MODE_UNSPECIFIED = 0;
+  // Restore the snapshot on this server (cluster-reset with restore path).
+  // The unit must be stopped on all servers beforehand (ServiceControl).
+  KUBERNETES_RESTORE_MODE_RESTORE = 1;
+  // Other servers after a restore: move the local etcd data aside and start
+  // the unit so the server rejoins the restored cluster.
+  KUBERNETES_RESTORE_MODE_REJOIN = 2;
+}
+
+message KubernetesEtcdRestore {
+  KubernetesDistribution distribution = 1;
+  KubernetesRestoreMode mode = 2;
+  // RESTORE: snapshot file name (local snapshot directory or S3 object name).
+  string snapshot = 3;
+  // RESTORE: restore from S3.
+  KubernetesS3Config s3 = 4;
+}
+
+message KubernetesEtcdRestoreResult {
+  KubernetesRestoreMode mode = 1;
+  string snapshot = 2;
+  string unit_state = 3;
+  // REJOIN: where the previous etcd data was moved.
+  string moved_data_dir = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Bootstrap manifest
+// ---------------------------------------------------------------------------
+
+// KubernetesApplyBootstrapManifest applies a manifest (typically the cluster
+// agent) with the node's local admin kubeconfig and the bundled kubectl
+// (k3s kubectl / /var/lib/rancher/rke2/bin/kubectl). Server nodes only.
+message KubernetesApplyBootstrapManifest {
+  KubernetesDistribution distribution = 1;
+  // UTF-8 YAML; size limited by the agent configuration (default 1 MiB).
+  // May contain secrets (enrollment token of the cluster agent).
+  bytes yaml = 2 [debug_redact = true];
+}
+
+message KubernetesManifestApplyResult {
+  // kubectl output lines ("namespace/zenitdeck created"), at most 256.
+  repeated string objects = 1;
+}

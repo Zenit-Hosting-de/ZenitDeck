@@ -1,0 +1,46 @@
+table ip filter {
+	chain INPUT {
+		type filter hook input priority filter; policy accept;
+		iifname "docker0" accept
+	}
+	chain DOCKER-USER {
+		return
+	}
+}
+table inet zenitdeck {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		ct state established,related accept comment "zenitdeck:base"
+		iif "lo" accept comment "zenitdeck:base"
+		icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept comment "zenitdeck:base"
+		tcp dport 22 accept comment "zenitdeck:ssh SSH from anywhere"
+		ip saddr { 10.0.0.0/8, 192.168.1.10 } tcp dport { 80, 443, 8000-8080 } accept comment "zenitdeck:web"
+		ip6 saddr fd00::/8 tcp dport { 80, 443, 8000-8080 } accept comment "zenitdeck:web"
+		meta l4proto { icmp, ipv6-icmp } accept comment "zenitdeck:icmp"
+		ip saddr 203.0.113.7 log prefix "zenitdeck:bad " drop comment "zenitdeck:bad"
+		iifname "eth1" udp dport 51820 reject with icmpx port-unreachable comment "zenitdeck:wg"
+		tcp dport 3306 accept
+		tcp dport 5432 counter packets 0 bytes 0 accept comment "zenitdeck:pg"
+		tcp dport 6379 accept comment "zenitdeck:redis"
+		udp dport 6379 accept comment "zenitdeck:redis"
+	}
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		ct state established,related accept comment "zenitdeck:base"
+	}
+	chain output {
+		type filter hook output priority filter; policy accept;
+		ip daddr 198.51.100.0/24 tcp dport 25 reject comment "zenitdeck:no-smtp"
+	}
+}
+table inet f2b-table {
+	set addr-set-sshd {
+		type ipv4_addr
+		elements = { 192.0.2.1, 192.0.2.2,
+			     192.0.2.3 }
+	}
+	chain f2b-chain {
+		type filter hook input priority filter - 1; policy accept;
+		tcp dport 22 ip saddr @addr-set-sshd reject
+	}
+}

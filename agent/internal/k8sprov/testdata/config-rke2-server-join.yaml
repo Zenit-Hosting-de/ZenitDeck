@@ -1,0 +1,6 @@
+# Managed by ZenitDeck (agent k8sprov). Manual changes are overwritten.
+server: "https://10.0.0.11:9345"
+token: "K10abc::server:def"
+node-name: "cp-2"
+etcd-disable-snapshots: true
+write-kubeconfig-mode: "0600"

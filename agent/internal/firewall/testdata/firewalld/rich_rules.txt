@@ -1,0 +1,10 @@
+rule priority="-32000" family="ipv4" source address="10.0.0.0/8" port port="22" protocol="tcp" accept
+rule priority="-32000" family="ipv6" source address="fd00::/8" port port="22" protocol="tcp" accept
+rule priority="-31999" port port="80" protocol="tcp" accept
+rule priority="-31999" port port="443" protocol="tcp" accept
+rule priority="-31998" family="ipv4" source address="203.0.113.7" log prefix="zenitdeck:bad " level="info" drop
+rule priority="-31997" family="ipv4" protocol value="icmp" accept
+rule priority="-31997" family="ipv6" protocol value="ipv6-icmp" accept
+rule priority="-31996" port port="5000-5010" protocol="udp" reject
+rule priority="-31996" family="ipv4" source address="192.0.2.0/24" port port="5000-5010" protocol="udp" reject
+rule family="ipv4" source address="192.0.2.50" service name="http" accept

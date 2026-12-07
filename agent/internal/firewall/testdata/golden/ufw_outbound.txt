@@ -1,0 +1,4 @@
+# delete all rules with comment zenitdeck:*
+ufw default allow incoming
+ufw prepend reject out proto tcp from any to 198.51.100.0/24 port 25 comment zenitdeck:no-smtp
+ufw prepend allow in on eth1 proto udp from any to any port 51820:51821 comment zenitdeck:wg

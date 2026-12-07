@@ -1,0 +1,18 @@
+# managed by ZenitDeck - changes are overwritten
+table inet zenitdeck {}
+delete table inet zenitdeck
+table inet zenitdeck {
+	chain input {
+		type filter hook input priority filter; policy accept;
+		ct state established,related accept comment "zenitdeck:base"
+		iif "lo" accept comment "zenitdeck:base"
+		icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept comment "zenitdeck:base"
+	}
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		ct state established,related accept comment "zenitdeck:base"
+	}
+	chain output {
+		type filter hook output priority filter; policy accept;
+	}
+}

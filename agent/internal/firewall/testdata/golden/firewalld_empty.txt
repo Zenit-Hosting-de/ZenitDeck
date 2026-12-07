@@ -1,0 +1,2 @@
+# remove rich rules with priority -32000..-31501 from zone public
+firewall-cmd --reload

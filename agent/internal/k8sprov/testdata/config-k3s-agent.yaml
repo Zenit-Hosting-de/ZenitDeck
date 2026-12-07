@@ -1,0 +1,8 @@
+# Managed by ZenitDeck (agent k8sprov). Manual changes are overwritten.
+server: "https://k8s.example.org:6443"
+token: "K10abc::server:def"
+node-name: "worker-1"
+node-ip:
+  - "10.0.0.21"
+node-label:
+  - "node.kubernetes.io/role=worker"

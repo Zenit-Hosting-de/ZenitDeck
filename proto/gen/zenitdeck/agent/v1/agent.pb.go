@@ -1815,6 +1815,7 @@ type ActionEnvelope struct {
 	//	*ActionEnvelope_Users
 	//	*ActionEnvelope_SshKeys
 	//	*ActionEnvelope_Firewall
+	//	*ActionEnvelope_Kubernetes
 	Action        isActionEnvelope_Action `protobuf_oneof:"action"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2032,6 +2033,15 @@ func (x *ActionEnvelope) GetFirewall() *FirewallAction {
 	return nil
 }
 
+func (x *ActionEnvelope) GetKubernetes() *KubernetesAction {
+	if x != nil {
+		if x, ok := x.Action.(*ActionEnvelope_Kubernetes); ok {
+			return x.Kubernetes
+		}
+	}
+	return nil
+}
+
 type isActionEnvelope_Action interface {
 	isActionEnvelope_Action()
 }
@@ -2097,6 +2107,11 @@ type ActionEnvelope_Firewall struct {
 	Firewall *FirewallAction `protobuf:"bytes,60,opt,name=firewall,proto3,oneof"`
 }
 
+type ActionEnvelope_Kubernetes struct {
+	// Kubernetes provisioning (kubernetes.proto), fields 70-79.
+	Kubernetes *KubernetesAction `protobuf:"bytes,70,opt,name=kubernetes,proto3,oneof"`
+}
+
 func (*ActionEnvelope_Ping) isActionEnvelope_Action() {}
 
 func (*ActionEnvelope_Inventory) isActionEnvelope_Action() {}
@@ -2124,6 +2139,8 @@ func (*ActionEnvelope_Users) isActionEnvelope_Action() {}
 func (*ActionEnvelope_SshKeys) isActionEnvelope_Action() {}
 
 func (*ActionEnvelope_Firewall) isActionEnvelope_Action() {}
+
+func (*ActionEnvelope_Kubernetes) isActionEnvelope_Action() {}
 
 type PingAction struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2349,6 +2366,13 @@ type ActionResult struct {
 	//	*ActionResult_FirewallState
 	//	*ActionResult_FirewallApply
 	//	*ActionResult_FirewallPlan
+	//	*ActionResult_KubernetesPreflight
+	//	*ActionResult_KubernetesInstall
+	//	*ActionResult_KubernetesJoinToken
+	//	*ActionResult_KubernetesNodeStatus
+	//	*ActionResult_KubernetesEtcdSnapshots
+	//	*ActionResult_KubernetesEtcdRestore
+	//	*ActionResult_KubernetesManifest
 	Result        isActionResult_Result `protobuf_oneof:"result"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2565,6 +2589,69 @@ func (x *ActionResult) GetFirewallPlan() *FirewallPlanResult {
 	return nil
 }
 
+func (x *ActionResult) GetKubernetesPreflight() *KubernetesPreflightResult {
+	if x != nil {
+		if x, ok := x.Result.(*ActionResult_KubernetesPreflight); ok {
+			return x.KubernetesPreflight
+		}
+	}
+	return nil
+}
+
+func (x *ActionResult) GetKubernetesInstall() *KubernetesInstallResult {
+	if x != nil {
+		if x, ok := x.Result.(*ActionResult_KubernetesInstall); ok {
+			return x.KubernetesInstall
+		}
+	}
+	return nil
+}
+
+func (x *ActionResult) GetKubernetesJoinToken() *KubernetesJoinToken {
+	if x != nil {
+		if x, ok := x.Result.(*ActionResult_KubernetesJoinToken); ok {
+			return x.KubernetesJoinToken
+		}
+	}
+	return nil
+}
+
+func (x *ActionResult) GetKubernetesNodeStatus() *KubernetesNodeStatus {
+	if x != nil {
+		if x, ok := x.Result.(*ActionResult_KubernetesNodeStatus); ok {
+			return x.KubernetesNodeStatus
+		}
+	}
+	return nil
+}
+
+func (x *ActionResult) GetKubernetesEtcdSnapshots() *KubernetesEtcdSnapshots {
+	if x != nil {
+		if x, ok := x.Result.(*ActionResult_KubernetesEtcdSnapshots); ok {
+			return x.KubernetesEtcdSnapshots
+		}
+	}
+	return nil
+}
+
+func (x *ActionResult) GetKubernetesEtcdRestore() *KubernetesEtcdRestoreResult {
+	if x != nil {
+		if x, ok := x.Result.(*ActionResult_KubernetesEtcdRestore); ok {
+			return x.KubernetesEtcdRestore
+		}
+	}
+	return nil
+}
+
+func (x *ActionResult) GetKubernetesManifest() *KubernetesManifestApplyResult {
+	if x != nil {
+		if x, ok := x.Result.(*ActionResult_KubernetesManifest); ok {
+			return x.KubernetesManifest
+		}
+	}
+	return nil
+}
+
 type isActionResult_Result interface {
 	isActionResult_Result()
 }
@@ -2640,6 +2727,35 @@ type ActionResult_FirewallPlan struct {
 	FirewallPlan *FirewallPlanResult `protobuf:"bytes,62,opt,name=firewall_plan,json=firewallPlan,proto3,oneof"`
 }
 
+type ActionResult_KubernetesPreflight struct {
+	// Kubernetes provisioning (kubernetes.proto), fields 70-79.
+	KubernetesPreflight *KubernetesPreflightResult `protobuf:"bytes,70,opt,name=kubernetes_preflight,json=kubernetesPreflight,proto3,oneof"`
+}
+
+type ActionResult_KubernetesInstall struct {
+	KubernetesInstall *KubernetesInstallResult `protobuf:"bytes,71,opt,name=kubernetes_install,json=kubernetesInstall,proto3,oneof"`
+}
+
+type ActionResult_KubernetesJoinToken struct {
+	KubernetesJoinToken *KubernetesJoinToken `protobuf:"bytes,72,opt,name=kubernetes_join_token,json=kubernetesJoinToken,proto3,oneof"`
+}
+
+type ActionResult_KubernetesNodeStatus struct {
+	KubernetesNodeStatus *KubernetesNodeStatus `protobuf:"bytes,73,opt,name=kubernetes_node_status,json=kubernetesNodeStatus,proto3,oneof"`
+}
+
+type ActionResult_KubernetesEtcdSnapshots struct {
+	KubernetesEtcdSnapshots *KubernetesEtcdSnapshots `protobuf:"bytes,74,opt,name=kubernetes_etcd_snapshots,json=kubernetesEtcdSnapshots,proto3,oneof"`
+}
+
+type ActionResult_KubernetesEtcdRestore struct {
+	KubernetesEtcdRestore *KubernetesEtcdRestoreResult `protobuf:"bytes,75,opt,name=kubernetes_etcd_restore,json=kubernetesEtcdRestore,proto3,oneof"`
+}
+
+type ActionResult_KubernetesManifest struct {
+	KubernetesManifest *KubernetesManifestApplyResult `protobuf:"bytes,76,opt,name=kubernetes_manifest,json=kubernetesManifest,proto3,oneof"`
+}
+
 func (*ActionResult_Ping) isActionResult_Result() {}
 
 func (*ActionResult_Inventory) isActionResult_Result() {}
@@ -2673,6 +2789,20 @@ func (*ActionResult_FirewallState) isActionResult_Result() {}
 func (*ActionResult_FirewallApply) isActionResult_Result() {}
 
 func (*ActionResult_FirewallPlan) isActionResult_Result() {}
+
+func (*ActionResult_KubernetesPreflight) isActionResult_Result() {}
+
+func (*ActionResult_KubernetesInstall) isActionResult_Result() {}
+
+func (*ActionResult_KubernetesJoinToken) isActionResult_Result() {}
+
+func (*ActionResult_KubernetesNodeStatus) isActionResult_Result() {}
+
+func (*ActionResult_KubernetesEtcdSnapshots) isActionResult_Result() {}
+
+func (*ActionResult_KubernetesEtcdRestore) isActionResult_Result() {}
+
+func (*ActionResult_KubernetesManifest) isActionResult_Result() {}
 
 type PingResult struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2730,7 +2860,7 @@ var File_zenitdeck_agent_v1_agent_proto protoreflect.FileDescriptor
 
 const file_zenitdeck_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x1ezenitdeck/agent/v1/agent.proto\x12\x12zenitdeck.agent.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a%zenitdeck/agent/v1/config_state.proto\x1a!zenitdeck/agent/v1/firewall.proto\x1a zenitdeck/agent/v1/metrics.proto\x1a!zenitdeck/agent/v1/packages.proto\x1a!zenitdeck/agent/v1/services.proto\x1a zenitdeck/agent/v1/streams.proto\x1a!zenitdeck/agent/v1/terminal.proto\x1a\x1ezenitdeck/agent/v1/users.proto\"\xb0\x01\n" +
+	"\x1ezenitdeck/agent/v1/agent.proto\x12\x12zenitdeck.agent.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a%zenitdeck/agent/v1/config_state.proto\x1a!zenitdeck/agent/v1/firewall.proto\x1a#zenitdeck/agent/v1/kubernetes.proto\x1a zenitdeck/agent/v1/metrics.proto\x1a!zenitdeck/agent/v1/packages.proto\x1a!zenitdeck/agent/v1/services.proto\x1a zenitdeck/agent/v1/streams.proto\x1a!zenitdeck/agent/v1/terminal.proto\x1a\x1ezenitdeck/agent/v1/users.proto\"\xb0\x01\n" +
 	"\x0fRegisterRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x17\n" +
 	"\acsr_pem\x18\x02 \x01(\fR\x06csrPem\x121\n" +
@@ -2864,7 +2994,8 @@ const file_zenitdeck_agent_v1_agent_proto_rawDesc = "" +
 	"\fSignedAction\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\x12\x1c\n" +
 	"\tsignature\x18\x02 \x01(\fR\tsignature\x12\x15\n" +
-	"\x06key_id\x18\x03 \x01(\tR\x05keyId\"\xc8\t\n" +
+	"\x06key_id\x18\x03 \x01(\tR\x05keyId\"\x90\n" +
+	"\n" +
 	"\x0eActionEnvelope\x12\x1b\n" +
 	"\taction_id\x18\x01 \x01(\tR\bactionId\x12\x19\n" +
 	"\bagent_id\x18\x02 \x01(\tR\aagentId\x127\n" +
@@ -2888,7 +3019,10 @@ const file_zenitdeck_agent_v1_agent_proto_rawDesc = "" +
 	"\x13time_sync_configure\x18+ \x01(\v2%.zenitdeck.agent.v1.TimeSyncConfigureH\x00R\x11timeSyncConfigure\x126\n" +
 	"\x05users\x182 \x01(\v2\x1e.zenitdeck.agent.v1.UserActionH\x00R\x05users\x12=\n" +
 	"\bssh_keys\x183 \x01(\v2 .zenitdeck.agent.v1.SSHKeyActionH\x00R\asshKeys\x12@\n" +
-	"\bfirewall\x18< \x01(\v2\".zenitdeck.agent.v1.FirewallActionH\x00R\bfirewallB\b\n" +
+	"\bfirewall\x18< \x01(\v2\".zenitdeck.agent.v1.FirewallActionH\x00R\bfirewall\x12F\n" +
+	"\n" +
+	"kubernetes\x18F \x01(\v2$.zenitdeck.agent.v1.KubernetesActionH\x00R\n" +
+	"kubernetesB\b\n" +
 	"\x06action\"&\n" +
 	"\n" +
 	"PingAction\x12\x18\n" +
@@ -2901,8 +3035,7 @@ const file_zenitdeck_agent_v1_agent_proto_rawDesc = "" +
 	"\x0eActionProgress\x12\x1b\n" +
 	"\taction_id\x18\x01 \x01(\tR\bactionId\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x18\n" +
-	"\apercent\x18\x03 \x01(\rR\apercent\"\x8c\n" +
-	"\n" +
+	"\apercent\x18\x03 \x01(\rR\apercent\"\xcb\x0f\n" +
 	"\fActionResult\x12\x1b\n" +
 	"\taction_id\x18\x01 \x01(\tR\bactionId\x128\n" +
 	"\x06status\x18\x02 \x01(\x0e2 .zenitdeck.agent.v1.ResultStatusR\x06status\x12\x14\n" +
@@ -2926,7 +3059,14 @@ const file_zenitdeck_agent_v1_agent_proto_rawDesc = "" +
 	"\x0fauthorized_keys\x184 \x01(\v2\".zenitdeck.agent.v1.AuthorizedKeysH\x00R\x0eauthorizedKeys\x12J\n" +
 	"\x0efirewall_state\x18< \x01(\v2!.zenitdeck.agent.v1.FirewallStateH\x00R\rfirewallState\x12P\n" +
 	"\x0efirewall_apply\x18= \x01(\v2'.zenitdeck.agent.v1.FirewallApplyResultH\x00R\rfirewallApply\x12M\n" +
-	"\rfirewall_plan\x18> \x01(\v2&.zenitdeck.agent.v1.FirewallPlanResultH\x00R\ffirewallPlanB\b\n" +
+	"\rfirewall_plan\x18> \x01(\v2&.zenitdeck.agent.v1.FirewallPlanResultH\x00R\ffirewallPlan\x12b\n" +
+	"\x14kubernetes_preflight\x18F \x01(\v2-.zenitdeck.agent.v1.KubernetesPreflightResultH\x00R\x13kubernetesPreflight\x12\\\n" +
+	"\x12kubernetes_install\x18G \x01(\v2+.zenitdeck.agent.v1.KubernetesInstallResultH\x00R\x11kubernetesInstall\x12]\n" +
+	"\x15kubernetes_join_token\x18H \x01(\v2'.zenitdeck.agent.v1.KubernetesJoinTokenH\x00R\x13kubernetesJoinToken\x12`\n" +
+	"\x16kubernetes_node_status\x18I \x01(\v2(.zenitdeck.agent.v1.KubernetesNodeStatusH\x00R\x14kubernetesNodeStatus\x12i\n" +
+	"\x19kubernetes_etcd_snapshots\x18J \x01(\v2+.zenitdeck.agent.v1.KubernetesEtcdSnapshotsH\x00R\x17kubernetesEtcdSnapshots\x12i\n" +
+	"\x17kubernetes_etcd_restore\x18K \x01(\v2/.zenitdeck.agent.v1.KubernetesEtcdRestoreResultH\x00R\x15kubernetesEtcdRestore\x12d\n" +
+	"\x13kubernetes_manifest\x18L \x01(\v21.zenitdeck.agent.v1.KubernetesManifestApplyResultH\x00R\x12kubernetesManifestB\b\n" +
 	"\x06result\"a\n" +
 	"\n" +
 	"PingResult\x12\x18\n" +
@@ -2969,68 +3109,76 @@ func file_zenitdeck_agent_v1_agent_proto_rawDescGZIP() []byte {
 var file_zenitdeck_agent_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
 var file_zenitdeck_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
 var file_zenitdeck_agent_v1_agent_proto_goTypes = []any{
-	(AgentKind)(0),                // 0: zenitdeck.agent.v1.AgentKind
-	(AckStatus)(0),                // 1: zenitdeck.agent.v1.AckStatus
-	(ResultStatus)(0),             // 2: zenitdeck.agent.v1.ResultStatus
-	(*RegisterRequest)(nil),       // 3: zenitdeck.agent.v1.RegisterRequest
-	(*RegisterResponse)(nil),      // 4: zenitdeck.agent.v1.RegisterResponse
-	(*SigningKey)(nil),            // 5: zenitdeck.agent.v1.SigningKey
-	(*AgentMessage)(nil),          // 6: zenitdeck.agent.v1.AgentMessage
-	(*PanelMessage)(nil),          // 7: zenitdeck.agent.v1.PanelMessage
-	(*Hello)(nil),                 // 8: zenitdeck.agent.v1.Hello
-	(*Capabilities)(nil),          // 9: zenitdeck.agent.v1.Capabilities
-	(*Welcome)(nil),               // 10: zenitdeck.agent.v1.Welcome
-	(*Heartbeat)(nil),             // 11: zenitdeck.agent.v1.Heartbeat
-	(*Inventory)(nil),             // 12: zenitdeck.agent.v1.Inventory
-	(*NetworkInterface)(nil),      // 13: zenitdeck.agent.v1.NetworkInterface
-	(*Event)(nil),                 // 14: zenitdeck.agent.v1.Event
-	(*CertificateRequest)(nil),    // 15: zenitdeck.agent.v1.CertificateRequest
-	(*CertificateRenewal)(nil),    // 16: zenitdeck.agent.v1.CertificateRenewal
-	(*SigningKeysUpdate)(nil),     // 17: zenitdeck.agent.v1.SigningKeysUpdate
-	(*SigningKeySet)(nil),         // 18: zenitdeck.agent.v1.SigningKeySet
-	(*SignedKeySet)(nil),          // 19: zenitdeck.agent.v1.SignedKeySet
-	(*OpenStream)(nil),            // 20: zenitdeck.agent.v1.OpenStream
-	(*Cancel)(nil),                // 21: zenitdeck.agent.v1.Cancel
-	(*SignedAction)(nil),          // 22: zenitdeck.agent.v1.SignedAction
-	(*ActionEnvelope)(nil),        // 23: zenitdeck.agent.v1.ActionEnvelope
-	(*PingAction)(nil),            // 24: zenitdeck.agent.v1.PingAction
-	(*InventoryAction)(nil),       // 25: zenitdeck.agent.v1.InventoryAction
-	(*ActionAck)(nil),             // 26: zenitdeck.agent.v1.ActionAck
-	(*ActionProgress)(nil),        // 27: zenitdeck.agent.v1.ActionProgress
-	(*ActionResult)(nil),          // 28: zenitdeck.agent.v1.ActionResult
-	(*PingResult)(nil),            // 29: zenitdeck.agent.v1.PingResult
-	nil,                           // 30: zenitdeck.agent.v1.Event.AttributesEntry
-	(*MetricsBatch)(nil),          // 31: zenitdeck.agent.v1.MetricsBatch
-	(*timestamppb.Timestamp)(nil), // 32: google.protobuf.Timestamp
-	(StreamPurpose)(0),            // 33: zenitdeck.agent.v1.StreamPurpose
-	(*ServiceAction)(nil),         // 34: zenitdeck.agent.v1.ServiceAction
-	(*JournalQuery)(nil),          // 35: zenitdeck.agent.v1.JournalQuery
-	(*JournalFollow)(nil),         // 36: zenitdeck.agent.v1.JournalFollow
-	(*PackageAction)(nil),         // 37: zenitdeck.agent.v1.PackageAction
-	(*TerminalOpen)(nil),          // 38: zenitdeck.agent.v1.TerminalOpen
-	(*SysctlAction)(nil),          // 39: zenitdeck.agent.v1.SysctlAction
-	(*TimeSyncAction)(nil),        // 40: zenitdeck.agent.v1.TimeSyncAction
-	(*PackageStateAction)(nil),    // 41: zenitdeck.agent.v1.PackageStateAction
-	(*TimeSyncConfigure)(nil),     // 42: zenitdeck.agent.v1.TimeSyncConfigure
-	(*UserAction)(nil),            // 43: zenitdeck.agent.v1.UserAction
-	(*SSHKeyAction)(nil),          // 44: zenitdeck.agent.v1.SSHKeyAction
-	(*FirewallAction)(nil),        // 45: zenitdeck.agent.v1.FirewallAction
-	(*UnitList)(nil),              // 46: zenitdeck.agent.v1.UnitList
-	(*Unit)(nil),                  // 47: zenitdeck.agent.v1.Unit
-	(*JournalEntries)(nil),        // 48: zenitdeck.agent.v1.JournalEntries
-	(*UpgradeList)(nil),           // 49: zenitdeck.agent.v1.UpgradeList
-	(*UpgradeReport)(nil),         // 50: zenitdeck.agent.v1.UpgradeReport
-	(*RebootInfo)(nil),            // 51: zenitdeck.agent.v1.RebootInfo
-	(*SysctlValues)(nil),          // 52: zenitdeck.agent.v1.SysctlValues
-	(*TimeSyncStatus)(nil),        // 53: zenitdeck.agent.v1.TimeSyncStatus
-	(*PackageStates)(nil),         // 54: zenitdeck.agent.v1.PackageStates
-	(*UserList)(nil),              // 55: zenitdeck.agent.v1.UserList
-	(*GroupList)(nil),             // 56: zenitdeck.agent.v1.GroupList
-	(*AuthorizedKeys)(nil),        // 57: zenitdeck.agent.v1.AuthorizedKeys
-	(*FirewallState)(nil),         // 58: zenitdeck.agent.v1.FirewallState
-	(*FirewallApplyResult)(nil),   // 59: zenitdeck.agent.v1.FirewallApplyResult
-	(*FirewallPlanResult)(nil),    // 60: zenitdeck.agent.v1.FirewallPlanResult
-	(*StreamFrame)(nil),           // 61: zenitdeck.agent.v1.StreamFrame
+	(AgentKind)(0),                        // 0: zenitdeck.agent.v1.AgentKind
+	(AckStatus)(0),                        // 1: zenitdeck.agent.v1.AckStatus
+	(ResultStatus)(0),                     // 2: zenitdeck.agent.v1.ResultStatus
+	(*RegisterRequest)(nil),               // 3: zenitdeck.agent.v1.RegisterRequest
+	(*RegisterResponse)(nil),              // 4: zenitdeck.agent.v1.RegisterResponse
+	(*SigningKey)(nil),                    // 5: zenitdeck.agent.v1.SigningKey
+	(*AgentMessage)(nil),                  // 6: zenitdeck.agent.v1.AgentMessage
+	(*PanelMessage)(nil),                  // 7: zenitdeck.agent.v1.PanelMessage
+	(*Hello)(nil),                         // 8: zenitdeck.agent.v1.Hello
+	(*Capabilities)(nil),                  // 9: zenitdeck.agent.v1.Capabilities
+	(*Welcome)(nil),                       // 10: zenitdeck.agent.v1.Welcome
+	(*Heartbeat)(nil),                     // 11: zenitdeck.agent.v1.Heartbeat
+	(*Inventory)(nil),                     // 12: zenitdeck.agent.v1.Inventory
+	(*NetworkInterface)(nil),              // 13: zenitdeck.agent.v1.NetworkInterface
+	(*Event)(nil),                         // 14: zenitdeck.agent.v1.Event
+	(*CertificateRequest)(nil),            // 15: zenitdeck.agent.v1.CertificateRequest
+	(*CertificateRenewal)(nil),            // 16: zenitdeck.agent.v1.CertificateRenewal
+	(*SigningKeysUpdate)(nil),             // 17: zenitdeck.agent.v1.SigningKeysUpdate
+	(*SigningKeySet)(nil),                 // 18: zenitdeck.agent.v1.SigningKeySet
+	(*SignedKeySet)(nil),                  // 19: zenitdeck.agent.v1.SignedKeySet
+	(*OpenStream)(nil),                    // 20: zenitdeck.agent.v1.OpenStream
+	(*Cancel)(nil),                        // 21: zenitdeck.agent.v1.Cancel
+	(*SignedAction)(nil),                  // 22: zenitdeck.agent.v1.SignedAction
+	(*ActionEnvelope)(nil),                // 23: zenitdeck.agent.v1.ActionEnvelope
+	(*PingAction)(nil),                    // 24: zenitdeck.agent.v1.PingAction
+	(*InventoryAction)(nil),               // 25: zenitdeck.agent.v1.InventoryAction
+	(*ActionAck)(nil),                     // 26: zenitdeck.agent.v1.ActionAck
+	(*ActionProgress)(nil),                // 27: zenitdeck.agent.v1.ActionProgress
+	(*ActionResult)(nil),                  // 28: zenitdeck.agent.v1.ActionResult
+	(*PingResult)(nil),                    // 29: zenitdeck.agent.v1.PingResult
+	nil,                                   // 30: zenitdeck.agent.v1.Event.AttributesEntry
+	(*MetricsBatch)(nil),                  // 31: zenitdeck.agent.v1.MetricsBatch
+	(*timestamppb.Timestamp)(nil),         // 32: google.protobuf.Timestamp
+	(StreamPurpose)(0),                    // 33: zenitdeck.agent.v1.StreamPurpose
+	(*ServiceAction)(nil),                 // 34: zenitdeck.agent.v1.ServiceAction
+	(*JournalQuery)(nil),                  // 35: zenitdeck.agent.v1.JournalQuery
+	(*JournalFollow)(nil),                 // 36: zenitdeck.agent.v1.JournalFollow
+	(*PackageAction)(nil),                 // 37: zenitdeck.agent.v1.PackageAction
+	(*TerminalOpen)(nil),                  // 38: zenitdeck.agent.v1.TerminalOpen
+	(*SysctlAction)(nil),                  // 39: zenitdeck.agent.v1.SysctlAction
+	(*TimeSyncAction)(nil),                // 40: zenitdeck.agent.v1.TimeSyncAction
+	(*PackageStateAction)(nil),            // 41: zenitdeck.agent.v1.PackageStateAction
+	(*TimeSyncConfigure)(nil),             // 42: zenitdeck.agent.v1.TimeSyncConfigure
+	(*UserAction)(nil),                    // 43: zenitdeck.agent.v1.UserAction
+	(*SSHKeyAction)(nil),                  // 44: zenitdeck.agent.v1.SSHKeyAction
+	(*FirewallAction)(nil),                // 45: zenitdeck.agent.v1.FirewallAction
+	(*KubernetesAction)(nil),              // 46: zenitdeck.agent.v1.KubernetesAction
+	(*UnitList)(nil),                      // 47: zenitdeck.agent.v1.UnitList
+	(*Unit)(nil),                          // 48: zenitdeck.agent.v1.Unit
+	(*JournalEntries)(nil),                // 49: zenitdeck.agent.v1.JournalEntries
+	(*UpgradeList)(nil),                   // 50: zenitdeck.agent.v1.UpgradeList
+	(*UpgradeReport)(nil),                 // 51: zenitdeck.agent.v1.UpgradeReport
+	(*RebootInfo)(nil),                    // 52: zenitdeck.agent.v1.RebootInfo
+	(*SysctlValues)(nil),                  // 53: zenitdeck.agent.v1.SysctlValues
+	(*TimeSyncStatus)(nil),                // 54: zenitdeck.agent.v1.TimeSyncStatus
+	(*PackageStates)(nil),                 // 55: zenitdeck.agent.v1.PackageStates
+	(*UserList)(nil),                      // 56: zenitdeck.agent.v1.UserList
+	(*GroupList)(nil),                     // 57: zenitdeck.agent.v1.GroupList
+	(*AuthorizedKeys)(nil),                // 58: zenitdeck.agent.v1.AuthorizedKeys
+	(*FirewallState)(nil),                 // 59: zenitdeck.agent.v1.FirewallState
+	(*FirewallApplyResult)(nil),           // 60: zenitdeck.agent.v1.FirewallApplyResult
+	(*FirewallPlanResult)(nil),            // 61: zenitdeck.agent.v1.FirewallPlanResult
+	(*KubernetesPreflightResult)(nil),     // 62: zenitdeck.agent.v1.KubernetesPreflightResult
+	(*KubernetesInstallResult)(nil),       // 63: zenitdeck.agent.v1.KubernetesInstallResult
+	(*KubernetesJoinToken)(nil),           // 64: zenitdeck.agent.v1.KubernetesJoinToken
+	(*KubernetesNodeStatus)(nil),          // 65: zenitdeck.agent.v1.KubernetesNodeStatus
+	(*KubernetesEtcdSnapshots)(nil),       // 66: zenitdeck.agent.v1.KubernetesEtcdSnapshots
+	(*KubernetesEtcdRestoreResult)(nil),   // 67: zenitdeck.agent.v1.KubernetesEtcdRestoreResult
+	(*KubernetesManifestApplyResult)(nil), // 68: zenitdeck.agent.v1.KubernetesManifestApplyResult
+	(*StreamFrame)(nil),                   // 69: zenitdeck.agent.v1.StreamFrame
 }
 var file_zenitdeck_agent_v1_agent_proto_depIdxs = []int32{
 	0,  // 0: zenitdeck.agent.v1.RegisterRequest.kind:type_name -> zenitdeck.agent.v1.AgentKind
@@ -3082,37 +3230,45 @@ var file_zenitdeck_agent_v1_agent_proto_depIdxs = []int32{
 	43, // 46: zenitdeck.agent.v1.ActionEnvelope.users:type_name -> zenitdeck.agent.v1.UserAction
 	44, // 47: zenitdeck.agent.v1.ActionEnvelope.ssh_keys:type_name -> zenitdeck.agent.v1.SSHKeyAction
 	45, // 48: zenitdeck.agent.v1.ActionEnvelope.firewall:type_name -> zenitdeck.agent.v1.FirewallAction
-	1,  // 49: zenitdeck.agent.v1.ActionAck.status:type_name -> zenitdeck.agent.v1.AckStatus
-	2,  // 50: zenitdeck.agent.v1.ActionResult.status:type_name -> zenitdeck.agent.v1.ResultStatus
-	29, // 51: zenitdeck.agent.v1.ActionResult.ping:type_name -> zenitdeck.agent.v1.PingResult
-	12, // 52: zenitdeck.agent.v1.ActionResult.inventory:type_name -> zenitdeck.agent.v1.Inventory
-	46, // 53: zenitdeck.agent.v1.ActionResult.units:type_name -> zenitdeck.agent.v1.UnitList
-	47, // 54: zenitdeck.agent.v1.ActionResult.unit:type_name -> zenitdeck.agent.v1.Unit
-	48, // 55: zenitdeck.agent.v1.ActionResult.journal:type_name -> zenitdeck.agent.v1.JournalEntries
-	49, // 56: zenitdeck.agent.v1.ActionResult.upgrades:type_name -> zenitdeck.agent.v1.UpgradeList
-	50, // 57: zenitdeck.agent.v1.ActionResult.upgrade_report:type_name -> zenitdeck.agent.v1.UpgradeReport
-	51, // 58: zenitdeck.agent.v1.ActionResult.reboot_info:type_name -> zenitdeck.agent.v1.RebootInfo
-	52, // 59: zenitdeck.agent.v1.ActionResult.sysctl_values:type_name -> zenitdeck.agent.v1.SysctlValues
-	53, // 60: zenitdeck.agent.v1.ActionResult.time_sync_status:type_name -> zenitdeck.agent.v1.TimeSyncStatus
-	54, // 61: zenitdeck.agent.v1.ActionResult.package_states:type_name -> zenitdeck.agent.v1.PackageStates
-	55, // 62: zenitdeck.agent.v1.ActionResult.user_list:type_name -> zenitdeck.agent.v1.UserList
-	56, // 63: zenitdeck.agent.v1.ActionResult.group_list:type_name -> zenitdeck.agent.v1.GroupList
-	57, // 64: zenitdeck.agent.v1.ActionResult.authorized_keys:type_name -> zenitdeck.agent.v1.AuthorizedKeys
-	58, // 65: zenitdeck.agent.v1.ActionResult.firewall_state:type_name -> zenitdeck.agent.v1.FirewallState
-	59, // 66: zenitdeck.agent.v1.ActionResult.firewall_apply:type_name -> zenitdeck.agent.v1.FirewallApplyResult
-	60, // 67: zenitdeck.agent.v1.ActionResult.firewall_plan:type_name -> zenitdeck.agent.v1.FirewallPlanResult
-	32, // 68: zenitdeck.agent.v1.PingResult.agent_time:type_name -> google.protobuf.Timestamp
-	6,  // 69: zenitdeck.agent.v1.AgentGatewayService.Control:input_type -> zenitdeck.agent.v1.AgentMessage
-	61, // 70: zenitdeck.agent.v1.AgentGatewayService.Stream:input_type -> zenitdeck.agent.v1.StreamFrame
-	3,  // 71: zenitdeck.agent.v1.EnrollmentService.Register:input_type -> zenitdeck.agent.v1.RegisterRequest
-	7,  // 72: zenitdeck.agent.v1.AgentGatewayService.Control:output_type -> zenitdeck.agent.v1.PanelMessage
-	61, // 73: zenitdeck.agent.v1.AgentGatewayService.Stream:output_type -> zenitdeck.agent.v1.StreamFrame
-	4,  // 74: zenitdeck.agent.v1.EnrollmentService.Register:output_type -> zenitdeck.agent.v1.RegisterResponse
-	72, // [72:75] is the sub-list for method output_type
-	69, // [69:72] is the sub-list for method input_type
-	69, // [69:69] is the sub-list for extension type_name
-	69, // [69:69] is the sub-list for extension extendee
-	0,  // [0:69] is the sub-list for field type_name
+	46, // 49: zenitdeck.agent.v1.ActionEnvelope.kubernetes:type_name -> zenitdeck.agent.v1.KubernetesAction
+	1,  // 50: zenitdeck.agent.v1.ActionAck.status:type_name -> zenitdeck.agent.v1.AckStatus
+	2,  // 51: zenitdeck.agent.v1.ActionResult.status:type_name -> zenitdeck.agent.v1.ResultStatus
+	29, // 52: zenitdeck.agent.v1.ActionResult.ping:type_name -> zenitdeck.agent.v1.PingResult
+	12, // 53: zenitdeck.agent.v1.ActionResult.inventory:type_name -> zenitdeck.agent.v1.Inventory
+	47, // 54: zenitdeck.agent.v1.ActionResult.units:type_name -> zenitdeck.agent.v1.UnitList
+	48, // 55: zenitdeck.agent.v1.ActionResult.unit:type_name -> zenitdeck.agent.v1.Unit
+	49, // 56: zenitdeck.agent.v1.ActionResult.journal:type_name -> zenitdeck.agent.v1.JournalEntries
+	50, // 57: zenitdeck.agent.v1.ActionResult.upgrades:type_name -> zenitdeck.agent.v1.UpgradeList
+	51, // 58: zenitdeck.agent.v1.ActionResult.upgrade_report:type_name -> zenitdeck.agent.v1.UpgradeReport
+	52, // 59: zenitdeck.agent.v1.ActionResult.reboot_info:type_name -> zenitdeck.agent.v1.RebootInfo
+	53, // 60: zenitdeck.agent.v1.ActionResult.sysctl_values:type_name -> zenitdeck.agent.v1.SysctlValues
+	54, // 61: zenitdeck.agent.v1.ActionResult.time_sync_status:type_name -> zenitdeck.agent.v1.TimeSyncStatus
+	55, // 62: zenitdeck.agent.v1.ActionResult.package_states:type_name -> zenitdeck.agent.v1.PackageStates
+	56, // 63: zenitdeck.agent.v1.ActionResult.user_list:type_name -> zenitdeck.agent.v1.UserList
+	57, // 64: zenitdeck.agent.v1.ActionResult.group_list:type_name -> zenitdeck.agent.v1.GroupList
+	58, // 65: zenitdeck.agent.v1.ActionResult.authorized_keys:type_name -> zenitdeck.agent.v1.AuthorizedKeys
+	59, // 66: zenitdeck.agent.v1.ActionResult.firewall_state:type_name -> zenitdeck.agent.v1.FirewallState
+	60, // 67: zenitdeck.agent.v1.ActionResult.firewall_apply:type_name -> zenitdeck.agent.v1.FirewallApplyResult
+	61, // 68: zenitdeck.agent.v1.ActionResult.firewall_plan:type_name -> zenitdeck.agent.v1.FirewallPlanResult
+	62, // 69: zenitdeck.agent.v1.ActionResult.kubernetes_preflight:type_name -> zenitdeck.agent.v1.KubernetesPreflightResult
+	63, // 70: zenitdeck.agent.v1.ActionResult.kubernetes_install:type_name -> zenitdeck.agent.v1.KubernetesInstallResult
+	64, // 71: zenitdeck.agent.v1.ActionResult.kubernetes_join_token:type_name -> zenitdeck.agent.v1.KubernetesJoinToken
+	65, // 72: zenitdeck.agent.v1.ActionResult.kubernetes_node_status:type_name -> zenitdeck.agent.v1.KubernetesNodeStatus
+	66, // 73: zenitdeck.agent.v1.ActionResult.kubernetes_etcd_snapshots:type_name -> zenitdeck.agent.v1.KubernetesEtcdSnapshots
+	67, // 74: zenitdeck.agent.v1.ActionResult.kubernetes_etcd_restore:type_name -> zenitdeck.agent.v1.KubernetesEtcdRestoreResult
+	68, // 75: zenitdeck.agent.v1.ActionResult.kubernetes_manifest:type_name -> zenitdeck.agent.v1.KubernetesManifestApplyResult
+	32, // 76: zenitdeck.agent.v1.PingResult.agent_time:type_name -> google.protobuf.Timestamp
+	6,  // 77: zenitdeck.agent.v1.AgentGatewayService.Control:input_type -> zenitdeck.agent.v1.AgentMessage
+	69, // 78: zenitdeck.agent.v1.AgentGatewayService.Stream:input_type -> zenitdeck.agent.v1.StreamFrame
+	3,  // 79: zenitdeck.agent.v1.EnrollmentService.Register:input_type -> zenitdeck.agent.v1.RegisterRequest
+	7,  // 80: zenitdeck.agent.v1.AgentGatewayService.Control:output_type -> zenitdeck.agent.v1.PanelMessage
+	69, // 81: zenitdeck.agent.v1.AgentGatewayService.Stream:output_type -> zenitdeck.agent.v1.StreamFrame
+	4,  // 82: zenitdeck.agent.v1.EnrollmentService.Register:output_type -> zenitdeck.agent.v1.RegisterResponse
+	80, // [80:83] is the sub-list for method output_type
+	77, // [77:80] is the sub-list for method input_type
+	77, // [77:77] is the sub-list for extension type_name
+	77, // [77:77] is the sub-list for extension extendee
+	0,  // [0:77] is the sub-list for field type_name
 }
 
 func init() { file_zenitdeck_agent_v1_agent_proto_init() }
@@ -3122,6 +3278,7 @@ func file_zenitdeck_agent_v1_agent_proto_init() {
 	}
 	file_zenitdeck_agent_v1_config_state_proto_init()
 	file_zenitdeck_agent_v1_firewall_proto_init()
+	file_zenitdeck_agent_v1_kubernetes_proto_init()
 	file_zenitdeck_agent_v1_metrics_proto_init()
 	file_zenitdeck_agent_v1_packages_proto_init()
 	file_zenitdeck_agent_v1_services_proto_init()
@@ -3163,6 +3320,7 @@ func file_zenitdeck_agent_v1_agent_proto_init() {
 		(*ActionEnvelope_Users)(nil),
 		(*ActionEnvelope_SshKeys)(nil),
 		(*ActionEnvelope_Firewall)(nil),
+		(*ActionEnvelope_Kubernetes)(nil),
 	}
 	file_zenitdeck_agent_v1_agent_proto_msgTypes[25].OneofWrappers = []any{
 		(*ActionResult_Ping)(nil),
@@ -3182,6 +3340,13 @@ func file_zenitdeck_agent_v1_agent_proto_init() {
 		(*ActionResult_FirewallState)(nil),
 		(*ActionResult_FirewallApply)(nil),
 		(*ActionResult_FirewallPlan)(nil),
+		(*ActionResult_KubernetesPreflight)(nil),
+		(*ActionResult_KubernetesInstall)(nil),
+		(*ActionResult_KubernetesJoinToken)(nil),
+		(*ActionResult_KubernetesNodeStatus)(nil),
+		(*ActionResult_KubernetesEtcdSnapshots)(nil),
+		(*ActionResult_KubernetesEtcdRestore)(nil),
+		(*ActionResult_KubernetesManifest)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

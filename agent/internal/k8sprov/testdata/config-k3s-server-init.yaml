@@ -1,0 +1,39 @@
+# Managed by ZenitDeck (agent k8sprov). Manual changes are overwritten.
+cluster-init: true
+node-name: "cp-1"
+node-ip:
+  - "10.0.0.11"
+  - "fd00::11"
+node-external-ip:
+  - "203.0.113.11"
+node-label:
+  - "topology.kubernetes.io/zone=fsn1"
+  - "zenitdeck.io/pool=blue"
+node-taint:
+  - "node-role.kubernetes.io/control-plane:NoSchedule"
+  - "dedicated=infra:PreferNoSchedule"
+cluster-cidr:
+  - "10.42.0.0/16"
+  - "fd42::/56"
+service-cidr:
+  - "10.43.0.0/16"
+cluster-dns:
+  - "10.43.0.10"
+flannel-backend: "wireguard-native"
+secrets-encryption: true
+disable:
+  - "traefik"
+  - "servicelb"
+tls-san:
+  - "k8s.example.org"
+  - "203.0.113.10"
+etcd-snapshot-schedule-cron: "0 */6 * * *"
+etcd-snapshot-retention: 10
+etcd-s3: true
+etcd-s3-endpoint: "s3.example.org:9000"
+etcd-s3-bucket: "etcd-backups"
+etcd-s3-folder: "prod/cp"
+etcd-s3-region: "eu-central-1"
+etcd-s3-access-key: "AKIAEXAMPLE"
+etcd-s3-secret-key: "s3cr3t/Key+x"
+write-kubeconfig-mode: "0600"

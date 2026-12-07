@@ -5,6 +5,7 @@ package zenitdeck.agent.v1;
 import "google/protobuf/timestamp.proto";
 import "zenitdeck/agent/v1/config_state.proto";
 import "zenitdeck/agent/v1/firewall.proto";
+import "zenitdeck/agent/v1/kubernetes.proto";
 import "zenitdeck/agent/v1/metrics.proto";
 import "zenitdeck/agent/v1/packages.proto";
 import "zenitdeck/agent/v1/services.proto";
@@ -274,6 +275,8 @@ message ActionEnvelope {
     SSHKeyAction ssh_keys = 51;
     // Firewall (firewall.proto), fields 60-69.
     FirewallAction firewall = 60;
+    // Kubernetes provisioning (kubernetes.proto), fields 70-79.
+    KubernetesAction kubernetes = 70;
   }
 }
 
@@ -333,6 +336,14 @@ message ActionResult {
     FirewallState firewall_state = 60;
     FirewallApplyResult firewall_apply = 61;
     FirewallPlanResult firewall_plan = 62;
+    // Kubernetes provisioning (kubernetes.proto), fields 70-79.
+    KubernetesPreflightResult kubernetes_preflight = 70;
+    KubernetesInstallResult kubernetes_install = 71;
+    KubernetesJoinToken kubernetes_join_token = 72;
+    KubernetesNodeStatus kubernetes_node_status = 73;
+    KubernetesEtcdSnapshots kubernetes_etcd_snapshots = 74;
+    KubernetesEtcdRestoreResult kubernetes_etcd_restore = 75;
+    KubernetesManifestApplyResult kubernetes_manifest = 76;
   }
 }
 

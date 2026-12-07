@@ -1,0 +1,14 @@
+# remove rich rules with priority -32000..-31501 from zone public
+firewall-cmd --permanent --zone=public --set-target=DROP
+firewall-cmd --permanent --zone=public '--add-rich-rule=rule priority="-32000" port port="22" protocol="tcp" accept'
+firewall-cmd --permanent --zone=public '--add-rich-rule=rule family="ipv4" priority="-31999" source address="10.0.0.0/8" port port="80" protocol="tcp" accept'
+firewall-cmd --permanent --zone=public '--add-rich-rule=rule family="ipv4" priority="-31999" source address="10.0.0.0/8" port port="443" protocol="tcp" accept'
+firewall-cmd --permanent --zone=public '--add-rich-rule=rule family="ipv4" priority="-31999" source address="10.0.0.0/8" port port="8000-8080" protocol="tcp" accept'
+firewall-cmd --permanent --zone=public '--add-rich-rule=rule family="ipv4" priority="-31999" source address="192.168.1.10" port port="80" protocol="tcp" accept'
+firewall-cmd --permanent --zone=public '--add-rich-rule=rule family="ipv4" priority="-31999" source address="192.168.1.10" port port="443" protocol="tcp" accept'
+firewall-cmd --permanent --zone=public '--add-rich-rule=rule family="ipv4" priority="-31999" source address="192.168.1.10" port port="8000-8080" protocol="tcp" accept'
+firewall-cmd --permanent --zone=public '--add-rich-rule=rule family="ipv6" priority="-31999" source address="fd00::/8" port port="80" protocol="tcp" accept'
+firewall-cmd --permanent --zone=public '--add-rich-rule=rule family="ipv6" priority="-31999" source address="fd00::/8" port port="443" protocol="tcp" accept'
+firewall-cmd --permanent --zone=public '--add-rich-rule=rule family="ipv6" priority="-31999" source address="fd00::/8" port port="8000-8080" protocol="tcp" accept'
+firewall-cmd --permanent --zone=public '--add-rich-rule=rule family="ipv4" priority="-31998" source address="203.0.113.7" log prefix="zenitdeck:bad " level="info" drop'
+firewall-cmd --reload

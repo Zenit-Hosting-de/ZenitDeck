@@ -1,0 +1,22 @@
+# managed by ZenitDeck - changes are overwritten
+table inet zenitdeck {}
+delete table inet zenitdeck
+table inet zenitdeck {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		ct state established,related accept comment "zenitdeck:base"
+		iif "lo" accept comment "zenitdeck:base"
+		icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept comment "zenitdeck:base"
+		tcp dport 22 accept comment "zenitdeck:ssh SSH (all)"
+		ip saddr { 10.0.0.0/8, 192.168.1.10 } tcp dport { 80, 443, 8000-8080 } accept comment "zenitdeck:web"
+		ip6 saddr fd00::/8 tcp dport { 80, 443, 8000-8080 } accept comment "zenitdeck:web"
+		ip saddr 203.0.113.7 log prefix "zenitdeck:bad " drop comment "zenitdeck:bad"
+	}
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		ct state established,related accept comment "zenitdeck:base"
+	}
+	chain output {
+		type filter hook output priority filter; policy accept;
+	}
+}

@@ -1,0 +1,7 @@
+# delete all rules with comment zenitdeck:*
+ufw default deny incoming
+ufw prepend deny in log from 203.0.113.7 to any comment zenitdeck:bad
+ufw prepend allow in proto tcp from fd00::/8 to any port 80,443,8000:8080 comment zenitdeck:web
+ufw prepend allow in proto tcp from 192.168.1.10 to any port 80,443,8000:8080 comment zenitdeck:web
+ufw prepend allow in proto tcp from 10.0.0.0/8 to any port 80,443,8000:8080 comment zenitdeck:web
+ufw prepend allow in proto tcp from any to any port 22 comment 'zenitdeck:ssh SSH (all)'

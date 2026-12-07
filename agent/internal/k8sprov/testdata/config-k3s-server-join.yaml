@@ -1,0 +1,9 @@
+# Managed by ZenitDeck (agent k8sprov). Manual changes are overwritten.
+server: "https://10.0.0.11:6443"
+token: "K10abc::server:def"
+node-name: "cp-2"
+flannel-backend: "none"
+disable-network-policy: true
+disable:
+  - "traefik"
+write-kubeconfig-mode: "0600"

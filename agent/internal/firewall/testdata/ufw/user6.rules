@@ -1,0 +1,15 @@
+*filter
+:ufw6-user-input - [0:0]
+### RULES ###
+
+### tuple ### allow tcp 22 ::/0 any fd00::/8 in comment=7a656e69746465636b3a73736820535348
+-A ufw6-user-input -p tcp --dport 22 -s fd00::/8 -j ACCEPT
+
+### tuple ### allow tcp 80,443 ::/0 any ::/0 in comment=7a656e69746465636b3a776562
+-A ufw6-user-input -p tcp -m multiport --dports 80,443 -j ACCEPT
+
+### tuple ### reject udp 9000:9100 ::/0 any ::/0 out comment=7a656e69746465636b3a6f7574
+-A ufw6-user-output -p udp -m multiport --dports 9000:9100 -j REJECT
+
+### END RULES ###
+COMMIT

@@ -1,0 +1,30 @@
+*filter
+:ufw-user-input - [0:0]
+:ufw-user-output - [0:0]
+:ufw-user-forward - [0:0]
+### RULES ###
+
+### tuple ### allow tcp 22 0.0.0.0/0 any 10.0.0.0/8 in comment=7a656e69746465636b3a73736820535348
+-A ufw-user-input -p tcp --dport 22 -s 10.0.0.0/8 -j ACCEPT
+
+### tuple ### allow tcp 80,443 0.0.0.0/0 any 0.0.0.0/0 in comment=7a656e69746465636b3a776562
+-A ufw-user-input -p tcp -m multiport --dports 80,443 -j ACCEPT
+
+### tuple ### deny_log any any 0.0.0.0/0 any 203.0.113.7 in_eth0 comment=7a656e69746465636b3a626164
+-A ufw-user-input -i eth0 -s 203.0.113.7 -j DROP
+
+### tuple ### reject udp 9000:9100 0.0.0.0/0 any 0.0.0.0/0 out comment=7a656e69746465636b3a6f7574
+-A ufw-user-output -p udp -m multiport --dports 9000:9100 -j REJECT
+
+### tuple ### allow any 25 0.0.0.0/0 any 0.0.0.0/0 in comment=7a656e69746465636b3a6d61696c
+-A ufw-user-input -p tcp --dport 25 -j ACCEPT
+-A ufw-user-input -p udp --dport 25 -j ACCEPT
+
+### tuple ### allow tcp 8080 0.0.0.0/0 any 0.0.0.0/0 in
+-A ufw-user-input -p tcp --dport 8080 -j ACCEPT
+
+### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 OpenSSH - in
+-A ufw-user-input -p tcp --dport 22 -j ACCEPT -m comment --comment 'dapp_OpenSSH'
+
+### END RULES ###
+COMMIT
