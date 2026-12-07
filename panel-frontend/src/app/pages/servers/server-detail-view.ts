@@ -1,11 +1,41 @@
 import type { ZSpecItem } from 'zenit-ui';
 import type { Capabilities, Inventory } from '../../../gen/zenitdeck/agent/v1/agent_pb';
 import type { Server } from '../../../gen/zenitdeck/api/v1/server_pb';
-import { formatBytes, formatDateTime, formatRelative, toDate } from '../../core/format';
+import {
+  formatBytes,
+  formatDateTime,
+  formatDuration,
+  formatLoad,
+  formatPercent,
+  formatRate,
+  formatRelative,
+  toDate,
+} from '../../core/format';
+import type { SampleView } from '../../core/metrics/sample-view';
 import { TEXTE } from '../../i18n/texte';
 
 const F = TEXTE.detail.felder;
 const NONE = TEXTE.server.unbekannt;
+
+/**
+ * The loaded server with the connection state (status, last seen, agent
+ * version, inventory, capabilities) taken from a later refresh of the same
+ * server. The labels stay those of the loaded server, so a refresh never
+ * touches the label editor.
+ */
+export function withFreshState(loaded: Server, fresh: Server | undefined): Server {
+  if (!fresh || fresh.id !== loaded.id) {
+    return loaded;
+  }
+  return {
+    ...loaded,
+    status: fresh.status,
+    lastSeenAt: fresh.lastSeenAt,
+    agentVersion: fresh.agentVersion,
+    inventory: fresh.inventory,
+    capabilities: fresh.capabilities,
+  };
+}
 
 /** "vor 5 Minuten (07.12.2026, 15:50)" or "nie". */
 export function lastSeenText(server: Server, now: Date, locale: string): string {
@@ -78,5 +108,65 @@ export function capabilityItems(caps: Capabilities): ZSpecItem[] {
     { term: F.benutzer, value: yesNo(caps.users) },
     { term: F.dienste, value: yesNo(caps.services) },
     { term: F.kubernetes, value: yesNo(caps.kubernetes) },
+  ];
+}
+
+/** Inputs of one `z-metric` tile of the "current values" panel. */
+export interface MetricItem {
+  readonly label: string;
+  readonly value: string;
+  readonly unit: string;
+  readonly percent: number | null;
+  readonly sub: string;
+}
+
+/** The "current values" row of the detail page, built from the latest sample. */
+export function liveItems(v: SampleView, locale: string): MetricItem[] {
+  const M = TEXTE.detail.metrik;
+  const decimal = (n: number) => new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(n);
+  const usedOf = (used: bigint, total: bigint, percent: number | null, label: string): MetricItem =>
+    percent === null
+      ? { label, value: NONE, unit: '', percent: null, sub: '' }
+      : {
+          label,
+          value: formatBytes(used, locale),
+          unit: `/ ${formatBytes(total, locale)}`,
+          percent,
+          sub: M.prozent(formatPercent(percent, locale)),
+        };
+  const swap =
+    v.swapTotalBytes > 0n
+      ? usedOf(v.swapUsedBytes, v.swapTotalBytes, v.swapPercent, M.swap)
+      : { label: M.swap, value: M.keinSwap, unit: '', percent: null, sub: '' };
+  return [
+    { label: M.cpu, value: decimal(v.cpuPercent), unit: '%', percent: v.cpuPercent, sub: '' },
+    usedOf(v.memUsedBytes, v.memTotalBytes, v.memPercent, M.ram),
+    swap,
+    v.disk
+      ? {
+          label: M.disk,
+          value: decimal(v.disk.percent),
+          unit: '%',
+          percent: v.disk.percent,
+          sub: v.disk.mountpoint,
+        }
+      : { label: M.disk, value: NONE, unit: '', percent: null, sub: '' },
+    { label: M.netzEin, value: formatRate(v.netRx, locale), unit: '', percent: null, sub: '' },
+    { label: M.netzAus, value: formatRate(v.netTx, locale), unit: '', percent: null, sub: '' },
+    {
+      label: M.last,
+      value: TEXTE.server.last(formatLoad(v.load1, locale), formatLoad(v.load5, locale), formatLoad(v.load15, locale)),
+      unit: '',
+      percent: null,
+      sub: '',
+    },
+    { label: M.laufzeit, value: formatDuration(v.uptimeSeconds), unit: '', percent: null, sub: '' },
+    {
+      label: M.prozesse,
+      value: new Intl.NumberFormat(locale).format(v.processCount),
+      unit: '',
+      percent: null,
+      sub: v.time ? TEXTE.detail.stand(formatDateTime(v.time, locale)) : '',
+    },
   ];
 }

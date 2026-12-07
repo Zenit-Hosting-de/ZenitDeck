@@ -24,9 +24,114 @@
       </z-menu>
     </ng-template>
 
+    <z-panel [title]="T.panelAktuell" headingLevel="2" [flush]="!!current()">
+      @if (current(); as c) {
+        <z-metrics [class.z-subtle]="c.stale">
+          @for (item of c.items; track item.label) {
+            <z-metric
+              [label]="item.label"
+              [value]="item.value"
+              [unit]="item.unit"
+              [percent]="item.percent"
+              [sub]="item.sub"
+            />
+          }
+        </z-metrics>
+      } @else {
+        <p class="z-muted body-sm">{{ T.keineMetriken }}</p>
+      }
+    </z-panel>
+
+    <z-panel [title]="T.panelVerlauf" headingLevel="2" [busy]="history.isLoading()">
+      <div class="z-stack">
+        <z-field
+          [label]="T.zeitraum"
+          for="history-range"
+          [hint]="T.zeitraumHinweis(historyRefreshSeconds)"
+        >
+          <z-select>
+            <select id="history-range" [formField]="rangeForm.range">
+              @for (option of rangeOptions; track option.value) {
+                <option [value]="option.value">{{ option.label }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        @if (historyError()) {
+          <z-alert status="danger" icon="error" [title]="T.verlaufFehler">
+            {{ historyError() }}
+            <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="history.reload()">
+              {{ TEXT_RELOAD }}
+            </button>
+          </z-alert>
+        }
+
+        @if (history.hasValue()) {
+          <div class="history-charts">
+            @for (chart of history.value().charts; track chart.key) {
+              <app-ph-timeseries-chart
+                [title]="chart.title"
+                [series]="chart.series"
+                [unit]="chart.unit"
+                [yMax]="chart.yMax"
+                [range]="history.value().range"
+                [emptyText]="T.keineVerlaufsdaten"
+              />
+            }
+          </div>
+        } @else if (history.isLoading()) {
+          <z-skeleton width="100%" />
+          <z-skeleton width="80%" />
+        }
+      </div>
+    </z-panel>
+
+    @if (current(); as c) {
+      @if (c.disks.length > 0) {
+        <z-panel [title]="T.panelDatentraeger" headingLevel="2" flush>
+          <z-table-container [ariaLabel]="T.datentraegerRegion">
+            <table zTable>
+              <thead>
+                <tr>
+                  <th>{{ T.einhaengepunkt }}</th>
+                  <th>{{ T.geraet }}</th>
+                  <th>{{ T.dateisystem }}</th>
+                  <th>{{ T.belegung }}</th>
+                  <th zNum>{{ T.groesse }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (disk of c.disks; track disk.mountpoint) {
+                  <tr>
+                    <td class="z-mono">{{ disk.mountpoint }}</td>
+                    <td class="z-mono">{{ disk.device }}</td>
+                    <td class="z-mono">{{ disk.fstype }}</td>
+                    <td>
+                      <app-ph-usage-meter
+                        [label]="meterLabel(disk.mountpoint)"
+                        [value]="disk.percentText"
+                        [percent]="disk.percent"
+                        [muted]="c.stale"
+                        [warnAt]="metricSettings.warnPercent"
+                        [dangerAt]="metricSettings.dangerPercent"
+                      />
+                    </td>
+                    <td zNum class="z-mono">{{ disk.sizeText }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+        </z-panel>
+      }
+    }
+
     <z-panel [title]="T.panelAgent" headingLevel="2">
       <div class="z-cluster">
         <z-badge [status]="v.status.badge" dot>{{ v.status.text }}</z-badge>
+        <span class="caption z-muted">{{ TL.titel }}</span>
+        <z-badge [status]="live().badge" dot [attr.title]="live().hint || null">{{ live().text }}</z-badge>
       </div>
       <z-spec-list [items]="v.agent" />
     </z-panel>

@@ -1,6 +1,17 @@
 import { CdkMenuTrigger } from '@angular/cdk/menu';
-import { Component, computed, inject, input, linkedSignal, resource, signal } from '@angular/core';
-import { form, submit } from '@angular/forms/signals';
+import {
+  Component,
+  DestroyRef,
+  computed,
+  effect,
+  inject,
+  input,
+  linkedSignal,
+  resource,
+  signal,
+  untracked,
+} from '@angular/core';
+import { FormField, form, submit } from '@angular/forms/signals';
 import { Router, RouterLink } from '@angular/router';
 import { Code } from '@connectrpc/connect';
 import { firstValueFrom } from 'rxjs';
@@ -10,9 +21,13 @@ import {
   ZBadge,
   ZButton,
   ZDialog,
+  ZField,
   ZIcon,
+  ZMetric,
+  ZMetrics,
   ZPageHeader,
   ZPanel,
+  ZSelect,
   ZSkeleton,
   ZSpecList,
   ZTable,
@@ -21,12 +36,19 @@ import {
   Z_MENU,
 } from 'zenit-ui';
 import { errorCode, errorDetail, errorMessage } from '../../core/api/errors';
+import { MetricsApi } from '../../core/api/metrics-api';
+import type { Server } from '../../../gen/zenitdeck/api/v1/server_pb';
 import { ServerApi } from '../../core/api/server-api';
 import { Session } from '../../core/auth/session';
-import { formatMilliseconds } from '../../core/format';
+import { formatBytes, formatMilliseconds, formatPercent } from '../../core/format';
+import { injectLiveFeed } from '../../core/metrics/live-metrics';
+import { liveStatusView } from '../../core/metrics/live-status';
+import { toSampleView } from '../../core/metrics/sample-view';
 import { statusView } from '../../core/server-status';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { TEXTE } from '../../i18n/texte';
+import { PhTimeseriesChart } from '../../placeholders/timeseries-chart/timeseries-chart';
+import { PhUsageMeter } from '../../placeholders/usage-meter/usage-meter';
 import { LabelEditor } from '../../shared/label-editor/label-editor';
 import { labelRowsSchema } from '../../shared/label-editor/label-schema';
 import {
@@ -36,10 +58,19 @@ import {
   sameLabels,
   type LabelRow,
 } from '../../shared/label-editor/labels';
-import { agentItems, capabilityItems, inventoryItems, lastSeenText } from './server-detail-view';
+import { HISTORY_FIELDS, buildHistoryCharts } from './history-charts';
+import {
+  agentItems,
+  capabilityItems,
+  inventoryItems,
+  lastSeenText,
+  liveItems,
+  withFreshState,
+} from './server-detail-view';
 
 /**
- * Detail page of one server: agent facts, inventory, network interfaces,
+ * Detail page of one server: live metric values and filesystems, history
+ * charts over a selectable range, agent facts, inventory, network interfaces,
  * capabilities, the label editor, a ping with round trip time and deletion
  * behind a confirmation that requires typing the server name.
  */
@@ -47,15 +78,22 @@ import { agentItems, capabilityItems, inventoryItems, lastSeenText } from './ser
   selector: 'app-server-detail',
   imports: [
     CdkMenuTrigger,
+    FormField,
     LabelEditor,
+    PhTimeseriesChart,
+    PhUsageMeter,
     RouterLink,
     ZAlert,
     ZAlertAction,
     ZBadge,
     ZButton,
+    ZField,
     ZIcon,
+    ZMetric,
+    ZMetrics,
     ZPageHeader,
     ZPanel,
+    ZSelect,
     ZSkeleton,
     ZSpecList,
     ZTable,
@@ -63,9 +101,11 @@ import { agentItems, capabilityItems, inventoryItems, lastSeenText } from './ser
     Z_MENU,
   ],
   templateUrl: './server-detail.html',
+  styleUrl: './server-detail.scss',
 })
 export class ServerDetail {
   private readonly api = inject(ServerApi);
+  private readonly metricsApi = inject(MetricsApi);
   private readonly dialog = inject(ZDialog);
   private readonly toast = inject(ZToast);
   private readonly router = inject(Router);
@@ -77,13 +117,76 @@ export class ServerDetail {
 
   protected readonly T = TEXTE.detail;
   protected readonly TEXT_RELOAD = TEXTE.server.erneutLaden;
+  protected readonly TL = TEXTE.live;
   protected readonly canWrite = this.session.canWrite;
+
+  protected readonly metricSettings = this.settings.metrics;
+
+  /** Live values of this server. */
+  private readonly feed = injectLiveFeed();
+  protected readonly live = computed(() =>
+    liveStatusView(this.feed.mode(), this.feed.error(), this.metricSettings.pollIntervalMs),
+  );
+  /** Latest sample of this server. */
+  private readonly sample = computed(() => this.feed.samples().get(this.id()));
+  protected readonly current = computed(() => {
+    const sample = this.sample();
+    if (!sample) {
+      return undefined;
+    }
+    const view = toSampleView(sample, new Date(), this.metricSettings.staleAfterMs);
+    const locale = this.settings.locale;
+    return {
+      items: liveItems(view, locale),
+      stale: view.stale,
+      disks: view.disks.map((d) => ({
+        ...d,
+        percentText: formatPercent(d.percent, locale),
+        sizeText: TEXTE.server.belegt(formatBytes(d.usedBytes, locale), formatBytes(d.totalBytes, locale)),
+      })),
+    };
+  });
+
+  /** Range options of the history, from the settings. */
+  protected readonly rangeOptions = this.metricSettings.historyRangesSeconds.map((seconds) => ({
+    value: String(seconds),
+    label: TEXTE.detail.zeitraumOption(seconds),
+  }));
+  protected readonly historyRefreshSeconds = Math.round(this.metricSettings.historyRefreshMs / 1000);
+  /** Form model of the range select; a string because it binds to a native select. */
+  protected readonly rangeModel = signal({ range: String(this.metricSettings.historyDefaultRangeSeconds) });
+  protected readonly rangeForm = form(this.rangeModel);
+
+  protected readonly history = resource({
+    params: () => ({ id: this.id(), seconds: Number(this.rangeModel().range) }),
+    loader: async ({ params, abortSignal }) => {
+      const to = new Date();
+      const from = new Date(to.getTime() - params.seconds * 1000);
+      const series = await this.metricsApi.queryRange(
+        { serverId: params.id, from, to, fields: HISTORY_FIELDS, includeDisks: true },
+        abortSignal,
+      );
+      return { range: { from, to }, charts: buildHistoryCharts(series) };
+    },
+  });
+
+  protected readonly historyError = computed(() => {
+    const err = this.history.error();
+    return err ? errorMessage(err) : '';
+  });
 
   protected readonly server = resource({
     params: () => ({ id: this.id() }),
     loader: ({ params, abortSignal }) => this.api.getServer(params.id, abortSignal),
   });
 
+  /**
+   * Result of the periodic refresh of the server (status, last seen, agent
+   * facts). Kept apart from `server`, which also feeds the label editor.
+   */
+  private readonly refreshed = signal<Server | undefined>(undefined);
+
+  private refreshing = false;
   protected readonly pinging = signal(false);
   protected readonly lastPing = signal('');
   protected readonly deleting = signal(false);
@@ -105,7 +208,7 @@ export class ServerDetail {
     if (!this.server.hasValue()) {
       return undefined;
     }
-    const server = this.server.value();
+    const server = withFreshState(this.server.value(), this.refreshed());
     const locale = this.settings.locale;
     const now = new Date();
     const status = statusView(server.status);
@@ -134,6 +237,48 @@ export class ServerDetail {
       detail: notFound ? '' : errorDetail(err),
     };
   });
+
+  constructor() {
+    // Restart the feed when the route switches to another server.
+    effect(() => {
+      const id = this.id();
+      untracked(() => this.feed.start([id]));
+    });
+    const timer = setInterval(() => {
+      if (!this.history.isLoading()) {
+        this.history.reload();
+      }
+    }, this.metricSettings.historyRefreshMs);
+    // The online/offline state changes while the page is open.
+    const stateTimer = setInterval(() => void this.refreshState(), this.settings.serverListRefreshMs);
+    inject(DestroyRef).onDestroy(() => {
+      clearInterval(timer);
+      clearInterval(stateTimer);
+    });
+  }
+
+  /** Reloads the connection state of the server; failures keep the last state. */
+  private async refreshState(): Promise<void> {
+    if (!this.server.hasValue() || this.refreshing) {
+      return;
+    }
+    const id = this.id();
+    this.refreshing = true;
+    try {
+      const fresh = await this.api.getServer(id);
+      if (fresh.id === this.id()) {
+        this.refreshed.set(fresh);
+      }
+    } catch {
+      // The next refresh tries again; load errors are shown by the initial load.
+    } finally {
+      this.refreshing = false;
+    }
+  }
+
+  protected meterLabel(mountpoint: string): string {
+    return TEXTE.server.meterLabel(mountpoint, this.view()?.server.name ?? '');
+  }
 
   /** Sends a ping and reports the round trip. */
   protected async ping(): Promise<void> {

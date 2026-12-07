@@ -1,0 +1,7 @@
+/* History charts side by side where there is room, one column otherwise.
+   The track minimum is a layout length, not a design value. */
+.history-charts {
+  display: grid;
+  gap: var(--space-6) var(--space-5);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 32rem), 1fr));
+}

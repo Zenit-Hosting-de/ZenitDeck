@@ -22,6 +22,43 @@ Platzhalter bauen ausschließlich auf zenit-ui-Bausteinen auf.
     Knopf zeigt während des Kopierens den Spinner.
 - **Verwendet in:** Dialog „Server hinzufügen“ (`pages/servers/enroll-dialog.html`).
 
+### Zeitreihen-Diagramm
+
+- **Zweck:** Verlauf von Server-Metriken (CPU, Arbeitsspeicher, Belegung je Dateisystem, Netzwerk,
+  Datenträger-Durchsatz, Systemlast) über einen wählbaren Zeitraum (1 h bis 30 Tage), eine oder
+  mehrere Reihen pro Diagramm. `z-cost-chart` zeichnet nur die feste Kostenkurve und passt nicht.
+- **Platzhalter:** `app-ph-timeseries-chart` (`placeholders/timeseries-chart/timeseries-chart.ts`,
+  Geometrie in `chart-geometry.ts`): SVG mit horizontalem Raster, Achsenbeschriftung, Linien in
+  `--chart-1` bis `--chart-4` (ab der fünften Reihe gestrichelt), Legende mit letztem Wert, Lücken
+  in den Daten bleiben Lücken. Alle Zahlen stehen zusätzlich in einer Tabelle (`z-disclosure` mit
+  `table[zTable]`: letzter Wert, Durchschnitt, Maximum je Reihe). Nur Tokens, keine Animation.
+- **Vorgeschlagene API (`z-timeseries-chart`):**
+  - Inputs: `title: string` (Pflicht, sichtbare Überschrift), `series: { label: string;
+    points: { time: Date; value: number }[] }[]` (Pflicht), `unit: string` (Pflicht; `percent`,
+    `bytes`, `bytes_per_second`, `seconds`, `load`, sonst Zahl), `range: { from: Date; to: Date }`
+    (Pflicht, x-Achse), `yMax: number | null` (fest, z. B. 100 für Prozent; `null` rundet aus den
+    Daten, bei Bytes binär), `emptyText: string` (Pflicht, statt Diagramm ohne Punkte)
+  - Formatierung: deutsches Zahlenformat mit geschütztem Leerzeichen; da die Bibliothek nichts
+    formatiert, wäre alternativ ein Input `format: (value: number) => string` denkbar.
+  - Wünsche über den Platzhalter hinaus: Fadenkreuz mit Tooltip per Zeiger und Tastatur (wie
+    `z-cost-chart`), Schwellenlinien (z. B. 80/95 %), optional gestapelte Fläche ohne Verlauf.
+- **Verwendet in:** Server-Detail, Panel „Verlauf“ (`pages/servers/server-detail.html`).
+
+### Kompakter Auslastungsbalken für Tabellenzellen
+
+- **Zweck:** CPU, RAM und Disk je Server in der Übersichtstabelle als Wert mit dünnem Balken,
+  sortierbar in `table[zTable]`. Der einzige Balken der Bibliothek steckt in `z-metric`, das als
+  Kachel einer `z-metrics`-Zeile gedacht ist (Innenabstand, 20px-Wert) und in Zellen zu groß ist.
+- **Platzhalter:** `app-ph-usage-meter` (`placeholders/usage-meter/usage-meter.ts`): Wert in Mono,
+  Balken `role="meter"` mit `aria-valuenow`/`aria-valuetext`, Farbe ab `warnAt` Warnung und ab
+  `dangerAt` Gefahr (Standard 80/95 wie `z-metric`), optionale zweite Zeile, `muted` für veraltete
+  Werte.
+- **Vorgeschlagene API (`z-meter`):** Inputs `label: string` (Pflicht, Accessible Name),
+  `value: string` (Pflicht, formatierter Wert), `percent: number | null`, `sub: string`,
+  `warnAt: number` (80), `dangerAt: number` (95), `muted: boolean`.
+- **Verwendet in:** Serverübersicht (Spalten CPU, RAM, Disk), Server-Detail (Tabelle
+  „Dateisysteme“).
+
 ## Vorschläge ohne Platzhalter
 
 ### Schlüssel-Wert-Editor (Labels)
@@ -56,7 +93,6 @@ Noch nicht gebaut, hier vorgemerkt, damit die Platzhalter mit derselben Konventi
 | Komponente | Zweck | Phase |
 | --- | --- | --- |
 | Terminal | interaktive Shell (xterm-ähnlich) über WebSocket mit Ticket | Terminal-Feature |
-| Live-Diagramm | Metriken (CPU, RAM, Netz) als Zeitreihe, `chart-1` bis `chart-4` | Metriken |
 | YAML-/Code-Editor mit Diff | Kubernetes-Ressourcen, Konfigurationsdateien, Plan-Vorschau | Kubernetes, Dateien |
 | Log-Viewer | lange, gefilterte Logs (journald, Pods) mit Folgen und Suche | Logs |
 | Topologie | Cluster, Knoten und Beziehungen als Diagramm | Cluster |

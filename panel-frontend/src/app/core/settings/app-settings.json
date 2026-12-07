@@ -10,5 +10,24 @@
   "labelKeyMaxLength": 63,
   "labelValueMaxLength": 63,
   "locale": "de-DE",
-  "serverNameMaxLength": 253
+  "serverNameMaxLength": 253,
+  "metrics": {
+    "watchBackoffInitialMs": 1000,
+    "watchBackoffMaxMs": 30000,
+    "watchFailuresBeforePolling": 3,
+    "pollIntervalMs": 15000,
+    "streamRetryMs": 60000,
+    "staleAfterMs": 180000,
+    "warnPercent": 80,
+    "dangerPercent": 95,
+    "historyRangesSeconds": [
+      3600,
+      21600,
+      86400,
+      604800,
+      2592000
+    ],
+    "historyDefaultRangeSeconds": 3600,
+    "historyRefreshMs": 60000
+  }
 }

@@ -1,6 +1,32 @@
 import { InjectionToken } from '@angular/core';
 import defaults from './app-settings.json';
 
+/** Settings of the live metrics and the history charts. */
+export interface MetricsSettings {
+  /** First reconnect delay after the WatchLatest stream broke, in milliseconds. */
+  readonly watchBackoffInitialMs: number;
+  /** Upper bound of the exponential reconnect delay, in milliseconds. */
+  readonly watchBackoffMaxMs: number;
+  /** Consecutive stream failures after which GetLatest is polled instead. */
+  readonly watchFailuresBeforePolling: number;
+  /** Interval of the GetLatest polling fallback, in milliseconds. */
+  readonly pollIntervalMs: number;
+  /** While polling, how often the stream is tried again, in milliseconds. */
+  readonly streamRetryMs: number;
+  /** Age after which a sample counts as outdated and is shown muted, in milliseconds. */
+  readonly staleAfterMs: number;
+  /** Usage in percent from which a meter warns. */
+  readonly warnPercent: number;
+  /** Usage in percent from which a meter shows danger. */
+  readonly dangerPercent: number;
+  /** Ranges offered for the history charts, in seconds. */
+  readonly historyRangesSeconds: readonly number[];
+  /** Range preselected on the detail page, in seconds; one of the offered ranges. */
+  readonly historyDefaultRangeSeconds: number;
+  /** Interval in which the history charts reload, in milliseconds. */
+  readonly historyRefreshMs: number;
+}
+
 /**
  * Frontend settings. The defaults live in `app-settings.json` next to this file,
  * so nothing is hard-wired in components; tests and future runtime configuration
@@ -21,6 +47,8 @@ export interface AppSettings {
   readonly labelValueMaxLength: number;
   /** BCP 47 locale used for dates and numbers. */
   readonly locale: string;
+  /** Live metrics and history charts. */
+  readonly metrics: MetricsSettings;
 }
 
 /** The settings shipped with the build. */

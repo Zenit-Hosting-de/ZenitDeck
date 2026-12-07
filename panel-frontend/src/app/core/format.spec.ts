@@ -1,7 +1,20 @@
 import { timestampFromDate } from '@bufbuild/protobuf/wkt';
 import { create } from '@bufbuild/protobuf';
 import { TimestampSchema } from '@bufbuild/protobuf/wkt';
-import { formatBytes, formatDateTime, formatMilliseconds, formatRelative, NBSP, toDate } from './format';
+import {
+  formatBytes,
+  formatDateTime,
+  formatDuration,
+  formatLoad,
+  formatMilliseconds,
+  formatNumber,
+  formatPercent,
+  formatRate,
+  formatRelative,
+  formatTime,
+  NBSP,
+  toDate,
+} from './format';
 
 const LOCALE = 'de-DE';
 
@@ -55,5 +68,28 @@ describe('format', () => {
     ])('converts $name', ({ ts, want }) => {
       expect(toDate(ts)).toEqual(want);
     });
+  });
+});
+
+describe('metric formats', () => {
+  it.each([
+    { fn: () => formatPercent(42.56, LOCALE), want: `42,6${NBSP}%` },
+    { fn: () => formatPercent(100, LOCALE), want: `100${NBSP}%` },
+    { fn: () => formatRate(1536, LOCALE), want: `1,5${NBSP}KiB/s` },
+    { fn: () => formatLoad(1, LOCALE), want: '1,00' },
+    { fn: () => formatNumber(1234.567, LOCALE), want: '1.234,57' },
+    { fn: () => formatDuration(42), want: `42${NBSP}s` },
+    { fn: () => formatDuration(-1), want: `0${NBSP}s` },
+    { fn: () => formatDuration(300), want: `5${NBSP}min` },
+    { fn: () => formatDuration(3 * 3600 + 120), want: `3${NBSP}h 2${NBSP}min` },
+    { fn: () => formatDuration(2 * 86400 + 21 * 3600), want: `2${NBSP}d 21${NBSP}h` },
+  ])('formats to $want', ({ fn, want }) => {
+    expect(fn()).toBe(want);
+  });
+
+  it('formats times with and without date', () => {
+    const date = new Date('2026-12-07T15:55:00');
+    expect(formatTime(date, LOCALE, false)).toBe('15:55');
+    expect(formatTime(date, LOCALE, true)).toBe('07.12., 15:55');
   });
 });

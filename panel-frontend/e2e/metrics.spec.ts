@@ -1,0 +1,174 @@
+import { expect, test, type Page } from '@playwright/test';
+import { ConnectFailure, ConnectStream, mockConnect, type ConnectHandler } from './connect-mock';
+
+const user = { id: 'u1', username: 'admin', displayName: 'Ada Admin', role: 'ROLE_ADMIN' };
+const GIB = 1024 ** 3;
+
+const server = (id: string, name: string, labels: Record<string, string>) => ({
+  id,
+  name,
+  status: 'SERVER_STATUS_ONLINE',
+  labels,
+  agentVersion: '0.1.0',
+  lastSeenAt: new Date().toISOString(),
+  createdAt: '2026-12-01T08:00:00Z',
+  inventory: {
+    hostname: `${name}.example`,
+    osName: 'Debian GNU/Linux',
+    osVersion: '13',
+    kernel: '6.12.0',
+    arch: 'amd64',
+    cpuCount: 4,
+    cpuModel: 'AMD EPYC',
+    memoryTotalBytes: String(8 * GIB),
+  },
+});
+
+/** A metric sample in the proto3 JSON form (64-bit integers as strings). */
+const sample = (cpu: number, diskUsedPercent: number) => ({
+  time: new Date().toISOString(),
+  cpuPercent: cpu,
+  load1: 0.52,
+  load5: 0.4,
+  load15: 0.31,
+  memTotalBytes: String(8 * GIB),
+  memUsedBytes: String(2 * GIB),
+  disks: [
+    { mountpoint: '/', device: '/dev/vda1', fstype: 'ext4', totalBytes: '1000', usedBytes: String(diskUsedPercent * 10) },
+  ],
+  net: [{ interface: 'eth0', rxBytesPerSec: 2048, txBytesPerSec: 512 }],
+  uptimeSeconds: String(3 * 86400 + 4 * 3600),
+  processCount: 123,
+});
+
+const SERVERS = [server('srv-1', 'web-01', { env: 'prod' }), server('srv-2', 'db-01', { env: 'dev' })];
+const LATEST: Record<string, ReturnType<typeof sample>> = {
+  'srv-1': sample(42.5, 97),
+  'srv-2': sample(5, 30),
+};
+
+/** Series of a QueryRange answer: one point per minute over the last hour. */
+function series(name: string, unit: string, value: (i: number) => number) {
+  const now = Date.now();
+  return {
+    name,
+    unit,
+    points: Array.from({ length: 60 }, (_, i) => ({
+      time: new Date(now - (60 - i) * 60_000).toISOString(),
+      value: value(i),
+    })),
+  };
+}
+
+function baseHandlers(ranges: { from: string; to: string }[]): Record<string, ConnectHandler> {
+  return {
+    'AuthService/Me': () => new ConnectFailure('unauthenticated', 'no session', 401),
+    'AuthService/Login': () => ({ mfaRequired: true }),
+    'AuthService/VerifyTotp': () => ({ user }),
+    'ServerService/ListServers': (body) => {
+      const labels = (body as { labels?: Record<string, string> }).labels ?? {};
+      return {
+        servers: SERVERS.filter((s) =>
+          Object.entries(labels).every(([k, v]) => (s.labels as Record<string, string>)[k] === v),
+        ),
+      };
+    },
+    'ServerService/GetServer': (body) => ({ server: SERVERS.find((s) => s.id === (body as { id: string }).id) }),
+    'MetricsService/GetLatest': () => ({ latest: LATEST }),
+    'MetricsService/QueryRange': (body) => {
+      const req = body as { from: string; to: string };
+      ranges.push({ from: req.from, to: req.to });
+      return {
+        series: [
+          series('cpu', 'percent', (i) => 10 + (i % 10)),
+          series('mem_used', 'bytes', () => 2 * GIB),
+          series('mem_total', 'bytes', () => 8 * GIB),
+          series('net_rx', 'bytes_per_second', (i) => 1000 * i),
+          series('net_tx', 'bytes_per_second', (i) => 500 * i),
+          series('load1', 'load', () => 0.5),
+          series('disk_used_percent{mountpoint=/}', 'percent', () => 97),
+        ],
+      };
+    },
+  };
+}
+
+async function login(page: Page): Promise<void> {
+  await page.goto('/');
+  await expect(page).toHaveURL(/\/login/);
+  await page.getByLabel('Benutzername').fill('admin');
+  await page.getByLabel('Passwort').fill('geheim');
+  await page.getByRole('button', { name: 'Weiter' }).click();
+  await page.getByLabel('Einmalcode').fill('123456');
+  await page.getByRole('button', { name: 'Anmelden' }).click();
+  await expect(page).toHaveURL(/\/servers$/);
+}
+
+test('login, live overview and detail with history', async ({ page }) => {
+  const ranges: { from: string; to: string }[] = [];
+  const watched: unknown[] = [];
+  await mockConnect(page, {
+    ...baseHandlers(ranges),
+    'MetricsService/WatchLatest': (body) => {
+      watched.push(body);
+      return new ConnectStream(Object.entries(LATEST).map(([serverId, s]) => ({ serverId, sample: s })));
+    },
+  });
+
+  await login(page);
+
+  // Overview: live values per server from the stream.
+  const web = page.getByRole('row', { name: /web-01/ });
+  await expect(web.getByRole('meter', { name: 'CPU von web-01' })).toHaveAttribute('aria-valuenow', '42.5');
+  await expect(web.getByRole('meter', { name: 'Disk von web-01' })).toHaveAttribute('aria-valuenow', '97');
+  await expect(web.getByRole('meter', { name: 'RAM von web-01' })).toHaveAttribute('aria-valuenow', '25');
+  await expect(web).toContainText('2 KiB/s');
+  await expect(web).toContainText('0,52 · 0,40 · 0,31');
+  await expect(web).toContainText('3 d 4 h');
+  await expect(page.getByTestId('live-status')).toBeVisible();
+  expect(watched[0]).toEqual({});
+
+  // Sorting by CPU, highest first.
+  await page.getByRole('button', { name: 'CPU' }).click();
+  const names = page.locator('tbody tr td:nth-child(2)');
+  await expect(names).toHaveText(['web-01', 'db-01']);
+  await page.getByRole('button', { name: 'CPU' }).click();
+  await expect(names).toHaveText(['db-01', 'web-01']);
+
+  // Label filter.
+  await page.getByLabel('Nach Labels filtern').fill('env=dev');
+  await expect(page.getByRole('link', { name: 'web-01' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'db-01' })).toBeVisible();
+  await page.getByLabel('Nach Labels filtern').fill('');
+  await page.getByRole('link', { name: 'web-01' }).click();
+
+  // Detail: current values, filesystems, history charts and inventory.
+  await expect(page).toHaveURL(/\/servers\/srv-1$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'web-01' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Aktuelle Werte' })).toBeVisible();
+  await expect(page.getByRole('meter', { name: 'CPU' })).toHaveAttribute('aria-valuenow', '42.5');
+  await expect(page.getByRole('meter', { name: '/ von web-01' })).toHaveAttribute('aria-valuenow', '97');
+  for (const title of ['CPU-Auslastung', 'Arbeitsspeicher', 'Belegung je Dateisystem', 'Netzwerk', 'Systemlast']) {
+    await expect(page.getByRole('heading', { level: 3, name: title, exact: true })).toBeVisible();
+  }
+  await expect(page.getByRole('img', { name: /^CPU-Auslastung von/ })).toBeVisible();
+  await expect(page.getByText('web-01.example')).toBeVisible();
+
+  // Range selection: default one hour, then seven days.
+  await expect.poll(() => ranges.length).toBeGreaterThan(0);
+  const span = (r: { from: string; to: string }) => (Date.parse(r.to) - Date.parse(r.from)) / 1000;
+  expect(span(ranges[0])).toBe(3600);
+  await page.getByLabel('Zeitraum').selectOption({ label: 'Letzte 7 Tage' });
+  await expect.poll(() => span(ranges[ranges.length - 1])).toBe(7 * 86400);
+});
+
+test('falls back to polling when streaming is not available', async ({ page }) => {
+  await mockConnect(page, {
+    ...baseHandlers([]),
+    'MetricsService/WatchLatest': () => new ConnectStream([], { code: 'unimplemented', message: 'no streams' }),
+  });
+  await login(page);
+  const web = page.getByRole('row', { name: /web-01/ });
+  await expect(web.getByRole('meter', { name: 'CPU von web-01' })).toHaveAttribute('aria-valuenow', '42.5');
+  await expect(page.getByTestId('live-status')).toContainText('Abfrage alle 15 s');
+});

@@ -38,6 +38,17 @@
     </z-field>
   }
 
+  <div class="z-cluster" data-testid="live-status">
+    <span class="caption z-muted">{{ TL.titel }}</span>
+    @if (live().hint) {
+      <span tabindex="0" role="note" [zTooltip]="live().hint" [attr.aria-label]="live().hint">
+        <z-badge [status]="live().badge" dot>{{ live().text }}</z-badge>
+      </span>
+    } @else {
+      <z-badge [status]="live().badge" dot>{{ live().text }}</z-badge>
+    }
+  </div>
+
   <z-panel
     [title]="T.tabelle"
     headingLevel="2"
@@ -66,9 +77,13 @@
               <th>{{ T.spalten.status }}</th>
               <th>{{ T.spalten.name }}</th>
               <th>{{ T.spalten.labels }}</th>
+              <th>{{ T.spalten.cpu }}</th>
+              <th>{{ T.spalten.ram }}</th>
+              <th>{{ T.spalten.disk }}</th>
+              <th zNum>{{ T.spalten.netz }}</th>
+              <th zNum>{{ T.spalten.last }}</th>
+              <th zNum>{{ T.spalten.laufzeit }}</th>
               <th>{{ T.spalten.os }}</th>
-              <th>{{ T.spalten.kernel }}</th>
-              <th>{{ T.spalten.arch }}</th>
               <th>{{ T.spalten.agent }}</th>
               <th zNum>{{ T.spalten.zuletzt }}</th>
             </tr>
@@ -79,9 +94,13 @@
                 <td><z-skeleton width="64px" /></td>
                 <td><z-skeleton width="120px" /></td>
                 <td><z-skeleton width="96px" /></td>
+                <td><z-skeleton width="64px" /></td>
+                <td><z-skeleton width="64px" /></td>
+                <td><z-skeleton width="64px" /></td>
+                <td><z-skeleton width="80px" /></td>
                 <td><z-skeleton width="96px" /></td>
+                <td><z-skeleton width="56px" /></td>
                 <td><z-skeleton width="96px" /></td>
-                <td><z-skeleton width="48px" /></td>
                 <td><z-skeleton width="48px" /></td>
                 <td><z-skeleton width="72px" /></td>
               </tr>
@@ -115,9 +134,15 @@
               <th zSortHeader="status">{{ T.spalten.status }}</th>
               <th zSortHeader="name">{{ T.spalten.name }}</th>
               <th>{{ T.spalten.labels }}</th>
+              <th zSortHeader="cpu" sortStart="desc">{{ T.spalten.cpu }}</th>
+              <th zSortHeader="ram" sortStart="desc">{{ T.spalten.ram }}</th>
+              <th zSortHeader="disk" sortStart="desc">{{ T.spalten.disk }}</th>
+              <th zNum zSortHeader="net" sortStart="desc">{{ T.spalten.netz }}</th>
+              <th zNum zSortHeader="load" sortStart="desc">
+                <span [zTooltip]="T.lastBeschreibung">{{ T.spalten.last }}</span>
+              </th>
+              <th zNum zSortHeader="uptime" sortStart="desc">{{ T.spalten.laufzeit }}</th>
               <th zSortHeader="os">{{ T.spalten.os }}</th>
-              <th zSortHeader="kernel">{{ T.spalten.kernel }}</th>
-              <th zSortHeader="arch">{{ T.spalten.arch }}</th>
               <th zSortHeader="agentVersion">{{ T.spalten.agent }}</th>
               <th zNum zSortHeader="lastSeen" sortStart="desc">{{ T.spalten.zuletzt }}</th>
             </tr>
@@ -148,9 +173,52 @@
                     }
                   </span>
                 </td>
+                @if (row.metrics; as m) {
+                  <td>
+                    <app-ph-usage-meter
+                      [label]="meterLabel(T.spalten.cpu, row.name)"
+                      [value]="m.cpu.text"
+                      [percent]="m.cpu.percent"
+                      [sub]="m.staleText"
+                      [muted]="m.stale"
+                      [warnAt]="warnAt"
+                      [dangerAt]="dangerAt"
+                    />
+                  </td>
+                  <td>
+                    <app-ph-usage-meter
+                      [label]="meterLabel(T.spalten.ram, row.name)"
+                      [value]="m.ram.text"
+                      [percent]="m.ram.percent"
+                      [sub]="m.ram.sub"
+                      [muted]="m.stale"
+                      [warnAt]="warnAt"
+                      [dangerAt]="dangerAt"
+                    />
+                  </td>
+                  <td>
+                    <app-ph-usage-meter
+                      [label]="meterLabel(T.spalten.disk, row.name)"
+                      [value]="m.disk.text"
+                      [percent]="m.disk.percent"
+                      [sub]="m.disk.sub"
+                      [muted]="m.stale"
+                      [warnAt]="warnAt"
+                      [dangerAt]="dangerAt"
+                    />
+                  </td>
+                  <td zNum class="z-mono" [class.z-subtle]="m.stale">
+                    <span class="caption z-subtle">{{ T.empfangen }}</span> {{ m.netRxText }}<br />
+                    <span class="caption z-subtle">{{ T.gesendet }}</span> {{ m.netTxText }}
+                  </td>
+                  <td zNum class="z-mono" [class.z-subtle]="m.stale">{{ m.loadText }}</td>
+                  <td zNum class="z-mono" [class.z-subtle]="m.stale">{{ m.uptimeText }}</td>
+                } @else {
+                  @for (cell of metricColumns; track cell) {
+                    <td class="z-subtle" [attr.data-metric]="cell">{{ T.unbekannt }}</td>
+                  }
+                }
                 <td>{{ row.os }}</td>
-                <td class="z-mono">{{ row.kernel }}</td>
-                <td class="z-mono">{{ row.arch }}</td>
                 <td class="z-mono">{{ row.agentVersion }}</td>
                 <td zNum>
                   @if (row.lastSeen) {
