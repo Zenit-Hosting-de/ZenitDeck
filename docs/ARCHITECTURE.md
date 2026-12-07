@@ -100,6 +100,8 @@ Beispiel `agent.json`:
 
 Optionaler Abschnitt `clock`: `max_correction_seconds` (Standard 600, 0 bis 86400) begrenzt, wie weit der Agent seine Zeitbasis für die Prüfung signierter Aktionen an die (nicht signierte) Panel-Zeit aus `Welcome` anpasst (siehe 3.4).
 
+Optionaler Abschnitt `outbox` (siehe 3.6): `max_entries` (Standard 256, 1 bis 100000) und `max_bytes` (Standard 16 MiB, 64 KiB bis 1 GiB) begrenzen die Ergebnis-Outbox im Zustandsverzeichnis.
+
 Optionale Felder im Abschnitt `metrics` (fehlen sie, gelten die Standardwerte des Collectors): `batch_max_samples` (Proben pro `MetricsBatch` beim Nachliefern, Standard 60, max. 720), `fs_types` (gemeldete Dateisystemtypen), `net_exclude` (Glob-Muster ausgeschlossener Interfaces, Standard u. a. `lo`, `veth*`, `docker*`, `cni*`) und `disk_devices` (reguläre Ausdrücke für physische Platten, die in den Platten-Durchsatz eingehen).
 
 ### 2.3 Cluster-Agent (`/cluster-agent`)
@@ -117,7 +119,7 @@ Ein Go-Binary mit folgenden internen Paketen:
 
 | Paket | Aufgabe |
 |---|---|
-| `cmd/zenitdeck-panel` | Einstieg, Subcommands `serve`, `migrate`, `admin create`, `keys rotate` |
+| `cmd/zenitdeck-panel` | Einstieg, Subcommands `serve`, `migrate`, `admin create`, `keys show`, `keys rotate --stage` / `--activate` |
 | `internal/config` | JSON-Konfiguration + Env-Overrides |
 | `internal/db` | pgx-Pool, sqlc-Queries, goose-Migrationen (eingebettet) |
 | `internal/auth` | Passwörter (argon2id), TOTP, WebAuthn, OIDC, Sessions, Rollen |
@@ -140,8 +142,11 @@ Listener:
 |---|---|---|---|
 | `http` | `:443` | UI, Connect-RPC, WebSocket, Enrollment, `install.sh`, Import-YAML, kubeconfig-Proxy, Release-Downloads | Server-TLS (eigenes Zertifikat oder ACME) |
 | `agent` | `:8443` | Agent-Gateway | mTLS, Client-Zertifikat **Pflicht**, interne CA |
-| `metrics` | `127.0.0.1:9100` | Prometheus-Metriken des Panels selbst | – |
+| `metrics` | `127.0.0.1:9100` | Prometheus-Metriken des Panels selbst (`GET /metrics`) | – |
 
+Der Metrik-Listener wird über `telemetry.listen` (Env `ZENITDECK_TELEMETRY_LISTEN`, `off` schaltet ihn ab) konfiguriert und sollte nur lokal oder im internen Netz erreichbar sein; er hat keine Authentifizierung. Er liefert neben den Go- und Prozessmetriken u. a. `zenitdeck_agents_connected`, `zenitdeck_agent_connections_total{result}`, `zenitdeck_agent_connections_rejected_total{reason}`, `zenitdeck_agent_disconnects_total{reason}`, `zenitdeck_agent_heartbeat_timeouts_total`, `zenitdeck_agent_cert_renewals_total{result}`, `zenitdeck_actions_total{kind,result}`, `zenitdeck_metrics_samples_total{result}`, `zenitdeck_metrics_batches_total{result}`, `zenitdeck_metrics_batches_rejected_total{reason}`, `zenitdeck_metrics_ingest_duration_seconds`, `zenitdeck_metrics_watch_subscribers`, `zenitdeck_metrics_watch_dropped_total` und `zenitdeck_enroll_registrations_total{result}`. Die Label-Werte sind feste Aufzählungen (keine Server- oder Benutzer-IDs).
+
+Robustheit der API: Jede RPC und jeder Stream erzeugt genau einen strukturierten Log-Eintrag `rpc` (`procedure`, `code`, `duration_ms`, `user`, `client_ip`; Erfolg auf Debug, Client-Fehler auf Info, `unavailable`/`deadline_exceeded` auf Warn, `internal`/`unknown` auf Error). Panics in Handlern werden mit Stack geloggt und als `internal` beantwortet, der Server läuft weiter; im Agent-Gateway trennt eine Panic nur die betroffene Agent-Verbindung. Beim Herunterfahren beendet das Panel offene Server-Streams (z. B. `WatchLatest`) sofort mit `unavailable`, damit der HTTP-Server ohne Wartezeit stoppt und Clients neu verbinden.
 Der Agent-Listener darf **nicht** hinter einem TLS-terminierenden Reverse-Proxy liegen (nur TCP-/SNI-Passthrough), sonst funktioniert mTLS nicht.
 
 ### 2.5 Frontend (`/panel-frontend`)
@@ -272,7 +277,7 @@ Dasselbe Muster gilt für `LOG_FOLLOW`, `FILE_DOWNLOAD`, `FILE_UPLOAD` und `K8S_
 ### 3.6 Offline-Verhalten
 
 - Metriken werden lokal bis `buffer_max_minutes` gepuffert (Ringpuffer im Arbeitsspeicher; bei vollem Puffer werden die ältesten Proben verworfen und nach dem Reconnect als Event `metrics_dropped` gemeldet) und nach Reconnect direkt nach `Welcome` in Paketen zu höchstens `batch_max_samples` nachgeliefert. Das Panel ignoriert doppelt gesendete Proben (eindeutiger Index auf Server und Zeit) und Proben, die näher als `metrics.min_sample_spacing` (Standard 1 s) an der vorigen Probe desselben Pakets liegen. Pakete über `metrics.max_batch_bytes` (Standard 4 MiB) oder über dem Zeilenbudget des Servers (Token-Bucket `metrics.ingest_rows_per_minute`, Standard 3000, Burst `ingest_burst_rows`, Standard 100000; eine Zeile je Probe, Platte und Interface) werden verworfen. Hello-Inventar (64 KiB), Fähigkeiten (16 KiB, höchstens 64 `file_roots`) und Event-Texte sind ebenfalls begrenzt. Ein Neustart des Agents verwirft den Puffer.
-- Laufende Aktionen laufen weiter; das Ergebnis wird nach Reconnect gemeldet (Ergebnis-Outbox in `/var/lib/zenitdeck`).
+- Laufende Aktionen laufen weiter; das Ergebnis wird nach Reconnect gemeldet (Ergebnis-Outbox in `/var/lib/zenitdeck/outbox`). Angenommene Aktionen hängen am Lebenszyklus des Agent-Prozesses, nicht an der Verbindung. Ein Ergebnis, das ohne Verbindung fertig wird oder nicht mehr übertragen werden konnte, schreibt der Agent atomar als Datei (Protobuf, 0600) in die Outbox; beim Stoppen des Agents werden laufende Aktionen abgebrochen und ihr Ergebnis (`canceled`) ebenfalls gespeichert. Nach dem nächsten `Welcome` sendet der Agent die gespeicherten Ergebnisse vor allem anderen in Ablagereihenfolge und löscht jede Datei erst, nachdem sie an den Transport übergeben wurde. Die Outbox ist durch `outbox.max_entries` und `outbox.max_bytes` begrenzt; bei Überlauf fallen die ältesten Ergebnisse weg und werden nach dem Reconnect als Event `results_dropped` gemeldet. Nicht lesbare Dateien verschiebt der Agent nach `outbox/quarantine` (ebenso begrenzt). Das Panel ordnet ein spätes Ergebnis keiner wartenden Anfrage mehr zu (der Aufrufer hat beim Verbindungsabbruch bereits `disconnected` erhalten); es protokolliert das Ergebnis gedrosselt als `action result for unknown action`.
 - Das Panel markiert einen Server nach 3 verpassten Heartbeats als `offline` (Alarmquelle).
 
 ---
@@ -310,7 +315,7 @@ Admin (UI)            Panel                         Zielserver
 
 - Das Token wird beim ersten erfolgreichen `Register` invalidiert, auch wenn danach etwas fehlschlägt (Neuversuch erfordert ein neues Token).
 - Fehlversuche mit ungültigen Tokens sind rate-limitiert (pro IP) und landen im Audit-Log.
-- Zertifikatserneuerung: ab 2/3 der Laufzeit sendet der Agent im Heartbeat eine neue CSR; das Panel liefert `CertRenewal`.
+- Zertifikatserneuerung: ab 2/3 der Laufzeit sendet der Agent im Heartbeat eine neue CSR; das Panel liefert `CertRenewal`. Das Panel stellt nur aus, wenn die CSR denselben öffentlichen Schlüssel wie das verbundene Zertifikat trägt, das Zertifikat im Erneuerungsfenster liegt (`agent.renewal_fraction`, Standard 2/3, abzüglich `agent.renewal_slack`, Standard 1 h, für Uhrenabweichungen) und seit der letzten Ausstellung für diesen Agent (`agent_certs`, auch über Neustarts hinweg) mindestens `agent.renewal_min_interval` (Standard 1 h) vergangen ist. Das neue Zertifikat und der Audit-Eintrag `agent.cert_renew` (alte/neue Seriennummer und Ablaufdaten) werden in einer Transaktion geschrieben; abgelehnte Anfragen zählt `zenitdeck_agent_cert_renewals_total{result}` und protokolliert das Panel gedrosselt.
 
 ### 4.2 Bestehenden Kubernetes-Cluster importieren
 

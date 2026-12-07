@@ -102,6 +102,18 @@ dist/zenitdeck-panel --config .dev/panel.json serve
 - UI / Connect-RPC API / enrollment / `install.sh` / releases: <http://localhost:8080>
   (health: `/healthz`)
 - Agent gateway (mTLS): `localhost:8443`
+- Prometheus metrics of the panel: <http://127.0.0.1:9100/metrics>
+  (`telemetry.listen`, `ZENITDECK_TELEMETRY_LISTEN=off` disables the listener)
+
+Rotating the action signing key (SECURITY.md 4.2) against a running panel:
+
+```bash
+dist/zenitdeck-panel --config .dev/panel.json keys show
+dist/zenitdeck-panel --config .dev/panel.json keys rotate --stage
+kill -HUP "$(pgrep -f 'zenitdeck-panel.*serve')"   # or wait agent.signing_keys_reload_interval
+# after at least two reload intervals, once all agents were connected:
+dist/zenitdeck-panel --config .dev/panel.json keys rotate --activate   # asks for the new key id
+```
 
 Add the printed `otpauth://` URL to an authenticator app (or use
 `oathtool --totp -b <secret>` in scripts). For a build including the UI run
@@ -238,6 +250,10 @@ make vuln         # govulncheck for all modules
   OFFLINE after killing the agent, ONLINE after a restart, rejection after
   `DeleteServer` and the audit chain. Run it alone with
   `cd panel && go test -run TestEndToEndRealAgent ./internal/server/`.
+- `deploy/config/panel.example.json` is the complete field reference:
+  `TestExampleIsComplete` in `panel/internal/config` walks the `json` tags of the
+  config structs by reflection and fails if a field is missing in the example (or the
+  example contains an unknown one). Add new fields there together with the code.
 - Frontend unit tests run with the Angular test builder (Vitest); E2E tests with
   Playwright under `panel-frontend/e2e`.
 
