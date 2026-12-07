@@ -21,10 +21,16 @@ fullnameOverride: ""
 #   kubectl create secret generic zenitdeck-panel \
 #     --from-literal=database-url='postgres://...' \
 #     --from-literal=master-key="$(openssl rand -base64 32)"
+# Back up the master key outside the cluster (docs/INSTALL.md 10): without it the
+# encrypted columns of a database backup cannot be read.
 existingSecret:
   name: zenitdeck-panel
   databaseUrlKey: database-url
   masterKeyKey: master-key
+  # true: mount the master key read-only as a file
+  # (/run/secrets/zenitdeck/master-key, ZENITDECK_MASTER_KEY_FILE) instead of
+  # passing it as the environment variable ZENITDECK_MASTER_KEY.
+  masterKeyAsFile: true
 
 # panel.json content (rendered into a ConfigMap). Must not contain secrets.
 # Field reference: deploy/config/panel.example.json. Unset fields use panel defaults.
@@ -114,14 +120,35 @@ extraEnv: []
 #    value: debug
 extraEnvFrom: []
 
-# "zenitdeck-panel serve" applies migrations itself on start. Enable this to run
-# "zenitdeck-panel migrate" in a separate init container instead (e.g. to see
-# migration output separately or to use a different DB role for DDL via extraEnv).
+# "zenitdeck-panel serve" applies migrations itself on every start with the same
+# database role. Enable this to additionally run "zenitdeck-panel migrate" in an
+# init container first, e.g. to see migration output separately in its own log;
+# a separate DDL role does not help because serve migrates anyway.
 migrations:
   enabled: false
 
-# Persistent storage for /var/lib/zenitdeck (mirrored agent releases).
-# Without persistence an emptyDir is used and releases are re-mirrored on restart.
+# Signed agent releases (install.sh, agent binaries) in releases_dir. With
+# import.enabled an init container runs "zenitdeck-panel releases import" before
+# the panel starts: it verifies the release key fingerprint, SHA256SUMS.sig and
+# every checksum and changes nothing if the version is already present
+# (docs/INSTALL-AGENT.md 3). Without it, import manually:
+#   kubectl exec deploy/<name> -- zenitdeck-panel releases import --fingerprint sha256:<hex> <url>
+releases:
+  import:
+    enabled: false
+    # Release tag, e.g. v1.4.2. Default URL: the GitHub release asset
+    # zenitdeck-agent-releases-<version>.tar.gz of that tag.
+    version: ""
+    # sha256:<hex> of release.pub from an independent source (release page,
+    # internal documentation). Required when import is enabled.
+    fingerprint: ""
+    # Optional https URL of the tarball (internal mirror); overrides version.
+    url: ""
+
+# Persistent storage for /var/lib/zenitdeck (imported agent releases).
+# Without persistence an emptyDir is used: releases_dir is empty after every pod
+# restart and install.sh answers 503 until releases are imported again
+# (releases.import above re-imports on every start).
 persistence:
   enabled: false
   storageClass: ""
@@ -214,6 +241,20 @@ livenessProbe:
 # Readiness: empty = GET /healthz (checks the database) with HTTP or HTTPS depending
 # on config.http.insecure. Set a full probe spec to override.
 readinessProbe: {}
+
+# NetworkPolicy for the panel pod: ingress only to the HTTP and agent ports
+# (and metrics when exposed). Egress stays open (database, mail/webhook
+# notifications, release downloads). Needs a CNI that enforces NetworkPolicies.
+networkPolicy:
+  enabled: false
+  # Optional peers allowed to reach the HTTP port (default: everyone), e.g. the
+  # ingress controller namespace. The agent port always accepts all sources.
+  httpFrom: []
+  #  - namespaceSelector:
+  #      matchLabels:
+  #        kubernetes.io/metadata.name: ingress-nginx
+  # Peers allowed to scrape the metrics port (when config.telemetry.listen is exposed).
+  metricsFrom: []
 
 # Single instance: a PDB would only block node drains.
 podDisruptionBudget:

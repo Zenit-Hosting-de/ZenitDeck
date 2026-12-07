@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# zenitdeck-panel-backup - back up the ZenitDeck panel of a systemd installation:
+#
+#   <dest>/<UTC timestamp>/
+#     panel.dump        pg_dump custom format of the panel database
+#     config.tar.gz     /etc/zenitdeck WITHOUT the master key (panel.json, panel.env, tls/)
+#     releases.tar.gz   releases_dir (only with --with-releases; re-importable anyway)
+#     meta.txt          versions (panel, PostgreSQL, TimescaleDB, schema)
+#     SHA256SUMS
+#
+# The master key is deliberately NOT part of the backup: whoever holds a dump and the
+# key can decrypt every stored secret (SECURITY.md 4.7). Store the key separately, e.g.
+# offline or in a password manager, once after installation (docs/INSTALL.md, Backup).
+#
+# Usage (as root; zenitdeck-panel-backup.timer runs it daily):
+#   zenitdeck-panel-backup [--dest DIR] [--keep N] [--with-releases]
+#
+# The database URL is read from ZENITDECK_DATABASE_URL in /etc/zenitdeck/panel.env.
+# pg_dump must have the same or a newer major version than the server.
+set -euo pipefail
+umask 077
+
+dest=/var/backups/zenitdeck
+keep=14
+with_releases=0
+conf_dir=${ZENITDECK_CONF_DIR:-/etc/zenitdeck}
+envfile=${ZENITDECK_ENV_FILE:-$conf_dir/panel.env}
+bin=${ZENITDECK_PANEL_BIN:-/usr/local/bin/zenitdeck-panel}
+
+die() {
+	printf 'zenitdeck-panel-backup: %s\n' "$*" >&2
+	exit 1
+}
+
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--dest) [ "$#" -ge 2 ] || die "--dest needs a value"; dest=$2; shift 2 ;;
+	--keep) [ "$#" -ge 2 ] || die "--keep needs a value"; keep=$2; shift 2 ;;
+	--with-releases) with_releases=1; shift ;;
+	-h | --help) sed -n '2,22p' "$0"; exit 0 ;;
+	*) die "unknown option $1" ;;
+	esac
+done
+[[ $keep =~ ^[0-9]+$ ]] && [ "$keep" -ge 1 ] || die "--keep must be a positive number"
+command -v pg_dump >/dev/null 2>&1 || die "pg_dump not found (install the PostgreSQL client of the server's major version)"
+command -v psql >/dev/null 2>&1 || die "psql not found"
+[ -r "$envfile" ] || die "$envfile not readable"
+
+# Read only the database URL; the env file is never sourced as shell code.
+db_url=$(sed -n 's/^ZENITDECK_DATABASE_URL=//p' "$envfile" | tail -n 1)
+db_url=${db_url#\"}
+db_url=${db_url%\"}
+[ -n "$db_url" ] || die "ZENITDECK_DATABASE_URL is not set in $envfile"
+# The URL is passed to pg_dump/psql as --dbname, so it is visible in this host's process
+# list while the backup runs. On a dedicated panel VM that is acceptable; to avoid a
+# password altogether use peer authentication over the local socket
+# (postgres:///zenitdeck?host=/run/postgresql) or a ~/.pgpass of root.
+
+ts=$(date -u +%Y%m%dT%H%M%SZ)
+target="$dest/$ts"
+install -d -m 0700 "$dest"
+mkdir -m 0700 "$target"
+fail() {
+	rm -rf -- "$target"
+	die "$*"
+}
+
+pg_dump --format=custom --compress=6 --no-password --file="$target/panel.dump" --dbname="$db_url" ||
+	fail "pg_dump failed"
+
+tar -C "$(dirname "$conf_dir")" --exclude="$(basename "$conf_dir")/master.key" --exclude='*.key.new' \
+	-czf "$target/config.tar.gz" "$(basename "$conf_dir")" || fail "config archive failed"
+
+if [ "$with_releases" -eq 1 ]; then
+	rel=$(sed -n 's/^ *"releases_dir": *"\([^"]*\)".*/\1/p' "$conf_dir/panel.json" | head -n 1)
+	rel=${rel:-/var/lib/zenitdeck/releases}
+	if [ -d "$rel" ]; then
+		tar -C "$rel" --exclude='./.*' -czf "$target/releases.tar.gz" . || fail "releases archive failed"
+	fi
+fi
+
+{
+	printf 'created=%s\n' "$ts"
+	printf 'panel=%s\n' "$("$bin" version 2>/dev/null || echo unknown)"
+	psql --no-password --no-psqlrc -At --dbname="$db_url" -c \
+		"SELECT 'postgres=' || current_setting('server_version')
+		 UNION ALL SELECT 'timescaledb=' || coalesce((SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'), 'none')
+		 UNION ALL SELECT 'schema=' || coalesce((SELECT max(version_id)::text FROM goose_db_version WHERE is_applied), 'none')" ||
+		fail "could not read database metadata"
+} >"$target/meta.txt"
+
+(cd "$target" && sha256sum -- * >SHA256SUMS)
+printf 'backup written to %s\n' "$target"
+
+# Keep the newest $keep backups (directories named by timestamp only).
+mapfile -t old < <(find "$dest" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
+	-regex '.*/[0-9]{8}T[0-9]{6}Z' -printf '%f\n' | sort -r | tail -n +"$((keep + 1))")
+for d in "${old[@]}"; do
+	rm -rf -- "${dest:?}/$d"
+	printf 'removed old backup %s\n' "$d"
+done

@@ -1,8 +1,9 @@
 ZenitDeck panel {{ .Chart.AppVersion }} deployed as {{ include "zenitdeck.fullname" . }}.
 
-1. Secrets: the pod reads ZENITDECK_DATABASE_URL and ZENITDECK_MASTER_KEY from the
-   Secret "{{ .Values.existingSecret.name }}" (keys "{{ .Values.existingSecret.databaseUrlKey }}",
-   "{{ .Values.existingSecret.masterKeyKey }}"). It is not created by this chart.
+1. Secrets: the pod reads the database URL and the master key from the Secret
+   "{{ .Values.existingSecret.name }}" (keys "{{ .Values.existingSecret.databaseUrlKey }}",
+   "{{ .Values.existingSecret.masterKeyKey }}"{{ if .Values.existingSecret.masterKeyAsFile }}, master key mounted as a file{{ end }}). It is not created by this chart.
+   Keep a copy of the master key outside the cluster (docs/INSTALL.md 10).
 
 2. UI/API: {{ .Values.config.public_url }}
 {{- if not .Values.ingress.enabled }}
@@ -19,3 +20,23 @@ ZenitDeck panel {{ .Chart.AppVersion }} deployed as {{ include "zenitdeck.fullna
 4. Create the first admin:
    kubectl -n {{ .Release.Namespace }} exec -it deploy/{{ include "zenitdeck.fullname" . }} -- \
      zenitdeck-panel admin create --config /etc/zenitdeck/panel.json --username admin --role admin
+
+5. Agent releases (install.sh answers 503 until releases are present):
+{{- if .Values.releases.import.enabled }}
+   imported by the init container "import-releases" on every start.
+{{- else }}
+   kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "zenitdeck.fullname" . }} -- \
+     zenitdeck-panel releases import --config /etc/zenitdeck/panel.json \
+     --fingerprint sha256:<release key fingerprint> \
+     https://github.com/zenit-hosting-de/zenitdeck/releases/download/<version>/zenitdeck-agent-releases-<version>.tar.gz
+{{- if not .Values.persistence.enabled }}
+   Without persistence.enabled the import is lost on every pod restart; set
+   releases.import.enabled or persistence.enabled.
+{{- end }}
+{{- end }}
+
+6. Check the installation:
+   kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "zenitdeck.fullname" . }} -- \
+     zenitdeck-panel check --config /etc/zenitdeck/panel.json
+
+Operator guide: docs/INSTALL.md section 9 (Helm), docs/INSTALL-AGENT.md (agents).

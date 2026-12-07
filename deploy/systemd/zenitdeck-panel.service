@@ -1,16 +1,12 @@
 # ZenitDeck panel - systemd unit for a dedicated VM (recommended deployment).
 #
-# Install:
-#   useradd --system --home-dir /var/lib/zenitdeck --shell /usr/sbin/nologin zenitdeck
-#   install -m 0755 zenitdeck-panel /usr/local/bin/zenitdeck-panel
-#   install -d -m 0750 -o root -g zenitdeck /etc/zenitdeck
-#   install -m 0640 -o root -g zenitdeck panel.json /etc/zenitdeck/panel.json
-#   install -m 0640 -o root -g zenitdeck panel.env  /etc/zenitdeck/panel.env   # secrets
-#   cp zenitdeck-panel.service /etc/systemd/system/ && systemctl daemon-reload
-#   systemctl enable --now zenitdeck-panel
+# Installed by deploy/install/install-panel.sh (verified release, system user,
+# configuration, master key, migrations, health check); manual steps and operation
+# in docs/INSTALL.md section 4.
 #
-# Secrets (ZENITDECK_MASTER_KEY, ZENITDECK_DATABASE_URL) come from the EnvironmentFile,
-# never from panel.json. See deploy/config/ and docs/DEVELOPMENT.md.
+# /etc/zenitdeck/panel.env (0640 root:zenitdeck) holds only ZENITDECK_DATABASE_URL;
+# the master key lives in /etc/zenitdeck/master.key (secrets.master_key_file in
+# panel.json, 0640 root:zenitdeck). Secrets are never stored in panel.json.
 
 [Unit]
 Description=ZenitDeck panel

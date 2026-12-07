@@ -68,12 +68,34 @@ app.kubernetes.io/component: panel
     secretKeyRef:
       name: {{ required "existingSecret.name is required" .Values.existingSecret.name }}
       key: {{ .Values.existingSecret.databaseUrlKey }}
+{{- if .Values.existingSecret.masterKeyAsFile }}
+- name: ZENITDECK_MASTER_KEY_FILE
+  value: /run/secrets/zenitdeck/master-key
+{{- else }}
 - name: ZENITDECK_MASTER_KEY
   valueFrom:
     secretKeyRef:
       name: {{ .Values.existingSecret.name }}
       key: {{ .Values.existingSecret.masterKeyKey }}
+{{- end }}
 {{- with .Values.extraEnv }}
 {{ toYaml . }}
 {{- end }}
 {{- end }}
+
+{{/*
+URL of the signed agent releases tarball imported by the import-releases init
+container: releases.import.url, else the GitHub release asset of releases.import.version.
+*/}}
+{{- define "zenitdeck.releasesURL" -}}
+{{- $imp := .Values.releases.import -}}
+{{- if $imp.url -}}
+{{- if not (hasPrefix "https://" $imp.url) -}}
+{{- fail "releases.import.url must be an https URL" -}}
+{{- end -}}
+{{- $imp.url -}}
+{{- else -}}
+{{- $v := required "releases.import.version or releases.import.url is required when releases.import.enabled" $imp.version -}}
+{{- printf "https://github.com/zenit-hosting-de/zenitdeck/releases/download/%s/zenitdeck-agent-releases-%s.tar.gz" $v $v -}}
+{{- end -}}
+{{- end -}}

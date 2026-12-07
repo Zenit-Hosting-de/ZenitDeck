@@ -1,0 +1,14 @@
+# Daily backup of the ZenitDeck panel (see zenitdeck-panel-backup.service).
+# Enable with: systemctl enable --now zenitdeck-panel-backup.timer
+
+[Unit]
+Description=Daily ZenitDeck panel backup
+Documentation=https://github.com/zenit-hosting-de/zenitdeck/blob/main/docs/INSTALL.md
+
+[Timer]
+OnCalendar=*-*-* 02:17:00
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

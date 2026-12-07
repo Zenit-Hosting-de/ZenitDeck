@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# zenitdeck-panel-restore - restore a panel database dump written by
+# zenitdeck-panel-backup into an EMPTY database (systemd installation).
+#
+# Prerequisites (docs/INSTALL.md, Wiederherstellung):
+#   - the same master key as at backup time in /etc/zenitdeck/master.key
+#     (without it the internal CA, signing keys and all stored secrets are lost),
+#   - an empty database owned by the panel role (same role name as at backup time),
+#     with the TimescaleDB extension created by a superuser if the dump contains it
+#     (same extension version as in meta.txt),
+#   - ZENITDECK_DATABASE_URL in /etc/zenitdeck/panel.env pointing to that database,
+#   - the panel stopped (the script stops it with --stop),
+#   - for TimescaleDB: ZENITDECK_RESTORE_ADMIN_URL in the environment, a connection
+#     string of a superuser to the TARGET database (timescaledb_pre_restore() and
+#     timescaledb_post_restore() stop/start background workers, which needs a
+#     superuser), e.g.:
+#       sudo env ZENITDECK_RESTORE_ADMIN_URL='postgres://postgres:PASSWORD@127.0.0.1/zenitdeck' zenitdeck-panel-restore ...
+#
+# Usage (as root):
+#   zenitdeck-panel-restore --yes [--stop] /var/backups/zenitdeck/<timestamp>
+#
+# config.tar.gz in the backup directory is NOT unpacked automatically; compare and
+# restore it by hand if the configuration was lost.
+set -euo pipefail
+umask 077
+
+conf_dir=${ZENITDECK_CONF_DIR:-/etc/zenitdeck}
+envfile=${ZENITDECK_ENV_FILE:-$conf_dir/panel.env}
+yes=0 stop=0 dir=""
+
+die() {
+	printf 'zenitdeck-panel-restore: %s\n' "$*" >&2
+	exit 1
+}
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--yes) yes=1; shift ;;
+	--stop) stop=1; shift ;;
+	-h | --help) sed -n '2,26p' "$0"; exit 0 ;;
+	-*) die "unknown option $1" ;;
+	*) [ -z "$dir" ] || die "only one backup directory"; dir=$1; shift ;;
+	esac
+done
+[ -n "$dir" ] || die "backup directory missing (see --help)"
+[ "$yes" -eq 1 ] || die "restoring replaces the panel's data; confirm with --yes"
+[ "$(id -u)" -eq 0 ] || die "must run as root"
+for c in pg_restore psql sha256sum; do
+	command -v "$c" >/dev/null 2>&1 || die "$c not found"
+done
+[ -f "$dir/panel.dump" ] && [ -f "$dir/SHA256SUMS" ] || die "$dir is not a zenitdeck-panel-backup directory"
+(cd "$dir" && sha256sum --check --strict --quiet SHA256SUMS) || die "backup checksums do not match"
+
+if systemctl is-active --quiet zenitdeck-panel 2>/dev/null; then
+	[ "$stop" -eq 1 ] || die "zenitdeck-panel is running; stop it first or pass --stop"
+	systemctl stop zenitdeck-panel
+fi
+
+db_url=$(sed -n 's/^ZENITDECK_DATABASE_URL=//p' "$envfile" | tail -n 1)
+db_url=${db_url#\"}
+db_url=${db_url%\"}
+[ -n "$db_url" ] || die "ZENITDECK_DATABASE_URL is not set in $envfile"
+q() { psql --no-password --no-psqlrc -v ON_ERROR_STOP=1 -At --dbname="$db_url" -c "$1"; }
+admin_url=${ZENITDECK_RESTORE_ADMIN_URL:-}
+qa() { psql --no-password --no-psqlrc -v ON_ERROR_STOP=1 -At --dbname="$admin_url" -c "$1"; }
+
+tables=$(q "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
+[ "$tables" = 0 ] || die "the target database is not empty ($tables tables in schema public); restore into a new, empty database"
+
+want_ts=$(sed -n 's/^timescaledb=//p' "$dir/meta.txt" 2>/dev/null || true)
+have_ts=$(q "SELECT coalesce((SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'), 'none')")
+if [ -n "$want_ts" ] && [ "$want_ts" != none ]; then
+	[ "$have_ts" != none ] || die "the dump uses TimescaleDB $want_ts: as superuser run CREATE EXTENSION timescaledb VERSION '$want_ts'; in the target database first"
+	[ "$have_ts" = "$want_ts" ] || printf 'warning: TimescaleDB %s in the target, %s in the dump; the versions should match\n' "$have_ts" "$want_ts" >&2
+fi
+
+list=$(mktemp)
+restoring=0
+if [ "$have_ts" != none ]; then
+	[ -n "$admin_url" ] || die "TimescaleDB restore needs ZENITDECK_RESTORE_ADMIN_URL (superuser connection to the target database, see --help)"
+	[ "$(qa "SELECT current_database()")" = "$(q "SELECT current_database()")" ] ||
+		die "ZENITDECK_RESTORE_ADMIN_URL must point to the same database as ZENITDECK_DATABASE_URL"
+	qa "SELECT timescaledb_pre_restore()" >/dev/null
+	restoring=1
+fi
+# shellcheck disable=SC2329 # also invoked by the EXIT trap
+post() {
+	rm -f -- "$list"
+	if [ "$restoring" -eq 1 ]; then
+		qa "SELECT timescaledb_post_restore()" >/dev/null || true
+	fi
+}
+trap post EXIT
+
+# Extensions are created by a superuser beforehand (checked above); their entries
+# (CREATE EXTENSION, COMMENT ON EXTENSION) are left out.
+pg_restore --list "$dir/panel.dump" | grep -Ev '^[0-9]+; [0-9]+ [0-9]+ (EXTENSION|COMMENT - EXTENSION) ' >"$list"
+if [ "$restoring" -eq 1 ]; then
+	# TimescaleDB keeps chunks in its internal schemas, which only a superuser may
+	# create tables in: restore as superuser and keep the original owners (the panel
+	# role must exist under the same name as at backup time).
+	restore_args=(--dbname="$admin_url")
+else
+	# Plain PostgreSQL: restore as the panel role, which then owns every object.
+	restore_args=(--no-owner --dbname="$db_url")
+fi
+pg_restore --no-password --exit-on-error --use-list="$list" "${restore_args[@]}" "$dir/panel.dump" ||
+	die "pg_restore failed; drop and recreate the database before retrying"
+post
+restoring=0
+printf 'database restored from %s\n' "$dir"
+printf 'next: zenitdeck-panelctl audit verify && zenitdeck-panelctl check && systemctl start zenitdeck-panel\n'

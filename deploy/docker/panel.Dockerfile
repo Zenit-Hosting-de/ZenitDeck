@@ -27,6 +27,7 @@ FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS panel
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
+ARG COMMIT=unknown
 ENV GOTOOLCHAIN=auto CGO_ENABLED=0
 WORKDIR /src
 # Module manifests first for better layer caching. go.work references every module,
@@ -43,7 +44,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     cd panel \
  && GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
-      -ldflags "-s -w -X github.com/zenit-hosting-de/zenitdeck/panel/internal/version.Version=${VERSION}" \
+      -ldflags "-s -w -X github.com/zenit-hosting-de/zenitdeck/panel/internal/version.Version=${VERSION} -X github.com/zenit-hosting-de/zenitdeck/panel/internal/version.Commit=${COMMIT}" \
       -o /out/zenitdeck-panel ./cmd/zenitdeck-panel \
  && mkdir -p /out/var/lib/zenitdeck/releases /out/etc/zenitdeck
 
@@ -62,6 +63,9 @@ USER 65532:65532
 # 8080: UI/API/enrollment (HTTP or HTTPS, see http.insecure); 8443: mTLS agent gateway.
 EXPOSE 8080 8443
 VOLUME ["/var/lib/zenitdeck"]
+# distroless has no shell or curl: the binary probes its own /healthz.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+    CMD ["/usr/local/bin/zenitdeck-panel", "healthcheck"]
 ENTRYPOINT ["/usr/local/bin/zenitdeck-panel"]
 # Without --config the panel reads /etc/zenitdeck/panel.json if present; every value
 # can also be set via ZENITDECK_* environment variables.

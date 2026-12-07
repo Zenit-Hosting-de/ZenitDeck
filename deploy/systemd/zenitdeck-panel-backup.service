@@ -1,0 +1,39 @@
+# ZenitDeck panel backup (database dump + configuration without the master key).
+# Started daily by zenitdeck-panel-backup.timer; run it by hand with
+#   systemctl start zenitdeck-panel-backup.service
+# Options (e.g. --keep 30, --with-releases, --dest) via a drop-in:
+#   systemctl edit zenitdeck-panel-backup.service
+#   [Service]
+#   ExecStart=
+#   ExecStart=/usr/local/sbin/zenitdeck-panel-backup --keep 30
+# See docs/INSTALL.md (Backup) for off-site copies and the master key.
+
+[Unit]
+Description=ZenitDeck panel backup
+Documentation=https://github.com/zenit-hosting-de/zenitdeck/blob/main/docs/INSTALL.md
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+# Runs as root: it reads /etc/zenitdeck (0750 root:zenitdeck) and writes the
+# backups to /var/backups/zenitdeck (0700 root).
+ExecStart=/usr/local/sbin/zenitdeck-panel-backup
+Nice=10
+IOSchedulingClass=idle
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native

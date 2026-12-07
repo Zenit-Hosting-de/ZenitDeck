@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# zenitdeck-panelctl - run zenitdeck-panel administrative commands on a systemd
+# installation with the same user, configuration and secrets as the service:
+# user/group zenitdeck, /etc/zenitdeck/panel.json and EnvironmentFile
+# /etc/zenitdeck/panel.env. The secrets are loaded by systemd, never parsed or
+# exported by this script, and never appear on a command line.
+#
+# Usage (as root):
+#   zenitdeck-panelctl migrate
+#   zenitdeck-panelctl admin create --username alice --role admin
+#   zenitdeck-panelctl audit verify
+#   zenitdeck-panelctl keys show
+#   zenitdeck-panelctl check
+#   zenitdeck-panelctl releases import --fingerprint sha256:<hex> /path/to/zenitdeck-agent-releases-<version>.tar.gz
+#
+# Environment overrides (rarely needed): ZENITDECK_PANEL_BIN, ZENITDECK_CONFIG,
+# ZENITDECK_ENV_FILE, ZENITDECK_USER.
+set -euo pipefail
+
+bin=${ZENITDECK_PANEL_BIN:-/usr/local/bin/zenitdeck-panel}
+config=${ZENITDECK_CONFIG:-/etc/zenitdeck/panel.json}
+envfile=${ZENITDECK_ENV_FILE:-/etc/zenitdeck/panel.env}
+user=${ZENITDECK_USER:-zenitdeck}
+
+die() {
+	printf 'zenitdeck-panelctl: %s\n' "$*" >&2
+	exit 1
+}
+
+[ "$#" -gt 0 ] || {
+	sed -n '2,15p' "$0" >&2
+	exit 2
+}
+[ "$(id -u)" -eq 0 ] || die "must run as root (sudo zenitdeck-panelctl ...)"
+command -v systemd-run >/dev/null 2>&1 || die "systemd-run not found"
+[ -x "$bin" ] || die "$bin not found"
+[ -f "$config" ] || die "$config not found (run install-panel.sh or zenitdeck-panel init first)"
+getent passwd "$user" >/dev/null || die "user $user does not exist"
+
+props=(
+	--uid="$user" --gid="$user"
+	--property=UMask=0077
+	--property=NoNewPrivileges=yes
+	--property=ProtectSystem=strict
+	--property=ProtectHome=yes
+	--property=PrivateTmp=yes
+	--property=ReadWritePaths=/var/lib/zenitdeck
+	--working-directory=/
+	--quiet --wait --collect
+	--setenv=HOME=/var/lib/zenitdeck
+)
+if [ -f "$envfile" ]; then
+	props+=(--property=EnvironmentFile="$envfile")
+fi
+# Arguments that name files (e.g. a release tarball for "releases import") must
+# be readable by the panel user; ProtectHome hides /root and /home.
+if [ -t 0 ] && [ -t 1 ]; then
+	props+=(--pty) # password prompts of "admin create" need a terminal
+else
+	props+=(--pipe)
+fi
+exec systemd-run "${props[@]}" -- "$bin" --config "$config" "$@"

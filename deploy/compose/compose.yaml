@@ -1,0 +1,106 @@
+# ZenitDeck panel with TimescaleDB (Docker Compose).
+#
+# Prepare once (as root, generates secrets, panel.json, panel.env and .env):
+#   ./setup.sh --version v1.4.2 --public-url https://deck.example.org [--behind-proxy | --tls]
+# Then:
+#   docker compose up -d
+#   docker compose run --rm --no-deps panel releases import \
+#       --fingerprint sha256:<release key> /import/zenitdeck-agent-releases-v1.4.2.tar.gz
+#   docker compose exec panel zenitdeck-panel admin create --username <name> --role admin
+#
+# Step by step and TLS/backup/update instructions: docs/INSTALL.md (Docker Compose).
+
+name: zenitdeck
+
+services:
+  db:
+    # Pinned: TimescaleDB extension version and PostgreSQL major must stay the same
+    # for dumps/restores; update deliberately (docs/INSTALL.md, Update).
+    image: ${ZENITDECK_DB_IMAGE:-timescale/timescaledb:2.17.2-pg16}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: zenitdeck
+      POSTGRES_DB: zenitdeck
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets:
+      - db_password
+    volumes:
+      - db:/var/lib/postgresql/data
+    networks:
+      - internal
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "zenitdeck", "-d", "zenitdeck"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  panel:
+    image: ${ZENITDECK_IMAGE:-ghcr.io/zenit-hosting-de/zenitdeck-panel}:${ZENITDECK_VERSION:?set ZENITDECK_VERSION in .env (setup.sh)}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["serve", "--config", "/etc/zenitdeck/panel.json"]
+    # ZENITDECK_DATABASE_URL (contains the database password, mode 0600).
+    env_file:
+      - ./panel.env
+    environment:
+      ZENITDECK_MASTER_KEY_FILE: /run/secrets/master_key
+    secrets:
+      - master_key
+    volumes:
+      - ./panel.json:/etc/zenitdeck/panel.json:ro
+      # Own certificate (setup.sh --tls): fullchain.pem and privkey.pem readable by uid 65532.
+      - ./tls:/etc/zenitdeck/tls:ro
+      # Mirrored, signed agent releases (releases_dir).
+      - releases:/var/lib/zenitdeck
+      # Release tarballs for "releases import" (read only).
+      - ./import:/import:ro
+    ports:
+      # UI/API/install.sh. setup.sh --behind-proxy binds it to 127.0.0.1 only.
+      - "${ZENITDECK_HTTP_PUBLISH:-8080}:8080"
+      # mTLS agent gateway: TLS passthrough only, never behind a TLS terminating proxy.
+      - "${ZENITDECK_AGENT_PUBLISH:-8443}:8443"
+    networks:
+      - internal
+      - edge
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    healthcheck:
+      # The image is distroless (no shell, no curl): the binary probes its own /healthz.
+      test: ["CMD", "/usr/local/bin/zenitdeck-panel", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+secrets:
+  # Written by setup.sh: mode 0400, owned by the container user that reads it.
+  db_password:
+    file: ./secrets/db_password
+  master_key:
+    file: ./secrets/master_key
+
+volumes:
+  db:
+  releases:
+
+networks:
+  # The database is only reachable from the panel.
+  internal:
+    internal: true
+  # Panel egress (mail, chat notifications, Kubernetes API servers) and published ports.
+  # Fixed subnet so that panel.json can trust the reverse proxy's address
+  # (http.trusted_proxies, setup.sh --behind-proxy).
+  edge:
+    ipam:
+      config:
+        - subnet: ${ZENITDECK_EDGE_SUBNET:-172.30.80.0/24}
