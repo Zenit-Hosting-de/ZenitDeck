@@ -216,13 +216,13 @@ jobs:
           output-file: assets/zenitdeck-${{ needs.preflight.outputs.version }}.sbom.spdx.json
           upload-artifact: false
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-assets
           path: assets/
           if-no-files-found: error
       # The signer is needed again in sign-assets (one SHA256SUMS over all assets).
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-sign
           path: dist/zenitdeck-release-sign
@@ -299,7 +299,7 @@ jobs:
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign attest --yes --type spdxjson --predicate zenitdeck-panel-image.sbom.spdx.json "${IMAGE}@${DIGEST}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: image-sbom
           path: zenitdeck-panel-image.sbom.spdx.json
@@ -368,7 +368,7 @@ jobs:
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign attest --yes --type spdxjson --predicate zenitdeck-cluster-agent-image.sbom.spdx.json "${CLUSTER_AGENT_IMAGE}@${DIGEST}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cluster-agent-image-sbom
           path: zenitdeck-cluster-agent-image.sbom.spdx.json
@@ -470,7 +470,7 @@ jobs:
           } > release-notes.md
           cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: signed-assets
           path: |
