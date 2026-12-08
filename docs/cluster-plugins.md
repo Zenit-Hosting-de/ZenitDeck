@@ -94,7 +94,8 @@ All steps are wired in `panel/internal/server/features_phase3.go`.
 2. **Providers** (`panel/internal/server/server.go`, after `clusterTypes := clustertypes.DefaultRegistry()`):
 
    ```go
-   pluginProviders, err := plugins.New(cfg.ClusterPlugins, clustertools.NewGatewayAgent(a.Gateway))
+   pluginAgent := clustertools.NewGatewayAgent(a.Gateway)
+   pluginProviders, err := plugins.New(cfg.ClusterPlugins, pluginAgent)
    if err != nil {
        return fmt.Errorf("cluster plugins: %w", err)
    }
@@ -113,13 +114,29 @@ All steps are wired in `panel/internal/server/features_phase3.go`.
        Audit:          d.Audit,
        Log:            d.Log.With("component", "api"),
        FreshMFAWindow: cfg.Auth.FreshMFAWindow.Duration,
+       Plans: &clusterpluginsapi.PlanDeps{
+           Planner:   pluginProviders,
+           Members:   clusterpluginsapi.DBMembers{Q: d.Q, Agents: a.Gateway},
+           Jobs:      a.Jobs,
+           JobsDB:    d.Pool,
+           Agent:     pluginAgent,
+           SecretTTL: cfg.ClusterPlugins.PlanSecretTTL.Duration,
+       },
    })
+   // ...
+   err = a.ClusterPlugins.RegisterJobs(a.Jobs) // job kind clusterplugins.plan
    ```
+
+   With `Plans` nil, `PlanMembers` and `ExecutePlan` answer `Unimplemented`
+   and `RegisterJobs` fails; the panel always sets it, so both RPCs are
+   available in every installation.
 
    Add the field `ClusterPlugins *clusterpluginsapi.Service`. Then register it on the mux:
    `path, h = apiv1connect.NewClusterPluginServiceHandler(a.ClusterPlugins, interceptors); mux.Handle(path, limit(h))`.
 4. **Auth policy** (`panel/internal/api/policy.go`): `maps.Copy(m, clusterpluginsapi.Policy())`.
 5. **Plan execution** (done): `plugins.Providers.BuildMembers` returns the neutral join/remove plan; `clusterpluginsapi` (`plans.go`) runs it in the job `clusterplugins.plan` with `clustertools.Executor`, `InternalOps` that upsert or delete the membership rows (`DBMembers`) and a `RuntimeFiller` for `pve_root_password`. Wiring: `Deps.Plans` and `RegisterJobs(a.Jobs)`. Creating a new plugin cluster (`PlanCreate`) still only adopts the database rows.
+
+   Tests: `clusterpluginsapi/plans_test.go` (Proxmox VE join/remove end to end on a fake agent, refusals, secrets), `plans_db_test.go` (`DBMembers`, `PlanMembers` refusals) and the real-agent e2e test (`panel/internal/server/e2e_phase3_test.go`, `checkPluginPlans`), which checks against the wired panel that both RPCs are enabled, operator-only, resolve servers from the database and refuse generic clusters. There is no frontend for membership plans yet (CLI/API only).
 
 ### Frontend
 

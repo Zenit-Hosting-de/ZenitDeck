@@ -294,6 +294,30 @@ func checkPhase3Services(t *testing.T, ctx context.Context, viewer, admin *http.
 	wantCode(t, "plugin status of a generic cluster", err, connect.CodeFailedPrecondition)
 	_, err = cp.GetPluginStatus(ctx, connect.NewRequest(&apiv1.GetPluginStatusRequest{ClusterId: "00000000-0000-4000-8000-000000000001"}))
 	wantCode(t, "plugin status of an unknown cluster", err, connect.CodeNotFound)
+	checkPluginPlans(ctx, t, cp, apiv1connect.NewClusterPluginServiceClient(admin, base), clusters.Msg.GetClusters()[0].GetId(), serverID)
+}
+
+// checkPluginPlans checks that membership plans are wired (never
+// Unimplemented): operator access, the real server table behind DBMembers and
+// the plugin check of the planner. Nothing is executed (generic cluster).
+func checkPluginPlans(ctx context.Context, t *testing.T, viewer, admin apiv1connect.ClusterPluginServiceClient, clusterID, serverID string) {
+	t.Helper()
+	join := func(server string) *apiv1.PlanPluginMembersRequest {
+		return &apiv1.PlanPluginMembersRequest{ClusterId: clusterID, Operation: apiv1.PluginMemberOperation_PLUGIN_MEMBER_OPERATION_JOIN,
+			Members: []*apiv1.PluginPlanMember{{ServerId: server}}}
+	}
+	_, err := viewer.PlanMembers(ctx, connect.NewRequest(join(serverID)))
+	wantCode(t, "plan members as readonly", err, connect.CodePermissionDenied)
+	_, err = viewer.ExecutePlan(ctx, connect.NewRequest(&apiv1.ExecutePluginPlanRequest{ClusterId: clusterID,
+		Operation: apiv1.PluginMemberOperation_PLUGIN_MEMBER_OPERATION_JOIN, Members: join(serverID).GetMembers()}))
+	wantCode(t, "execute plan as readonly", err, connect.CodePermissionDenied)
+	_, err = admin.PlanMembers(ctx, connect.NewRequest(join("00000000-0000-4000-8000-0000000000ff")))
+	wantCode(t, "plan the join of an unknown server", err, connect.CodeNotFound)
+	_, err = admin.PlanMembers(ctx, connect.NewRequest(join(serverID)))
+	wantCode(t, "plan members of a generic cluster", err, connect.CodeFailedPrecondition)
+	_, err = admin.ExecutePlan(ctx, connect.NewRequest(&apiv1.ExecutePluginPlanRequest{ClusterId: clusterID,
+		Operation: apiv1.PluginMemberOperation_PLUGIN_MEMBER_OPERATION_REMOVE, Members: join(serverID).GetMembers()}))
+	wantCode(t, "execute a plan on a generic cluster", err, connect.CodeFailedPrecondition)
 }
 
 // phase3Capabilities checks the capabilities reported for the e2e agent
