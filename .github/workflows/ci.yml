@@ -175,7 +175,7 @@ jobs:
       # and verified with deploy/install/verify-release.sh.
       - name: Release assets (dev key)
         run: make dist
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - name: Dockerfile build checks (panel, cluster agent)
         run: make docker-check
 
