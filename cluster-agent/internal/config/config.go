@@ -295,12 +295,20 @@ func ParseLevel(s string) (slog.Level, error) {
 
 // WithoutEnrollToken returns data (a config.json document) with the
 // enroll_token field removed; all other fields are kept unchanged.
+//
+// encoding/json matches object keys case-insensitively (Parse accepts
+// "Enroll_Token" as well), so every key that folds to enroll_token is
+// removed; otherwise the token could stay in the Secret after registration.
 func WithoutEnrollToken(data []byte) ([]byte, error) {
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
-	delete(m, "enroll_token")
+	for k := range m {
+		if strings.EqualFold(k, "enroll_token") {
+			delete(m, k)
+		}
+	}
 	out, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return nil, err

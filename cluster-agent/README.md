@@ -19,3 +19,17 @@ tunnel opening), `internal/tunnelauth` (signed header verification),
 adapter shared with the panel is `proto/tunnel`.
 
 Tests: `go test ./cluster-agent/... ./proto/tunnel/ ./proto/security/`.
+
+Request limits of the reverse proxy (`internal/kubeproxy`):
+
+- Background access (`read_only_background`, the agent's own ServiceAccount
+  without impersonation) and readonly mode only allow GET/HEAD reads without
+  protocol upgrade and without the exec/attach/portforward/proxy
+  subresources. Paths with encoded characters, backslashes or empty, `.` or
+  `..` segments are not treated as reads.
+- Background access to core/v1 Secrets (single, collection and legacy watch
+  paths) is refused with 403, so the agent's own Secret (private key,
+  certificate) can never leave the cluster through a tunnel.
+- Request bodies are limited to 16 MiB (`DefaultMaxRequestBodyBytes`); larger
+  bodies get 413. Upgraded streams (exec, attach, port-forward) are not
+  affected.

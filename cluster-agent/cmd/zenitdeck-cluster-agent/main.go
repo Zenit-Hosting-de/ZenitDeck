@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -194,7 +195,7 @@ func loadOrEnroll(ctx context.Context, cfg config.Config, store *state.Store, lo
 			return enrollAndStore(ctx, cfg, store, log)
 		}
 		log.Warn("reading agent secret failed", "err", err)
-		if err := sleep(ctx, retryDelay(attempt)); err != nil {
+		if err := sleep(ctx, jitter(retryDelay(attempt))); err != nil {
 			return nil, err
 		}
 	}
@@ -224,7 +225,7 @@ func enrollAndStore(ctx context.Context, cfg config.Config, store *state.Store, 
 			break
 		}
 		log.Error("registration failed", "err", err, "attempt", attempt+1)
-		if err := sleep(ctx, retryDelay(attempt)); err != nil {
+		if err := sleep(ctx, jitter(retryDelay(attempt))); err != nil {
 			return nil, err
 		}
 	}
@@ -239,7 +240,7 @@ func enrollAndStore(ctx context.Context, cfg config.Config, store *state.Store, 
 		if attempt >= 20 {
 			return nil, fmt.Errorf("identity could not be stored (the import token is consumed; import the cluster again): %w", err)
 		}
-		if err := sleep(ctx, retryDelay(attempt)); err != nil {
+		if err := sleep(ctx, jitter(retryDelay(attempt))); err != nil {
 			return nil, err
 		}
 	}
@@ -253,11 +254,19 @@ func retryDelay(attempt int) time.Duration {
 	return min(d, 5*time.Minute)
 }
 
+// jitter spreads d over [d/2, d) so that many agents that failed at the same
+// time (panel or API server outage) do not retry in lockstep.
+func jitter(d time.Duration) time.Duration {
+	return d/2 + time.Duration(rand.Float64()*float64(d/2)) //nolint:gosec // jitter only
+}
+
 func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-time.After(d):
+	case <-t.C:
 		return nil
 	}
 }

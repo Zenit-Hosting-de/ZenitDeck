@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRunArgs(t *testing.T) {
@@ -44,5 +47,36 @@ func TestRetryDelay(t *testing.T) {
 		if got := retryDelay(i).String(); got != want {
 			t.Fatalf("retryDelay(%d) = %s, want %s", i, got, want)
 		}
+	}
+}
+
+func TestJitter(t *testing.T) {
+	for _, d := range []time.Duration{2 * time.Second, 5 * time.Minute} {
+		seen := map[time.Duration]bool{}
+		for range 100 {
+			j := jitter(d)
+			if j < d/2 || j > d {
+				t.Fatalf("jitter(%s) = %s", d, j)
+			}
+			seen[j] = true
+		}
+		if len(seen) < 2 {
+			t.Fatalf("jitter(%s) is constant", d)
+		}
+	}
+}
+
+func TestSleepCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	if err := sleep(ctx, time.Hour); !errors.Is(err, context.Canceled) {
+		t.Fatalf("sleep = %v", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("sleep ignored cancellation")
+	}
+	if err := sleep(context.Background(), time.Millisecond); err != nil {
+		t.Fatal(err)
 	}
 }

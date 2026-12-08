@@ -511,11 +511,16 @@ func (s *session) handleTunnel(open *clusteragentv1.TunnelOpen) {
 		tcancel()
 		release()
 		c.log.Warn("open tunnel stream", "stream_id", id, "err", err)
+		// Tell the panel right away instead of letting it wait for a
+		// stream that never arrives.
+		s.reject(id, "cluster agent could not open the tunnel stream")
 		return
 	}
 	if err := ts.Send(&clusteragentv1.TunnelFrame{StreamId: id, Frame: &clusteragentv1.TunnelFrame_Hello{Hello: &clusteragentv1.TunnelHello{StreamId: id}}}); err != nil {
 		tcancel()
 		release()
+		c.log.Warn("send tunnel hello", "stream_id", id, "err", err)
+		s.reject(id, "cluster agent could not open the tunnel stream")
 		return
 	}
 	var tc *tunnel.Conn

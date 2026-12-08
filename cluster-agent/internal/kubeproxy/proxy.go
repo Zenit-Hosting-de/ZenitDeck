@@ -11,6 +11,10 @@
 //   - for background access (no impersonation) and in readonly agent mode
 //     only lets reads through: GET/HEAD without protocol upgrade and without
 //     the exec/attach/portforward/proxy subresources,
+//   - refuses background access to core/v1 Secrets: the agent's own
+//     ServiceAccount may read its Secret (private key, certificate), which
+//     must never leave the cluster through a tunnel,
+//   - bounds the request body (MaxRequestBodyBytes),
 //   - forwards over TLS with the in-cluster CA, including SPDY/WebSocket
 //     upgrades (exec, attach, port-forward) and streaming responses (watch, logs).
 package kubeproxy
@@ -51,7 +55,15 @@ type Options struct {
 	// Transport overrides the upstream transport (tests); nil builds one.
 	Transport http.RoundTripper
 	Logger    *slog.Logger
+	// MaxRequestBodyBytes bounds the body of a tunneled request (0 =
+	// DefaultMaxRequestBodyBytes). Upgraded streams (exec, attach,
+	// port-forward) are not request bodies and are not affected.
+	MaxRequestBodyBytes int64
 }
+
+// DefaultMaxRequestBodyBytes is well above the API server's own limit for
+// object bodies (3 MiB), so it only cuts off abusive streams.
+const DefaultMaxRequestBodyBytes int64 = 16 << 20
 
 // Proxy is an http.Handler. The tunnel grant must be in the request context
 // (tunnelauth.WithGrant); requests without grant are refused.
@@ -71,6 +83,9 @@ func New(opts Options) (*Proxy, error) {
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
+	}
+	if opts.MaxRequestBodyBytes <= 0 {
+		opts.MaxRequestBodyBytes = DefaultMaxRequestBodyBytes
 	}
 	if opts.Transport == nil {
 		if opts.RootCAs == nil {
@@ -128,6 +143,19 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeStatus(w, http.StatusForbidden, "Forbidden", reason)
 		return
 	}
+	if g.Background && IsSecretRequest(r) {
+		p.log.Warn("tunnel request refused", "stream_id", g.StreamID, "method", r.Method, "path", r.URL.Path,
+			"reason", "background access to secrets", "requested_by", g.RequestedBy)
+		writeStatus(w, http.StatusForbidden, "Forbidden", "background access must not read secrets")
+		return
+	}
+	if r.ContentLength > p.opts.MaxRequestBodyBytes {
+		writeStatus(w, http.StatusRequestEntityTooLarge, "RequestEntityTooLarge", "request body too large")
+		return
+	}
+	if r.Body != nil && r.Body != http.NoBody {
+		r.Body = http.MaxBytesReader(w, r.Body, p.opts.MaxRequestBodyBytes)
+	}
 	tok, err := p.opts.Token.Token()
 	if err != nil {
 		p.log.Error("service account token unavailable", "err", err)
@@ -161,6 +189,15 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 }
 
 func (p *Proxy) errorHandler(w http.ResponseWriter, r *http.Request, err error) {
+	if mbe := (*http.MaxBytesError)(nil); errors.As(err, &mbe) {
+		writeStatus(w, http.StatusRequestEntityTooLarge, "RequestEntityTooLarge", "request body too large")
+		return
+	}
+	// *url.Error carries the full upstream URL; its query can hold exec
+	// commands or other sensitive arguments, so only the cause is logged.
+	if ue := (*url.Error)(nil); errors.As(err, &ue) {
+		err = ue.Err
+	}
 	p.log.Warn("upstream request failed", "method", r.Method, "path", r.URL.Path, "err", err)
 	writeStatus(w, http.StatusBadGateway, "ServiceUnavailable", "kubernetes API server unreachable")
 }
@@ -189,12 +226,48 @@ func IsReadRequest(r *http.Request) bool {
 	if r.Header.Get("Upgrade") != "" || headerHasToken(r.Header, "Connection", "upgrade") {
 		return false
 	}
-	// Encoded characters could make the API server segment the path
-	// differently than we do.
-	if r.URL.RawPath != "" || strings.Contains(r.URL.Path, "//") || strings.Contains(r.URL.Path, "..") {
+	if !canonicalPath(r.URL) {
 		return false
 	}
 	return !nonReadSubresources[subresource(r.URL.Path)]
+}
+
+// canonicalPath reports whether u has a plain path that every party segments
+// the same way: no encoded characters, no empty, "." or ".." segments and no
+// backslashes. Anything else could make the API server (or a component in
+// front of it) resolve a different path than the one checked here.
+func canonicalPath(u *url.URL) bool {
+	if u.RawPath != "" || !strings.HasPrefix(u.Path, "/") || strings.ContainsAny(u.Path, "\\") ||
+		strings.Contains(u.Path, "//") || strings.Contains(u.Path, "..") {
+		return false
+	}
+	for _, seg := range strings.Split(strings.Trim(u.Path, "/"), "/") {
+		if seg == "." {
+			return false
+		}
+	}
+	return true
+}
+
+// IsSecretRequest reports whether r addresses core/v1 Secrets (a single
+// Secret, a collection or a legacy watch path) or has a path that cannot be
+// classified reliably.
+func IsSecretRequest(r *http.Request) bool {
+	if !canonicalPath(r.URL) {
+		return true
+	}
+	segs := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(segs) < 3 || segs[0] != "api" {
+		return false
+	}
+	rest := segs[2:]
+	if rest[0] == "watch" {
+		rest = rest[1:]
+	}
+	if len(rest) >= 3 && rest[0] == "namespaces" {
+		rest = rest[2:]
+	}
+	return len(rest) >= 1 && rest[0] == "secrets"
 }
 
 // subresource returns the subresource of a Kubernetes API path, or "" if none.
