@@ -237,17 +237,3 @@ func TestPlaybookCommands(t *testing.T) {
 	}
 	runCmdCases(t, srv, rec, tests)
 }
-
-func TestOneLineDropsControlCharacters(t *testing.T) {
-	for in, want := range map[string]string{
-		"read-only\nfs":                   "read-only fs",
-		"  a\t b \r\n":                    "a b",
-		"\x1b[31mred\x1b[0m \x1b]0;x\x07": "[31mred[0m ]0;x",
-		"c1\u009bjunk":                    "c1junk",
-		"ünïcode ok":                      "ünïcode ok",
-	} {
-		if got := oneLine(in); got != want {
-			t.Errorf("oneLine(%q) = %q, want %q", in, got, want)
-		}
-	}
-}

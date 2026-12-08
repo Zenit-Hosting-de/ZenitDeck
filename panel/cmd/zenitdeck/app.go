@@ -133,6 +133,9 @@ func commands() []*command {
 		{name: "playbooks", summary: "playbooks (typed, staged procedures)", sub: []*command{
 			{name: "list", summary: "list playbooks", run: runPlaybooksList},
 			{name: "show", summary: "show a playbook with its parameters and steps", usage: "PLAYBOOK [--definition]", run: runPlaybooksShow},
+			{name: "create", summary: "create a playbook from a YAML or JSON definition (admin)", usage: "--file PATH|-", run: runPlaybooksCreate},
+			{name: "update", summary: "replace the definition of a playbook (admin; not built-in ones)", usage: "PLAYBOOK --file PATH|- [--allow-rename]", run: runPlaybooksUpdate},
+			{name: "delete", summary: "delete a playbook (admin; not built-in ones)", usage: "PLAYBOOK --confirm-name NAME", run: runPlaybooksDelete},
 			{name: "plan", summary: "plan a playbook (dry run, stored as a run in state planned)", usage: "PLAYBOOK (--server SERVER... | --label key=value... | --cluster ID [--role ROLE]...) [--param name=value]... [--include-maintenance]", run: runPlaybooksPlan},
 			{name: "run", summary: "start a planned run as staged rollout", usage: "RUN-ID [--confirm-name NAME] [--batch-size N] [--max-failures N] [--pause DURATION] [--dry-run | --wait | --follow] [--poll-interval DURATION]", run: runPlaybooksRun},
 			{name: "runs", summary: "playbook runs", sub: []*command{
@@ -224,15 +227,16 @@ func (c *cmdCtx) report(err error, cmd *command) int {
 		fmt.Fprintf(c.env.Stdout, "usage: zenitdeck %s %s\n\n%s\n", c.path, cmd.usage, cmd.summary)
 		return exitOK
 	case errors.As(err, &ue):
-		fmt.Fprintf(c.env.Stderr, "zenitdeck %s: %s\nusage: zenitdeck %s %s\n", c.path, ue.msg, c.path, cmd.usage)
+		fmt.Fprintf(c.env.Stderr, "zenitdeck %s: %s\nusage: zenitdeck %s %s\n", c.path, safe(ue.msg), c.path, cmd.usage)
 		return exitUsage
 	case errors.As(err, &fe):
-		fmt.Fprintf(c.env.Stderr, "zenitdeck %s: %s\n", c.path, fe.msg)
+		fmt.Fprintf(c.env.Stderr, "zenitdeck %s: %s\n", c.path, safe(fe.msg))
 		return exitFailed
 	}
 	var ce *connect.Error
 	if errors.As(err, &ce) {
-		fmt.Fprintf(c.env.Stderr, "zenitdeck %s: %s: %s\n", c.path, ce.Code(), ce.Message())
+		// The message comes from the panel (and may quote agent output).
+		fmt.Fprintf(c.env.Stderr, "zenitdeck %s: %s: %s\n", c.path, ce.Code(), safe(ce.Message()))
 		switch ce.Code() {
 		case connect.CodeUnauthenticated:
 			fmt.Fprintf(c.env.Stderr, "hint: the API token is missing, invalid, expired or revoked (set %s or run \"zenitdeck login\")\n", TokenEnv)
@@ -243,7 +247,7 @@ func (c *cmdCtx) report(err error, cmd *command) int {
 		}
 		return exitError
 	}
-	fmt.Fprintf(c.env.Stderr, "zenitdeck %s: %v\n", c.path, err)
+	fmt.Fprintf(c.env.Stderr, "zenitdeck %s: %s\n", c.path, safe(err.Error()))
 	return exitError
 }
 
@@ -414,12 +418,35 @@ func (c *cmdCtx) print(msg proto.Message, table func(w io.Writer)) error {
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(c.env.Stdout, "%s\n", b)
+		return c.writeJSON(b)
+	}
+	return c.writeTable(table)
+}
+
+// writeJSON writes marshaled JSON and a newline. protojson escapes only C0
+// controls; DEL, C1 (U+009B, the 8-bit CSI) and bidi controls would reach the
+// terminal raw, so they are written as \uXXXX escapes (same JSON value).
+func (c *cmdCtx) writeJSON(b []byte) error {
+	_, err := io.WriteString(c.env.Stdout, escapeJSONText(string(b))+"\n")
+	return err
+}
+
+// writeTable renders table with a tab writer and writes it through safeBlock
+// (the safety net for server-provided text; fields are cleaned with safe).
+func (c *cmdCtx) writeTable(table func(w io.Writer)) error {
+	var buf bytes.Buffer
+	tw := tabwriter.NewWriter(&buf, 2, 4, 2, ' ', 0)
+	table(tw)
+	if err := tw.Flush(); err != nil {
 		return err
 	}
-	tw := tabwriter.NewWriter(c.env.Stdout, 2, 4, 2, ' ', 0)
-	table(tw)
-	return tw.Flush()
+	_, err := io.WriteString(c.env.Stdout, safeBlock(buf.String()))
+	return err
+}
+
+// printf writes a line of text output (not JSON) through safeBlock.
+func (c *cmdCtx) printf(format string, args ...any) {
+	_, _ = io.WriteString(c.env.Stdout, safeBlock(fmt.Sprintf(format, args...)))
 }
 
 // stringList is a repeatable string flag.

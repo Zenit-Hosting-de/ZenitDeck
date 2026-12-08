@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"connectrpc.com/connect"
@@ -25,6 +27,7 @@ const (
 	serverID2      = "0190c0de-0000-7000-8000-000000000002"
 	planRolloutID  = "0190c0de-0000-7000-8000-000000000071"
 	clusterIDValid = "0190c0de-0000-7000-8000-000000000081"
+	playbookOwnID  = "0190c0de-0000-7000-8000-000000000053"
 	hardenDefJSON  = `{"name":"harden","title":"Server härten","parameters":[{"name":"ntp_server","type":"string","required":true,"description":"NTP\nserver"},{"name":"max_sessions","type":"int","default":4},{"name":"strict","type":"bool"},{"name":"allowed","type":"list"},{"name":"level","type":"enum","options":["low","high"]}],` +
 		`"steps":[{"id":"chrony","name":"Install chrony","kind":"packages","action":{}},{"id":"rhel","name":"SELinux","kind":"sysctl","action":{},"when":{"facts":{"os_family":["rhel","fedora"]},"param":"strict"},"continue_on_error":true}]}`
 	wipeDefJSON     = `{"name":"wipe-users","title":"Remove users","destructive":true,"parameters":[],"steps":[]}`
@@ -44,7 +47,54 @@ func (f *fakePlaybooks) ListPlaybooks(_ context.Context, r *connect.Request[apiv
 	return connect.NewResponse(&apiv1.ListPlaybooksResponse{SchemaJson: `{"$schema":"large"}`, Playbooks: []*apiv1.Playbook{
 		{Id: playbookID, Name: "harden", Title: "Server härten", Builtin: true, StepCount: 4, ActionKinds: []string{"packages", "sysctl"}, DefinitionJson: hardenDefJSON},
 		{Id: playbookWipeID, Name: "wipe-users", Title: "Remove users", Destructive: true, StepCount: 1, ActionKinds: []string{"user"}, DefinitionJson: wipeDefJSON},
+		{Id: playbookOwnID, Name: "ntp-setup", Title: "NTP", StepCount: 1, ActionKinds: []string{"timesync"}, DefinitionJson: `{"name":"ntp-setup","steps":[]}`},
 	}}), nil
+}
+
+// fakeWritten is the playbook a create or update returns: the name comes
+// from the definition, the rest is fixed.
+func fakeWritten(id, defJSON string) (*apiv1.Playbook, error) {
+	var d struct {
+		Name        string            `json:"name"`
+		Destructive bool              `json:"destructive"`
+		Steps       []json.RawMessage `json:"steps"`
+	}
+	if err := json.Unmarshal([]byte(defJSON), &d); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid definition: %w", err))
+	}
+	return &apiv1.Playbook{Id: id, Name: d.Name, Destructive: d.Destructive, StepCount: uint32(len(d.Steps)), DefinitionJson: defJSON}, nil //nolint:gosec // test data
+}
+
+func (f *fakePlaybooks) CreatePlaybook(_ context.Context, r *connect.Request[apiv1.CreatePlaybookRequest]) (*connect.Response[apiv1.CreatePlaybookResponse], error) {
+	f.rec.add("CreatePlaybook", r.Msg)
+	p, err := fakeWritten(playbookOwnID, r.Msg.DefinitionJson)
+	if err != nil {
+		return nil, err
+	}
+	if p.Name == "harden" || p.Name == "ntp-setup" {
+		return nil, connect.NewError(connect.CodeAlreadyExists, fmt.Errorf("a playbook named %q exists", p.Name))
+	}
+	return connect.NewResponse(&apiv1.CreatePlaybookResponse{Playbook: p}), nil
+}
+
+func (f *fakePlaybooks) UpdatePlaybook(_ context.Context, r *connect.Request[apiv1.UpdatePlaybookRequest]) (*connect.Response[apiv1.UpdatePlaybookResponse], error) {
+	f.rec.add("UpdatePlaybook", r.Msg)
+	if r.Msg.Id != playbookOwnID {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("built-in playbooks cannot be changed"))
+	}
+	p, err := fakeWritten(r.Msg.Id, r.Msg.DefinitionJson)
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&apiv1.UpdatePlaybookResponse{Playbook: p}), nil
+}
+
+func (f *fakePlaybooks) DeletePlaybook(_ context.Context, r *connect.Request[apiv1.DeletePlaybookRequest]) (*connect.Response[apiv1.DeletePlaybookResponse], error) {
+	f.rec.add("DeletePlaybook", r.Msg)
+	if r.Msg.Id != playbookOwnID {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("built-in playbooks cannot be deleted"))
+	}
+	return connect.NewResponse(&apiv1.DeletePlaybookResponse{}), nil
 }
 
 func (f *fakePlaybooks) GetPlaybook(_ context.Context, r *connect.Request[apiv1.GetPlaybookRequest]) (*connect.Response[apiv1.GetPlaybookResponse], error) {

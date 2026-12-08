@@ -9,9 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
-	"unicode"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
@@ -48,7 +46,7 @@ func runPlaybooksList(c *cmdCtx, args []string) error {
 	return c.print(res.Msg, func(w io.Writer) {
 		fmt.Fprintln(w, "ID\tNAME\tTITLE\tBUILTIN\tDESTRUCTIVE\tSTEPS\tACTIONS")
 		for _, p := range res.Msg.Playbooks {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n", p.Id, p.Name, dash(p.Title), yesNo(p.Builtin), yesNo(p.Destructive),
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n", safe(p.Id), safe(p.Name), dash(p.Title), yesNo(p.Builtin), yesNo(p.Destructive),
 				p.StepCount, dash(strings.Join(p.ActionKinds, ",")))
 		}
 	})
@@ -66,10 +64,18 @@ func (c *cmdCtx) resolvePlaybook(cl *Clients, ref string) (*apiv1.Playbook, erro
 	if err != nil {
 		return nil, err
 	}
+	// An ID match wins over a name match (a name may look like a UUID).
+	var byName *apiv1.Playbook
 	for _, p := range res.Msg.Playbooks {
-		if (idErr == nil && p.Id == id.String()) || p.Name == ref {
+		if idErr == nil && p.Id == id.String() {
 			return p, nil
 		}
+		if p.Name == ref && byName == nil {
+			byName = p
+		}
+	}
+	if byName != nil {
+		return byName, nil
 	}
 	return nil, fmt.Errorf("playbook %q not found", ref)
 }
@@ -211,9 +217,9 @@ func runPlaybooksPlan(c *cmdCtx, args []string) error {
 	return c.print(res.Msg, func(w io.Writer) {
 		p := res.Msg.GetPlan()
 		printPlan(w, p)
-		run := "zenitdeck playbooks run " + p.GetId()
+		run := "zenitdeck playbooks run " + safe(p.GetId())
 		if p.GetDestructive() {
-			run += " --confirm-name " + p.GetPlaybookName()
+			run += " --confirm-name " + safe(p.GetPlaybookName())
 		}
 		fmt.Fprintf(w, "\nRun it with: %s (before %s)\n", run, fmtTime(p.GetExpiresAt()))
 	})
@@ -221,14 +227,15 @@ func runPlaybooksPlan(c *cmdCtx, args []string) error {
 
 func printPlan(w io.Writer, p *apiv1.PlaybookPlan) {
 	fmt.Fprintf(w, "Plan:\t%s\nPlaybook:\t%s\nDestructive:\t%s\nParameters:\t%s\nExpires:\t%s\n",
-		p.GetId(), p.GetPlaybookName(), yesNo(p.GetDestructive()), dash(p.GetParamsJson()), fmtTime(p.GetExpiresAt()))
+		safe(p.GetId()), safe(p.GetPlaybookName()), yesNo(p.GetDestructive()), dash(p.GetParamsJson()), fmtTime(p.GetExpiresAt()))
 	for _, warn := range p.GetWarnings() {
-		fmt.Fprintf(w, "Warning:\t%s\n", warn)
+		fmt.Fprintf(w, "Warning:\t%s\n", safe(warn))
 	}
 	fmt.Fprintln(w, "\nSERVER\tSTEP\tKIND\tACTION\tNOTE")
 	for _, s := range p.GetServers() {
+		server := safe(s.GetServerName())
 		if s.GetSkipped() {
-			fmt.Fprintf(w, "%s\t-\t-\t-\tskipped: %s\n", s.GetServerName(), dash(s.GetSkipReason()))
+			fmt.Fprintf(w, "%s\t-\t-\t-\tskipped: %s\n", server, dash(s.GetSkipReason()))
 			continue
 		}
 		for _, st := range s.GetSteps() {
@@ -239,10 +246,10 @@ func printPlan(w io.Writer, p *apiv1.PlaybookPlan) {
 			case st.GetContinueOnError():
 				note = "continue on error"
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.GetServerName(), st.GetName(), st.GetKind(), dash(st.GetSummary()), dash(note))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", server, safe(st.GetName()), safe(st.GetKind()), dash(st.GetSummary()), dash(note))
 		}
 		for _, warn := range s.GetWarnings() {
-			fmt.Fprintf(w, "%s\t-\t-\t-\twarning: %s\n", s.GetServerName(), warn)
+			fmt.Fprintf(w, "%s\t-\t-\t-\twarning: %s\n", server, safe(warn))
 		}
 	}
 }
@@ -335,11 +342,11 @@ func runPlaybooksRun(c *cmdCtx, args []string) error {
 	}
 	if !*wait && !*follow {
 		return c.print(res.Msg, func(w io.Writer) {
-			fmt.Fprintf(w, "Run %s started as rollout %s (follow with: zenitdeck playbooks runs get %s)\n", res.Msg.RunId, res.Msg.RolloutId, res.Msg.RunId)
+			fmt.Fprintf(w, "Run %s started as rollout %s (follow with: zenitdeck playbooks runs get %s)\n", safe(res.Msg.RunId), safe(res.Msg.RolloutId), safe(res.Msg.RunId))
 		})
 	}
 	if c.output != "json" {
-		fmt.Fprintf(c.env.Stdout, "Run %s started as rollout %s.\n", res.Msg.RunId, res.Msg.RolloutId)
+		c.printf("Run %s started as rollout %s.\n", safe(res.Msg.RunId), safe(res.Msg.RolloutId))
 	}
 	if *follow {
 		return c.followRun(cl, res.Msg.RunId, *poll)
@@ -384,7 +391,7 @@ func (c *cmdCtx) waitRun(cl *Clients, id string, every time.Duration) error {
 		}
 		r := cur.GetRun()
 		if st := r.GetStatus(); st != last && c.output != "json" && !runFinal(st) {
-			fmt.Fprintf(c.env.Stdout, "%s status: %s\n", c.env.Now().Local().Format("15:04:05"), runStatus(st))
+			c.printf("%s status: %s\n", c.env.Now().Local().Format("15:04:05"), runStatus(st))
 			last = st
 		}
 		if runFinal(r.GetStatus()) {
@@ -406,7 +413,7 @@ func (c *cmdCtx) waitRun(cl *Clients, id string, every time.Duration) error {
 
 func printRun(w io.Writer, r *apiv1.PlaybookRun) {
 	fmt.Fprintf(w, "Run:\t%s\nPlaybook:\t%s\nStatus:\t%s\nRollout:\t%s\nServers:\t%d\nParameters:\t%s\nCreated:\t%s by %s\nStarted:\t%s\nFinished:\t%s\n\n",
-		r.GetId(), r.GetPlaybookName(), runStatus(r.GetStatus()), dash(r.GetRolloutId()), r.GetServerCount(), dash(r.GetParamsJson()),
+		safe(r.GetId()), safe(r.GetPlaybookName()), runStatus(r.GetStatus()), dash(r.GetRolloutId()), r.GetServerCount(), dash(r.GetParamsJson()),
 		fmtTime(r.GetCreatedAt()), dash(r.GetCreatedBy()), fmtTime(r.GetStartedAt()), fmtTime(r.GetFinishedAt()))
 	if len(r.GetSteps()) == 0 {
 		if r.GetPlan() != nil {
@@ -416,8 +423,8 @@ func printRun(w io.Writer, r *apiv1.PlaybookRun) {
 	}
 	fmt.Fprintln(w, "SERVER\t#\tSTEP\tKIND\tSTATUS\tERROR")
 	for _, s := range r.GetSteps() {
-		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\n", s.GetServerName(), s.GetIndex()+1, s.GetName(), s.GetKind(),
-			enumName(s.GetStatus().String(), "PLAYBOOK_STEP_STATUS_"), dash(oneLine(s.GetError())))
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\n", safe(s.GetServerName()), s.GetIndex()+1, safe(s.GetName()), safe(s.GetKind()),
+			enumName(s.GetStatus().String(), "PLAYBOOK_STEP_STATUS_"), dash(s.GetError()))
 	}
 }
 
@@ -498,11 +505,12 @@ func runPlaybooksShow(c *cmdCtx, args []string) error {
 	}
 	if *defOnly {
 		var buf bytes.Buffer
-		if err := json.Indent(&buf, []byte(pb.GetDefinitionJson()), "", "  "); err != nil {
-			return fmt.Errorf("playbook %s: definition: %w", pb.GetName(), err)
+		// Trimmed: json.Indent keeps trailing whitespace (a \r there would be
+		// escaped outside a string and break the JSON).
+		if err := json.Indent(&buf, bytes.TrimSpace([]byte(pb.GetDefinitionJson())), "", "  "); err != nil {
+			return fmt.Errorf("playbook %s: definition: %w", safe(pb.GetName()), err)
 		}
-		_, err := fmt.Fprintf(c.env.Stdout, "%s\n", buf.Bytes())
-		return err
+		return c.writeJSON(buf.Bytes())
 	}
 	var def definitionView
 	if err := json.Unmarshal([]byte(pb.GetDefinitionJson()), &def); err != nil {
@@ -510,7 +518,7 @@ func runPlaybooksShow(c *cmdCtx, args []string) error {
 	}
 	return c.print(&apiv1.GetPlaybookResponse{Playbook: pb}, func(w io.Writer) {
 		fmt.Fprintf(w, "ID:\t%s\nName:\t%s\nTitle:\t%s\nDescription:\t%s\nBuiltin:\t%s\nDestructive:\t%s\nActions:\t%s\nUpdated:\t%s by %s\n",
-			pb.GetId(), pb.GetName(), dash(pb.GetTitle()), dash(oneLine(pb.GetDescription())), yesNo(pb.GetBuiltin()), yesNo(pb.GetDestructive()),
+			safe(pb.GetId()), safe(pb.GetName()), dash(pb.GetTitle()), dash(pb.GetDescription()), yesNo(pb.GetBuiltin()), yesNo(pb.GetDestructive()),
 			dash(strings.Join(pb.GetActionKinds(), ",")), fmtTime(pb.GetUpdatedAt()), dash(pb.GetUpdatedBy()))
 		if len(def.Parameters) > 0 {
 			fmt.Fprintln(w, "\nPARAMETER\tTYPE\tREQUIRED\tDEFAULT\tDESCRIPTION")
@@ -522,7 +530,7 @@ func runPlaybooksShow(c *cmdCtx, args []string) error {
 				if len(p.Options) > 0 {
 					desc = strings.TrimSpace(desc + " (" + strings.Join(p.Options, "|") + ")")
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", p.Name, p.Type, yesNo(p.Required), dash(string(p.Default)), dash(oneLine(desc)))
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", safe(p.Name), safe(p.Type), yesNo(p.Required), dash(string(p.Default)), dash(desc))
 			}
 		}
 		fmt.Fprintln(w, "\n#\tSTEP\tNAME\tKIND\tWHEN\tON ERROR")
@@ -531,10 +539,10 @@ func runPlaybooksShow(c *cmdCtx, args []string) error {
 			if s.ContinueOnError {
 				onErr = "continue"
 			}
-			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", i+1, s.ID, s.Name, s.Kind, dash(whenString(s.When)), onErr)
+			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", i+1, safe(s.ID), safe(s.Name), safe(s.Kind), dash(whenString(s.When)), onErr)
 		}
 		if pb.GetDestructive() {
-			fmt.Fprintf(w, "\nDestructive: \"playbooks run\" needs --confirm-name %s\n", pb.GetName())
+			fmt.Fprintf(w, "\nDestructive: \"playbooks run\" needs --confirm-name %s\n", safe(pb.GetName()))
 		}
 	})
 }
@@ -553,22 +561,6 @@ func whenString(w *stepWhen) string {
 		parts = append(parts, "param "+w.Param)
 	}
 	return strings.Join(parts, ", ")
-}
-
-// oneLine collapses whitespace (descriptions and errors may span lines;
-// tables may not) and drops other control characters, so that text from the
-// panel or from agents (step errors) cannot inject terminal escape sequences.
-func oneLine(s string) string {
-	s = strings.Map(func(r rune) rune {
-		switch {
-		case unicode.IsSpace(r):
-			return ' '
-		case unicode.IsControl(r):
-			return -1
-		}
-		return r
-	}, s)
-	return strings.Join(strings.Fields(s), " ")
 }
 
 // ---------------------------------------------------------------- runs
@@ -608,7 +600,7 @@ func runPlaybookRunsList(c *cmdCtx, args []string) error {
 	return c.print(res.Msg, func(w io.Writer) {
 		fmt.Fprintln(w, "ID\tPLAYBOOK\tSTATUS\tSERVERS\tCREATED\tBY\tFINISHED")
 		for _, r := range res.Msg.GetRuns() {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\t%s\n", r.GetId(), r.GetPlaybookName(), runStatus(r.GetStatus()), r.GetServerCount(),
+			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\t%s\n", safe(r.GetId()), safe(r.GetPlaybookName()), runStatus(r.GetStatus()), r.GetServerCount(),
 				fmtTime(r.GetCreatedAt()), dash(r.GetCreatedBy()), fmtTime(r.GetFinishedAt()))
 		}
 	})
@@ -661,7 +653,7 @@ func serverCounts(r *apiv1.PlaybookRun) []*stepCounts {
 		key := st.GetServerId() + "\x00" + st.GetServerName()
 		sc, ok := idx[key]
 		if !ok {
-			sc = &stepCounts{name: st.GetServerName()}
+			sc = &stepCounts{name: safe(st.GetServerName())}
 			idx[key] = sc
 			out = append(out, sc)
 		}
@@ -693,11 +685,11 @@ func runPlaybookRunsStatus(c *cmdCtx, args []string) error {
 
 func printRunStatus(w io.Writer, r *apiv1.PlaybookRun) {
 	fmt.Fprintf(w, "Run:\t%s\nPlaybook:\t%s\nStatus:\t%s\nRollout:\t%s\nStarted:\t%s\nFinished:\t%s\n",
-		r.GetId(), r.GetPlaybookName(), runStatus(r.GetStatus()), dash(r.GetRolloutId()), fmtTime(r.GetStartedAt()), fmtTime(r.GetFinishedAt()))
+		safe(r.GetId()), safe(r.GetPlaybookName()), runStatus(r.GetStatus()), dash(r.GetRolloutId()), fmtTime(r.GetStartedAt()), fmtTime(r.GetFinishedAt()))
 	counts := serverCounts(r)
 	if len(counts) == 0 {
 		if r.GetStatus() == apiv1.PlaybookRunStatus_PLAYBOOK_RUN_STATUS_PLANNED {
-			fmt.Fprintf(w, "\nNot started yet: zenitdeck playbooks run %s\n", r.GetId())
+			fmt.Fprintf(w, "\nNot started yet: zenitdeck playbooks run %s\n", safe(r.GetId()))
 		}
 		return
 	}
@@ -743,12 +735,12 @@ func runPlaybookRunsLog(c *cmdCtx, args []string) error {
 		}
 		return nil
 	}
-	tw := tabwriter.NewWriter(c.env.Stdout, 2, 4, 2, ' ', 0)
-	for _, st := range steps {
-		writeStepLine(tw, st)
-	}
-	fmt.Fprintf(tw, "run %s: %s\n", res.GetRun().GetId(), runStatus(res.GetRun().GetStatus()))
-	return tw.Flush()
+	return c.writeTable(func(w io.Writer) {
+		for _, st := range steps {
+			writeStepLine(w, st)
+		}
+		fmt.Fprintf(w, "run %s: %s\n", safe(res.GetRun().GetId()), runStatus(res.GetRun().GetStatus()))
+	})
 }
 
 // loggedSteps returns the steps of a run that have started (not pending) in
@@ -791,10 +783,10 @@ func writeStepLine(w io.Writer, st *apiv1.PlaybookRunStep) {
 	if t := stepTime(st); !t.IsZero() {
 		ts = t.Local().Format("15:04:05")
 	}
-	line := fmt.Sprintf("%s\t%s\t#%d\t%s\t%s\t%s", ts, st.GetServerName(), st.GetIndex()+1, st.GetName(), st.GetKind(),
+	line := fmt.Sprintf("%s\t%s\t#%d\t%s\t%s\t%s", ts, safe(st.GetServerName()), st.GetIndex()+1, safe(st.GetName()), safe(st.GetKind()),
 		enumName(st.GetStatus().String(), "PLAYBOOK_STEP_STATUS_"))
-	if e := st.GetError(); e != "" {
-		line += "\t" + oneLine(e)
+	if e := safe(st.GetError()); e != "" {
+		line += "\t" + e
 	}
 	fmt.Fprintln(w, line)
 }
@@ -805,13 +797,14 @@ func (c *cmdCtx) printJSONLine(msg proto.Message) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(c.env.Stdout, "%s\n", b)
-	return err
+	return c.writeJSON(b)
 }
 
 // followRun polls a run and prints every step whose status changed (as a log
-// line, or as JSON line with -o json) until the run reached a final status.
-// It fails unless the run succeeded.
+// line) and every change of the run status until the run reached a final
+// status. With -o json both are JSON lines: a step is a PlaybookRunStep
+// object, a run status change is a GetPlaybookRunResponse object ({"run":
+// {...}} without steps and plan). It fails unless the run succeeded.
 func (c *cmdCtx) followRun(cl *Clients, id string, every time.Duration) error {
 	seen := map[string]apiv1.PlaybookStepStatus{}
 	last := apiv1.PlaybookRunStatus_PLAYBOOK_RUN_STATUS_UNSPECIFIED
@@ -821,31 +814,44 @@ func (c *cmdCtx) followRun(cl *Clients, id string, every time.Duration) error {
 			return err
 		}
 		r := cur.GetRun()
-		tw := tabwriter.NewWriter(c.env.Stdout, 2, 4, 2, ' ', 0)
+		var changed []*apiv1.PlaybookRunStep
 		for _, st := range loggedSteps(r) {
 			key := st.GetServerId() + "/" + st.GetServerName() + "/" + strconv.FormatUint(uint64(st.GetIndex()), 10)
 			if seen[key] == st.GetStatus() {
 				continue
 			}
 			seen[key] = st.GetStatus()
-			if c.output == "json" {
-				if err := c.printJSONLine(st); err != nil {
+			changed = append(changed, st)
+		}
+		st := r.GetStatus()
+		statusChanged := st != last
+		last = st
+		if c.output == "json" {
+			for _, s := range changed {
+				if err := c.printJSONLine(s); err != nil {
 					return err
 				}
-				continue
 			}
-			writeStepLine(tw, st)
+			if statusChanged {
+				if err := c.printJSONLine(&apiv1.GetPlaybookRunResponse{Run: runSummary(r)}); err != nil {
+					return err
+				}
+			}
+		} else {
+			if err := c.writeTable(func(w io.Writer) {
+				for _, s := range changed {
+					writeStepLine(w, s)
+				}
+			}); err != nil {
+				return err
+			}
+			if statusChanged {
+				c.printf("%s run %s: %s\n", c.env.Now().Local().Format("15:04:05"), id, runStatus(st))
+			}
 		}
-		if err := tw.Flush(); err != nil {
-			return err
-		}
-		if st := r.GetStatus(); st != last && c.output != "json" {
-			fmt.Fprintf(c.env.Stdout, "%s run %s: %s\n", c.env.Now().Local().Format("15:04:05"), id, runStatus(st))
-			last = st
-		}
-		if runFinal(r.GetStatus()) {
-			if r.GetStatus() != apiv1.PlaybookRunStatus_PLAYBOOK_RUN_STATUS_SUCCEEDED {
-				return &failedError{msg: fmt.Sprintf("run %s %s", id, runStatus(r.GetStatus()))}
+		if runFinal(st) {
+			if st != apiv1.PlaybookRunStatus_PLAYBOOK_RUN_STATUS_SUCCEEDED {
+				return &failedError{msg: fmt.Sprintf("run %s %s", id, runStatus(st))}
 			}
 			return nil
 		}
@@ -855,4 +861,14 @@ func (c *cmdCtx) followRun(cl *Clients, id string, every time.Duration) error {
 		case <-time.After(every):
 		}
 	}
+}
+
+// runSummary returns r without its steps and plan (for status lines).
+func runSummary(r *apiv1.PlaybookRun) *apiv1.PlaybookRun {
+	out, ok := proto.Clone(r).(*apiv1.PlaybookRun)
+	if !ok || out == nil {
+		return &apiv1.PlaybookRun{}
+	}
+	out.Steps, out.Plan = nil, nil
+	return out
 }

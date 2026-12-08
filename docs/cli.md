@@ -34,6 +34,9 @@ Die CLI spricht dieselbe Connect-API wie die Weboberfläche und authentifiziert 
 | `tokens list [--all] [--include-ended]`, `tokens create --name NAME [--role …] [--expires …]`, `tokens revoke TOKEN-ID` | persönliche API-Tokens |
 | `playbooks list` | Playbooks mit Aktionsarten, eingebaut/destruktiv |
 | `playbooks show PLAYBOOK [--definition]` | Playbook mit Parametern (Typ, Pflicht, Standardwert) und Schritten (Art, Bedingung, Fehlerverhalten); `--definition` gibt nur die Definition als JSON aus |
+| `playbooks create --file PATH\|-` | Playbook aus einer YAML- oder JSON-Definition anlegen (admin) |
+| `playbooks update PLAYBOOK --file PATH\|- [--allow-rename]` | Definition eines eigenen Playbooks ersetzen (admin; eingebaute nicht) |
+| `playbooks delete PLAYBOOK --confirm-name NAME` | eigenes Playbook löschen (admin; eingebaute nicht) |
 | `playbooks plan PLAYBOOK (--server SERVER... \| --label k=v... \| --cluster ID [--role ROLE]...) [--param name=value]... [--include-maintenance]` | Playbook planen (Probelauf), ergibt eine Run-ID |
 | `playbooks run RUN-ID [--confirm-name NAME] [--batch-size N] [--max-failures N] [--pause DURATION] [--dry-run \| --wait \| --follow] [--poll-interval DURATION]` | geplanten Run als gestaffelten Rollout starten (`--dry-run`: nur prüfen) |
 | `playbooks runs list [--playbook PLAYBOOK] [--limit N]` | Runs (neueste zuerst, optional je Playbook; Standard 50, höchstens 200) |
@@ -59,14 +62,21 @@ zenitdeck playbooks runs list --playbook server-haerten
 zenitdeck playbooks runs status 0190…
 zenitdeck playbooks runs log 0190… -f
 zenitdeck playbooks runs get 0190… -o json
+# eigene Definitionen (admin):
+zenitdeck playbooks show server-haerten --definition > vorlage.json   # als Ausgangspunkt
+zenitdeck playbooks create --file ntp-setup.yaml
+zenitdeck playbooks update ntp-setup --file ntp-setup.yaml
+zenitdeck playbooks delete ntp-setup --confirm-name ntp-setup
 ```
 
 - `PLAYBOOK` ist die ID oder der Name. Genau ein Ziel ist nötig: `--server` (wiederholbar, ID oder Name), `--label` (wiederholbar, alle müssen passen) oder `--cluster` (optional mit `--role`).
 - `--param name=value` wird anhand der Definition typisiert: `int` und `bool` werden geprüft, `list`-Parameter sammeln jeden Wert (einmal pro Eintrag angeben), `string`/`enum` werden unverändert übergeben. Unbekannte Parameter sind ein Aufruffehler; die eigentliche Validierung macht das Panel.
 - Die Plan-ID ist die Run-ID. Destruktive Playbooks brauchen `--confirm-name` mit dem Playbook-Namen; ohne oder mit falschem Namen bricht die CLI ab, bevor etwas gestartet wird (Exit 2).
 - `run --dry-run` lädt den gespeicherten Plan, prüft `--confirm-name` und die Strategie-Flags genauso wie ein echter Start und gibt Plan und Strategie aus, startet aber nichts (kein `RunPlaybook`). Ist der Run nicht mehr `planned` (z. B. abgelaufen oder schon gestartet) oder ist `expires_at` des Plans schon erreicht, endet der Probelauf mit Exit 3. Rolle, frische Zwei-Faktor-Bestätigung bzw. „gefährliches“ Token (Schritte `user`/`sudo`) prüft erst das Panel beim echten Start; der Probelauf braucht nur readonly. `--dry-run` lässt sich nicht mit `--wait`/`--follow` kombinieren.
-- `--wait` fragt den Run im Abstand `--poll-interval` ab und gibt am Ende das Ergebnis aus; `--follow` (bei `run` und `runs log`) gibt stattdessen jede Statusänderung eines Schritts als Logzeile aus (`ZEIT SERVER #N SCHRITT ART STATUS [FEHLER]`), mit `-o json` als JSON-Zeile je Schritt (`PlaybookRunStep`). `--wait` und `--follow` schließen sich aus. Nicht erfolgreiche Runs liefern Exit 3. `runs log --follow` auf einen noch nicht gestarteten Run wartet, bis er gestartet wird oder abläuft. Den Rollout selbst zeigt `zenitdeck rollouts status ROLLOUT-ID`.
+- `--wait` fragt den Run im Abstand `--poll-interval` ab und gibt am Ende das Ergebnis aus; `--follow` (bei `run` und `runs log`) gibt stattdessen jede Statusänderung eines Schritts als Logzeile aus (`ZEIT SERVER #N SCHRITT ART STATUS [FEHLER]`) und jede Änderung des Run-Status (`ZEIT run RUN-ID: STATUS`). Mit `-o json` ist jede Zeile ein JSON-Objekt (JSON Lines): ein Schritt als `PlaybookRunStep` (`{"server_id": …, "status": "PLAYBOOK_STEP_STATUS_…", …}`), eine Änderung des Run-Status als `GetPlaybookRunResponse` ohne Schritte und Plan (`{"run": {"id": …, "status": "PLAYBOOK_RUN_STATUS_…", "rollout_id": …}}`); unterscheiden lassen sich beide am Schlüssel `run`. Die letzte Zeile ist immer der Endstatus des Runs. `--wait` und `--follow` schließen sich aus. Nicht erfolgreiche Runs liefern Exit 3. `runs log --follow` auf einen noch nicht gestarteten Run wartet, bis er gestartet wird oder abläuft. Den Rollout selbst zeigt `zenitdeck rollouts status ROLLOUT-ID`.
 - `runs log` ohne `--follow` zeigt nur bereits begonnene Schritte; ausstehende Schritte zeigt `runs status` als Zahl und `runs get` einzeln.
+- `create`/`update` lesen die Definition aus `--file` (`-f`; `-` = Standardeingabe, höchstens 4 MiB). Dateien mit `.json` müssen JSON sein, `.yaml`/`.yml` YAML; sonst (und bei `-`) wird JSON versucht und dann YAML. YAML wird streng nach JSON umgewandelt (doppelte Schlüssel sind ein Fehler; YAML 1.1: `yes`/`no`/`on`/`off` werden zu `true`/`false`, solche Zeichenketten also in Anführungszeichen setzen; nur das erste Dokument zählt). Die CLI prüft vor dem Senden nur, dass die Definition ein Objekt mit gültigem `name` ist (Exit 2); die eigentliche Prüfung (Schema, Aktionen, Grenzen) macht das Panel. Format: [playbooks.md](playbooks.md#definition).
+- `update` ersetzt die ganze Definition. Weicht `name` der Datei vom bisherigen Namen ab, bricht die CLI ohne `--allow-rename` ab. `delete` verlangt immer `--confirm-name` mit dem Playbook-Namen. Eingebaute Playbooks weist die CLI bei `update`/`delete` schon vor der Anfrage ab (Exit 2); `show NAME --definition` liefert eine Kopie als Ausgangspunkt für ein eigenes Playbook.
 
 ## Rechte und gefährliche Aktionen
 
@@ -74,11 +84,15 @@ zenitdeck playbooks runs get 0190… -o json
 - Aktionen, die in der Weboberfläche eine frische 2FA verlangen (z. B. Neustart nach Updates, Container/Stacks löschen, Gameserver löschen, Playbooks mit Schritten der Art `user`/`sudo`), gehen nur mit Tokens, die beim Anlegen in der Weboberfläche als „gefährlich“ markiert wurden. Bei `permission_denied` mit „fresh second factor“ zeigt die CLI einen entsprechenden Hinweis.
 - Bei `unauthenticated` ist das Token falsch, abgelaufen oder widerrufen; `resource_exhausted` bedeutet, dass das Ratenlimit des Tokens oder der Quell-IP für fehlgeschlagene Anmeldungen erreicht ist (`api_tokens.rate_limit`, `api_tokens.failed_auth_rate_limit`); `unavailable` bedeutet, dass das Panel das Token gerade nicht prüfen kann (Datenbank nicht erreichbar) – später erneut versuchen.
 
+## Ausgabe und Terminal-Sicherheit
+
+Texte aus dem Panel (Namen, Beschreibungen, Labels, Fehlermeldungen von Panel und Agents, Job-Meldungen) gelten als nicht vertrauenswürdig. In der Tabellen- und Textausgabe (auch bei `--wait`/`--follow`, `jobs watch` und in Fehlermeldungen auf stderr) entfernt die CLI daraus alle Steuerzeichen (C0 einschließlich ESC, DEL, C1 einschließlich des 8-Bit-CSI U+009B) sowie Unicode-Bidi-Steuerzeichen (U+202A–U+202E, U+2066–U+2069, U+200E/U+200F, U+061C); Zeilenumbrüche und Tabs in einem Feld werden zu einem Leerzeichen, ungültiges UTF-8 zu U+FFFD. Umlaute und andere Unicode-Zeichen bleiben erhalten. So können Escape-Sequenzen (Farben, Bildschirm löschen, Fenstertitel, OSC 52 in die Zwischenablage, Hyperlinks) weder ausgeführt werden noch Tabellenzeilen vortäuschen. `playbooks show --definition` schreibt solche Zeichen als JSON-Escape (`\u001b`), die Definition bleibt also gleichwertig. Die JSON-Ausgabe (`-o json`, auch die JSON-Zeilen von `--follow` und `jobs watch`) enthält die Daten unverändert; Steuer- und Bidi-Zeichen stehen dort nur als JSON-Escape (`\u001b`, `\u009b`, `\u202e`), nie roh. Nicht gefiltert werden Dateien bzw. Datenströme für andere Programme: `kubeconfig get --file -` und `kube-credential`.
+
 ## Exit-Codes
 
 | Code | Bedeutung |
 |------|-----------|
 | 0 | Erfolg |
 | 1 | Fehler (Panel-Antwort, Netzwerk, Konfiguration) |
-| 2 | Aufruffehler (unbekannter Befehl, falsche Flags oder Argumente, fehlende Bestätigung) |
+| 2 | Aufruffehler (unbekannter Befehl, falsche Flags oder Argumente, fehlende Bestätigung, ungültige oder fehlende Definitionsdatei, eingebautes Playbook bei `update`/`delete`) |
 | 3 | beobachteter Job bzw. Playbook-Run endete nicht erfolgreich (`--wait`, `--follow`, `jobs watch`) bzw. `playbooks run --dry-run` auf einen Run, der nicht mehr gestartet werden kann |

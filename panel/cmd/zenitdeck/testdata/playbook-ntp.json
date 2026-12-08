@@ -1,0 +1,2 @@
+{"name": "ntp-setup", "title": "NTP einrichten", "parameters": [{"name": "ntp_servers", "type": "list", "required": true}],
+ "steps": [{"id": "time-sync", "name": "Zeitsynchronisation konfigurieren", "kind": "time_sync", "action": {"servers": "${ntp_servers}"}}]}

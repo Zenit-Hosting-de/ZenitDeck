@@ -4,7 +4,7 @@ Playbooks sind wiederverwendbare, geordnete Abläufe (z. B. „Server härten“
 
 ## Definition
 
-Eine Playbook-Definition ist JSON; das Schema liegt in `panel/internal/playbooks/schema.json` und wird von `ListPlaybooks` als `schema_json` ausgeliefert.
+Eine Playbook-Definition ist JSON; das Schema liegt in `panel/internal/playbooks/schema.json` und wird von `ListPlaybooks` als `schema_json` ausgeliefert. Die CLI nimmt Definitionen auch als YAML an und wandelt sie vor dem Senden in JSON um (Beispiel unten).
 
 ```json
 {
@@ -48,6 +48,42 @@ Eine Playbook-Definition ist JSON; das Schema liegt in `panel/internal/playbooks
 
 Eingebaute Playbooks (`panel/internal/playbooks/builtin`: `server-haerten`, `sicherheitsupdates`, `admin-benutzer`) können nicht geändert oder gelöscht werden.
 
+### Eigene Playbooks mit der CLI
+
+Ein Beispiel als YAML (vollständig in `panel/cmd/zenitdeck/testdata/playbook-ntp.yaml`; ein Test prüft die Datei mit dem Parser des Panels):
+
+```yaml
+name: ntp-setup
+title: NTP einrichten
+description: |
+  Installiert chrony und setzt die NTP-Server.
+parameters:
+  - name: ntp_servers
+    type: list
+    required: true
+    min_items: 1
+steps:
+  - id: chrony
+    name: chrony installieren
+    kind: packages
+    action:
+      install: [chrony]
+  - id: time-sync
+    name: Zeitsynchronisation konfigurieren
+    kind: time_sync
+    action:
+      servers: "${ntp_servers}"
+    continue_on_error: true
+```
+
+```sh
+zenitdeck playbooks create --file ntp-setup.yaml            # CreatePlaybook
+zenitdeck playbooks update ntp-setup --file ntp-setup.yaml  # UpdatePlaybook (ganze Definition)
+zenitdeck playbooks delete ntp-setup --confirm-name ntp-setup
+```
+
+YAML wird streng umgewandelt (doppelte Schlüssel sind ein Fehler). Es gilt YAML 1.1: `yes`, `no`, `on`, `off` werden zu Wahrheitswerten – als Zeichenketten (z. B. `enum`-Optionen) in Anführungszeichen setzen. Eine Umbenennung über `update` verlangt `--allow-rename`.
+
 ## Ablauf: Plan → Run → Status
 
 1. **Plan** (`PlanPlaybook`, CLI `zenitdeck playbooks plan`): Parameter werden geprüft, das Ziel (Server-IDs, Label-Selektor oder logischer Cluster mit Rollen) aufgelöst und die Aktionen je Server gerendert. Server in einem Wartungsfenster, offline oder ohne Inventar werden mit Grund übersprungen (`include_maintenance` nimmt Wartungsfenster mit). Nichts wird ausgeführt. Der Plan wird als Run im Status `planned` gespeichert; seine ID ist die Run-ID und gilt `playbooks.plan_ttl` lang.
@@ -61,13 +97,16 @@ Alle Befehle unter `zenitdeck playbooks` nutzen das API-Token (`ZENITDECK_TOKEN`
 | Befehl | API | Mindestrolle |
 |--------|-----|--------------|
 | `playbooks list`, `playbooks show PLAYBOOK [--definition]` | `ListPlaybooks`, `GetPlaybook` | readonly |
+| `playbooks create --file PATH\|-` | `CreatePlaybook` | admin |
+| `playbooks update PLAYBOOK --file PATH\|- [--allow-rename]` | `ListPlaybooks` (Auflösung), `UpdatePlaybook` | admin |
+| `playbooks delete PLAYBOOK --confirm-name NAME` | `ListPlaybooks` (Auflösung), `DeletePlaybook` | admin |
 | `playbooks plan PLAYBOOK (--server … \| --label … \| --cluster … [--role …]) [--param name=value]…` | `PlanPlaybook` | readonly |
 | `playbooks run RUN-ID [--confirm-name NAME] [--wait \| --follow]` | `GetRun` (Prüfung), `RunPlaybook` | operator (admin + gefährliches Token bei `user`/`sudo`) |
 | `playbooks run RUN-ID --dry-run [--confirm-name NAME]` | nur `GetRun` | readonly (Rollen- und 2FA-Prüfung erst beim echten Start) |
 | `playbooks runs list [--playbook PLAYBOOK] [--limit N]` | `ListRuns` | readonly |
 | `playbooks runs get\|status RUN-ID`, `playbooks runs log RUN-ID [--follow]` | `GetRun` (Abfrage im Abstand `--poll-interval`) | readonly |
 
-Die CLI prüft `--confirm-name` destruktiver Playbooks schon vor dem Start (auch bei `--dry-run`) und bricht mit Exit 2 ab. Anlegen, Ändern und Löschen von Definitionen bietet die CLI nicht an (Weboberfläche bzw. API).
+Die CLI prüft `--confirm-name` destruktiver Playbooks schon vor dem Start (auch bei `--dry-run`) und bricht mit Exit 2 ab. Beim Löschen ist `--confirm-name` immer nötig; eingebaute Playbooks weist die CLI bei `update`/`delete` schon vor der Anfrage ab. `--follow -o json` liefert JSON Lines mit Schritten (`PlaybookRunStep`) und Run-Statusänderungen (`{"run": {…}}`). Texte aus Panel und Agents (z. B. Schritt-Fehler) gibt die CLI in Tabellen und Logzeilen ohne Steuer- und Bidi-Zeichen aus ([cli.md](cli.md#ausgabe-und-terminal-sicherheit)).
 
 ## Rechte und Audit
 

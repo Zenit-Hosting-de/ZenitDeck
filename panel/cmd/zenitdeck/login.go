@@ -102,7 +102,7 @@ func runLogin(c *cmdCtx, args []string) error {
 		return err
 	}
 	u := me.Msg.GetUser()
-	fmt.Fprintf(c.env.Stdout, "Logged in to %s as %s (%s).\nConfiguration: %s\n", cfg.PanelURL, u.GetUsername(), roleName(u.GetRole()), path)
+	c.printf("Logged in to %s as %s (%s).\nConfiguration: %s\n", cfg.PanelURL, safe(u.GetUsername()), roleName(u.GetRole()), path)
 	if cfg.Token == "" {
 		fmt.Fprintf(c.env.Stdout, "The token was not stored; set %s.\n", TokenEnv)
 	}
@@ -126,7 +126,7 @@ func runWhoami(c *cmdCtx, args []string) error {
 	}
 	return c.print(me.Msg, func(w io.Writer) {
 		u := me.Msg.GetUser()
-		fmt.Fprintf(w, "USER\tROLE\tPANEL\n%s\t%s\t%s\n", u.GetUsername(), roleName(u.GetRole()), c.cfg.PanelURL)
+		fmt.Fprintf(w, "USER\tROLE\tPANEL\n%s\t%s\t%s\n", safe(u.GetUsername()), roleName(u.GetRole()), safe(c.cfg.PanelURL))
 	})
 }
 

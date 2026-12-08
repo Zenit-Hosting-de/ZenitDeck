@@ -26,7 +26,10 @@ func fmtTime(t *timestamppb.Timestamp) string {
 	return t.AsTime().Local().Format("2006-01-02 15:04")
 }
 
+// dash returns s cleaned for terminal output (see safe), or "-" if that is
+// empty.
 func dash(s string) string {
+	s = safe(s)
 	if s == "" {
 		return "-"
 	}
@@ -128,7 +131,7 @@ func runServersList(c *cmdCtx, args []string) error {
 	return c.print(res.Msg, func(w io.Writer) {
 		fmt.Fprintln(w, "ID\tNAME\tSTATUS\tOS\tAGENT\tLAST SEEN\tLABELS")
 		for _, s := range res.Msg.Servers {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Id, s.Name, enumName(s.Status.String(), "SERVER_STATUS_"),
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", safe(s.Id), safe(s.Name), enumName(s.Status.String(), "SERVER_STATUS_"),
 				dash(s.GetInventory().GetOsName()), dash(s.AgentVersion), fmtTime(s.LastSeenAt), dash(labelMap(s.Labels).String()))
 		}
 	})
@@ -158,8 +161,8 @@ func runServersGet(c *cmdCtx, args []string) error {
 		s := res.Msg.GetServer()
 		inv := s.GetInventory()
 		rows := [][2]string{
-			{"ID", s.GetId()}, {"Name", s.GetName()}, {"Status", enumName(s.GetStatus().String(), "SERVER_STATUS_")},
-			{"Hostname", dash(inv.GetHostname())}, {"OS", dash(strings.TrimSpace(inv.GetOsName() + " " + inv.GetOsVersion()))},
+			{"ID", safe(s.GetId())}, {"Name", safe(s.GetName())}, {"Status", enumName(s.GetStatus().String(), "SERVER_STATUS_")},
+			{"Hostname", dash(inv.GetHostname())}, {"OS", dash(inv.GetOsName() + " " + inv.GetOsVersion())},
 			{"Kernel", dash(inv.GetKernel())}, {"Arch", dash(inv.GetArch())}, {"CPUs", fmt.Sprint(inv.GetCpuCount())},
 			{"Memory", fmt.Sprintf("%.1f GiB", float64(inv.GetMemoryTotalBytes())/(1<<30))},
 			{"Agent", dash(s.GetAgentVersion())}, {"Last seen", fmtTime(s.GetLastSeenAt())},
@@ -247,7 +250,7 @@ func runServicesList(c *cmdCtx, args []string) error {
 	return c.print(res.Msg, func(w io.Writer) {
 		fmt.Fprintln(w, "UNIT\tLOAD\tACTIVE\tSUB\tENABLED\tDESCRIPTION")
 		for _, u := range res.Msg.Units {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", u.Name, u.LoadState, u.ActiveState, u.SubState, dash(u.UnitFileState), u.Description)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", safe(u.Name), safe(u.LoadState), safe(u.ActiveState), safe(u.SubState), dash(u.UnitFileState), safe(u.Description))
 		}
 	})
 }
@@ -318,14 +321,14 @@ func runUpdatesPlan(c *cmdCtx, args []string) error {
 			fmt.Fprintln(w, "SERVER\tPACKAGE\tCURRENT\tNEW\tSECURITY\tORIGIN")
 			for _, s := range res.Msg.Servers {
 				for _, p := range s.Updates {
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", s.ServerName, p.Name, p.CurrentVersion, p.NewVersion, yesNo(p.Security), dash(p.Origin))
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", safe(s.ServerName), safe(p.Name), safe(p.CurrentVersion), safe(p.NewVersion), yesNo(p.Security), dash(p.Origin))
 				}
 			}
 			return
 		}
 		fmt.Fprintln(w, "SERVER\tCONNECTED\tUPDATES\tSECURITY\tREBOOT REQUIRED\tREFRESHED\tERROR")
 		for _, s := range res.Msg.Servers {
-			fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%s\t%s\t%s\n", s.ServerName, yesNo(s.Connected), s.TotalCount, s.SecurityCount,
+			fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%s\t%s\t%s\n", safe(s.ServerName), yesNo(s.Connected), s.TotalCount, s.SecurityCount,
 				yesNo(s.RebootRequired), fmtTime(s.RefreshedAt), dash(s.RefreshError))
 		}
 	})
@@ -393,11 +396,11 @@ func runUpdatesApply(c *cmdCtx, args []string) error {
 	}
 	if !*wait {
 		return c.print(res.Msg, func(w io.Writer) {
-			fmt.Fprintf(w, "Job %s started (follow with: zenitdeck jobs watch %s)\n", res.Msg.JobId, res.Msg.JobId)
+			fmt.Fprintf(w, "Job %s started (follow with: zenitdeck jobs watch %s)\n", safe(res.Msg.JobId), safe(res.Msg.JobId))
 		})
 	}
 	if c.output != "json" {
-		fmt.Fprintf(c.env.Stdout, "Job %s started.\n", res.Msg.JobId)
+		c.printf("Job %s started.\n", safe(res.Msg.JobId))
 	}
 	return c.watchJob(cl, res.Msg.JobId)
 }
@@ -422,7 +425,7 @@ func runClustersList(c *cmdCtx, args []string) error {
 	return c.print(res.Msg, func(w io.Writer) {
 		fmt.Fprintln(w, "ID\tNAME\tTYPE\tMEMBERS\tDESCRIPTION")
 		for _, k := range res.Msg.Clusters {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\n", k.Id, k.Name, k.Type, k.MemberCount, dash(k.Description))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\n", safe(k.Id), safe(k.Name), safe(k.Type), k.MemberCount, dash(k.Description))
 		}
 	})
 }
@@ -455,7 +458,7 @@ func runRolloutsStatus(c *cmdCtx, args []string) error {
 		return c.print(res.Msg, func(w io.Writer) {
 			r := res.Msg.GetRollout()
 			fmt.Fprintf(w, "Rollout:\t%s (%s)\nStatus:\t%s\nBatch:\t%d/%d\nSteps:\t%d ok, %d failed, %d skipped of %d\nError:\t%s\n\n",
-				r.GetName(), r.GetId(), enumName(r.GetStatus().String(), "ROLLOUT_STATUS_"), min(r.GetCurrentBatch()+1, r.GetTotalBatches()),
+				safe(r.GetName()), safe(r.GetId()), enumName(r.GetStatus().String(), "ROLLOUT_STATUS_"), min(r.GetCurrentBatch()+1, r.GetTotalBatches()),
 				r.GetTotalBatches(), r.GetStepsSucceeded(), r.GetStepsFailed(), r.GetStepsSkipped(), r.GetStepsTotal(), dash(r.GetError()))
 			fmt.Fprintln(w, "BATCH\tSERVER\tSTATUS\tMESSAGE")
 			for _, b := range r.GetBatches() {
@@ -464,7 +467,7 @@ func runRolloutsStatus(c *cmdCtx, args []string) error {
 					if s.GetError() != "" {
 						msg = s.GetError()
 					}
-					fmt.Fprintf(w, "%d\t%s\t%s\t%s\n", b.GetIndex()+1, s.GetServerName(), enumName(s.GetStatus().String(), "ROLLOUT_STEP_STATUS_"), dash(msg))
+					fmt.Fprintf(w, "%d\t%s\t%s\t%s\n", b.GetIndex()+1, safe(s.GetServerName()), enumName(s.GetStatus().String(), "ROLLOUT_STEP_STATUS_"), dash(msg))
 				}
 			}
 		})
@@ -486,7 +489,7 @@ func runRolloutsStatus(c *cmdCtx, args []string) error {
 	return c.print(res.Msg, func(w io.Writer) {
 		fmt.Fprintln(w, "ID\tNAME\tSTATUS\tBATCH\tOK\tFAILED\tCREATED")
 		for _, r := range res.Msg.Rollouts {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%d/%d\t%d\t%d\t%s\n", r.Id, r.Name, enumName(r.Status.String(), "ROLLOUT_STATUS_"),
+			fmt.Fprintf(w, "%s\t%s\t%s\t%d/%d\t%d\t%d\t%s\n", safe(r.Id), safe(r.Name), enumName(r.Status.String(), "ROLLOUT_STATUS_"),
 				min(r.CurrentBatch+1, r.TotalBatches), r.TotalBatches, r.StepsSucceeded, r.StepsFailed, fmtTime(r.CreatedAt))
 		}
 	})
@@ -535,8 +538,8 @@ func runAlertsList(c *cmdCtx, args []string) error {
 	return c.print(res.Msg, func(w io.Writer) {
 		fmt.Fprintln(w, "ID\tSEVERITY\tSTATE\tRULE\tSERVER\tSINCE\tACKED BY")
 		for _, a := range res.Msg.Alerts {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", a.Id, enumName(a.Severity.String(), "ALERT_SEVERITY_"),
-				enumName(a.State.String(), "ALERT_STATE_"), a.RuleName, dash(a.ServerName), fmtTime(a.StartedAt), dash(a.AcknowledgedBy))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", safe(a.Id), enumName(a.Severity.String(), "ALERT_SEVERITY_"),
+				enumName(a.State.String(), "ALERT_STATE_"), safe(a.RuleName), dash(a.ServerName), fmtTime(a.StartedAt), dash(a.AcknowledgedBy))
 		}
 	})
 }
@@ -629,7 +632,7 @@ func (c *cmdCtx) watchJob(cl *Clients, id string) error {
 		}
 		if st := res.Msg.GetJob().GetState(); jobFinal(st) {
 			if c.output != "json" {
-				fmt.Fprintf(c.env.Stdout, "job %s: %s\n", id, enumName(st.String(), "JOB_STATE_"))
+				c.printf("job %s: %s\n", id, enumName(st.String(), "JOB_STATE_"))
 			}
 			if st != apiv1.JobState_JOB_STATE_SUCCEEDED {
 				return &failedError{msg: fmt.Sprintf("job %s %s: %s", id, enumName(st.String(), "JOB_STATE_"), res.Msg.GetJob().GetError())}
@@ -658,20 +661,22 @@ func (c *cmdCtx) watchJobOnce(cl *Clients, id string, after *uint64) (apiv1.JobS
 			if err != nil {
 				return 0, err
 			}
-			fmt.Fprintf(c.env.Stdout, "%s\n", b)
+			if err := c.writeJSON(b); err != nil {
+				return 0, err
+			}
 		} else {
-			line := ev.Message
+			line := safe(ev.Message)
 			if ev.Kind == apiv1.JobEventKind_JOB_EVENT_KIND_STATE {
 				line = "state: " + enumName(ev.State.String(), "JOB_STATE_")
-				if ev.Message != "" {
-					line += " (" + ev.Message + ")"
+				if m := safe(ev.Message); m != "" {
+					line += " (" + m + ")"
 				}
 			}
 			pct := ""
 			if ev.Percent >= 0 && ev.Kind == apiv1.JobEventKind_JOB_EVENT_KIND_PROGRESS {
 				pct = fmt.Sprintf(" [%3d%%]", ev.Percent)
 			}
-			fmt.Fprintf(c.env.Stdout, "%s%s %s\n", ev.GetTime().AsTime().Local().Format("15:04:05"), pct, strings.TrimRight(line, "\n"))
+			c.printf("%s%s %s\n", ev.GetTime().AsTime().Local().Format("15:04:05"), pct, line)
 		}
 		if ev.Kind == apiv1.JobEventKind_JOB_EVENT_KIND_STATE && jobFinal(ev.State) {
 			return ev.State, nil
@@ -700,7 +705,7 @@ func runK8sClustersList(c *cmdCtx, args []string) error {
 	return c.print(res.Msg, func(w io.Writer) {
 		fmt.Fprintln(w, "ID\tNAME\tSTATUS\tDISTRIBUTION\tVERSION\tNODES\tMODE")
 		for _, k := range res.Msg.Clusters {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d/%d\t%s\n", k.Id, k.Name, enumName(k.Status.String(), "K8S_CLUSTER_STATUS_"),
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d/%d\t%s\n", safe(k.Id), safe(k.Name), enumName(k.Status.String(), "K8S_CLUSTER_STATUS_"),
 				dash(k.Distribution), dash(k.Version), k.ReadyNodeCount, k.NodeCount, enumName(k.Mode.String(), "K8S_AGENT_MODE_"))
 		}
 	})
@@ -742,8 +747,8 @@ func runTokensList(c *cmdCtx, args []string) error {
 	return c.print(res.Msg, func(w io.Writer) {
 		fmt.Fprintln(w, "ID\tNAME\tUSER\tROLE\tDANGEROUS\tPREFIX\tSTATUS\tEXPIRES\tLAST USED")
 		for _, t := range res.Msg.Tokens {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", t.Id, t.Name, t.Username, roleName(t.Role), yesNo(t.Dangerous),
-				t.Prefix, tokenStatus(t, now), fmtTime(t.ExpiresAt), fmtTime(t.LastUsedAt))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", safe(t.Id), safe(t.Name), safe(t.Username), roleName(t.Role), yesNo(t.Dangerous),
+				safe(t.Prefix), tokenStatus(t, now), fmtTime(t.ExpiresAt), fmtTime(t.LastUsedAt))
 		}
 	})
 }
@@ -791,8 +796,8 @@ func runTokensCreate(c *cmdCtx, args []string) error {
 	}
 	return c.print(res.Msg, func(w io.Writer) {
 		t := res.Msg.GetToken()
-		fmt.Fprintf(w, "Token %q created (id %s, role %s, expires %s).\n", t.GetName(), t.GetId(), roleName(t.GetRole()), fmtTime(t.GetExpiresAt()))
-		fmt.Fprintf(w, "Secret (shown only once):\n%s\n", res.Msg.GetSecret())
+		fmt.Fprintf(w, "Token %q created (id %s, role %s, expires %s).\n", safe(t.GetName()), safe(t.GetId()), roleName(t.GetRole()), fmtTime(t.GetExpiresAt()))
+		fmt.Fprintf(w, "Secret (shown only once):\n%s\n", safe(res.Msg.GetSecret()))
 	})
 }
 
