@@ -254,6 +254,10 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Lowercase image name
+        # Image references must be lowercase (cosign, SBOM); the owner may contain
+        # capitals. Later steps see the overridden value as env.IMAGE.
+        run: echo "IMAGE=${IMAGE,,}" >> "$GITHUB_ENV"
       - id: meta
         uses: docker/metadata-action@v5
         with:
@@ -327,6 +331,9 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Lowercase image name
+        # See the panel image job.
+        run: echo "CLUSTER_AGENT_IMAGE=${CLUSTER_AGENT_IMAGE,,}" >> "$GITHUB_ENV"
       - id: meta
         uses: docker/metadata-action@v5
         with:
@@ -409,8 +416,8 @@ jobs:
           CLUSTER_AGENT_DIGEST: ${{ needs.cluster-agent-image.outputs.digest }}
           OWNER: ${{ github.repository_owner }}
         run: |
-          echo "${IMAGE}@${PANEL_DIGEST}" > assets/zenitdeck-panel-image.txt
-          echo "ghcr.io/${OWNER}/zenitdeck-cluster-agent@${CLUSTER_AGENT_DIGEST}" > assets/zenitdeck-cluster-agent-image.txt
+          echo "${IMAGE,,}@${PANEL_DIGEST}" > assets/zenitdeck-panel-image.txt
+          echo "ghcr.io/${OWNER,,}/zenitdeck-cluster-agent@${CLUSTER_AGENT_DIGEST}" > assets/zenitdeck-cluster-agent-image.txt
       - name: Sign SHA256SUMS
         env:
           ZENITDECK_RELEASE_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
