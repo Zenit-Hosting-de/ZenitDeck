@@ -2,8 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, "claude/**"]
+    branches: [main, develop]
   pull_request:
+    branches: [main, develop]
   workflow_dispatch:
   # release.yml calls this workflow as its gate: a release is only built from a
   # commit on which every CI job passes (same commit, same run).

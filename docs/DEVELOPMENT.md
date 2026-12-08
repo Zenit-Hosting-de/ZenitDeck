@@ -376,7 +376,12 @@ comment in the unit).
 
 ## 7. CI and releases
 
-- `.github/workflows/ci.yml` (push to `main`, pull requests): Go tests per module with
+Branches: `develop` is the integration branch (feature branches and Dependabot PRs
+target it), `main` is the default and release branch. Releases are only built from
+commits on `main` (merge `develop` into `main`, then "Run workflow" on Release).
+
+
+- `.github/workflows/ci.yml` (push to `main`/`develop`, pull requests against them): Go tests per module with
   Docker (testcontainers), golangci-lint, generated-code check, `buf lint`/`format`/
   `breaking`, frontend lint/test/build/audit, Helm lint, builds incl. a dev-signed
   release asset set (`make dist`) and Dockerfile checks, shellcheck of the deploy
