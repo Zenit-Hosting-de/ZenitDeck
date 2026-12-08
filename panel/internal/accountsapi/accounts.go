@@ -125,7 +125,7 @@ func (h *AccountHandler) userChange(ctx context.Context, e *audit.Entry, needMFA
 		if err := h.writeAudit(ctx, *e); err != nil {
 			return connect.NewError(connect.CodeInternal, errors.New("audit failed"))
 		}
-		return connect.NewError(connect.CodePermissionDenied, errFreshMFA)
+		return auth.FreshMFAError()
 	}
 	err := validate()
 	if err == nil {

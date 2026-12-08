@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/pquerna/otp"
@@ -29,6 +30,26 @@ var (
 	ErrMFARequired        = errors.New("second factor required")
 )
 
+// FreshMFAMessage is the exact message the web UI recognizes (together with
+// PermissionDenied) to start the step-up flow (verify the TOTP code again).
+// Do not change it without updating the frontend step-up handler.
+const FreshMFAMessage = "fresh second factor required: verify your TOTP code again"
+
+// ErrFreshMFARequired is returned when an operation needs a recent second
+// factor (Principal.FreshMFA) and the session's verification is too old.
+var ErrFreshMFARequired = errors.New(FreshMFAMessage)
+
+// FreshMFAError returns the PermissionDenied connect error that triggers the
+// web UI's step-up flow. A new error is returned on every call so callers
+// may attach metadata without affecting each other.
+func FreshMFAError() *connect.Error {
+	return connect.NewError(connect.CodePermissionDenied, ErrFreshMFARequired)
+}
+
+// MaxMFAClockSkew is how far in the future an MFA verification timestamp may
+// lie (clock skew between panel replicas) and still count as fresh.
+const MaxMFAClockSkew = time.Minute
+
 // Principal is the authenticated user of a request.
 type Principal struct {
 	UserID      uuid.UUID
@@ -42,8 +63,15 @@ type Principal struct {
 
 // FreshMFA reports whether the second factor was verified within window
 // before now (step-up for destructive operations, auth.fresh_mfa_window).
+// A verification timestamp more than MaxMFAClockSkew in the future is not
+// trusted (corrupted state or a skewed clock would otherwise extend the
+// window indefinitely).
 func (p Principal) FreshMFA(now time.Time, window time.Duration) bool {
-	return p.MFA && !p.MFAAt.IsZero() && now.Sub(p.MFAAt) <= window
+	if !p.MFA || p.MFAAt.IsZero() {
+		return false
+	}
+	age := now.Sub(p.MFAAt)
+	return age >= -MaxMFAClockSkew && age <= window
 }
 
 // Options configures the service.

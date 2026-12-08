@@ -75,7 +75,6 @@ var (
 	errServerNotFound = connect.NewError(connect.CodeNotFound, errors.New("server not found"))
 	errJobNotFound    = connect.NewError(connect.CodeNotFound, errors.New("job not found"))
 	errConfirmName    = errors.New("confirm_name does not match the server name")
-	errFreshMFA       = errors.New("fresh second factor required: verify your TOTP code again")
 	kindFilterRe      = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
 )
 
@@ -233,7 +232,7 @@ func (s *Service) InstallUpdates(ctx context.Context, req *connect.Request[apiv1
 			return nil, s.deny(ctx, entry, connect.CodePermissionDenied, errors.New("installing updates with a reboot requires the admin role"))
 		}
 		if !freshMFA(p, s.now(), s.opts.FreshMFAWindow) {
-			return nil, s.deny(ctx, entry, connect.CodePermissionDenied, errFreshMFA)
+			return nil, s.deny(ctx, entry, connect.CodePermissionDenied, auth.ErrFreshMFARequired)
 		}
 	}
 	if _, err := s.server(ctx, id); err != nil {
@@ -272,7 +271,7 @@ func (s *Service) RebootServer(ctx context.Context, req *connect.Request[apiv1.R
 	entry := actorEntry(ctx, p, "server.reboot", id)
 	entry.Details = map[string]any{"confirm_name": m.GetConfirmName(), "delay_seconds": m.GetDelaySeconds()}
 	if !freshMFA(p, s.now(), s.opts.FreshMFAWindow) {
-		return nil, s.deny(ctx, entry, connect.CodePermissionDenied, errFreshMFA)
+		return nil, s.deny(ctx, entry, connect.CodePermissionDenied, auth.ErrFreshMFARequired)
 	}
 	srv, err := s.server(ctx, id)
 	if err != nil {

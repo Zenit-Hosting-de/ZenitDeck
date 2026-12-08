@@ -131,6 +131,19 @@ func TestTruncate(t *testing.T) {
 	}
 }
 
+func TestErrStale(t *testing.T) {
+	err := fmt.Errorf("%w: changed meanwhile", ErrStale)
+	if !errors.Is(err, ErrStale) || !errors.Is(err, ErrConflict) {
+		t.Fatalf("ErrStale must match itself and ErrConflict: %v", err)
+	}
+	if errors.Is(fmt.Errorf("%w: port", ErrConflict), ErrStale) {
+		t.Fatal("ErrConflict must not match ErrStale")
+	}
+	if ErrStale.Error() != ErrConflict.Error() {
+		t.Fatalf("message %q", ErrStale.Error())
+	}
+}
+
 func TestMapDBErr(t *testing.T) {
 	other := errors.New("boom")
 	tests := []struct {
@@ -140,8 +153,11 @@ func TestMapDBErr(t *testing.T) {
 	}{
 		{"no rows", pgx.ErrNoRows, ErrNotFound},
 		{"wrapped no rows", fmt.Errorf("get: %w", pgx.ErrNoRows), ErrNotFound},
-		{"unique violation", &pgconn.PgError{Code: "23505"}, ErrConflict},
-		{"foreign key violation", &pgconn.PgError{Code: "23503"}, ErrNotFound},
+		{"unique name violation", &pgconn.PgError{Code: "23505", ConstraintName: constraintServerName}, ErrConflict},
+		{"unknown unique violation", &pgconn.PgError{Code: "23505", ConstraintName: "gameserver_instances_pkey"}, nil},
+		{"server foreign key violation", &pgconn.PgError{Code: "23503", ConstraintName: constraintServerFK}, ErrNotFound},
+		{"user foreign key violation", &pgconn.PgError{Code: "23503", ConstraintName: constraintUserFK}, ErrNotFound},
+		{"unknown foreign key violation", &pgconn.PgError{Code: "23503", ConstraintName: "other_fkey"}, nil},
 		{"other pg error", &pgconn.PgError{Code: "40001"}, nil},
 		{"other error", other, other},
 	}

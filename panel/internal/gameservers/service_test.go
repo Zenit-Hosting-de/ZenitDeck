@@ -502,3 +502,79 @@ func TestIntegrationQueueDeleteConfirmName(t *testing.T) {
 		})
 	}
 }
+
+// TestIntegrationQueueUpdateCheckDedupe: a second request while a check is
+// queued returns the existing job and is still audited (existing=true).
+func TestIntegrationQueueUpdateCheckDedupe(t *testing.T) {
+	e := newGuardEnv(t)
+	by := Actor{Name: "alice"}
+	type call struct {
+		job      uuid.UUID
+		existing bool
+	}
+	var calls []call
+	audit := func(_ pgx.Tx, j jobs.Record, existing bool) error {
+		calls = append(calls, call{j.ID, existing})
+		return nil
+	}
+	first, err := e.svc.QueueUpdateCheck(e.ctx, e.server, by, audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := e.svc.QueueUpdateCheck(e.ctx, e.server, by, audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID != first.ID {
+		t.Fatalf("second job %s, want existing %s", second.ID, first.ID)
+	}
+	want := []call{{first.ID, false}, {first.ID, true}}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("audit calls %v, want %v", calls, want)
+	}
+	// Another scope (all servers) is a separate job.
+	all, err := e.svc.QueueUpdateCheck(e.ctx, uuid.Nil, by, audit)
+	if err != nil || all.ID == first.ID || calls[2].existing {
+		t.Fatalf("all servers: %v %v %v", all.ID, err, calls)
+	}
+	// An audit error fails the request.
+	boom := errors.New("audit down")
+	if _, err := e.svc.QueueUpdateCheck(e.ctx, e.server, by, func(pgx.Tx, jobs.Record, bool) error { return boom }); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want audit error", err)
+	}
+}
+
+// TestIntegrationMapDBErrConstraints checks the constraint names mapDBErr
+// relies on against the real schema.
+func TestIntegrationMapDBErrConstraints(t *testing.T) {
+	e := newGuardEnv(t)
+	q := sqlc.New(e.pool)
+	insert := func(server, user uuid.UUID, name string) error {
+		_, err := q.InsertGameserverInstance(e.ctx, sqlc.InsertGameserverInstanceParams{
+			ID: uuid.New(), ServerID: server, Name: name, TemplateID: "minecraft-java",
+			Settings: []byte(`{}`), SecretKeys: []string{}, Ports: []byte(`[]`), CreatedBy: "test",
+			CreatedByUserID: uuid.NullUUID{UUID: user, Valid: user != uuid.Nil},
+		})
+		return mapDBErr(err)
+	}
+	if err := insert(e.server, uuid.Nil, "dup"); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name    string
+		err     error
+		want    error
+		message string
+	}{
+		{"duplicate name", insert(e.server, uuid.Nil, "dup"), ErrConflict, "name exists"},
+		{"unknown server", insert(uuid.New(), uuid.Nil, "x1"), ErrNotFound, "server"},
+		{"unknown user", insert(e.server, uuid.New(), "x2"), ErrNotFound, "acting user"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if !errors.Is(tt.err, tt.want) || !strings.Contains(tt.err.Error(), tt.message) {
+				t.Fatalf("err = %v, want %v (%q)", tt.err, tt.want, tt.message)
+			}
+		})
+	}
+}

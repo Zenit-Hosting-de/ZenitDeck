@@ -273,8 +273,7 @@ func (s *Service) CephOsdAction(ctx context.Context, req *connect.Request[apiv1.
 		case m.GetConfirmName() != name:
 			return nil, s.fail(ctx, e, precondition("confirm_name must be "+name))
 		case !p.FreshMFA(s.d.Now(), s.d.FreshMFAWindow):
-			return nil, s.fail(ctx, e, connect.NewError(connect.CodePermissionDenied,
-				errors.New("fresh second factor required: verify your TOTP code again")))
+			return nil, s.fail(ctx, e, auth.FreshMFAError())
 		}
 	}
 	res, err := s.d.Plugins.CephOsd(ctx, c, m.GetOsdId(), op, meta(ctx, e))

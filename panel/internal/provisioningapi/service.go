@@ -482,7 +482,7 @@ func (s *Service) confirm(ctx context.Context, action string, op kubedist.Operat
 		case confirmName != run.ClusterName:
 			return run, s.deny(ctx, entry, connect.CodeFailedPrecondition, "confirm_name does not match the cluster name")
 		case !p.FreshMFA(s.now(), s.opts.FreshMFAWindow):
-			return run, s.deny(ctx, entry, connect.CodePermissionDenied, msgFreshMFA)
+			return run, s.deny(ctx, entry, connect.CodePermissionDenied, auth.FreshMFAMessage)
 		}
 	}
 	return s.confirmTx(ctx, entry, id, op, p)
@@ -652,10 +652,6 @@ func principal(ctx context.Context) auth.Principal {
 func actor(p auth.Principal) provisioning.Actor {
 	return provisioning.Actor{UserID: p.UserID, Username: p.Username}
 }
-
-// msgFreshMFA is the message the web UI recognizes (PermissionDenied) to start
-// the step-up flow; it matches the other services (auth.Principal.FreshMFA).
-const msgFreshMFA = "fresh second factor required: verify your TOTP code again"
 
 func actorEntry(ctx context.Context, p auth.Principal, action, kind, id string) audit.Entry {
 	return audit.Entry{

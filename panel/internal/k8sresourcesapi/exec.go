@@ -43,6 +43,7 @@ import (
 	utilexec "k8s.io/client-go/util/exec"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/informers"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/tunnel"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/terminal"
@@ -159,7 +160,7 @@ func (s *Service) CreateExecTicket(ctx context.Context, req *connect.Request[api
 	case p.Role < s.execMinRole:
 		return nil, s.fail(ctx, e, connect.NewError(connect.CodePermissionDenied, errors.New("insufficient role")))
 	case s.cfg.Exec.FreshMFA && !p.FreshMFA(s.now(), s.d.FreshMFAWindow):
-		return nil, s.fail(ctx, e, connect.NewError(connect.CodePermissionDenied, errFreshMFA))
+		return nil, s.fail(ctx, e, auth.FreshMFAError())
 	}
 	if err := informers.ValidateNamespace(m.GetNamespace(), false); err != nil {
 		return nil, s.fail(ctx, e, err)

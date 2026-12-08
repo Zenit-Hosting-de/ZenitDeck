@@ -350,8 +350,7 @@ func (s *Service) ExecutePlan(ctx context.Context, req *connect.Request[apiv1.Ex
 		case m.GetConfirmName() != c.Name:
 			return nil, s.fail(ctx, e, precondition("destructive plan: confirm_name must be the cluster name"))
 		case !p.FreshMFA(s.d.Now(), s.d.FreshMFAWindow):
-			return nil, s.fail(ctx, e, connect.NewError(connect.CodePermissionDenied,
-				errors.New("fresh second factor required: verify your TOTP code again")))
+			return nil, s.fail(ctx, e, auth.FreshMFAError())
 		}
 	}
 	secrets := map[string]string{}

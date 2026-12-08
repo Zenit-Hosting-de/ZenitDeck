@@ -192,7 +192,7 @@ func (s *Service) CreateContainerStreamTicket(ctx context.Context, req *connect.
 			return nil, s.fail(ctx, e, connect.NewError(connect.CodePermissionDenied, errors.New("insufficient role for exec")))
 		}
 		if sc.ExecRequireFreshMFA && !p.FreshMFA(s.now(), s.o.FreshMFAWindow) {
-			return nil, s.fail(ctx, e, connect.NewError(connect.CodePermissionDenied, errors.New("fresh second factor required: verify your TOTP code again")))
+			return nil, s.fail(ctx, e, auth.FreshMFAError())
 		}
 		cl.Command, cl.User = m.GetCommand(), m.GetUser()
 		if len(cl.Command) == 0 {

@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/informers"
 
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
@@ -238,7 +239,7 @@ func (s *Service) DeleteResource(ctx context.Context, req *connect.Request[apiv1
 			errors.New("confirm_name must repeat the name of the cluster-scoped object")))
 	}
 	if isNamespaceGVR(gvr) && !p.FreshMFA(s.now(), s.d.FreshMFAWindow) {
-		return nil, s.fail(ctx, e, connect.NewError(connect.CodePermissionDenied, errFreshMFA))
+		return nil, s.fail(ctx, e, auth.FreshMFAError())
 	}
 	dyn, err := s.d.Clients.UserDynamic(id, kubeUser(p))
 	if err != nil {

@@ -244,19 +244,16 @@ func (s *Service) privilegedGuard(ctx context.Context, e audit.Entry) func(a con
 		e.Details["privileged_reasons"] = a.Reasons
 		if !principal(ctx).FreshMFA(s.now(), s.o.FreshMFAWindow) {
 			return connect.NewError(connect.CodePermissionDenied,
-				errors.New("privileged stack: fresh second factor required: verify your TOTP code again"))
+				fmt.Errorf("privileged stack: %w", auth.ErrFreshMFARequired))
 		}
 		return nil
 	}
 }
 
-// errFreshMFA is the message the web UI recognizes to start the step-up flow.
-var errFreshMFA = errors.New("fresh second factor required: verify your TOTP code again")
-
 // requireFreshMFA enforces a recent second factor for dangerous actions.
 func (s *Service) requireFreshMFA(ctx context.Context) error {
 	if !principal(ctx).FreshMFA(s.now(), s.o.FreshMFAWindow) {
-		return connect.NewError(connect.CodePermissionDenied, errFreshMFA)
+		return auth.FreshMFAError()
 	}
 	return nil
 }

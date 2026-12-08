@@ -46,6 +46,7 @@ func TestToConnect(t *testing.T) {
 		{"invalid", fmt.Errorf("%w: name", gameservers.ErrInvalid), connect.CodeInvalidArgument},
 		{"not found", fmt.Errorf("%w: instance", gameservers.ErrNotFound), connect.CodeNotFound},
 		{"conflict", fmt.Errorf("%w: port", gameservers.ErrConflict), connect.CodeAlreadyExists},
+		{"stale version", fmt.Errorf("%w: changed meanwhile", gameservers.ErrStale), connect.CodeAborted},
 		{"state", fmt.Errorf("%w: installing", gameservers.ErrState), connect.CodeFailedPrecondition},
 		{"limit", fmt.Errorf("%w: 32", gameservers.ErrLimit), connect.CodeResourceExhausted},
 		{"not connected", fmt.Errorf("%w: x", gameservers.ErrNotConnected), connect.CodeUnavailable},

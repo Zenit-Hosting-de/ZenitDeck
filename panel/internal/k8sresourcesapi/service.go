@@ -84,8 +84,6 @@ const (
 	minSecretReader = auth.RoleOperator
 )
 
-var errFreshMFA = errors.New("fresh second factor required: verify your TOTP code again")
-
 // ErrClusterNotFound is returned by ClusterLookup for unknown clusters.
 var ErrClusterNotFound = errors.New("cluster not found")
 

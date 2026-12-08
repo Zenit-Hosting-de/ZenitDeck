@@ -20,8 +20,13 @@ var (
 	ErrInvalid = errors.New("invalid")
 	// ErrNotFound: unknown instance or template.
 	ErrNotFound = errors.New("not found")
-	// ErrConflict: concurrent change, duplicate name, port clash.
+	// ErrConflict: duplicate name, port clash (AlreadyExists) and, via
+	// ErrStale, concurrent changes.
 	ErrConflict = errors.New("conflict")
+	// ErrStale: the instance was changed concurrently (expected_version
+	// mismatch; Aborted, the client should reload and retry). It matches
+	// ErrConflict too and has the same message.
+	ErrStale error = staleError{}
 	// ErrState: the instance is in a state that does not allow the
 	// operation (FailedPrecondition).
 	ErrState = errors.New("not possible in the current state")
@@ -32,6 +37,12 @@ var (
 	// ErrLimit: a configured limit is reached.
 	ErrLimit = errors.New("limit reached")
 )
+
+// staleError is ErrStale: a distinct sentinel that unwraps to ErrConflict.
+type staleError struct{}
+
+func (staleError) Error() string { return ErrConflict.Error() }
+func (staleError) Unwrap() error { return ErrConflict }
 
 // Call identifies who requests an operation on which server.
 type Call struct {

@@ -149,7 +149,7 @@ func (s *Service) CreateTerminalTicket(ctx context.Context, req *connect.Request
 	case p.Role < s.minRole:
 		return nil, s.deny(ctx, e, audit.ResultDenied, connect.NewError(connect.CodePermissionDenied, errors.New("insufficient role")))
 	case !s.freshMFA(p):
-		return nil, s.deny(ctx, e, audit.ResultDenied, connect.NewError(connect.CodePermissionDenied, errors.New("fresh second factor required: verify your TOTP code again")))
+		return nil, s.deny(ctx, e, audit.ResultDenied, auth.FreshMFAError())
 	}
 	serverID, err := uuid.Parse(m.GetServerId())
 	if err != nil {
@@ -272,7 +272,7 @@ func (s *Service) GetRecording(ctx context.Context, req *connect.Request[apiv1.G
 	case p.Role < auth.RoleAdmin:
 		return s.deny(ctx, e, audit.ResultDenied, connect.NewError(connect.CodePermissionDenied, errors.New("only admins can read terminal recordings")))
 	case s.o.Config.RecordingFreshMFA && !s.freshMFA(p):
-		return s.deny(ctx, e, audit.ResultDenied, connect.NewError(connect.CodePermissionDenied, errors.New("fresh second factor required: verify your TOTP code again")))
+		return s.deny(ctx, e, audit.ResultDenied, auth.FreshMFAError())
 	}
 	id, err := uuid.Parse(req.Msg.GetSessionId())
 	if err != nil {

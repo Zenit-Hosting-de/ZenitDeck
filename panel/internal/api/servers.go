@@ -97,7 +97,6 @@ func NewServerHandler(pool *pgxpool.Pool, es *enroll.Service, gw AgentGateway, a
 var (
 	errNotFound    = connect.NewError(connect.CodeNotFound, errors.New("server not found"))
 	errConfirmName = errors.New("confirm_name does not match the server name")
-	errFreshMFA    = errors.New("fresh second factor required: verify your TOTP code again")
 )
 
 // CreateEnrollToken creates a one-time enrollment token and returns the install command.
@@ -122,7 +121,7 @@ func (h *ServerHandler) CreateEnrollToken(ctx context.Context, req *connect.Requ
 			return nil, h.deny(ctx, entry, connect.CodePermissionDenied, errors.New("re-enrollment tokens require the admin role"))
 		}
 		if !freshMFA(p, h.now(), h.opts.FreshMFAWindow) {
-			return nil, h.deny(ctx, entry, connect.CodePermissionDenied, errFreshMFA)
+			return nil, h.deny(ctx, entry, connect.CodePermissionDenied, auth.ErrFreshMFARequired)
 		}
 	}
 
@@ -348,7 +347,7 @@ func (h *ServerHandler) DeleteServer(ctx context.Context, req *connect.Request[a
 		if err := h.audit.Write(ctx, entry); err != nil {
 			return nil, connect.NewError(connect.CodeInternal, errors.New("audit failed"))
 		}
-		return nil, connect.NewError(connect.CodePermissionDenied, errFreshMFA)
+		return nil, auth.FreshMFAError()
 	}
 
 	var canceled []uuid.UUID
@@ -473,7 +472,7 @@ func (h *ServerHandler) RevokeAgentCertificates(ctx context.Context, req *connec
 	entry.TargetKind, entry.TargetID = "server", id.String()
 	entry.Details = map[string]any{"confirm_name": req.Msg.GetConfirmName()}
 	if !freshMFA(p, h.now(), h.opts.FreshMFAWindow) {
-		return nil, h.deny(ctx, entry, connect.CodePermissionDenied, errFreshMFA)
+		return nil, h.deny(ctx, entry, connect.CodePermissionDenied, auth.ErrFreshMFARequired)
 	}
 
 	var revoked int64

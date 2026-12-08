@@ -104,7 +104,6 @@ func New(d Deps) (*Handler, error) {
 }
 
 var (
-	errFreshMFA         = errors.New("fresh second factor required: verify your TOTP code again")
 	errDangerousToken   = errors.New("dangerous api tokens can only be created in a browser session")
 	errAdminOnly        = errors.New("admin role required")
 	errTokenNotFound    = errors.New("api token not found")
@@ -202,7 +201,7 @@ func (h *Handler) CreateToken(ctx context.Context, req *connect.Request[apiv1.Cr
 			return nil, h.finish(ctx, e, connect.NewError(connect.CodePermissionDenied, errDangerousToken))
 		}
 		if !p.FreshMFA(h.d.Now(), h.d.FreshMFAWindow) {
-			return nil, h.finish(ctx, e, connect.NewError(connect.CodePermissionDenied, errFreshMFA))
+			return nil, h.finish(ctx, e, auth.FreshMFAError())
 		}
 	}
 	c, err := h.d.Tokens.Create(ctx, apitokens.CreateParams{Owner: p, Name: m.Name, Role: role, ExpiresAt: exp, Dangerous: m.Dangerous})

@@ -110,17 +110,30 @@ func (s *Service) Template(id string) (*gamecatalog.Template, error) {
 	return t, nil
 }
 
+// Constraint names of gameserver_instances (migration 00019, PostgreSQL
+// default naming) that mapDBErr translates.
+const (
+	constraintServerName = "gameserver_instances_server_id_name_key"
+	constraintServerFK   = "gameserver_instances_server_id_fkey"
+	constraintUserFK     = "gameserver_instances_created_by_user_id_fkey"
+)
+
+// mapDBErr maps database errors to package errors. Constraint violations are
+// told apart by constraint name; unknown ones are returned unchanged
+// (internal error) instead of being reported as a misleading cause.
 func mapDBErr(err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("%w: gameserver instance", ErrNotFound)
 	}
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) {
-		switch pe.Code {
-		case "23505":
+		switch {
+		case pe.Code == "23505" && pe.ConstraintName == constraintServerName:
 			return fmt.Errorf("%w: an instance with this name exists on the server", ErrConflict)
-		case "23503":
+		case pe.Code == "23503" && pe.ConstraintName == constraintServerFK:
 			return fmt.Errorf("%w: server", ErrNotFound)
+		case pe.Code == "23503" && pe.ConstraintName == constraintUserFK:
+			return fmt.Errorf("%w: acting user", ErrNotFound)
 		}
 	}
 	return err
@@ -455,7 +468,7 @@ func (s *Service) UpdateSettings(ctx context.Context, in UpdateInput, c Call, au
 			return err
 		}
 		if in.ExpectedVersion != 0 && cur.Version != in.ExpectedVersion {
-			return fmt.Errorf("%w: the instance was changed meanwhile (version %d, expected %d)", ErrConflict, cur.Version, in.ExpectedVersion)
+			return fmt.Errorf("%w: the instance was changed meanwhile (version %d, expected %d)", ErrStale, cur.Version, in.ExpectedVersion)
 		}
 		if !cur.Operable() {
 			return fmt.Errorf("%w: instance is %s", ErrState, cur.State)
@@ -710,8 +723,11 @@ func (s *Service) queue(ctx context.Context, id uuid.UUID, by Actor, state, kind
 	return inst, job, err
 }
 
-// QueueUpdateCheck queues JobUpdateCheck for one server (or all).
-func (s *Service) QueueUpdateCheck(ctx context.Context, serverID uuid.UUID, by Actor, audit func(tx pgx.Tx, job jobs.Record) error) (jobs.Record, error) {
+// QueueUpdateCheck queues JobUpdateCheck for one server (or all). When a
+// check with the same scope is already queued or running, that job is
+// returned instead of a new one; audit is called in both cases (existing
+// reports which) so every request leaves an audit entry.
+func (s *Service) QueueUpdateCheck(ctx context.Context, serverID uuid.UUID, by Actor, audit func(tx pgx.Tx, job jobs.Record, existing bool) error) (jobs.Record, error) {
 	p := UpdateCheckPayload{}
 	dedupe := "gameservers.update_check"
 	if serverID != uuid.Nil {
@@ -724,16 +740,22 @@ func (s *Service) QueueUpdateCheck(ctx context.Context, serverID uuid.UUID, by A
 		job, err = s.o.Jobs.Enqueue(ctx, tx, JobUpdateCheck, p, jobs.EnqueueOptions{
 			TargetKind: "gameservers", TargetID: serverID.String(), CreatedBy: by.Name, CreatedByID: by.UserID, DedupeKey: dedupe,
 		})
+		existing := false
 		var dup *jobs.DuplicateError
 		if errors.As(err, &dup) {
-			job, err = s.o.JobGet.Get(ctx, dup.ExistingID)
-			return err
+			existing = true
+			if job.ID != dup.ExistingID {
+				if job, err = s.o.JobGet.Get(ctx, dup.ExistingID); err != nil {
+					return err
+				}
+			}
+			err = nil
 		}
 		if err != nil {
 			return err
 		}
 		if audit != nil {
-			return audit(tx, job)
+			return audit(tx, job, existing)
 		}
 		return nil
 	})

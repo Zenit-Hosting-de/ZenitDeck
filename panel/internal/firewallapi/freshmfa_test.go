@@ -60,10 +60,10 @@ func TestApplyFreshMFA(t *testing.T) {
 				t.Fatal("stale second factor reached the transaction")
 			}
 			var cerr *connect.Error
-			if !errors.As(err, &cerr) || cerr.Code() != connect.CodePermissionDenied || cerr.Message() != msgFreshMFA {
-				t.Fatalf("err %v, want PermissionDenied %q", err, msgFreshMFA)
+			if !errors.As(err, &cerr) || cerr.Code() != connect.CodePermissionDenied || cerr.Message() != auth.FreshMFAMessage {
+				t.Fatalf("err %v, want PermissionDenied %q", err, auth.FreshMFAMessage)
 			}
-			if e := al.last(); e.Result != audit.ResultDenied || e.Error != msgFreshMFA {
+			if e := al.last(); e.Result != audit.ResultDenied || e.Error != auth.FreshMFAMessage {
 				t.Fatalf("audit %+v", e)
 			}
 			if ag.applies != 0 {

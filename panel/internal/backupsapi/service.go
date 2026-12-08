@@ -206,13 +206,10 @@ func (s *Service) internal(what string, err error) error {
 	return connect.NewError(connect.CodeInternal, errors.New("internal error"))
 }
 
-// errFreshMFA is the message the web UI recognizes to start the step-up flow.
-var errFreshMFA = errors.New("fresh second factor required: verify your TOTP code again")
-
 // requireFreshMFA enforces a recent second factor for destructive actions.
 func (s *Service) requireFreshMFA(ctx context.Context) error {
 	if !principal(ctx).FreshMFA(s.now(), s.o.FreshMFAWindow) {
-		return connect.NewError(connect.CodePermissionDenied, errFreshMFA)
+		return auth.FreshMFAError()
 	}
 	return nil
 }

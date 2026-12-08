@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/informers"
 
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
@@ -149,7 +150,7 @@ func (s *Service) RevealSecret(ctx context.Context, req *connect.Request[apiv1.R
 		return nil, s.fail(ctx, e, connect.NewError(connect.CodePermissionDenied, errors.New("revealing secrets requires the operator role")))
 	}
 	if s.cfg.RevealFreshMFA && !p.FreshMFA(s.now(), s.d.FreshMFAWindow) {
-		return nil, s.fail(ctx, e, connect.NewError(connect.CodePermissionDenied, errFreshMFA))
+		return nil, s.fail(ctx, e, auth.FreshMFAError())
 	}
 	if err := informers.ValidateSecretKey(m.GetKey()); err != nil {
 		return nil, s.fail(ctx, e, err)

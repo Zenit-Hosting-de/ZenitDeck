@@ -238,7 +238,7 @@ func (s *Service) start(ctx context.Context, p auth.Principal, entry audit.Entry
 		case confirmName != srv.Name:
 			return started{}, s.deny(ctx, entry, connect.CodeFailedPrecondition, "confirm_name does not match the server name")
 		case !p.FreshMFA(s.now(), s.opts.FreshMFAWindow):
-			return started{}, s.deny(ctx, entry, connect.CodePermissionDenied, msgFreshMFA)
+			return started{}, s.deny(ctx, entry, connect.CodePermissionDenied, auth.FreshMFAMessage)
 		}
 	}
 	var out started
@@ -616,10 +616,6 @@ func principal(ctx context.Context) auth.Principal {
 	p, _ := auth.PrincipalFrom(ctx)
 	return p
 }
-
-// msgFreshMFA is the message the web UI recognizes (PermissionDenied) to start
-// the step-up flow; it matches the other services (auth.Principal.FreshMFA).
-const msgFreshMFA = "fresh second factor required: verify your TOTP code again"
 
 func actorEntry(ctx context.Context, p auth.Principal, action, kind, id string) audit.Entry {
 	return audit.Entry{

@@ -50,13 +50,13 @@ func TestDestructiveFreshMFAWindow(t *testing.T) {
 				return
 			}
 			var cerr *connect.Error
-			if !errors.As(err, &cerr) || cerr.Code() != connect.CodePermissionDenied || cerr.Message() != msgFreshMFA {
-				t.Fatalf("err %v, want PermissionDenied %q", err, msgFreshMFA)
+			if !errors.As(err, &cerr) || cerr.Code() != connect.CodePermissionDenied || cerr.Message() != auth.FreshMFAMessage {
+				t.Fatalf("err %v, want PermissionDenied %q", err, auth.FreshMFAMessage)
 			}
 			if len(b.confirmed) != 0 {
 				t.Fatalf("confirmed %v", b.confirmed)
 			}
-			if e := al.last(t); e.Result != audit.ResultDenied || e.Error != msgFreshMFA {
+			if e := al.last(t); e.Result != audit.ResultDenied || e.Error != auth.FreshMFAMessage {
 				t.Fatalf("audit %+v", e)
 			}
 		})

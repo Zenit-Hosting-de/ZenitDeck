@@ -315,7 +315,7 @@ func TestIntegrationGameservers(t *testing.T) {
 	}
 
 	// Settings with optimistic locking.
-	if _, err := api.UpdateInstance(op, connect.NewRequest(&apiv1.UpdateGameserverInstanceRequest{Id: id, ExpectedVersion: 99, Settings: map[string]string{"motd": "x"}})); connect.CodeOf(err) != connect.CodeAlreadyExists {
+	if _, err := api.UpdateInstance(op, connect.NewRequest(&apiv1.UpdateGameserverInstanceRequest{Id: id, ExpectedVersion: 99, Settings: map[string]string{"motd": "x"}})); connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatalf("stale version: %v", err)
 	}
 	if _, err := api.UpdateInstance(op, connect.NewRequest(&apiv1.UpdateGameserverInstanceRequest{Id: id, Settings: map[string]string{"level_name": "other"}})); connect.CodeOf(err) != connect.CodeInvalidArgument {

@@ -250,10 +250,15 @@ func (s *Service) CheckGameUpdates(ctx context.Context, req *connect.Request[api
 			return nil, s.fail(ctx, e, err)
 		}
 	}
-	job, err := s.o.Service.QueueUpdateCheck(ctx, sid, actor(ctx), func(tx pgx.Tx, job jobs.Record) error {
+	job, err := s.o.Service.QueueUpdateCheck(ctx, sid, actor(ctx), func(tx pgx.Tx, job jobs.Record, existing bool) error {
 		ae := e
 		ae.Details = copyDetails(e.Details)
 		ae.Details["job_id"] = job.ID.String()
+		if existing {
+			// A check with the same scope was already queued or running;
+			// the request is answered with that job.
+			ae.Details["deduplicated"] = true
+		}
 		return s.o.Audit.WriteTx(ctx, tx, ae)
 	})
 	if err != nil {

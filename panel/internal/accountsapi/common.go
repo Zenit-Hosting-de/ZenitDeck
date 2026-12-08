@@ -69,10 +69,8 @@ type Auditor interface {
 
 var _ Auditor = (*audit.Logger)(nil)
 
-var errFreshMFA = errors.New("fresh second factor required: verify your TOTP code again")
-
 func freshMFA(p auth.Principal, now time.Time, window time.Duration) bool {
-	return p.MFA && !p.MFAAt.IsZero() && now.Sub(p.MFAAt) <= window
+	return p.FreshMFA(now, window)
 }
 
 func actor(ctx context.Context) accounts.Actor {

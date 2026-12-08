@@ -85,8 +85,6 @@ const (
 	targetServer          = "server"
 )
 
-var errFreshMFA = errors.New("fresh second factor required: verify your TOTP code again")
-
 // Auditor writes audit entries (*audit.Logger).
 type Auditor interface {
 	Write(ctx context.Context, e audit.Entry) error
@@ -379,7 +377,7 @@ func (s *Service) CreateImport(ctx context.Context, req *connect.Request[apiv1.C
 	entry.Details["mode"] = mode
 	p := principal(ctx)
 	if !p.FreshMFA(s.now(), s.d.FreshMFAWindow) {
-		return nil, s.fail(ctx, entry, connect.NewError(connect.CodePermissionDenied, errFreshMFA))
+		return nil, s.fail(ctx, entry, auth.FreshMFAError())
 	}
 	var imp importer.Import
 	err = s.inTx(ctx, func(tx pgx.Tx, q *sqlc.Queries) error {
@@ -431,7 +429,7 @@ func (s *Service) DeleteCluster(ctx context.Context, req *connect.Request[apiv1.
 		return nil, s.fail(ctx, entry, invalidf("confirm_name does not match the cluster name"))
 	}
 	if !principal(ctx).FreshMFA(s.now(), s.d.FreshMFAWindow) {
-		return nil, s.fail(ctx, entry, connect.NewError(connect.CodePermissionDenied, errFreshMFA))
+		return nil, s.fail(ctx, entry, auth.FreshMFAError())
 	}
 	err = s.inTx(ctx, func(tx pgx.Tx, q *sqlc.Queries) error {
 		_, revoked, err := clusters.Delete(ctx, q, id)
@@ -475,7 +473,7 @@ func (s *Service) CreateKubeconfig(ctx context.Context, req *connect.Request[api
 		return nil, s.fail(ctx, entry, connect.NewError(connect.CodeInvalidArgument, err))
 	}
 	if !p.FreshMFA(s.now(), s.d.FreshMFAWindow) {
-		return nil, s.fail(ctx, entry, connect.NewError(connect.CodePermissionDenied, errFreshMFA))
+		return nil, s.fail(ctx, entry, auth.FreshMFAError())
 	}
 	var created kubeproxy.Created
 	err = s.inTx(ctx, func(tx pgx.Tx, q *sqlc.Queries) error {
@@ -668,7 +666,7 @@ func (s *Service) SetRoleBinding(ctx context.Context, req *connect.Request[apiv1
 		return nil, s.fail(ctx, entry, connect.NewError(connect.CodeInvalidArgument, err))
 	}
 	if !principal(ctx).FreshMFA(s.now(), s.d.FreshMFAWindow) {
-		return nil, s.fail(ctx, entry, connect.NewError(connect.CodePermissionDenied, errFreshMFA))
+		return nil, s.fail(ctx, entry, auth.FreshMFAError())
 	}
 	p := principal(ctx)
 	var row sqlc.K8sRoleBinding
