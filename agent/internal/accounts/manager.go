@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -655,10 +656,14 @@ func (m *Manager) userList(s *snapshot, includeSystem bool, only string) *agentv
 		if system && !includeSystem {
 			continue
 		}
+		// The account databases may hold non-UTF-8 text (e.g. a Latin-1
+		// GECOS field); proto3 strings must be valid UTF-8 or the whole
+		// list fails to marshal.
 		lu := &agentv1.LocalUser{
-			Name: u.Name, Uid: u.UID, Gid: u.GID, PrimaryGroup: s.groupName(u.GID),
-			Groups: s.supplementary(u.Name), Home: u.Home, Shell: u.Shell, Comment: u.Comment,
-			System: system, Protected: m.protectedUser(u),
+			Name: validUTF8(u.Name), Uid: u.UID, Gid: u.GID, PrimaryGroup: validUTF8(s.groupName(u.GID)),
+			Groups: validUTF8All(s.supplementary(u.Name)), Home: validUTF8(u.Home), Shell: validUTF8(u.Shell),
+			Comment: validUTF8(u.Comment),
+			System:  system, Protected: m.protectedUser(u),
 		}
 		if sh, ok := s.shadow[u.Name]; ok {
 			lu.Locked = sh.Locked || (sh.ExpireDays >= 0 && today >= sh.ExpireDays)
@@ -677,6 +682,20 @@ func (m *Manager) userList(s *snapshot, includeSystem bool, only string) *agentv
 	return out
 }
 
+// validUTF8 replaces invalid UTF-8 in text read from the account databases.
+func validUTF8(s string) string { return strings.ToValidUTF8(s, "\uFFFD") }
+
+func validUTF8All(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	for i, s := range in {
+		out[i] = validUTF8(s)
+	}
+	return out
+}
+
 func (m *Manager) groupList(s *snapshot, only string) *agentv1.GroupList {
 	out := &agentv1.GroupList{}
 	for _, g := range s.groups {
@@ -684,7 +703,7 @@ func (m *Manager) groupList(s *snapshot, only string) *agentv1.GroupList {
 			continue
 		}
 		out.Groups = append(out.Groups, &agentv1.LocalGroup{
-			Name: g.Name, Gid: g.GID, Members: g.Members,
+			Name: validUTF8(g.Name), Gid: g.GID, Members: validUTF8All(g.Members),
 			System: !s.defs.RegularGID(g.GID), Protected: m.protectedGroup(g),
 		})
 	}

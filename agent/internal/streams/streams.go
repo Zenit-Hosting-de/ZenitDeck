@@ -26,6 +26,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/protosafe"
+
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
 
@@ -107,6 +109,7 @@ func (s *Stream) Send(f *agentv1.StreamFrame) error {
 		return errors.New("stream closed")
 	}
 	f.StreamId = s.id
+	protosafe.FixUTF8(f) // e.g. journal fields or container names from the host
 	return s.cs.Send(f)
 }
 
@@ -121,7 +124,9 @@ func (s *Stream) sendClose(code int32, msg string) {
 		return
 	}
 	s.closing = true
-	_ = s.cs.Send(&agentv1.StreamFrame{StreamId: s.id, Frame: &agentv1.StreamFrame_Close{Close: &agentv1.StreamClose{ExitCode: code, Error: msg}}})
+	closeFrame := &agentv1.StreamFrame{StreamId: s.id, Frame: &agentv1.StreamFrame_Close{Close: &agentv1.StreamClose{ExitCode: code, Error: msg}}}
+	protosafe.FixUTF8(closeFrame)
+	_ = s.cs.Send(closeFrame)
 	_ = s.cs.CloseSend()
 }
 

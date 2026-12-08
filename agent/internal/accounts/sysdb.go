@@ -1,7 +1,6 @@
 package accounts
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/binary"
 	"errors"
@@ -81,16 +80,22 @@ func readLimited(path string) ([]byte, error) {
 
 // lines yields the non-empty, non-comment lines. Lines starting with '+' or
 // '-' (NIS compat entries) are skipped: only local accounts are managed.
+// The input is split directly (no bufio.Scanner): a single overlong line
+// must not silently end the parse and hide the entries that follow it.
 func lines(data []byte) []string {
 	var out []string
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
-	for sc.Scan() {
-		l := strings.TrimRight(sc.Text(), "\r")
-		if l == "" || l[0] == '#' || l[0] == '+' || l[0] == '-' {
+	for len(data) > 0 {
+		var l []byte
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			l, data = data[:i], data[i+1:]
+		} else {
+			l, data = data, nil
+		}
+		l = bytes.TrimRight(l, "\r")
+		if len(l) == 0 || l[0] == '#' || l[0] == '+' || l[0] == '-' {
 			continue
 		}
-		out = append(out, l)
+		out = append(out, string(l))
 	}
 	return out
 }

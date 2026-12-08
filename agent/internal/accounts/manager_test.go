@@ -428,3 +428,26 @@ func TestRenderParseSudoers(t *testing.T) {
 		t.Fatalf("foreign content parsed as %v", level)
 	}
 }
+
+// TestListNonUTF8Databases: a Latin-1 GECOS field or group member must not
+// make the user and group lists unmarshalable.
+func TestListNonUTF8Databases(t *testing.T) {
+	root := newTestRoot(t)
+	uid, gid := testUID(), testGID()
+	writeFile(t, filepath.Join(root, "etc/passwd"), fmt.Sprintf("alice:x:%d:%d:J\xfcrgen M\xfcller:/home/alice:/bin/bash\n", uid, gid), 0o644)
+	writeFile(t, filepath.Join(root, "etc/group"), fmt.Sprintf("alice:x:%d:\ndevs:x:2000:alice,j\xfcrgen\n", gid), 0o644)
+	m, _ := newTestManager(t, root, nil)
+	for _, op := range []*agentv1.UserAction{ua(&agentv1.UserAction_ListUsers{}), ua(&agentv1.UserAction_ListGroups{})} {
+		res, err := m.DoUserAction(context.Background(), op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msg proto.Message = AsUserList(res)
+		if AsUserList(res) == nil {
+			msg = AsGroupList(res)
+		}
+		if _, err := proto.Marshal(msg); err != nil {
+			t.Fatalf("%T not marshalable: %v", msg, err)
+		}
+	}
+}

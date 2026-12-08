@@ -1090,7 +1090,8 @@ func ParseSnapshotList(out string) []*agentv1.KubernetesEtcdSnapshotInfo {
 			continue
 		}
 		list = append(list, &agentv1.KubernetesEtcdSnapshotInfo{
-			Name: f[0], Location: truncate(f[1], 1024), SizeBytes: size, Created: truncate(f[3], 64),
+			Name: f[0], Location: truncate(strings.ToValidUTF8(f[1], "\uFFFD"), 1024), SizeBytes: size,
+			Created: truncate(strings.ToValidUTF8(f[3], "\uFFFD"), 64),
 		})
 		if len(list) == MaxSnapshots {
 			break

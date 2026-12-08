@@ -38,6 +38,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/identity"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/metrics"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/nonce"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/protosafe"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/streams"
 	"github.com/zenit-hosting-de/zenitdeck/proto/security"
 
@@ -309,7 +310,9 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 		// measured clock offset (clock.max_correction_seconds).
 		ClockMaxCorrectionSeconds: proto.Uint32(uint32(max(c.opts.Config.Clock.MaxCorrectionSeconds, 0))), // #nosec G115 -- validated 0..86400
 	}
-	if err := stream.Send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_Hello{Hello: hello}}); err != nil {
+	helloMsg := &agentv1.AgentMessage{Msg: &agentv1.AgentMessage_Hello{Hello: hello}}
+	protosafe.FixUTF8(helloMsg) // inventory text comes from the host
+	if err := stream.Send(helloMsg); err != nil {
 		if errors.Is(err, io.EOF) {
 			// The panel closed the stream; the reason is in the status that
 			// Recv returns (e.g. PermissionDenied for a revoked certificate).
@@ -541,7 +544,9 @@ func (s *session) flushOutbox() error {
 		return nil
 	}
 	for _, e := range entries {
-		if err := s.stream.Send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionResult{ActionResult: e.Result}}); err != nil {
+		stored := &agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionResult{ActionResult: e.Result}}
+		protosafe.FixUTF8(stored)
+		if err := s.stream.Send(stored); err != nil {
 			return fmt.Errorf("send stored result: %w", err)
 		}
 		if err := ob.Remove(e.Name); err != nil {
@@ -580,6 +585,10 @@ func (s *session) writeLoop() {
 		case <-s.ctx.Done():
 			return
 		case m := <-s.out:
+			// A string field with invalid UTF-8 (local text the agent does
+			// not control) would fail the marshal and tear down the whole
+			// connection; the message is owned by the writer now.
+			protosafe.FixUTF8(m)
 			if err := s.stream.Send(m); err != nil {
 				s.failed = m
 				s.cancel(fmt.Errorf("send: %w", err))

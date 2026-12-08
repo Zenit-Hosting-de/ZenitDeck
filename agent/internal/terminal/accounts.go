@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,7 +39,17 @@ func readSmallFile(path string) ([]byte, error) {
 	if !st.Mode().IsRegular() || st.Size() > maxAccountFileSize {
 		return nil, fmt.Errorf("%s: not a regular file or too large", path)
 	}
-	return os.ReadFile(path) //nolint:gosec // path from local configuration
+	// Read through the descriptor that was checked (not the path again, which
+	// may have been replaced in between) and bound the read: the size can
+	// grow after Stat.
+	data, err := io.ReadAll(io.LimitReader(f, maxAccountFileSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxAccountFileSize {
+		return nil, fmt.Errorf("%s: too large", path)
+	}
+	return data, nil
 }
 
 // ErrUnknownUser is returned when the login user is not in /etc/passwd.

@@ -150,13 +150,22 @@ func writeTar(ctx context.Context, w io.Writer, root string, include, exclude []
 		if int(st.Files) >= maxFiles {
 			return fmt.Errorf("more than %d files (backups.max_files_per_source)", maxFiles)
 		}
-		f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // G122: O_NOFOLLOW, the file is checked with Fstat before use
+		// O_NONBLOCK: if the entry was replaced by a FIFO after the Lstat
+		// above, open must not block the backup forever (it has no effect
+		// on regular files). The descriptor is then checked to be the very
+		// file that was inspected.
+		f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // G122: O_NOFOLLOW, the file is checked with Fstat before use
 		if err != nil {
 			st.warn("%s: %v", rel, err)
 			st.Skipped++
 			return nil
 		}
 		defer f.Close()
+		if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || !os.SameFile(fi, info) {
+			st.warn("%s: file was replaced while reading", rel)
+			st.Skipped++
+			return nil
+		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			return err
 		}

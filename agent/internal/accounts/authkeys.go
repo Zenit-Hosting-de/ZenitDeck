@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 
@@ -152,15 +153,42 @@ func (kf *KeyFile) ManagedKeys() []*agentv1.AuthorizedKey {
 		if !ok {
 			continue
 		}
+		// The block lives in a file the account owner can edit: comment and
+		// options are reported as found, but made safe to marshal (proto3
+		// strings must be valid UTF-8) and to display.
+		options := optionsToProto(opts)
+		for i, o := range options {
+			options[i] = sanitizeText(o, MaxOptionValueBytes+64)
+		}
 		out = append(out, &agentv1.AuthorizedKey{
 			Type:        pk.Type(),
 			Key:         base64.StdEncoding.EncodeToString(pk.Marshal()),
-			Comment:     comment,
-			Options:     optionsToProto(opts),
+			Comment:     sanitizeText(comment, MaxCommentBytes),
+			Options:     options,
 			Fingerprint: ssh.FingerprintSHA256(pk),
 		})
 	}
 	return out
+}
+
+// sanitizeText makes untrusted text from a key file safe to report: invalid
+// UTF-8 and characters printable rejects are replaced by U+FFFD and the
+// result is cut to at most limit bytes (on a rune boundary).
+func sanitizeText(s string, limit int) string {
+	if printable(s) && len(s) <= limit {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range strings.ToValidUTF8(s, "\uFFFD") {
+		if !printable(string(r)) {
+			r = utf8.RuneError
+		}
+		if b.Len()+utf8.RuneLen(r) > limit {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // ForeignKeys returns the keys outside the managed block with only comment

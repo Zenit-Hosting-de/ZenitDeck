@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/fsutil"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/protosafe"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -133,6 +134,7 @@ func fileName(seq uint64, actionID string) string {
 // Put stores a result. If the outbox then exceeds its limits, the oldest
 // results are removed and counted as dropped.
 func (o *Outbox) Put(res *agentv1.ActionResult) error {
+	protosafe.FixUTF8(res)
 	data, err := proto.Marshal(res)
 	if err != nil {
 		return fmt.Errorf("outbox: encode result: %w", err)

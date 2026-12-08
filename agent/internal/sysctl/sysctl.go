@@ -111,7 +111,9 @@ func Canonical(key string) (string, error) {
 
 // components splits key into the path components below /proc/sys.
 func components(key string) ([]string, error) {
-	if key == "" || len(key) > MaxKeyLen || !keyRe.MatchString(key) {
+	// A leading '-' is sysctl.d's "ignore failure" prefix: such a key would
+	// mean a different parameter once rendered into the drop-in.
+	if key == "" || len(key) > MaxKeyLen || !keyRe.MatchString(key) || key[0] == '-' {
 		return nil, fmt.Errorf("invalid sysctl key %q", key)
 	}
 	var comps []string

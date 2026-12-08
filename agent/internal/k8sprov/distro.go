@@ -5,6 +5,7 @@ import (
 	"path"
 	"regexp"
 	"strconv"
+	"unicode/utf8"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -163,7 +164,9 @@ func (v Version) Compare(o Version) int {
 	return 0
 }
 
-var installedVersionRe = regexp.MustCompile(`(?m)^(?:k3s|rke2) version (v[0-9][^\s]*)`)
+// The version is printable ASCII (it ends up in a proto string field and in
+// the panel UI); anything after it on the line is ignored.
+var installedVersionRe = regexp.MustCompile(`(?m)^(?:k3s|rke2) version (v[0-9][!-~]*)`)
 
 // parseInstalledVersion extracts the version from "<bin> --version" output.
 func parseInstalledVersion(out string) string {
@@ -187,6 +190,9 @@ func parseMajorMinor(s string) (int, int, bool) {
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) { // do not split a UTF-8 sequence
+		n--
 	}
 	return s[:n] + "..."
 }

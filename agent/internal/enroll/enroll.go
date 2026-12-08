@@ -31,6 +31,7 @@ import (
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/config"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/identity"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/protosafe"
 	"github.com/zenit-hosting-de/zenitdeck/proto/security"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
@@ -105,12 +106,16 @@ func Enroll(ctx context.Context, opts Options) (*Result, error) {
 	}
 	defer httpClient.CloseIdleConnections()
 	client := agentv1connect.NewEnrollmentServiceClient(httpClient, strings.TrimRight(opts.PanelURL, "/"))
-	resp, err := client.Register(ctx, connect.NewRequest(&agentv1.RegisterRequest{
+	req := &agentv1.RegisterRequest{
 		Token:     opts.Token,
 		CsrPem:    csr,
 		Kind:      agentv1.AgentKind_AGENT_KIND_NODE,
 		Inventory: opts.Inventory,
-	}))
+	}
+	// Inventory text comes from the host; invalid UTF-8 would fail the
+	// request encoding and make enrollment impossible.
+	protosafe.FixUTF8(req)
+	resp, err := client.Register(ctx, connect.NewRequest(req))
 	if err != nil {
 		return nil, fmt.Errorf("register: %w", err)
 	}

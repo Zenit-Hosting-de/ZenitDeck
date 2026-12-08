@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/fsutil"
@@ -138,7 +139,10 @@ func (f *instanceFS) readFile(rel string, limit int64) ([]byte, error) {
 	if err := gamecatalog.ValidateRelPath(rel); err != nil {
 		return nil, err
 	}
-	fh, err := f.root.Open(rel)
+	// O_NONBLOCK: the instance user owns the directory and could put a FIFO
+	// at rel; opening it for reading would otherwise block the agent until
+	// a writer appears. Regular files are unaffected.
+	fh, err := f.root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}

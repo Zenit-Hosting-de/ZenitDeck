@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // A minimal S3 client (AWS Signature Version 4) for the builtin engine:
@@ -237,9 +238,18 @@ func readS3Error(resp *http.Response) error {
 
 func truncateStr(s string, n int) string {
 	if len(s) > n {
-		return s[:n]
+		return s[:runeCut(s, n)]
 	}
 	return s
+}
+
+// runeCut returns the largest cut position <= n that does not split a
+// UTF-8 sequence (the text ends up in proto string fields).
+func runeCut(s string, n int) int {
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return n
 }
 
 // PutObject uploads a small object in one request.

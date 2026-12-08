@@ -158,3 +158,35 @@ func newMetricsTestClient(t *testing.T, buf *metrics.Buffer, batchMax int) (*fak
 	}
 	return gw, client
 }
+
+// TestInvalidUTF8DoesNotBreakConnection: a sample with a mount point that is
+// not valid UTF-8 (e.g. the CP437 label of an automounted USB stick) used to
+// fail the marshal in Send and tear down the connection on every metrics
+// tick. It must be sent with U+FFFD instead, on the same connection.
+func TestInvalidUTF8DoesNotBreakConnection(t *testing.T) {
+	buf := metrics.NewBuffer(10)
+	bad := sampleAt(1)
+	bad.Disks = []*agentv1.DiskUsage{{Mountpoint: "/media/usb/K\x81CHE", Device: "/dev/sdb1"}}
+	buf.Push(bad)
+	gw, client := newMetricsTestClient(t, buf, 10)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = client.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	conn := <-gw.conns
+	conn.expect(t, "hello", func(m *agentv1.AgentMessage) bool { return m.GetHello() != nil })
+	conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Welcome{Welcome: &agentv1.Welcome{
+		AgentId: "me", PanelTime: timestamppb.Now(), HeartbeatIntervalSeconds: 60, MetricsIntervalSeconds: 1,
+	}}}
+	m := conn.expect(t, "metrics", func(m *agentv1.AgentMessage) bool { return m.GetMetrics() != nil })
+	s := m.GetMetrics().GetSamples()
+	if len(s) != 1 || len(s[0].GetDisks()) != 1 || s[0].GetDisks()[0].GetMountpoint() != "/media/usb/K�CHE" {
+		t.Fatalf("samples = %v", s)
+	}
+	buf.Push(sampleAt(2))
+	m = conn.expect(t, "next sample on the same connection", func(m *agentv1.AgentMessage) bool { return m.GetMetrics() != nil })
+	if s := m.GetMetrics().GetSamples(); len(s) != 1 || s[0].GetUptimeSeconds() != 2 {
+		t.Fatalf("samples = %v", s)
+	}
+}

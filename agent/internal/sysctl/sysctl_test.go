@@ -72,6 +72,9 @@ func TestCanonical(t *testing.T) {
 		{"net.ipv4;rm", "", false},
 		{"net.ipv4.ip_forward\n", "", false},
 		{strings.Repeat("a", MaxKeyLen+1), "", false},
+		{"-", "", false},
+		{"-net.ipv4.ip_forward", "", false},
+		{"net.ipv4.conf.-x.rp_filter", "net.ipv4.conf.-x.rp_filter", true},
 	}
 	for _, tt := range tests {
 		got, err := Canonical(tt.in)
