@@ -5,6 +5,7 @@ import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { Role, UserSchema } from '../../../gen/zenitdeck/api/v1/auth_pb';
+import { JobState } from '../../../gen/zenitdeck/api/v1/updates_pb';
 import {
   CephOsdOp,
   ClusterPluginService,
@@ -19,6 +20,7 @@ import {
   CLUSTER_PLUGINS_SETTINGS,
   DEFAULT_CLUSTER_PLUGINS_SETTINGS,
 } from './cluster-plugins-settings';
+import { MemberPlanDialog } from './member-plan-dialog';
 import { OsdActionDialog } from './osd-action-dialog';
 import { PatroniSwitchoverDialog } from './patroni-switchover-dialog';
 import { RedisFailoverDialog } from './redis-failover-dialog';
@@ -206,6 +208,55 @@ describe('ClusterPluginStatus', () => {
     it('hides the failover from readonly users', async () => {
       const { byLabel } = await setup({ status: redisStatus(), role: Role.READONLY });
       expect(byLabel(T.redis.aktionFailover('mymaster'))).toBeNull();
+    });
+  });
+
+  describe('membership plans', () => {
+    const members = [
+      { serverId: 'srv-1', serverName: 'node-01' },
+      { serverId: 'srv-2', serverName: 'node-02' },
+      { serverId: 'srv-3', serverName: 'node-03' },
+    ];
+
+    it.each([
+      ['join', 'plan-join', false, Role.OPERATOR],
+      ['remove', 'plan-remove', true, Role.ADMIN],
+    ])('%s opens the plan dialog', async (operation, testId, isAdmin, role) => {
+      const { el, dialog, fixture } = await setup({ role });
+      el.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!.click();
+      await settle(fixture);
+      expect(dialog.open).toHaveBeenCalledWith(MemberPlanDialog, {
+        data: { clusterId: 'c1', clusterName: 'prod-proxmox', operation, members, isAdmin },
+      });
+    });
+
+    it('reloads and reports a finished job', async () => {
+      const { el, fixture, toast, loads } = await setup({ dialogResult: { jobId: 'j1', state: JobState.SUCCEEDED } });
+      const before = loads();
+      el.querySelector<HTMLButtonElement>('[data-testid="plan-join"]')!.click();
+      await settle(fixture, 6);
+      expect(toast.success).toHaveBeenCalledWith(T.plan.erfolg);
+      expect(loads()).toBe(before + 1);
+    });
+
+    it('says when the job still runs and stays quiet when dismissed', async () => {
+      const running = await setup({ dialogResult: { jobId: 'j1', state: undefined } });
+      running.el.querySelector<HTMLButtonElement>('[data-testid="plan-join"]')!.click();
+      await settle(running.fixture, 6);
+      expect(running.toast.info).toHaveBeenCalledWith(T.plan.laeuftWeiter);
+      TestBed.resetTestingModule();
+      const dismissed = await setup();
+      const before = dismissed.loads();
+      dismissed.el.querySelector<HTMLButtonElement>('[data-testid="plan-remove"]')!.click();
+      await settle(dismissed.fixture, 6);
+      expect(dismissed.toast.info).not.toHaveBeenCalled();
+      expect(dismissed.loads()).toBe(before);
+    });
+
+    it('hides the plan actions from readonly users', async () => {
+      const { el } = await setup({ role: Role.READONLY });
+      expect(el.querySelector('[data-testid="plan-join"]')).toBeNull();
+      expect(el.querySelector('[data-testid="plan-remove"]')).toBeNull();
     });
   });
 });

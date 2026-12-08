@@ -136,7 +136,7 @@ All steps are wired in `panel/internal/server/features_phase3.go`.
 4. **Auth policy** (`panel/internal/api/policy.go`): `maps.Copy(m, clusterpluginsapi.Policy())`.
 5. **Plan execution** (done): `plugins.Providers.BuildMembers` returns the neutral join/remove plan; `clusterpluginsapi` (`plans.go`) runs it in the job `clusterplugins.plan` with `clustertools.Executor`, `InternalOps` that upsert or delete the membership rows (`DBMembers`) and a `RuntimeFiller` for `pve_root_password`. Wiring: `Deps.Plans` and `RegisterJobs(a.Jobs)`. Creating a new plugin cluster (`PlanCreate`) still only adopts the database rows.
 
-   Tests: `clusterpluginsapi/plans_test.go` (Proxmox VE join/remove end to end on a fake agent, refusals, secrets), `plans_db_test.go` (`DBMembers`, `PlanMembers` refusals) and the real-agent e2e test (`panel/internal/server/e2e_phase3_test.go`, `checkPluginPlans`), which checks against the wired panel that both RPCs are enabled, operator-only, resolve servers from the database and refuse generic clusters. There is no frontend for membership plans yet (CLI/API only).
+   Tests: `clusterpluginsapi/plans_test.go` (Proxmox VE join/remove end to end on a fake agent, refusals, secrets), `plans_db_test.go` (`DBMembers`, `PlanMembers` refusals) and the real-agent e2e test (`panel/internal/server/e2e_phase3_test.go`, `checkPluginPlans`), which checks against the wired panel that both RPCs are enabled, operator-only, resolve servers from the database and refuse generic clusters. The frontend is described under "Frontend" below.
 
 ### Frontend
 
@@ -160,4 +160,25 @@ failover) run through the shared step-up dialog (`shared/step-up`), which
 asks for a fresh TOTP code when the panel requires one. The e2e tests are in
 `e2e/cluster-plugins.spec.ts`.
 
-Only zenit-ui components are used. No zenit-ui request was needed.
+Membership plans: operators see "Server aufnehmen" and "Mitglieder entfernen"
+in the head of the plugin status. Both open `app-member-plan-dialog`
+(`member-plan-dialog.ts`, view model `plan-model.ts`). It first asks for the
+servers (for a join all servers that are not yet members, plus optional
+roles; for a removal the current members), then calls `PlanMembers` and shows
+the plan: summary, operation, the "Destruktiv" flag, the plugin's warnings,
+the steps per batch (kind, server, role, "Passwort nötig") and the agent
+actions as JSON in a fold-out block. "Plan ausführen" sends `ExecutePlan` with
+exactly the planned members through the step-up flow. A destructive plan
+needs the typed cluster name and is disabled for non-admins (the panel checks
+role, name and fresh second factor again). When a step needs it, the dialog
+asks for the root@pam password of an existing Proxmox VE node (the join
+peer); it is sent only with `ExecutePlan` and cleared once the job started,
+on "Zurück" and when the dialog closes. Once started, the dialog shows the
+job `clusterplugins.plan` with `app-job-progress` (`UpdateService.WatchJob`);
+closing it (also by Escape or the backdrop, which are ignored while a call
+runs) reloads the status. Texts are `TEXTE.clusterPlugins.plan`.
+Unit tests: `plan-model.spec.ts`, `member-plan-dialog.spec.ts` and
+`cluster-plugin-status.spec.ts`.
+
+Only zenit-ui components are used, plus the existing placeholder
+`app-ph-code-block` for the agent actions (see `docs/zenit-ui-requests.md`).

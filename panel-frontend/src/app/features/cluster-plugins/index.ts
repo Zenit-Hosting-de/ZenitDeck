@@ -10,3 +10,5 @@ export { PvePluginStatus } from './pve-status';
 export { RedisPluginStatus } from './redis-status';
 export { ClusterPluginsApi } from './cluster-plugins-api';
 export { CLUSTER_PLUGINS_SETTINGS, DEFAULT_CLUSTER_PLUGINS_SETTINGS } from './cluster-plugins-settings';
+export { MemberPlanDialog } from './member-plan-dialog';
+export type { MemberPlanData, MemberPlanResult } from './member-plan-dialog';

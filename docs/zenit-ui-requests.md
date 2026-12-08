@@ -29,6 +29,9 @@ Jede Komponente steht hier genau einmal; neue Verwendungen werden bei ihr ergän
     „Cluster-Agent im Cluster entfernen“ (Aufräum-Befehl).
   - API-Tokens (`features/api-tokens/create-token-dialog.ts`): Geheimnis eines neuen Tokens
     einzeilig, nur direkt nach dem Anlegen sichtbar.
+  - Cluster-Plugins (`features/cluster-plugins/member-plan-dialog.ts`): Agent-Aktionen eines
+    Mitgliedschaftsplans (Beitritt/Entfernen) als formatiertes JSON, zehnzeilig in einem
+    `z-disclosure`; keine Geheimnisse.
 - **Wünsche über den Platzhalter hinaus:**
   - Einzeilige Variante für kurze Werte wie den Fingerprint des Release-Keys (heute
     `input[zInput] mono readonly` in `z-field`, ohne Kopieren-Knopf), damit Werte zum

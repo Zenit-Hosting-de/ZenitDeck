@@ -1,24 +1,31 @@
 import { Component, DestroyRef, computed, inject, input, resource } from '@angular/core';
 import { RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZAlertAction,
   ZBadge,
   ZButton,
+  ZDialog,
   ZIcon,
   ZPanel,
   ZSkeleton,
   ZTable,
   ZTableContainer,
+  ZToast,
 } from 'zenit-ui';
+import { JobState } from '../../../gen/zenitdeck/api/v1/updates_pb';
 import { errorMessage } from '../../core/api/errors';
 import { formatDateTime, toDate } from '../../core/format';
+import { Session } from '../../core/auth/session';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { CephPluginStatus } from './ceph-status';
 import { ClusterPluginsApi } from './cluster-plugins-api';
 import { CLUSTER_PLUGINS_SETTINGS, DEFAULT_CLUSTER_PLUGINS_SETTINGS } from './cluster-plugins-settings';
 import { KeepalivedPluginStatus } from './keepalived-status';
+import { MemberPlanDialog, type MemberPlanData, type MemberPlanResult } from './member-plan-dialog';
 import { PatroniPluginStatus } from './patroni-status';
+import type { PlanOperation } from './plan-model';
 import { sortMembers, stateView } from './plugin-model';
 import { PvePluginStatus } from './pve-status';
 import { RedisPluginStatus } from './redis-status';
@@ -80,6 +87,29 @@ import { TEXTE } from '../../i18n/texte';
           >
             <z-icon name="refresh" />{{ T.aktualisieren }}
           </button>
+          @if (canOperate()) {
+            <span class="cp-actions">
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                data-testid="plan-join"
+                (click)="plan('join')"
+              >
+                <z-icon name="add" />{{ T.plan.aufnehmen }}
+              </button>
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                data-testid="plan-remove"
+                [disabled]="s.members.length === 0"
+                (click)="plan('remove')"
+              >
+                <z-icon name="remove" />{{ T.plan.entfernen }}
+              </button>
+            </span>
+          }
         </div>
         @if (s.reasons.length > 0) {
           <z-alert
@@ -152,6 +182,12 @@ import { TEXTE } from '../../i18n/texte';
       gap: var(--space-3);
       align-items: center;
     }
+    .cp-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-2);
+      margin-inline-start: auto;
+    }
   `,
 })
 export class ClusterPluginStatus {
@@ -161,6 +197,10 @@ export class ClusterPluginStatus {
   private readonly api = inject(ClusterPluginsApi);
   private readonly settings = inject(CLUSTER_PLUGINS_SETTINGS);
   private readonly locale = inject(APP_SETTINGS).locale;
+  private readonly dialog = inject(ZDialog);
+  private readonly toast = inject(ZToast);
+  private readonly session = inject(Session);
+  protected readonly canOperate = this.session.canOperate;
 
   protected readonly T = TEXTE.clusterPlugins;
   protected readonly plugin = resource({
@@ -188,6 +228,33 @@ export class ClusterPluginStatus {
 
   protected message(err: unknown): string {
     return errorMessage(err);
+  }
+
+  /** Opens the membership plan dialog (join servers or remove members). */
+  protected async plan(operation: PlanOperation): Promise<void> {
+    const s = this.status();
+    if (!s) {
+      return;
+    }
+    const ref = this.dialog.open<MemberPlanResult, MemberPlanData>(MemberPlanDialog, {
+      data: {
+        clusterId: s.clusterId || this.clusterId(),
+        clusterName: s.clusterName,
+        operation,
+        members: s.members.map((m) => ({ serverId: m.serverId, serverName: m.serverName })),
+        isAdmin: this.session.isAdmin(),
+      },
+    });
+    const res = await firstValueFrom(ref.closed, { defaultValue: undefined });
+    if (!res) {
+      return;
+    }
+    if (res.state === JobState.SUCCEEDED) {
+      this.toast.success(this.T.plan.erfolg);
+    } else if (res.state === undefined) {
+      this.toast.info(this.T.plan.laeuftWeiter);
+    }
+    this.plugin.reload();
   }
 }
 

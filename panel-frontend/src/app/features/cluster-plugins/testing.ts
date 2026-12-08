@@ -2,7 +2,9 @@ import { create, type MessageInitShape } from '@bufbuild/protobuf';
 import { timestampFromDate } from '@bufbuild/protobuf/wkt';
 import {
   PluginHealthState,
+  PluginPlanSchema,
   PluginStatusSchema,
+  type PluginPlan,
   type PluginStatus,
 } from '../../../gen/zenitdeck/api/v1/clusterplugins_pb';
 
@@ -154,5 +156,37 @@ export function redisStatus(overrides: MessageInitShape<typeof PluginStatusSchem
       },
     },
     ...overrides,
+  });
+}
+
+/** A Proxmox VE join plan: preflight on the new node, join in password mode, then the panel row. */
+export function pveJoinPlan(overrides: MessageInitShape<typeof PluginPlanSchema> = {}): PluginPlan {
+  return create(PluginPlanSchema, {
+    clusterType: 'proxmox',
+    operation: 'join',
+    summary: 'join 1 node(s) to Proxmox VE cluster pve',
+    warnings: ['node-04 has guests; pvecm add refuses nodes with VMs'],
+    destructive: false,
+    steps: [
+      { name: 'preflight-node-04', batch: 0, kind: 'agent', serverId: 'srv-4', actionJson: '{"pve":{"op":"preflight"}}' },
+      { name: 'join-node-04', batch: 1, kind: 'agent', serverId: 'srv-4', role: 'node', actionJson: '{"pve":{"op":"join","peer":"10.0.0.1"}}', needsSecret: true },
+      { name: 'wait-quorum', batch: 2, kind: 'poll', serverId: 'srv-1' },
+      { name: 'membership-node-04', batch: 3, kind: 'membership_add', serverId: 'srv-4' },
+    ],
+    ...overrides,
+  } as MessageInitShape<typeof PluginPlanSchema>);
+}
+
+/** A destructive Proxmox VE removal plan (pvecm delnode on a remaining node). */
+export function pveRemovePlan(): PluginPlan {
+  return create(PluginPlanSchema, {
+    clusterType: 'proxmox',
+    operation: 'remove',
+    summary: 'remove node-03 from Proxmox VE cluster pve',
+    destructive: true,
+    steps: [
+      { name: 'delnode-pve3', batch: 0, kind: 'agent', serverId: 'srv-1', actionJson: '{"pve":{"op":"delnode","node":"pve3"}}' },
+      { name: 'membership-node-03', batch: 1, kind: 'membership_remove', serverId: 'srv-3' },
+    ],
   });
 }
