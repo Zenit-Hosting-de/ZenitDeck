@@ -1,16 +1,21 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
 )
@@ -271,8 +276,10 @@ func runPlaybooksRun(c *cmdCtx, args []string) error {
 	batch := fs.Uint("batch-size", 0, "servers per batch (0 = panel default)")
 	maxFail := fs.Uint("max-failures", 0, "failed servers before the rollout pauses (0 = panel default)")
 	pause := fs.Duration("pause", 0, "pause between batches")
-	wait := fs.Bool("wait", false, "poll the run until it ends")
-	poll := fs.Duration("poll-interval", 2*time.Second, "with --wait: time between status checks")
+	wait := fs.Bool("wait", false, "poll the run until it ends, then print the result")
+	follow := fs.Bool("follow", false, "poll the run and print each step change until it ends")
+	dryRun := fs.Bool("dry-run", false, "check the plan and the confirmation, print what would be started; start nothing")
+	poll := fs.Duration("poll-interval", 2*time.Second, "with --wait/--follow: time between status checks")
 	pos, err := c.parse(fs, args, 1, 1)
 	if err != nil {
 		return err
@@ -283,6 +290,12 @@ func runPlaybooksRun(c *cmdCtx, args []string) error {
 	}
 	if *poll <= 0 {
 		return usagef("--poll-interval must be positive")
+	}
+	if *wait && *follow {
+		return usagef("--wait and --follow are mutually exclusive")
+	}
+	if *dryRun && (*wait || *follow) {
+		return usagef("--dry-run cannot be combined with --wait or --follow")
 	}
 	if *pause < 0 || *pause%time.Second != 0 || *pause > 24*time.Hour {
 		return usagef("--pause must be whole seconds between 0 and 24h")
@@ -311,13 +324,16 @@ func runPlaybooksRun(c *cmdCtx, args []string) error {
 		strategy = &apiv1.RolloutStrategy{BatchSize: uint32(min(*batch, 1<<31-1)), MaxFailures: uint32(min(*maxFail, 1<<31-1)), //nolint:gosec // bounded
 			PauseBetweenSeconds: uint32(min(*pause/time.Second, 1<<31-1))} //nolint:gosec // bounded and non-negative
 	}
+	if *dryRun {
+		return c.printDryRun(cur, strategy)
+	}
 	ctx, cancel := c.call()
 	res, err := cl.Playbooks.RunPlaybook(ctx, connect.NewRequest(&apiv1.RunPlaybookRequest{PlanId: id, Strategy: strategy, ConfirmName: *confirm}))
 	cancel()
 	if err != nil {
 		return err
 	}
-	if !*wait {
+	if !*wait && !*follow {
 		return c.print(res.Msg, func(w io.Writer) {
 			fmt.Fprintf(w, "Run %s started as rollout %s (follow with: zenitdeck playbooks runs get %s)\n", res.Msg.RunId, res.Msg.RolloutId, res.Msg.RunId)
 		})
@@ -325,7 +341,36 @@ func runPlaybooksRun(c *cmdCtx, args []string) error {
 	if c.output != "json" {
 		fmt.Fprintf(c.env.Stdout, "Run %s started as rollout %s.\n", res.Msg.RunId, res.Msg.RolloutId)
 	}
+	if *follow {
+		return c.followRun(cl, res.Msg.RunId, *poll)
+	}
 	return c.waitRun(cl, res.Msg.RunId, *poll)
+}
+
+// printDryRun prints what "playbooks run" would start. A run that is no longer
+// planned cannot be started; that is reported as failure (exit 3).
+func (c *cmdCtx) printDryRun(cur *apiv1.GetPlaybookRunResponse, strategy *apiv1.RolloutStrategy) error {
+	r := cur.GetRun()
+	if err := c.print(cur, func(w io.Writer) {
+		fmt.Fprintf(w, "Dry run: nothing is started.\n\n")
+		printRun(w, r)
+		s := "panel default"
+		if strategy != nil {
+			s = fmt.Sprintf("batch size %d, max failures %d, pause %ds", strategy.GetBatchSize(), strategy.GetMaxFailures(), strategy.GetPauseBetweenSeconds())
+		}
+		fmt.Fprintf(w, "\nStrategy:\t%s\n", s)
+	}); err != nil {
+		return err
+	}
+	if st := r.GetStatus(); st != apiv1.PlaybookRunStatus_PLAYBOOK_RUN_STATUS_PLANNED {
+		return &failedError{msg: fmt.Sprintf("run %s is %s and cannot be started: plan the playbook again", r.GetId(), runStatus(st))}
+	}
+	// The panel marks plans expired only in its maintenance loop; a plan past
+	// expires_at is refused by RunPlaybook although its status is still planned.
+	if exp := r.GetPlan().GetExpiresAt(); exp != nil && !exp.AsTime().After(c.env.Now()) {
+		return &failedError{msg: fmt.Sprintf("the plan of run %s expired at %s and cannot be started: plan the playbook again", r.GetId(), fmtTime(exp))}
+	}
+	return nil
 }
 
 // waitRun polls a run until it reached a final status, prints it and fails
@@ -372,7 +417,7 @@ func printRun(w io.Writer, r *apiv1.PlaybookRun) {
 	fmt.Fprintln(w, "SERVER\t#\tSTEP\tKIND\tSTATUS\tERROR")
 	for _, s := range r.GetSteps() {
 		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\n", s.GetServerName(), s.GetIndex()+1, s.GetName(), s.GetKind(),
-			enumName(s.GetStatus().String(), "PLAYBOOK_STEP_STATUS_"), dash(s.GetError()))
+			enumName(s.GetStatus().String(), "PLAYBOOK_STEP_STATUS_"), dash(oneLine(s.GetError())))
 	}
 }
 
@@ -395,4 +440,419 @@ func runPlaybookRunsGet(c *cmdCtx, args []string) error {
 		return err
 	}
 	return c.print(res, func(w io.Writer) { printRun(w, res.GetRun()) })
+}
+
+// ---------------------------------------------------------------- show
+
+// stepWhen is the condition of a definition step.
+type stepWhen struct {
+	Facts map[string][]string `json:"facts"`
+	Param string              `json:"param"`
+}
+
+// definitionView is the part of a playbook definition "playbooks show" prints.
+type definitionView struct {
+	Parameters []struct {
+		Name        string          `json:"name"`
+		Label       string          `json:"label"`
+		Description string          `json:"description"`
+		Type        string          `json:"type"`
+		Required    bool            `json:"required"`
+		Default     json.RawMessage `json:"default"`
+		Options     []string        `json:"options"`
+	} `json:"parameters"`
+	Steps []struct {
+		ID              string    `json:"id"`
+		Name            string    `json:"name"`
+		Kind            string    `json:"kind"`
+		When            *stepWhen `json:"when"`
+		ContinueOnError bool      `json:"continue_on_error"`
+	} `json:"steps"`
+}
+
+func runPlaybooksShow(c *cmdCtx, args []string) error {
+	fs := c.flags()
+	defOnly := fs.Bool("definition", false, "print only the definition JSON (indented)")
+	pos, err := c.parse(fs, args, 1, 1)
+	if err != nil {
+		return err
+	}
+	if _, idErr := uuid.Parse(pos[0]); idErr != nil && !playbookNameRE.MatchString(pos[0]) {
+		return usagef("invalid playbook %q", pos[0])
+	}
+	cl, err := c.api()
+	if err != nil {
+		return err
+	}
+	var pb *apiv1.Playbook
+	if id, idErr := uuid.Parse(pos[0]); idErr == nil {
+		ctx, cancel := c.call()
+		defer cancel()
+		res, err := cl.Playbooks.GetPlaybook(ctx, connect.NewRequest(&apiv1.GetPlaybookRequest{Id: id.String()}))
+		if err != nil {
+			return err
+		}
+		pb = res.Msg.GetPlaybook()
+	} else if pb, err = c.resolvePlaybook(cl, pos[0]); err != nil {
+		return err
+	}
+	if *defOnly {
+		var buf bytes.Buffer
+		if err := json.Indent(&buf, []byte(pb.GetDefinitionJson()), "", "  "); err != nil {
+			return fmt.Errorf("playbook %s: definition: %w", pb.GetName(), err)
+		}
+		_, err := fmt.Fprintf(c.env.Stdout, "%s\n", buf.Bytes())
+		return err
+	}
+	var def definitionView
+	if err := json.Unmarshal([]byte(pb.GetDefinitionJson()), &def); err != nil {
+		return fmt.Errorf("playbook %s: definition: %w", pb.GetName(), err)
+	}
+	return c.print(&apiv1.GetPlaybookResponse{Playbook: pb}, func(w io.Writer) {
+		fmt.Fprintf(w, "ID:\t%s\nName:\t%s\nTitle:\t%s\nDescription:\t%s\nBuiltin:\t%s\nDestructive:\t%s\nActions:\t%s\nUpdated:\t%s by %s\n",
+			pb.GetId(), pb.GetName(), dash(pb.GetTitle()), dash(oneLine(pb.GetDescription())), yesNo(pb.GetBuiltin()), yesNo(pb.GetDestructive()),
+			dash(strings.Join(pb.GetActionKinds(), ",")), fmtTime(pb.GetUpdatedAt()), dash(pb.GetUpdatedBy()))
+		if len(def.Parameters) > 0 {
+			fmt.Fprintln(w, "\nPARAMETER\tTYPE\tREQUIRED\tDEFAULT\tDESCRIPTION")
+			for _, p := range def.Parameters {
+				desc := p.Description
+				if desc == "" {
+					desc = p.Label
+				}
+				if len(p.Options) > 0 {
+					desc = strings.TrimSpace(desc + " (" + strings.Join(p.Options, "|") + ")")
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", p.Name, p.Type, yesNo(p.Required), dash(string(p.Default)), dash(oneLine(desc)))
+			}
+		}
+		fmt.Fprintln(w, "\n#\tSTEP\tNAME\tKIND\tWHEN\tON ERROR")
+		for i, s := range def.Steps {
+			onErr := "stop"
+			if s.ContinueOnError {
+				onErr = "continue"
+			}
+			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", i+1, s.ID, s.Name, s.Kind, dash(whenString(s.When)), onErr)
+		}
+		if pb.GetDestructive() {
+			fmt.Fprintf(w, "\nDestructive: \"playbooks run\" needs --confirm-name %s\n", pb.GetName())
+		}
+	})
+}
+
+// whenString renders a step condition, e.g. "os_family=debian|ubuntu, param strict".
+func whenString(w *stepWhen) string {
+	if w == nil {
+		return ""
+	}
+	parts := make([]string, 0, len(w.Facts)+1)
+	for k, v := range w.Facts {
+		parts = append(parts, k+"="+strings.Join(v, "|"))
+	}
+	sort.Strings(parts)
+	if w.Param != "" {
+		parts = append(parts, "param "+w.Param)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// oneLine collapses whitespace (descriptions and errors may span lines;
+// tables may not) and drops other control characters, so that text from the
+// panel or from agents (step errors) cannot inject terminal escape sequences.
+func oneLine(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case unicode.IsControl(r):
+			return -1
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// ---------------------------------------------------------------- runs
+
+func runPlaybookRunsList(c *cmdCtx, args []string) error {
+	fs := c.flags()
+	playbook := fs.String("playbook", "", "only runs of this playbook (id or name)")
+	limit := fs.Uint("limit", 0, "maximum number of runs (0 = panel default 50, at most 200)")
+	if _, err := c.parse(fs, args, 0, 0); err != nil {
+		return err
+	}
+	if *limit > 200 {
+		return usagef("--limit must be at most 200")
+	}
+	cl, err := c.api()
+	if err != nil {
+		return err
+	}
+	req := &apiv1.ListPlaybookRunsRequest{Limit: uint32(*limit)} //nolint:gosec // bounded above
+	if *playbook != "" {
+		if id, idErr := uuid.Parse(*playbook); idErr == nil {
+			req.PlaybookId = id.String()
+		} else {
+			pb, err := c.resolvePlaybook(cl, *playbook)
+			if err != nil {
+				return err
+			}
+			req.PlaybookId = pb.GetId()
+		}
+	}
+	ctx, cancel := c.call()
+	defer cancel()
+	res, err := cl.Playbooks.ListRuns(ctx, connect.NewRequest(req))
+	if err != nil {
+		return err
+	}
+	return c.print(res.Msg, func(w io.Writer) {
+		fmt.Fprintln(w, "ID\tPLAYBOOK\tSTATUS\tSERVERS\tCREATED\tBY\tFINISHED")
+		for _, r := range res.Msg.GetRuns() {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\t%s\n", r.GetId(), r.GetPlaybookName(), runStatus(r.GetStatus()), r.GetServerCount(),
+				fmtTime(r.GetCreatedAt()), dash(r.GetCreatedBy()), fmtTime(r.GetFinishedAt()))
+		}
+	})
+}
+
+// stepCounts are the step results of one server.
+type stepCounts struct {
+	name                                                         string
+	total, succeeded, failed, ignored, skipped, running, pending int
+}
+
+func (s *stepCounts) add(st apiv1.PlaybookStepStatus) {
+	s.total++
+	switch st {
+	case apiv1.PlaybookStepStatus_PLAYBOOK_STEP_STATUS_SUCCEEDED:
+		s.succeeded++
+	case apiv1.PlaybookStepStatus_PLAYBOOK_STEP_STATUS_FAILED:
+		s.failed++
+	case apiv1.PlaybookStepStatus_PLAYBOOK_STEP_STATUS_FAILED_IGNORED:
+		s.ignored++
+	case apiv1.PlaybookStepStatus_PLAYBOOK_STEP_STATUS_SKIPPED:
+		s.skipped++
+	case apiv1.PlaybookStepStatus_PLAYBOOK_STEP_STATUS_RUNNING:
+		s.running++
+	default:
+		s.pending++
+	}
+}
+
+func (s *stepCounts) state() string {
+	switch {
+	case s.failed > 0:
+		return "failed"
+	case s.running > 0:
+		return "running"
+	case s.pending > 0 && s.pending < s.total:
+		return "running"
+	case s.pending > 0:
+		return "pending"
+	}
+	return "done"
+}
+
+// serverCounts groups the step results of a run per server (in the order the
+// servers first appear).
+func serverCounts(r *apiv1.PlaybookRun) []*stepCounts {
+	var out []*stepCounts
+	idx := map[string]*stepCounts{}
+	for _, st := range r.GetSteps() {
+		key := st.GetServerId() + "\x00" + st.GetServerName()
+		sc, ok := idx[key]
+		if !ok {
+			sc = &stepCounts{name: st.GetServerName()}
+			idx[key] = sc
+			out = append(out, sc)
+		}
+		sc.add(st.GetStatus())
+	}
+	return out
+}
+
+func runPlaybookRunsStatus(c *cmdCtx, args []string) error {
+	fs := c.flags()
+	pos, err := c.parse(fs, args, 1, 1)
+	if err != nil {
+		return err
+	}
+	id, err := validID(pos[0], "run id")
+	if err != nil {
+		return err
+	}
+	cl, err := c.api()
+	if err != nil {
+		return err
+	}
+	res, err := c.getRun(cl, id)
+	if err != nil {
+		return err
+	}
+	return c.print(res, func(w io.Writer) { printRunStatus(w, res.GetRun()) })
+}
+
+func printRunStatus(w io.Writer, r *apiv1.PlaybookRun) {
+	fmt.Fprintf(w, "Run:\t%s\nPlaybook:\t%s\nStatus:\t%s\nRollout:\t%s\nStarted:\t%s\nFinished:\t%s\n",
+		r.GetId(), r.GetPlaybookName(), runStatus(r.GetStatus()), dash(r.GetRolloutId()), fmtTime(r.GetStartedAt()), fmtTime(r.GetFinishedAt()))
+	counts := serverCounts(r)
+	if len(counts) == 0 {
+		if r.GetStatus() == apiv1.PlaybookRunStatus_PLAYBOOK_RUN_STATUS_PLANNED {
+			fmt.Fprintf(w, "\nNot started yet: zenitdeck playbooks run %s\n", r.GetId())
+		}
+		return
+	}
+	fmt.Fprintln(w, "\nSERVER\tSTATE\tSTEPS\tOK\tFAILED\tIGNORED\tSKIPPED\tRUNNING\tPENDING")
+	for _, s := range counts {
+		fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", s.name, s.state(), s.total, s.succeeded, s.failed, s.ignored, s.skipped, s.running, s.pending)
+	}
+}
+
+func runPlaybookRunsLog(c *cmdCtx, args []string) error {
+	fs := c.flags()
+	follow := fs.Bool("follow", false, "keep polling and print step changes until the run ends")
+	fs.BoolVar(follow, "f", false, "short for --follow")
+	poll := fs.Duration("poll-interval", 2*time.Second, "with --follow: time between status checks")
+	pos, err := c.parse(fs, args, 1, 1)
+	if err != nil {
+		return err
+	}
+	id, err := validID(pos[0], "run id")
+	if err != nil {
+		return err
+	}
+	if *poll <= 0 {
+		return usagef("--poll-interval must be positive")
+	}
+	cl, err := c.api()
+	if err != nil {
+		return err
+	}
+	if *follow {
+		return c.followRun(cl, id, *poll)
+	}
+	res, err := c.getRun(cl, id)
+	if err != nil {
+		return err
+	}
+	steps := loggedSteps(res.GetRun())
+	if c.output == "json" {
+		for _, st := range steps {
+			if err := c.printJSONLine(st); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	tw := tabwriter.NewWriter(c.env.Stdout, 2, 4, 2, ' ', 0)
+	for _, st := range steps {
+		writeStepLine(tw, st)
+	}
+	fmt.Fprintf(tw, "run %s: %s\n", res.GetRun().GetId(), runStatus(res.GetRun().GetStatus()))
+	return tw.Flush()
+}
+
+// loggedSteps returns the steps of a run that have started (not pending) in
+// the order they happened.
+func loggedSteps(r *apiv1.PlaybookRun) []*apiv1.PlaybookRunStep {
+	var out []*apiv1.PlaybookRunStep
+	for _, st := range r.GetSteps() {
+		switch st.GetStatus() {
+		case apiv1.PlaybookStepStatus_PLAYBOOK_STEP_STATUS_UNSPECIFIED, apiv1.PlaybookStepStatus_PLAYBOOK_STEP_STATUS_PENDING:
+			continue
+		}
+		out = append(out, st)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		ti, tj := stepTime(out[i]), stepTime(out[j])
+		if !ti.Equal(tj) {
+			return ti.Before(tj)
+		}
+		if out[i].GetServerName() != out[j].GetServerName() {
+			return out[i].GetServerName() < out[j].GetServerName()
+		}
+		return out[i].GetIndex() < out[j].GetIndex()
+	})
+	return out
+}
+
+// stepTime is the time of the latest state change of a step.
+func stepTime(st *apiv1.PlaybookRunStep) time.Time {
+	switch {
+	case st.GetFinishedAt() != nil:
+		return st.GetFinishedAt().AsTime()
+	case st.GetStartedAt() != nil:
+		return st.GetStartedAt().AsTime()
+	}
+	return time.Time{}
+}
+
+func writeStepLine(w io.Writer, st *apiv1.PlaybookRunStep) {
+	ts := "-"
+	if t := stepTime(st); !t.IsZero() {
+		ts = t.Local().Format("15:04:05")
+	}
+	line := fmt.Sprintf("%s\t%s\t#%d\t%s\t%s\t%s", ts, st.GetServerName(), st.GetIndex()+1, st.GetName(), st.GetKind(),
+		enumName(st.GetStatus().String(), "PLAYBOOK_STEP_STATUS_"))
+	if e := st.GetError(); e != "" {
+		line += "\t" + oneLine(e)
+	}
+	fmt.Fprintln(w, line)
+}
+
+// printJSONLine writes msg as one line of JSON (JSON lines for streams).
+func (c *cmdCtx) printJSONLine(msg proto.Message) error {
+	b, err := marshalJSON(msg, "")
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(c.env.Stdout, "%s\n", b)
+	return err
+}
+
+// followRun polls a run and prints every step whose status changed (as a log
+// line, or as JSON line with -o json) until the run reached a final status.
+// It fails unless the run succeeded.
+func (c *cmdCtx) followRun(cl *Clients, id string, every time.Duration) error {
+	seen := map[string]apiv1.PlaybookStepStatus{}
+	last := apiv1.PlaybookRunStatus_PLAYBOOK_RUN_STATUS_UNSPECIFIED
+	for {
+		cur, err := c.getRun(cl, id)
+		if err != nil {
+			return err
+		}
+		r := cur.GetRun()
+		tw := tabwriter.NewWriter(c.env.Stdout, 2, 4, 2, ' ', 0)
+		for _, st := range loggedSteps(r) {
+			key := st.GetServerId() + "/" + st.GetServerName() + "/" + strconv.FormatUint(uint64(st.GetIndex()), 10)
+			if seen[key] == st.GetStatus() {
+				continue
+			}
+			seen[key] = st.GetStatus()
+			if c.output == "json" {
+				if err := c.printJSONLine(st); err != nil {
+					return err
+				}
+				continue
+			}
+			writeStepLine(tw, st)
+		}
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+		if st := r.GetStatus(); st != last && c.output != "json" {
+			fmt.Fprintf(c.env.Stdout, "%s run %s: %s\n", c.env.Now().Local().Format("15:04:05"), id, runStatus(st))
+			last = st
+		}
+		if runFinal(r.GetStatus()) {
+			if r.GetStatus() != apiv1.PlaybookRunStatus_PLAYBOOK_RUN_STATUS_SUCCEEDED {
+				return &failedError{msg: fmt.Sprintf("run %s %s", id, runStatus(r.GetStatus()))}
+			}
+			return nil
+		}
+		select {
+		case <-c.ctx.Done():
+			return c.ctx.Err()
+		case <-time.After(every):
+		}
+	}
 }

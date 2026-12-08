@@ -13,15 +13,20 @@ import (
 )
 
 const (
-	playbookID      = "0190c0de-0000-7000-8000-000000000051"
-	playbookWipeID  = "0190c0de-0000-7000-8000-000000000052"
-	planID          = "0190c0de-0000-7000-8000-000000000061"
-	planWipeID      = "0190c0de-0000-7000-8000-000000000062"
-	planAdminID     = "0190c0de-0000-7000-8000-000000000063"
-	planFailID      = "0190c0de-0000-7000-8000-000000000064"
-	planRolloutID   = "0190c0de-0000-7000-8000-000000000071"
-	clusterIDValid  = "0190c0de-0000-7000-8000-000000000081"
-	hardenDefJSON   = `{"name":"harden","title":"Server härten","parameters":[{"name":"ntp_server","type":"string"},{"name":"max_sessions","type":"int"},{"name":"strict","type":"bool"},{"name":"allowed","type":"list"},{"name":"level","type":"enum"}],"steps":[]}`
+	playbookID     = "0190c0de-0000-7000-8000-000000000051"
+	playbookWipeID = "0190c0de-0000-7000-8000-000000000052"
+	planID         = "0190c0de-0000-7000-8000-000000000061"
+	planWipeID     = "0190c0de-0000-7000-8000-000000000062"
+	planAdminID    = "0190c0de-0000-7000-8000-000000000063"
+	planFailID     = "0190c0de-0000-7000-8000-000000000064"
+	planExpiredID  = "0190c0de-0000-7000-8000-000000000065"
+	runProgressID  = "0190c0de-0000-7000-8000-000000000066"
+	planStaleID    = "0190c0de-0000-7000-8000-000000000067"
+	serverID2      = "0190c0de-0000-7000-8000-000000000002"
+	planRolloutID  = "0190c0de-0000-7000-8000-000000000071"
+	clusterIDValid = "0190c0de-0000-7000-8000-000000000081"
+	hardenDefJSON  = `{"name":"harden","title":"Server härten","parameters":[{"name":"ntp_server","type":"string","required":true,"description":"NTP\nserver"},{"name":"max_sessions","type":"int","default":4},{"name":"strict","type":"bool"},{"name":"allowed","type":"list"},{"name":"level","type":"enum","options":["low","high"]}],` +
+		`"steps":[{"id":"chrony","name":"Install chrony","kind":"packages","action":{}},{"id":"rhel","name":"SELinux","kind":"sysctl","action":{},"when":{"facts":{"os_family":["rhel","fedora"]},"param":"strict"},"continue_on_error":true}]}`
 	wipeDefJSON     = `{"name":"wipe-users","title":"Remove users","destructive":true,"parameters":[],"steps":[]}`
 	freshMFAMessage = "steps of kind [user] require a fresh second factor: verify your TOTP code again"
 )
@@ -40,6 +45,66 @@ func (f *fakePlaybooks) ListPlaybooks(_ context.Context, r *connect.Request[apiv
 		{Id: playbookID, Name: "harden", Title: "Server härten", Builtin: true, StepCount: 4, ActionKinds: []string{"packages", "sysctl"}, DefinitionJson: hardenDefJSON},
 		{Id: playbookWipeID, Name: "wipe-users", Title: "Remove users", Destructive: true, StepCount: 1, ActionKinds: []string{"user"}, DefinitionJson: wipeDefJSON},
 	}}), nil
+}
+
+func (f *fakePlaybooks) GetPlaybook(_ context.Context, r *connect.Request[apiv1.GetPlaybookRequest]) (*connect.Response[apiv1.GetPlaybookResponse], error) {
+	f.rec.add("GetPlaybook", r.Msg)
+	if r.Msg.Id != playbookID {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("playbook not found"))
+	}
+	return connect.NewResponse(&apiv1.GetPlaybookResponse{Playbook: &apiv1.Playbook{Id: playbookID, Name: "harden", Title: "Server härten",
+		Description: "Hardens\na server", Builtin: true, StepCount: 2, ActionKinds: []string{"packages", "sysctl"}, DefinitionJson: hardenDefJSON,
+		UpdatedBy: "system", UpdatedAt: timestamppb.New(t0)}}), nil
+}
+
+func (f *fakePlaybooks) ListRuns(_ context.Context, r *connect.Request[apiv1.ListPlaybookRunsRequest]) (*connect.Response[apiv1.ListPlaybookRunsResponse], error) {
+	f.rec.add("ListRuns", r.Msg)
+	return connect.NewResponse(&apiv1.ListPlaybookRunsResponse{Runs: []*apiv1.PlaybookRun{
+		{Id: runProgressID, PlaybookId: playbookID, PlaybookName: "harden", Status: apiv1.PlaybookRunStatus_PLAYBOOK_RUN_STATUS_RUNNING,
+			ServerCount: 2, CreatedBy: "alice", CreatedAt: timestamppb.New(t0)},
+		{Id: planID, PlaybookId: playbookID, PlaybookName: "harden", Status: apiv1.PlaybookRunStatus_PLAYBOOK_RUN_STATUS_PLANNED,
+			ServerCount: 1, CreatedBy: "bob", CreatedAt: timestamppb.New(t0)},
+	}}), nil
+}
+
+// progressRun is runProgressID after n GetRun calls: web1 runs its two steps
+// (the second fails with continue_on_error), web2 fails its first step; the
+// third and later calls report the run failed.
+func progressRun(n int) *apiv1.PlaybookRun {
+	ts := func(m int) *timestamppb.Timestamp { return timestamppb.New(t0.Add(time.Duration(m) * time.Minute)) }
+	step := func(srv string, idx uint32, name string, st apiv1.PlaybookStepStatus, started, finished int, errMsg string) *apiv1.PlaybookRunStep {
+		s := &apiv1.PlaybookRunStep{ServerId: srv, ServerName: map[string]string{serverID: "web1", serverID2: "web2"}[srv], Index: idx,
+			StepId: name, Name: name, Kind: "packages", Status: st, Error: errMsg}
+		if started > 0 {
+			s.StartedAt = ts(started)
+		}
+		if finished > 0 {
+			s.FinishedAt = ts(finished)
+		}
+		return s
+	}
+	const (
+		pending   = apiv1.PlaybookStepStatus_PLAYBOOK_STEP_STATUS_PENDING
+		running   = apiv1.PlaybookStepStatus_PLAYBOOK_STEP_STATUS_RUNNING
+		succeeded = apiv1.PlaybookStepStatus_PLAYBOOK_STEP_STATUS_SUCCEEDED
+		failed    = apiv1.PlaybookStepStatus_PLAYBOOK_STEP_STATUS_FAILED
+		ignored   = apiv1.PlaybookStepStatus_PLAYBOOK_STEP_STATUS_FAILED_IGNORED
+	)
+	r := &apiv1.PlaybookRun{Id: runProgressID, PlaybookId: playbookID, PlaybookName: "harden", RolloutId: planRolloutID, ServerCount: 2,
+		CreatedBy: "alice", CreatedAt: ts(0), StartedAt: ts(1), Status: apiv1.PlaybookRunStatus_PLAYBOOK_RUN_STATUS_RUNNING}
+	switch {
+	case n <= 1:
+		r.Steps = []*apiv1.PlaybookRunStep{step(serverID, 0, "chrony", running, 1, 0, ""), step(serverID, 1, "sysctl", pending, 0, 0, ""),
+			step(serverID2, 0, "chrony", pending, 0, 0, ""), step(serverID2, 1, "sysctl", pending, 0, 0, "")}
+	case n == 2:
+		r.Steps = []*apiv1.PlaybookRunStep{step(serverID, 0, "chrony", succeeded, 1, 2, ""), step(serverID, 1, "sysctl", ignored, 2, 3, "read-only\nfs"),
+			step(serverID2, 0, "chrony", running, 3, 0, ""), step(serverID2, 1, "sysctl", pending, 0, 0, "")}
+	default:
+		r.Steps = []*apiv1.PlaybookRunStep{step(serverID, 0, "chrony", succeeded, 1, 2, ""), step(serverID, 1, "sysctl", ignored, 2, 3, "read-only\nfs"),
+			step(serverID2, 0, "chrony", failed, 3, 4, "dpkg lock held"), step(serverID2, 1, "sysctl", pending, 0, 0, "")}
+		r.Status, r.FinishedAt = apiv1.PlaybookRunStatus_PLAYBOOK_RUN_STATUS_FAILED, ts(4)
+	}
+	return r
 }
 
 func fakePlan(id string) *apiv1.PlaybookPlan {
@@ -81,7 +146,9 @@ func (f *fakePlaybooks) RunPlaybook(_ context.Context, r *connect.Request[apiv1.
 func (f *fakePlaybooks) GetRun(_ context.Context, r *connect.Request[apiv1.GetPlaybookRunRequest]) (*connect.Response[apiv1.GetPlaybookRunResponse], error) {
 	f.rec.add("GetRun", r.Msg)
 	switch r.Msg.Id {
-	case planID, planWipeID, planAdminID, planFailID:
+	case runProgressID:
+		return connect.NewResponse(&apiv1.GetPlaybookRunResponse{Run: progressRun(f.rec.count("GetRun"))}), nil
+	case planID, planWipeID, planAdminID, planFailID, planExpiredID, planStaleID:
 	default:
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("playbook run not found"))
 	}
@@ -89,6 +156,13 @@ func (f *fakePlaybooks) GetRun(_ context.Context, r *connect.Request[apiv1.GetPl
 	run := &apiv1.PlaybookRun{Id: r.Msg.Id, PlaybookId: plan.PlaybookId, PlaybookName: plan.PlaybookName, ParamsJson: plan.ParamsJson,
 		ServerCount: 1, CreatedBy: "alice", CreatedAt: timestamppb.New(t0), Plan: plan,
 		Status: apiv1.PlaybookRunStatus_PLAYBOOK_RUN_STATUS_PLANNED}
+	if r.Msg.Id == planExpiredID {
+		run.Status = apiv1.PlaybookRunStatus_PLAYBOOK_RUN_STATUS_EXPIRED
+	}
+	if r.Msg.Id == planStaleID {
+		// Past expires_at, not yet marked expired by the panel's maintenance.
+		plan.ExpiresAt = timestamppb.New(t0.Add(-time.Minute))
+	}
 	if f.rec.count("RunPlaybook") > 0 {
 		run.RolloutId, run.StartedAt = planRolloutID, timestamppb.New(t0)
 		run.Status = apiv1.PlaybookRunStatus_PLAYBOOK_RUN_STATUS_RUNNING

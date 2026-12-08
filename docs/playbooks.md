@@ -51,8 +51,23 @@ Eingebaute Playbooks (`panel/internal/playbooks/builtin`: `server-haerten`, `sic
 ## Ablauf: Plan → Run → Status
 
 1. **Plan** (`PlanPlaybook`, CLI `zenitdeck playbooks plan`): Parameter werden geprüft, das Ziel (Server-IDs, Label-Selektor oder logischer Cluster mit Rollen) aufgelöst und die Aktionen je Server gerendert. Server in einem Wartungsfenster, offline oder ohne Inventar werden mit Grund übersprungen (`include_maintenance` nimmt Wartungsfenster mit). Nichts wird ausgeführt. Der Plan wird als Run im Status `planned` gespeichert; seine ID ist die Run-ID und gilt `playbooks.plan_ttl` lang.
-2. **Run** (`RunPlaybook`, CLI `zenitdeck playbooks run RUN-ID`): startet den gespeicherten Plan unverändert als gestaffelten Rollout (`panel/internal/rollout`: Batches, Health-Checks, Pause bei Fehlern; Strategie optional). Ein Plan kann nur einmal gestartet werden; abgelaufene Pläne müssen neu geplant werden.
-3. **Status** (`GetRun`/`ListRuns`, CLI `zenitdeck playbooks runs get RUN-ID` oder `run --wait`): Run-Status (`planned`, `running`, `succeeded`, `failed`, `aborted`, `expired`) und je Server und Schritt Status, Fehler und Ergebnis. Den Rollout zeigt `ClusterService.WatchRollout` bzw. `zenitdeck rollouts status`.
+2. **Run** (`RunPlaybook`, CLI `zenitdeck playbooks run RUN-ID`, Probelauf ohne Start mit `--dry-run`): startet den gespeicherten Plan unverändert als gestaffelten Rollout (`panel/internal/rollout`: Batches, Health-Checks, Pause bei Fehlern; Strategie optional). Ein Plan kann nur einmal gestartet werden; abgelaufene Pläne müssen neu geplant werden.
+3. **Status** (`GetRun`/`ListRuns`, CLI `zenitdeck playbooks runs list|get|status|log RUN-ID` oder `run --wait`/`--follow`): Run-Status (`planned`, `running`, `succeeded`, `failed`, `aborted`, `expired`) und je Server und Schritt Status, Fehler und Ergebnis. Den Rollout zeigt `ClusterService.WatchRollout` bzw. `zenitdeck rollouts status`.
+
+## CLI
+
+Alle Befehle unter `zenitdeck playbooks` nutzen das API-Token (`ZENITDECK_TOKEN` bzw. `zenitdeck login`) und unterstützen `-o table|json`; Details in [cli.md](cli.md#playbooks).
+
+| Befehl | API | Mindestrolle |
+|--------|-----|--------------|
+| `playbooks list`, `playbooks show PLAYBOOK [--definition]` | `ListPlaybooks`, `GetPlaybook` | readonly |
+| `playbooks plan PLAYBOOK (--server … \| --label … \| --cluster … [--role …]) [--param name=value]…` | `PlanPlaybook` | readonly |
+| `playbooks run RUN-ID [--confirm-name NAME] [--wait \| --follow]` | `GetRun` (Prüfung), `RunPlaybook` | operator (admin + gefährliches Token bei `user`/`sudo`) |
+| `playbooks run RUN-ID --dry-run [--confirm-name NAME]` | nur `GetRun` | readonly (Rollen- und 2FA-Prüfung erst beim echten Start) |
+| `playbooks runs list [--playbook PLAYBOOK] [--limit N]` | `ListRuns` | readonly |
+| `playbooks runs get\|status RUN-ID`, `playbooks runs log RUN-ID [--follow]` | `GetRun` (Abfrage im Abstand `--poll-interval`) | readonly |
+
+Die CLI prüft `--confirm-name` destruktiver Playbooks schon vor dem Start (auch bei `--dry-run`) und bricht mit Exit 2 ab. Anlegen, Ändern und Löschen von Definitionen bietet die CLI nicht an (Weboberfläche bzw. API).
 
 ## Rechte und Audit
 

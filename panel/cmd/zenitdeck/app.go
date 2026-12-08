@@ -132,10 +132,14 @@ func commands() []*command {
 		{name: "kube-credential", summary: "kubectl exec credential plugin (client.authentication.k8s.io/v1)", usage: "--cluster ID [--ttl DURATION]", run: runKubeCredential},
 		{name: "playbooks", summary: "playbooks (typed, staged procedures)", sub: []*command{
 			{name: "list", summary: "list playbooks", run: runPlaybooksList},
+			{name: "show", summary: "show a playbook with its parameters and steps", usage: "PLAYBOOK [--definition]", run: runPlaybooksShow},
 			{name: "plan", summary: "plan a playbook (dry run, stored as a run in state planned)", usage: "PLAYBOOK (--server SERVER... | --label key=value... | --cluster ID [--role ROLE]...) [--param name=value]... [--include-maintenance]", run: runPlaybooksPlan},
-			{name: "run", summary: "start a planned run as staged rollout", usage: "RUN-ID [--confirm-name NAME] [--batch-size N] [--max-failures N] [--pause DURATION] [--wait [--poll-interval DURATION]]", run: runPlaybooksRun},
+			{name: "run", summary: "start a planned run as staged rollout", usage: "RUN-ID [--confirm-name NAME] [--batch-size N] [--max-failures N] [--pause DURATION] [--dry-run | --wait | --follow] [--poll-interval DURATION]", run: runPlaybooksRun},
 			{name: "runs", summary: "playbook runs", sub: []*command{
+				{name: "list", summary: "list runs (newest first)", usage: "[--playbook PLAYBOOK] [--limit N]", run: runPlaybookRunsList},
 				{name: "get", summary: "show a run with its plan or step results", usage: "RUN-ID", run: runPlaybookRunsGet},
+				{name: "status", summary: "show the state of a run per server", usage: "RUN-ID", run: runPlaybookRunsStatus},
+				{name: "log", summary: "print the step results of a run in order (--follow: until it ends)", usage: "RUN-ID [--follow] [--poll-interval DURATION]", run: runPlaybookRunsLog},
 			}},
 		}},
 		{name: "tokens", summary: "personal API tokens", sub: []*command{

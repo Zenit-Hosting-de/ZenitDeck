@@ -129,7 +129,125 @@ func TestPlaybookCommands(t *testing.T) {
 		{name: "runs get planned", args: []string{"playbooks", "runs", "get", planID}, wantOut: []string{"Status:      planned", "Install chrony", "skipped: offline"}},
 		{name: "runs get json", args: []string{"-o", "json", "playbooks", "runs", "get", planID}, wantOut: []string{`"status": "PLAYBOOK_RUN_STATUS_PLANNED"`, `"plan": {`}},
 		{name: "runs get bad id", args: []string{"playbooks", "runs", "get", "x"}, wantCode: exitUsage},
-		{name: "help lists playbooks", args: []string{"help"}, wantOut: []string{"playbooks plan", "playbooks runs get"}},
+		{name: "help lists playbooks", args: []string{"help"}, wantOut: []string{"playbooks plan", "playbooks runs get", "playbooks show", "playbooks runs list", "playbooks runs status", "playbooks runs log"}},
+
+		{name: "show by name", args: []string{"playbooks", "show", "harden"},
+			wantOut: []string{"Server härten", "ntp_server", "string", "NTP server", "max_sessions", "4", "low|high", "chrony", "Install chrony",
+				"os_family=rhel|fedora, param strict", "continue", "stop"},
+			notOut: []string{"needs --confirm-name"},
+			check: func(t *testing.T, r *recorder) {
+				if r.count("ListPlaybooks") != 1 || r.count("GetPlaybook") != 0 {
+					t.Errorf("calls %v", r.calls)
+				}
+			}},
+		{name: "show by id", args: []string{"playbooks", "show", playbookID}, wantOut: []string{"Hardens a server", "Updated:", "by system"},
+			check: func(t *testing.T, r *recorder) {
+				if r.reqs["GetPlaybook"].(*apiv1.GetPlaybookRequest).Id != playbookID || r.count("ListPlaybooks") != 0 {
+					t.Errorf("calls %v", r.calls)
+				}
+			}},
+		{name: "show destructive", args: []string{"playbooks", "show", "wipe-users"}, wantOut: []string{"Destructive:  yes", "needs --confirm-name wipe-users"}},
+		{name: "show json", args: []string{"playbooks", "show", playbookID, "-o", "json"}, wantOut: []string{`"playbook": {`, `"definition_json":`}},
+		{name: "show definition", args: []string{"playbooks", "show", "harden", "--definition"}, wantOut: []string{"{\n  \"name\": \"harden\",", `"continue_on_error": true`}},
+		{name: "show unknown id", args: []string{"playbooks", "show", serverID}, wantCode: exitError, wantErr: []string{"not_found"}},
+		{name: "show bad ref", args: []string{"playbooks", "show", "Bad Name"}, wantCode: exitUsage, wantErr: []string{"invalid playbook"},
+			check: func(t *testing.T, r *recorder) {
+				if len(r.calls) != 0 {
+					t.Errorf("calls %v", r.calls)
+				}
+			}},
+		{name: "show missing arg", args: []string{"playbooks", "show"}, wantCode: exitUsage, wantErr: []string{"missing arguments"}},
+
+		{name: "run dry-run", args: []string{"playbooks", "run", planID, "--dry-run", "--batch-size", "3"},
+			wantOut: []string{"Dry run: nothing is started", "Status:      planned", "Install chrony", "batch size 3"},
+			check: func(t *testing.T, r *recorder) {
+				if r.count("RunPlaybook") != 0 {
+					t.Error("RunPlaybook called in a dry run")
+				}
+			}},
+		{name: "run dry-run default strategy json", args: []string{"playbooks", "run", planID, "--dry-run", "-o", "json"},
+			wantOut: []string{`"status": "PLAYBOOK_RUN_STATUS_PLANNED"`}, notOut: []string{"Dry run"}},
+		{name: "run dry-run destructive checks confirmation", args: []string{"playbooks", "run", planWipeID, "--dry-run"}, wantCode: exitUsage,
+			wantErr: []string{"--confirm-name wipe-users"}},
+		{name: "run dry-run destructive confirmed", args: []string{"playbooks", "run", planWipeID, "--dry-run", "--confirm-name", "wipe-users"},
+			wantOut: []string{"Dry run", "wipe-users"},
+			check: func(t *testing.T, r *recorder) {
+				if r.count("RunPlaybook") != 0 {
+					t.Error("RunPlaybook called in a dry run")
+				}
+			}},
+		{name: "run dry-run expired", args: []string{"playbooks", "run", planExpiredID, "--dry-run"}, wantCode: exitFailed,
+			wantOut: []string{"Status:      expired"}, wantErr: []string{"cannot be started", "plan the playbook again"}},
+		{name: "run dry-run plan past expiry", args: []string{"playbooks", "run", planStaleID, "--dry-run"}, wantCode: exitFailed,
+			wantOut: []string{"Status:      planned"}, wantErr: []string{"expired at", "plan the playbook again"},
+			check: func(t *testing.T, r *recorder) {
+				if r.count("RunPlaybook") != 0 {
+					t.Error("RunPlaybook called in a dry run")
+				}
+			}},
+		{name: "run dry-run with wait", args: []string{"playbooks", "run", planID, "--dry-run", "--wait"}, wantCode: exitUsage},
+		{name: "run wait and follow", args: []string{"playbooks", "run", planID, "--wait", "--follow"}, wantCode: exitUsage, wantErr: []string{"mutually exclusive"}},
+		{name: "run follow", args: []string{"playbooks", "run", planID, "--follow", "--poll-interval", "1ms"},
+			wantOut: []string{"started as rollout", "run " + planID + ": running", "web1", "#1", "Install chrony", "succeeded", "run " + planID + ": succeeded"}},
+		{name: "run follow failed", args: []string{"playbooks", "run", planFailID, "--follow", "--poll-interval", "1ms"}, wantCode: exitFailed,
+			wantOut: []string{"dpkg lock held"}, wantErr: []string{"run " + planFailID + " failed"}},
+
+		{name: "runs list", args: []string{"playbooks", "runs", "list"}, wantOut: []string{runProgressID, "running", planID, "planned", "bob"},
+			check: func(t *testing.T, r *recorder) {
+				if m := r.reqs["ListRuns"].(*apiv1.ListPlaybookRunsRequest); m.PlaybookId != "" || m.Limit != 0 {
+					t.Errorf("request %v", m)
+				}
+			}},
+		{name: "runs list by playbook name", args: []string{"playbooks", "runs", "list", "--playbook", "harden", "--limit", "10"},
+			check: func(t *testing.T, r *recorder) {
+				if m := r.reqs["ListRuns"].(*apiv1.ListPlaybookRunsRequest); m.PlaybookId != playbookID || m.Limit != 10 {
+					t.Errorf("request %v", m)
+				}
+			}},
+		{name: "runs list by playbook id", args: []string{"playbooks", "runs", "list", "--playbook", playbookID},
+			check: func(t *testing.T, r *recorder) {
+				if r.count("ListPlaybooks") != 0 || r.reqs["ListRuns"].(*apiv1.ListPlaybookRunsRequest).PlaybookId != playbookID {
+					t.Errorf("calls %v", r.calls)
+				}
+			}},
+		{name: "runs list json", args: []string{"-o", "json", "playbooks", "runs", "list"}, wantOut: []string{`"runs": [`, `"created_by": "alice"`}},
+		{name: "runs list limit too high", args: []string{"playbooks", "runs", "list", "--limit", "201"}, wantCode: exitUsage},
+		{name: "runs list unknown playbook", args: []string{"playbooks", "runs", "list", "--playbook", "doom"}, wantCode: exitError, wantErr: []string{"not found"}},
+		{name: "runs list extra arg", args: []string{"playbooks", "runs", "list", "x"}, wantCode: exitUsage},
+
+		{name: "runs status running", args: []string{"playbooks", "runs", "status", runProgressID},
+			wantOut: []string{"Status:    running", "SERVER", "web1    running", "web2    pending"}},
+		{name: "runs status planned", args: []string{"playbooks", "runs", "status", planID}, wantOut: []string{"Not started yet: zenitdeck playbooks run " + planID}},
+		{name: "runs status json", args: []string{"playbooks", "runs", "status", runProgressID, "-o", "json"}, wantOut: []string{`"steps": [`}},
+		{name: "runs status bad id", args: []string{"playbooks", "runs", "status", "harden"}, wantCode: exitUsage},
+
+		{name: "runs log", args: []string{"playbooks", "runs", "log", runProgressID}, wantOut: []string{"web1", "#1", "chrony", "running", "run " + runProgressID + ": running"},
+			notOut: []string{"pending"}},
+		{name: "runs log json", args: []string{"playbooks", "runs", "log", runProgressID, "-o", "json"},
+			wantOut: []string{`{"server_id":"` + serverID + `"`, `"status":"PLAYBOOK_STEP_STATUS_RUNNING"`}},
+		{name: "runs log follow", args: []string{"playbooks", "runs", "log", runProgressID, "-f", "--poll-interval", "1ms"}, wantCode: exitFailed,
+			wantOut: []string{"failed_ignored", "read-only fs", "dpkg lock held", ": failed"}, wantErr: []string{"run " + runProgressID + " failed"},
+			check: func(t *testing.T, r *recorder) {
+				if r.count("GetRun") != 3 {
+					t.Errorf("GetRun calls = %d, want 3", r.count("GetRun"))
+				}
+			}},
+		{name: "runs log follow bad interval", args: []string{"playbooks", "runs", "log", runProgressID, "--follow", "--poll-interval", "-1s"}, wantCode: exitUsage},
+		{name: "runs log unknown", args: []string{"playbooks", "runs", "log", serverID}, wantCode: exitError, wantErr: []string{"not_found"}},
 	}
 	runCmdCases(t, srv, rec, tests)
+}
+
+func TestOneLineDropsControlCharacters(t *testing.T) {
+	for in, want := range map[string]string{
+		"read-only\nfs":                   "read-only fs",
+		"  a\t b \r\n":                    "a b",
+		"\x1b[31mred\x1b[0m \x1b]0;x\x07": "[31mred[0m ]0;x",
+		"c1\u009bjunk":                    "c1junk",
+		"ünïcode ok":                      "ünïcode ok",
+	} {
+		if got := oneLine(in); got != want {
+			t.Errorf("oneLine(%q) = %q, want %q", in, got, want)
+		}
+	}
 }
