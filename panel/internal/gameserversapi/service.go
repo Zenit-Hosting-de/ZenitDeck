@@ -120,12 +120,17 @@ func (s *Service) enabled() error {
 	return nil
 }
 
-var errServerNotFound = connect.NewError(connect.CodeNotFound, errors.New("server not found"))
+// errServerNotFound returns a new error per call: a shared *connect.Error
+// would be shared mutable state (its metadata map is filled lazily by
+// interceptors and handlers).
+func errServerNotFound() error {
+	return connect.NewError(connect.CodeNotFound, errors.New("server not found"))
+}
 
 func (s *Service) server(ctx context.Context, id uuid.UUID) (sqlc.Server, error) {
 	srv, err := s.o.Servers.GetServer(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return sqlc.Server{}, errServerNotFound
+		return sqlc.Server{}, errServerNotFound()
 	}
 	if err != nil {
 		return sqlc.Server{}, s.internal("get server", err)

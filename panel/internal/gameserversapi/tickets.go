@@ -185,7 +185,8 @@ func (s *Service) CreateConsoleTicket(ctx context.Context, req *connect.Request[
 	}
 	token := s.o.SessionToken(ctx)
 	if token == "" {
-		return nil, connect.NewError(connect.CodeUnauthenticated, auth.ErrUnauthenticated)
+		// API tokens have no session to bind a ticket to.
+		return nil, s.fail(ctx, e, connect.NewError(connect.CodeUnauthenticated, auth.ErrUnauthenticated))
 	}
 	cl := ConsoleClaims{UserID: p.UserID, Username: p.Username, Role: p.Role, ServerID: inst.ServerID, InstanceID: inst.ID,
 		InstanceName: inst.Name, TailLines: tail, SessionHash: HashSession(token), ClientIP: web.ClientIP(ctx)}

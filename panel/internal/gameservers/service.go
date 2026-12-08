@@ -307,6 +307,13 @@ func (s *Service) validateCreate(in CreateInput) (*gamecatalog.Template, []Port,
 	return t, portsFromCatalog(ports), pub, secretKeys, nil
 }
 
+// lockServer serializes the port and instance-count checks of one server
+// until the transaction ends (Create and UpdateSettings).
+func lockServer(ctx context.Context, tx pgx.Tx, serverID uuid.UUID) error {
+	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('gameservers:' || $1::text, 0))", serverID)
+	return err
+}
+
 // checkPorts rejects ports already used by another instance on the server.
 func checkPorts(ctx context.Context, q *sqlc.Queries, serverID, self uuid.UUID, ports []Port) error {
 	rows, err := q.ListGameserverPortsOnServer(ctx, serverID)
@@ -373,7 +380,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput, by Actor, audit fu
 	err = pgx.BeginFunc(ctx, s.o.DB, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
 		// Serialize creates per server (port and count checks).
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('gameservers:' || $1::text, 0))", in.ServerID); err != nil {
+		if err := lockServer(ctx, tx, in.ServerID); err != nil {
 			return err
 		}
 		n, err := q.CountGameserverInstancesOnServer(ctx, in.ServerID)
@@ -476,6 +483,12 @@ func (s *Service) UpdateSettings(ctx context.Context, in UpdateInput, c Call, au
 		ports, err := t.ResolvePorts(resolved)
 		if err != nil {
 			return invalidErr(err)
+		}
+		// Same per-server lock as Create: without it a concurrent create
+		// (or settings change of another instance) could take the same
+		// port between this check and the commit.
+		if err := lockServer(ctx, tx, cur.ServerID); err != nil {
+			return err
 		}
 		if err := checkPorts(ctx, q, cur.ServerID, cur.ID, portsFromCatalog(ports)); err != nil {
 			return err
