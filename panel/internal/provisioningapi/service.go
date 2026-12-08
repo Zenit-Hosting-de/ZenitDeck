@@ -481,8 +481,8 @@ func (s *Service) confirm(ctx context.Context, action string, op kubedist.Operat
 		switch {
 		case confirmName != run.ClusterName:
 			return run, s.deny(ctx, entry, connect.CodeFailedPrecondition, "confirm_name does not match the cluster name")
-		case !freshMFA(p, s.now(), s.opts.FreshMFAWindow):
-			return run, s.deny(ctx, entry, connect.CodePermissionDenied, "fresh second factor required: verify your TOTP code again")
+		case !p.FreshMFA(s.now(), s.opts.FreshMFAWindow):
+			return run, s.deny(ctx, entry, connect.CodePermissionDenied, msgFreshMFA)
 		}
 	}
 	return s.confirmTx(ctx, entry, id, op, p)
@@ -653,11 +653,9 @@ func actor(p auth.Principal) provisioning.Actor {
 	return provisioning.Actor{UserID: p.UserID, Username: p.Username}
 }
 
-// freshMFA mirrors the helper of panel/internal/api (DeleteServer).
-// TODO(integration): use auth.FreshMFA once it exists.
-func freshMFA(p auth.Principal, now time.Time, window time.Duration) bool {
-	return p.MFA && !p.MFAAt.IsZero() && now.Sub(p.MFAAt) <= window
-}
+// msgFreshMFA is the message the web UI recognizes (PermissionDenied) to start
+// the step-up flow; it matches the other services (auth.Principal.FreshMFA).
+const msgFreshMFA = "fresh second factor required: verify your TOTP code again"
 
 func actorEntry(ctx context.Context, p auth.Principal, action, kind, id string) audit.Entry {
 	return audit.Entry{

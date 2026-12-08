@@ -237,8 +237,8 @@ func (s *Service) start(ctx context.Context, p auth.Principal, entry audit.Entry
 				fmt.Sprintf("the ruleset may lock out SSH, the panel connection or Kubernetes (%d warnings): force, confirm_name and a fresh second factor are required", len(plan.Warnings)))
 		case confirmName != srv.Name:
 			return started{}, s.deny(ctx, entry, connect.CodeFailedPrecondition, "confirm_name does not match the server name")
-		case !freshMFA(p, s.now(), s.opts.FreshMFAWindow):
-			return started{}, s.deny(ctx, entry, connect.CodePermissionDenied, "fresh second factor required: verify your TOTP code again")
+		case !p.FreshMFA(s.now(), s.opts.FreshMFAWindow):
+			return started{}, s.deny(ctx, entry, connect.CodePermissionDenied, msgFreshMFA)
 		}
 	}
 	var out started
@@ -617,11 +617,9 @@ func principal(ctx context.Context) auth.Principal {
 	return p
 }
 
-// freshMFA mirrors the helper of panel/internal/api (DeleteServer).
-// TODO(integration): use auth.FreshMFA once it exists.
-func freshMFA(p auth.Principal, now time.Time, window time.Duration) bool {
-	return p.MFA && !p.MFAAt.IsZero() && now.Sub(p.MFAAt) <= window
-}
+// msgFreshMFA is the message the web UI recognizes (PermissionDenied) to start
+// the step-up flow; it matches the other services (auth.Principal.FreshMFA).
+const msgFreshMFA = "fresh second factor required: verify your TOTP code again"
 
 func actorEntry(ctx context.Context, p auth.Principal, action, kind, id string) audit.Entry {
 	return audit.Entry{
