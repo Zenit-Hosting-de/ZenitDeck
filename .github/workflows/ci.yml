@@ -45,6 +45,13 @@ jobs:
       # (PostgreSQL/TimescaleDB) run here as well.
       - name: go test
         working-directory: ${{ matrix.module }}
+        env:
+          # Runners are ephemeral, so the Ryuk reaper (cleanup of leftover
+          # containers) is not needed. With many test packages running in parallel
+          # it caused flaky "wait for reaper ... unexpected container status
+          # removing" start-up failures. Tests still terminate their containers
+          # via t.Cleanup.
+          TESTCONTAINERS_RYUK_DISABLED: "true"
         run: go test -race -count=1 -coverprofile=coverage.out ./...
       - name: go vet
         working-directory: ${{ matrix.module }}

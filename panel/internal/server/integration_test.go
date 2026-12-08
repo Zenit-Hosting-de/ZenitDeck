@@ -61,13 +61,36 @@ func startPostgres(t *testing.T) string {
 	}
 	testcontainers.SkipIfProviderIsNotHealthy(t)
 	ctx := context.Background()
-	pg, err := postgres.Run(ctx, testImage,
-		postgres.WithDatabase("zenitdeck"),
-		postgres.WithUsername("zenitdeck"),
-		postgres.WithPassword("zenitdeck"),
-		postgres.BasicWaitStrategies(),
+	// Container start-up occasionally fails for reasons unrelated to the code under
+	// test (e.g. "wait for reaper ... unexpected container status removing" when
+	// the Ryuk reaper of a finished test package is still being removed), so a
+	// failed start is retried a few times before the test fails.
+	const attempts = 3
+	var (
+		pg  *postgres.PostgresContainer
+		err error
 	)
-	testcontainers.CleanupContainer(t, pg)
+	for i := 1; i <= attempts; i++ {
+		pg, err = postgres.Run(ctx, testImage,
+			postgres.WithDatabase("zenitdeck"),
+			postgres.WithUsername("zenitdeck"),
+			postgres.WithPassword("zenitdeck"),
+			postgres.BasicWaitStrategies(),
+		)
+		if err == nil {
+			testcontainers.CleanupContainer(t, pg)
+			break
+		}
+		// A failed Run may still return a created container: remove it right away
+		// instead of keeping it until the end of the test.
+		if terr := testcontainers.TerminateContainer(pg); terr != nil {
+			t.Logf("remove failed postgres container: %v", terr)
+		}
+		t.Logf("start postgres (attempt %d/%d): %v", i, attempts, err)
+		if i < attempts {
+			time.Sleep(time.Duration(i) * 2 * time.Second)
+		}
+	}
 	if err != nil {
 		t.Fatalf("start postgres: %v", err)
 	}

@@ -68,7 +68,8 @@ if [[ -n $key ]]; then
 else
 	"$signer" sign "${files[@]}" # key from $ZENITDECK_RELEASE_KEY
 fi
-# Fail early if the key pair does not match (e.g. public key not derived from the signing key).
+# Fail early if the -p public key does not belong to the signing key (-k or
+# $ZENITDECK_RELEASE_KEY); release.yml derives it from the RELEASE_SIGNING_KEY secret.
 "$signer" verify -public "$pub" "${files[@]}"
 
 install -m 0644 "$pub" "$out/release.pub"

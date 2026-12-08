@@ -21,6 +21,15 @@ updates:
     groups:
       angular:
         patterns: ["@angular/*", "@angular-devkit/*", "angular-eslint"]
+    ignore:
+      # The Angular compiler supports exactly one TypeScript minor line
+      # (@angular/compiler-cli 22.x and @angular/build 22.x: peer typescript
+      # ">=6.0 <6.1"; typescript-eslint 8.x: "<6.1.0"). TypeScript 7 (the native Go
+      # compiler) and 6.1+ break `ng build`/`npm ci` until Angular supports them, so
+      # TypeScript is only moved to a new minor/major together with an Angular update
+      # (`ng update`), not on its own. Patch updates still come through.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: docker
     directory: /deploy/docker
     target-branch: develop

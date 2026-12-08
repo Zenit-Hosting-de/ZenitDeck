@@ -380,14 +380,17 @@ Branches: `develop` is the integration branch (feature branches and Dependabot P
 target it), `main` is the default and release branch. Releases are only built from
 commits on `main` (merge `develop` into `main`, then "Run workflow" on Release).
 
-
-- `.github/workflows/ci.yml` (push to `main`/`develop`, pull requests against them): Go tests per module with
-  Docker (testcontainers), golangci-lint, generated-code check, `buf lint`/`format`/
-  `breaking`, frontend lint/test/build/audit, Helm lint, builds incl. a dev-signed
+- `.github/workflows/ci.yml` (push to `main`/`develop`, pull requests against them,
+  manual "Run workflow"): Go tests per module with Docker (testcontainers),
+  golangci-lint, generated-code check, `buf lint`/`format`/`breaking`, frontend lint/test/build/audit, Helm lint, builds incl. a dev-signed
   release asset set (`make dist`) and Dockerfile checks, shellcheck of the deploy
   scripts and the rendered `install.sh`, `systemd-analyze verify` of the units,
-  Docker Compose validation, govulncheck.
-- `.github/workflows/release.yml` (tag push `v*` or "Run workflow" with input `version`):
+  Docker Compose validation, govulncheck. The Go test jobs set
+  `TESTCONTAINERS_RYUK_DISABLED=true` (ephemeral runners; avoids flaky reaper
+  start-up failures). Also callable as a reusable workflow (`workflow_call`): the
+  release workflow uses it as its gate.
+- `.github/workflows/release.yml` (tag push `v*` or `workflow_dispatch`, "Run workflow"
+  with input `version`, e.g. `v1.2.3` or `v1.2.3-rc.1`):
   1. preflight: checks that the `RELEASE_SIGNING_KEY` secret is set and valid, the
      version format, that the tag does not exist yet (dispatch) and that the commit is
      on the default branch; derives `release.pub` and the fingerprint from the secret
@@ -397,19 +400,24 @@ commits on `main` (merge `develop` into `main`, then "Run workflow" on Release).
      the release-sign tool and the panel binaries; signs every agent binary and
      `SHA256SUMS` with the secret (handed to `zenitdeck-release-sign` as
      `ZENITDECK_RELEASE_KEY`, never written to disk) and verifies the signatures;
-  4. builds and pushes the multi-arch panel and cluster agent images to `ghcr.io`;
+  4. builds and pushes the multi-arch panel and cluster agent images to `ghcr.io`
+     (the image name is lowercased first, the repository owner may contain capitals)
+     with the workflow's `GITHUB_TOKEN`;
      for public repositories also signs them keyless with cosign and attaches SPDX
      SBOM attestations (skipped for private repositories, the digests are covered by
      the signed `SHA256SUMS`);
   5. writes one `SHA256SUMS` over all assets (panel, CLI, agents, releases tarball,
      panel deploy bundle, `install-panel.sh`, `verify-release.sh`, SBOMs, image
      references) and signs it (`deploy/release/sign-release-assets.sh`);
-  6. on dispatch creates the tag, then the GitHub release with the assets,
-     `release.pub`, the fingerprint and the install command in the release notes.
+  6. on dispatch creates the tag (only now, after CI passed and everything is
+     signed), then the GitHub release with the assets, `release.pub`, the
+     fingerprint and the install command in the release notes; versions with a
+     suffix (`-rc.1`) are marked as prerelease.
 
 The only required repository setting is the secret `RELEASE_SIGNING_KEY` (content of
-`release.key`: base64 Ed25519 seed). The signing jobs use the environment `release`,
-which GitHub creates on the first run; protection rules (required reviewers) are
+`release.key`: one base64 line, Ed25519 seed; not `release.pub`). There is no separate
+public-key secret or variable: everything else is derived from it. The signing jobs
+use the environment `release`, which GitHub creates on the first run; protection rules (required reviewers) are
 optional. The workflow embeds the derived public key into the agents in place of the
 committed development key `agent/internal/release/release.pub`.
 Generate the production key pair offline, outside the repository:
