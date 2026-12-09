@@ -75,6 +75,12 @@ func run(args []string, stderr io.Writer) int {
 	log := newLogger(cfg.Log, stderr)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	// After the first signal the agent drains open tunnels for
+	// tunnel.shutdown_grace_seconds; a second signal terminates at once.
+	defer context.AfterFunc(ctx, func() {
+		stop()
+		log.Info("shutting down", "tunnel_grace", cfg.ShutdownGrace())
+	})()
 	if err := runAgent(ctx, cfg, log); err != nil && !errors.Is(err, context.Canceled) {
 		log.Error("cluster agent stopped", "err", err)
 		return 1

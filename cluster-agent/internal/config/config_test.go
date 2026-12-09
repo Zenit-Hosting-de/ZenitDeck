@@ -44,6 +44,9 @@ func TestParse(t *testing.T) {
 		}), "secret.name"},
 		{"unknown field", mod(func(m map[string]any) { m["shell"] = "/bin/sh" }), "unknown field"},
 		{"ttl too long", mod(func(m map[string]any) { m["tunnel"] = map[string]any{"max_header_ttl_seconds": 3600} }), "tunnel.max_header_ttl_seconds"},
+		{"shutdown grace off", mod(func(m map[string]any) { m["tunnel"] = map[string]any{"shutdown_grace_seconds": 0} }), ""},
+		{"shutdown grace too long", mod(func(m map[string]any) { m["tunnel"] = map[string]any{"shutdown_grace_seconds": 601} }), "tunnel.shutdown_grace_seconds"},
+		{"negative shutdown grace", mod(func(m map[string]any) { m["tunnel"] = map[string]any{"shutdown_grace_seconds": -1} }), "tunnel.shutdown_grace_seconds"},
 		{"relative token file", mod(func(m map[string]any) {
 			m["kubernetes"] = map[string]any{"api_server_url": DefaultAPIServerURL, "ca_file": DefaultCAFile, "token_file": "token", "token_reload_seconds": 60}
 		}), "kubernetes.token_file"},
@@ -64,6 +67,17 @@ func TestParse(t *testing.T) {
 				t.Fatalf("err = %v, want containing %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestShutdownGraceDefault(t *testing.T) {
+	cfg, err := Parse([]byte(validJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Below the default pod terminationGracePeriodSeconds (30).
+	if got := cfg.ShutdownGrace(); got.Seconds() != DefaultShutdownGraceSeconds || DefaultShutdownGraceSeconds >= 30 {
+		t.Fatalf("shutdown grace %s", got)
 	}
 }
 

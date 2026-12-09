@@ -42,6 +42,11 @@ const (
 const (
 	MaxHeaderTTLSeconds          = 300
 	MaxClockMaxCorrectionSeconds = 86400
+	// DefaultShutdownGraceSeconds stays below the default pod
+	// terminationGracePeriodSeconds (30) so that the drain ends before
+	// kubelet sends SIGKILL.
+	DefaultShutdownGraceSeconds = 25
+	MaxShutdownGraceSeconds     = 600
 )
 
 // Config is the content of config.json.
@@ -102,6 +107,10 @@ type Tunnel struct {
 	FrameBytes int `json:"frame_bytes"`
 	// RequestHeaderTimeoutSeconds bounds reading the HTTP request header.
 	RequestHeaderTimeoutSeconds int `json:"request_header_timeout_seconds"`
+	// ShutdownGraceSeconds bounds how long open tunnels (watch, exec,
+	// port-forward) may keep running after SIGTERM before they are canceled.
+	// Keep it below the pod's terminationGracePeriodSeconds (default 30).
+	ShutdownGraceSeconds int `json:"shutdown_grace_seconds"`
 }
 
 // Clock configures the bounded correction of the local clock from Welcome.
@@ -127,6 +136,7 @@ func Default() Config {
 		Tunnel: Tunnel{
 			MaxHeaderTTLSeconds: 60, ClockSkewSeconds: 30, MaxConcurrent: 256,
 			NonceCacheMax: 100_000, FrameBytes: 32 << 10, RequestHeaderTimeoutSeconds: 30,
+			ShutdownGraceSeconds: DefaultShutdownGraceSeconds,
 		},
 		Clock:                    Clock{MaxCorrectionSeconds: 600},
 		HeartbeatIntervalSeconds: 15,
@@ -253,6 +263,7 @@ func (c Config) Validate() error {
 	between("tunnel.nonce_cache_max", c.Tunnel.NonceCacheMax, 100, 10_000_000)
 	between("tunnel.frame_bytes", c.Tunnel.FrameBytes, 1<<10, 1<<20)
 	between("tunnel.request_header_timeout_seconds", c.Tunnel.RequestHeaderTimeoutSeconds, 1, 600)
+	between("tunnel.shutdown_grace_seconds", c.Tunnel.ShutdownGraceSeconds, 0, MaxShutdownGraceSeconds)
 	between("clock.max_correction_seconds", c.Clock.MaxCorrectionSeconds, 0, MaxClockMaxCorrectionSeconds)
 	between("heartbeat_interval_seconds", c.HeartbeatIntervalSeconds, 1, 3600)
 	between("health_interval_seconds", c.HealthIntervalSeconds, 5, 3600)
@@ -271,6 +282,11 @@ func (c Config) ReadOnly() bool { return c.Mode == ModeReadonly }
 // HeaderTTL returns the maximum tunnel header lifetime.
 func (c Config) HeaderTTL() time.Duration {
 	return time.Duration(c.Tunnel.MaxHeaderTTLSeconds) * time.Second
+}
+
+// ShutdownGrace returns how long open tunnels may drain after SIGTERM.
+func (c Config) ShutdownGrace() time.Duration {
+	return time.Duration(c.Tunnel.ShutdownGraceSeconds) * time.Second
 }
 
 // ClockSkew returns the tunnel header clock tolerance.

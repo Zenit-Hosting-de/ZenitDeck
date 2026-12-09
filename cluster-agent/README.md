@@ -33,3 +33,25 @@ Request limits of the reverse proxy (`internal/kubeproxy`):
 - Request bodies are limited to 16 MiB (`DefaultMaxRequestBodyBytes`); larger
   bodies get 413. Upgraded streams (exec, attach, port-forward) are not
   affected.
+
+Tunnel lifetime and shutdown (`internal/conn`):
+
+- Open tunnels (watch, exec/attach, port-forward) are independent of the
+  control session. Each tunnel has its own `Tunnel` stream and holds a
+  reference to the gRPC connection it was opened on; that connection is only
+  closed when the control session and all tunnels on it ended. A control
+  stream reconnect (network error, certificate renewal) therefore does not
+  cut running tunnels on the agent side. (The panel gateway currently still
+  ends an agent's tunnels when its control stream closes.)
+- On SIGTERM/SIGINT the agent refuses new tunnels (`TunnelAck` with reason
+  `cluster agent shutting down`), keeps the control stream and heartbeats up
+  (the panel drops the tunnels of a disconnected agent), sends a `shutdown`
+  event and waits for the open tunnels to end, at most
+  `tunnel.shutdown_grace_seconds` (default 25, 0-600). Then the remaining
+  tunnels are closed (`TunnelClose` with the same reason), their streams are
+  canceled after at most 2s more if the panel does not end them, and the
+  control stream is closed (at most about grace + 3s in total). A certificate
+  renewal during the drain is stored but does not reconnect the control
+  stream. Without open tunnels it stops immediately. Keep grace + 3s below
+  the pod's `terminationGracePeriodSeconds` (default 30) so the drain ends
+  before kubelet sends SIGKILL. A second signal terminates at once.

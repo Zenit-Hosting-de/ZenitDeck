@@ -8,6 +8,14 @@
 // renews its certificate after 2/3 of the lifetime and accepts signing key
 // updates that are signed with an already trusted key. It reconnects with
 // exponential backoff and jitter.
+//
+// Open tunnels do not belong to the control session: each one holds its own
+// Tunnel stream and a reference to the gRPC connection it was opened on, so
+// a control stream reconnect (including the one after a certificate renewal)
+// leaves running watch/exec/port-forward tunnels alive. When Run's context
+// ends (SIGTERM), the agent stops accepting tunnels, keeps the control
+// stream up and lets the open tunnels finish for at most
+// tunnel.shutdown_grace_seconds before it cancels them.
 package conn
 
 import (
@@ -50,12 +58,24 @@ const (
 	RenewalRetry      = 10 * time.Minute
 	ClockSkewWarning  = 30 * time.Second
 	// tunnelDrain bounds how long a closed tunnel waits for the panel to end
-	// the stream before it is canceled.
+	// the stream before it is canceled; after the shutdown grace period it
+	// also bounds the wait for the canceled tunnels to end.
 	tunnelDrain   = 10 * time.Second
 	stableSession = 10 * time.Second
+	// After the shutdown grace period the remaining tunnels are closed
+	// (TunnelClose with reasonShuttingDown) and get shutdownCloseWait to
+	// end; then their streams are canceled and Run waits at most
+	// shutdownCancelWait more. Both are short so that grace plus these stay
+	// below the default pod terminationGracePeriodSeconds.
+	shutdownCloseWait  = 2 * time.Second
+	shutdownCancelWait = time.Second
 )
 
 var errCertRenewed = errors.New("certificate renewed")
+
+// reasonShuttingDown is sent to the panel for tunnels refused or canceled
+// because the agent stops.
+const reasonShuttingDown = "cluster agent shutting down"
 
 var streamIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
@@ -102,9 +122,110 @@ type Client struct {
 	log  *slog.Logger
 	sem  chan struct{}
 
+	// tunnels counts the open tunnels independently of the control session.
+	tunnels tunnelSet
+	// closeCtx is canceled when the shutdown grace period is over: every
+	// open tunnel is then closed with reasonShuttingDown.
+	closeCtx     context.Context
+	closeTunnels context.CancelFunc
+	// tunnelCtx is the parent of every tunnel stream; it is canceled
+	// shortly after closeCtx, for tunnels that did not end on the close.
+	tunnelCtx   context.Context
+	stopTunnels context.CancelFunc
+
 	mu       sync.Mutex
 	material *identity.Material
 	lastCSR  time.Time
+	current  *session
+}
+
+// tunnelSet counts open tunnels and refuses new ones once closed.
+type tunnelSet struct {
+	mu      sync.Mutex
+	closing bool
+	n       int
+	idle    chan struct{} // closed when closing and n == 0
+}
+
+func (t *tunnelSet) acquire() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closing {
+		return false
+	}
+	t.n++
+	return true
+}
+
+func (t *tunnelSet) release() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.n--
+	if t.n == 0 && t.idle != nil {
+		close(t.idle)
+		t.idle = nil
+	}
+}
+
+// close refuses new tunnels and returns a channel that is closed once no
+// tunnel is open any more, with the number of tunnels open now.
+func (t *tunnelSet) close() (<-chan struct{}, int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	ch := make(chan struct{})
+	if t.closing {
+		// Only one drain: a second close just waits as well.
+		if t.idle == nil {
+			close(ch)
+			return ch, 0
+		}
+		return t.idle, t.n
+	}
+	t.closing = true
+	if t.n == 0 {
+		close(ch)
+	} else {
+		t.idle = ch
+	}
+	return ch, t.n
+}
+
+func (t *tunnelSet) draining() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.closing
+}
+
+// Open returns the number of open tunnels.
+func (c *Client) Open() int {
+	c.tunnels.mu.Lock()
+	defer c.tunnels.mu.Unlock()
+	return c.tunnels.n
+}
+
+// link is a gRPC connection shared by a control session and the tunnels
+// opened on it. It is closed when the last user released it, so that a
+// reconnect of the control stream does not cut open tunnels.
+type link struct {
+	cc   *grpc.ClientConn
+	mu   sync.Mutex
+	refs int
+}
+
+func (l *link) acquire() {
+	l.mu.Lock()
+	l.refs++
+	l.mu.Unlock()
+}
+
+func (l *link) release() {
+	l.mu.Lock()
+	l.refs--
+	last := l.refs == 0
+	l.mu.Unlock()
+	if last {
+		_ = l.cc.Close()
+	}
 }
 
 // New returns a Client.
@@ -116,9 +237,13 @@ func New(opts Options) (*Client, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
+	tctx, stop := context.WithCancel(context.Background())
+	cctx, closeAll := context.WithCancel(context.Background())
 	return &Client{
 		opts: opts, log: opts.Logger, material: opts.Material,
-		sem: make(chan struct{}, opts.Config.Tunnel.MaxConcurrent),
+		sem:       make(chan struct{}, opts.Config.Tunnel.MaxConcurrent),
+		tunnelCtx: tctx, stopTunnels: stop,
+		closeCtx: cctx, closeTunnels: closeAll,
 	}, nil
 }
 
@@ -128,14 +253,97 @@ func (c *Client) mat() *identity.Material {
 	return c.material
 }
 
-// Run connects and reconnects until ctx ends.
+// Run connects and reconnects until ctx ends. Then it refuses new tunnels,
+// waits up to tunnel.shutdown_grace_seconds for the open ones to end,
+// cancels the rest and closes the control stream last: the panel ends all
+// tunnels of an agent whose control stream is gone. Run returns ctx.Err()
+// once every tunnel and session goroutine has stopped.
 func (c *Client) Run(ctx context.Context) error {
+	sctx, stopSessions := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopSessions()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.loop(sctx)
+	}()
+	<-ctx.Done()
+	c.drain(c.opts.Config.ShutdownGrace())
+	stopSessions()
+	<-done
+	return ctx.Err()
+}
+
+// drain refuses new tunnels and waits up to grace for the open ones, then
+// closes and cancels them and waits (bounded) until they released their
+// resources.
+func (c *Client) drain(grace time.Duration) {
+	defer c.stopTunnels()
+	defer c.closeTunnels()
+	idle, n := c.tunnels.close()
+	if n == 0 {
+		return
+	}
+	c.log.Info("shutting down: waiting for open tunnels", "tunnels", n, "grace", grace)
+	if s := c.currentSession(); s != nil {
+		_ = s.send(event("shutdown", fmt.Sprintf("cluster agent shutting down, draining %d tunnel(s) for up to %s", n, grace)))
+	}
+	t := time.NewTimer(grace)
+	defer t.Stop()
+	select {
+	case <-idle:
+		c.log.Info("all tunnels ended")
+		return
+	case <-t.C:
+	}
+	c.log.Warn("shutdown grace period over: closing open tunnels", "tunnels", c.Open())
+	c.closeTunnels()
+	if waitFor(idle, shutdownCloseWait) {
+		return
+	}
+	c.stopTunnels()
+	if !waitFor(idle, shutdownCancelWait) {
+		c.log.Warn("tunnels did not end after cancel", "tunnels", c.Open())
+	}
+}
+
+// waitFor reports whether ch was closed within d.
+func waitFor(ch <-chan struct{}, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ch:
+		return true
+	case <-t.C:
+		return false
+	}
+}
+
+func (c *Client) currentSession() *session {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.current
+}
+
+func (c *Client) setCurrent(s *session) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.current = s
+}
+
+// loop runs control sessions until ctx ends. While draining it does not
+// reconnect: a new control stream cannot bring back tunnels the panel
+// already dropped, and new tunnels are refused anyway.
+func (c *Client) loop(ctx context.Context) {
 	attempt := 0
 	for {
 		start := time.Now()
 		err := c.session(ctx)
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return
+		}
+		if c.tunnels.draining() {
+			<-ctx.Done()
+			return
 		}
 		if errors.Is(err, errCertRenewed) {
 			c.log.Info("reconnecting with renewed certificate")
@@ -147,11 +355,13 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 		d := backoff(attempt)
 		attempt++
-		c.log.Warn("control stream ended", "err", err, "retry_in", d.Round(time.Millisecond))
+		c.log.Warn("control stream ended", "err", err, "retry_in", d.Round(time.Millisecond), "open_tunnels", c.Open())
+		t := time.NewTimer(d)
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(d):
+			t.Stop()
+			return
+		case <-t.C:
 		}
 	}
 }
@@ -205,6 +415,7 @@ type session struct {
 	c      *Client
 	ctx    context.Context
 	cancel context.CancelCauseFunc
+	link   *link
 	client clusteragentv1.ClusterAgentGatewayServiceClient
 	stream grpc.BidiStreamingClient[clusteragentv1.ClusterAgentMessage, clusteragentv1.ClusterPanelMessage]
 	sendMu sync.Mutex
@@ -222,7 +433,10 @@ func (c *Client) session(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer cc.Close()
+	// The connection stays open for tunnels opened on it after this
+	// session ended.
+	l := &link{cc: cc, refs: 1}
+	defer l.release()
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
@@ -231,7 +445,7 @@ func (c *Client) session(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("open control stream: %w", err)
 	}
-	s := &session{c: c, ctx: ctx, cancel: cancel, client: client, stream: stream}
+	s := &session{c: c, ctx: ctx, cancel: cancel, link: l, client: client, stream: stream}
 
 	h := c.opts.Health.Last()
 	if h == nil {
@@ -262,7 +476,9 @@ func (c *Client) session(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	c.log.Info("connected to panel", "endpoint", c.endpoint(), "heartbeat_interval", interval)
+	c.log.Info("connected to panel", "endpoint", c.endpoint(), "heartbeat_interval", interval, "open_tunnels", c.Open())
+	c.setCurrent(s)
+	defer c.setCurrent(nil)
 
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -376,6 +592,11 @@ func (s *session) heartbeatLoop(interval time.Duration) {
 			return
 		}
 		s.c.authorizerPrune()
+		if s.c.tunnels.draining() {
+			// A renewal would reconnect the control stream, and the panel
+			// drops the tunnels of a disconnected agent.
+			continue
+		}
 		if csr := s.c.renewalCSR(); csr != nil {
 			if err := s.send(&clusteragentv1.ClusterAgentMessage{Msg: &clusteragentv1.ClusterAgentMessage_CertificateRequest{
 				CertificateRequest: &agentv1.CertificateRequest{CsrPem: csr},
@@ -423,6 +644,8 @@ func (s *session) readLoop() error {
 		}
 		switch m := msg.GetMsg().(type) {
 		case *clusteragentv1.ClusterPanelMessage_TunnelOpen:
+			// The tunnel owns a reference to the connection from here on.
+			s.link.acquire()
 			go s.handleTunnel(m.TunnelOpen)
 		case *clusteragentv1.ClusterPanelMessage_SigningKeysUpdate:
 			if err := s.c.acceptKeySet(s.ctx, m.SigningKeysUpdate.GetSignedSigningKeys()); err != nil {
@@ -431,6 +654,11 @@ func (s *session) readLoop() error {
 		case *clusteragentv1.ClusterPanelMessage_CertificateRenewal:
 			if err := s.c.applyRenewal(s.ctx, m.CertificateRenewal); err != nil {
 				s.c.log.Error("certificate renewal rejected", "err", err)
+				continue
+			}
+			if s.c.tunnels.draining() {
+				// Stored; used from the next start. Reconnecting now would
+				// cut the draining tunnels on the panel side.
 				continue
 			}
 			return errCertRenewed
@@ -483,21 +711,36 @@ func (s *session) reject(streamID, reason string) {
 	}})
 }
 
+// handleTunnel opens the Tunnel stream for open. It is called with a
+// reference to s.link that it releases when the tunnel ends. The tunnel's
+// lifetime is bound to c.tunnelCtx, not to the control session.
 func (s *session) handleTunnel(open *clusteragentv1.TunnelOpen) {
 	c := s.c
 	id := open.GetStreamId()
 	if !streamIDRe.MatchString(id) {
+		s.link.release()
 		c.log.Warn("tunnel open with invalid stream id rejected")
 		s.reject(truncateID(id), "invalid stream id")
+		return
+	}
+	if !c.tunnels.acquire() {
+		s.link.release()
+		s.reject(id, reasonShuttingDown)
 		return
 	}
 	select {
 	case c.sem <- struct{}{}:
 	default:
+		c.tunnels.release()
+		s.link.release()
 		s.reject(id, "too many open tunnels")
 		return
 	}
-	release := func() { <-c.sem }
+	release := func() {
+		<-c.sem
+		s.link.release()
+		c.tunnels.release()
+	}
 	grant, err := c.opts.Authorizer.Authorize(open.GetHeader(), id)
 	if err != nil {
 		release()
@@ -505,7 +748,7 @@ func (s *session) handleTunnel(open *clusteragentv1.TunnelOpen) {
 		s.reject(id, err.Error())
 		return
 	}
-	tctx, tcancel := context.WithCancel(s.ctx)
+	tctx, tcancel := context.WithCancel(c.tunnelCtx)
 	ts, err := s.client.Tunnel(tctx)
 	if err != nil {
 		tcancel()
@@ -523,6 +766,9 @@ func (s *session) handleTunnel(open *clusteragentv1.TunnelOpen) {
 		s.reject(id, "cluster agent could not open the tunnel stream")
 		return
 	}
+	// cctx ends when the shutdown grace period is over or the tunnel ended;
+	// canceling it also drops its registration on c.closeCtx.
+	cctx, ccancel := context.WithCancel(c.closeCtx)
 	var tc *tunnel.Conn
 	tc = tunnel.NewConn(ts, id, tunnel.Options{
 		FrameBytes: c.opts.Config.Tunnel.FrameBytes,
@@ -533,14 +779,21 @@ func (s *session) handleTunnel(open *clusteragentv1.TunnelOpen) {
 				case <-tc.RecvDone():
 				case <-time.After(tunnelDrain):
 				}
+				ccancel()
 				tcancel()
 				release()
 			}()
 		},
 	})
+	// After the shutdown grace period the Conn is closed: the panel gets a
+	// TunnelClose with the reason and the HTTP request served on it ends.
+	// If the stream is canceled first, the close still ends the request.
+	// Both are no-ops once the Conn is closed.
+	context.AfterFunc(cctx, func() { _ = tc.CloseWithError(reasonShuttingDown) })
+	context.AfterFunc(tctx, func() { _ = tc.CloseWithError(reasonShuttingDown) })
 	c.log.Debug("tunnel opened", "stream_id", id, "user", grant.User, "background", grant.Background, "requested_by", grant.RequestedBy, "audit_id", grant.AuditID)
 	if err := c.opts.Deliver(tctx, &TunnelConn{Conn: tc, Grant: grant}); err != nil {
-		_ = tc.CloseWithError("cluster agent shutting down")
+		_ = tc.CloseWithError(reasonShuttingDown)
 	}
 }
 
