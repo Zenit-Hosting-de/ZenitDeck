@@ -16,10 +16,12 @@
 //     ("<binary> version"); a downgrade needs both the signed
 //     allow_downgrade flag and the local self_update.allow_downgrade.
 //  4. The running binary is copied to <binary>.bak, the update state is
-//     written to <state-dir>/self-update.json and a rollback timer is armed
-//     (transient systemd unit zenitdeck-agent-rollback-<id>, started with
-//     systemd-run --on-active=<confirm timeout>; it runs
-//     "<binary>.bak self-update-rollback").
+//     written to <state-dir>/self-update.json and a rollback timer is armed:
+//     persistent units zenitdeck-agent-rollback-<id>.{timer,service} in
+//     /etc/systemd/system (OnActiveSec=<confirm timeout>, enabled, so the
+//     timer survives a reboot); the service runs
+//     "<binary>.bak self-update-rollback". Without a writable unit directory
+//     a transient timer (systemd-run) is used instead.
 //  5. The staged binary is renamed over the binary (atomic), the result is
 //     reported, and the agent exits with ExitCodeRestart; systemd
 //     (Restart=always) starts the new binary.
@@ -31,8 +33,10 @@
 // agent_update_confirmed event. If it crashes, hangs or cannot reach the
 // panel, the timer fires: the old binary (from .bak) claims the state file
 // with a rename (so confirmation and rollback can never both win), copies
-// .bak back over the binary, records the outcome and restarts the unit. The
-// restored agent reports agent_update_rolled_back after it reconnected.
+// .bak back over the binary, records the outcome, removes the rollback units
+// and restarts the unit. The restored agent reports agent_update_rolled_back
+// after it reconnected. After a reboot inside the confirmation window the
+// enabled timer starts again and gives the new binary the full window.
 package selfupdate
 
 import (
@@ -364,8 +368,9 @@ func (u *Updater) Update(ctx context.Context, r Request, progress func(string, u
 		return Result{}, err
 	}
 	progress("arming the rollback timer", 75)
-	if err := u.armRollback(ctx, st, timeout); err != nil {
+	if err := armRollbackTimer(ctx, u.opts.Run, st, u.opts.StateDir, timeout, u.opts.Log); err != nil {
 		_ = RemoveState(u.opts.StateDir)
+		u.disarm(ctx, st.ID)
 		return Result{}, fmt.Errorf("arm rollback timer: %w", err)
 	}
 	progress("installing the new binary", 90)
@@ -496,7 +501,8 @@ func ParseVersionOutput(out string) string {
 	return fields[1]
 }
 
-// RollbackArgs returns the systemd-run arguments of the rollback timer.
+// RollbackArgs returns the systemd-run arguments of the transient rollback
+// timer (fallback when the persistent units cannot be written).
 func RollbackArgs(st State, stateDir string, after time.Duration) []string {
 	secs := int((after + time.Second - 1) / time.Second)
 	return []string{
@@ -509,23 +515,8 @@ func RollbackArgs(st State, stateDir string, after time.Duration) []string {
 	}
 }
 
-func (u *Updater) armRollback(ctx context.Context, st State, after time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
-	defer cancel()
-	_, err := u.opts.Run(ctx, "systemd-run", RollbackArgs(st, u.opts.StateDir, after)...)
-	return err
-}
-
 func (u *Updater) disarm(ctx context.Context, id string) {
 	disarm(context.WithoutCancel(ctx), u.opts.Run, id, u.opts.Log)
-}
-
-func disarm(ctx context.Context, run RunFunc, id string, log *slog.Logger) {
-	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
-	defer cancel()
-	if _, err := run(ctx, "systemctl", "stop", RollbackUnitPrefix+id+".timer"); err != nil {
-		log.Warn("stop the self-update rollback timer", "id", id, "err", err)
-	}
 }
 
 func newID() (string, error) {

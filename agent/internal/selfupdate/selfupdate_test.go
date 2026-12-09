@@ -33,6 +33,11 @@ func (f *fakeSystem) run(ctx context.Context, name string, args ...string) (stri
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, append([]string{name}, args...))
+	if len(args) > 0 {
+		if err := f.fail[name+" "+args[0]]; err != nil {
+			return "", err
+		}
+	}
 	if err := f.fail[name]; err != nil {
 		return "", err
 	}
@@ -77,7 +82,10 @@ func newEnv(t *testing.T) *env {
 	dir := t.TempDir()
 	e := &env{t: t, dir: dir, stateDir: filepath.Join(dir, "state"), bin: filepath.Join(dir, "bin", "zenitdeck-agent"),
 		priv: priv, pub: pub, files: map[string][]byte{}, sys: &fakeSystem{fail: map[string]error{}}}
-	for _, d := range []string{e.stateDir, filepath.Dir(e.bin)} {
+	saved := unitDir
+	unitDir = filepath.Join(dir, "units")
+	t.Cleanup(func() { unitDir = saved })
+	for _, d := range []string{e.stateDir, filepath.Dir(e.bin), unitDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -180,16 +188,25 @@ func TestUpdateSuccess(t *testing.T) {
 	if st.Version != "v1.1.0" || st.PreviousVersion != "v1.0.0" || st.Binary != e.bin || st.Unit != DefaultUnit {
 		t.Errorf("state = %+v", st)
 	}
-	runs := e.sys.called("systemd-run")
-	if len(runs) != 1 {
-		t.Fatalf("systemd-run calls = %v", runs)
+	// Persistent rollback units (survive a reboot), no transient timer.
+	if runs := e.sys.called("systemd-run"); len(runs) != 0 {
+		t.Errorf("systemd-run calls = %v", runs)
 	}
-	want := RollbackArgs(st, e.stateDir, time.Minute)
-	if !slices.Equal(runs[0][1:], want) {
-		t.Errorf("systemd-run args = %v, want %v", runs[0][1:], want)
+	timer, service := rollbackUnitPaths(st.ID)
+	wantTimer, wantService := RollbackUnits(st, e.stateDir, time.Minute)
+	if got := e.content(timer); got != wantTimer || !strings.Contains(got, "OnActiveSec=60s\n") ||
+		!strings.Contains(got, "WantedBy=timers.target") {
+		t.Errorf("timer unit = %q", got)
 	}
-	if !slices.Contains(runs[0], "--on-active=60s") || !slices.Contains(runs[0], e.bin+BackupSuffix) {
-		t.Errorf("rollback timer = %v", runs[0])
+	wantExec := fmt.Sprintf("ExecStart=%q %q \"--state-dir\" %q \"--id\" %q\n", e.bin+BackupSuffix, RollbackCommand, e.stateDir, st.ID)
+	if got := e.content(service); got != wantService || !strings.Contains(got, wantExec) {
+		t.Errorf("service unit = %q, want %q", got, wantExec)
+	}
+	name := RollbackUnitPrefix + st.ID + ".timer"
+	if got, want := e.sys.called("systemctl"), [][]string{
+		{"systemctl", "daemon-reload"}, {"systemctl", "enable", name}, {"systemctl", "restart", name},
+	}; !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("systemctl calls = %v, want %v", got, want)
 	}
 	if len(steps) == 0 {
 		t.Error("no progress reported")
@@ -236,6 +253,7 @@ func TestUpdateRejects(t *testing.T) {
 			mut: func(o *Options) { o.AllowHTTP = false }, req: Request{Version: "v1.1.0"}, want: "https"},
 		{name: "timer fails", setup: func(e *env) {
 			e.publish("v1.1.0", script("v1.1.0"), nil)
+			e.sys.fail["systemctl enable"] = errors.New("no systemd")
 			e.sys.fail["systemd-run"] = errors.New("no systemd")
 		}, req: Request{Version: "v1.1.0"}, want: "arm rollback timer"},
 	}
@@ -260,8 +278,57 @@ func TestUpdateRejects(t *testing.T) {
 			if e.restarts.Load() != 0 {
 				t.Error("restart requested")
 			}
+			if units, _ := filepath.Glob(filepath.Join(unitDir, "*")); len(units) != 0 {
+				t.Errorf("rollback units left behind: %v", units)
+			}
 			e.noLeftovers()
 		})
+	}
+}
+
+// Without a writable unit directory the rollback timer is transient.
+func TestUpdateFallsBackToTransientTimer(t *testing.T) {
+	e := newEnv(t)
+	unitDir = filepath.Join(e.bin, "not-a-directory")
+	st := installUpdate(t, e)
+	runs := e.sys.called("systemd-run")
+	if len(runs) != 1 || !slices.Equal(runs[0][1:], RollbackArgs(st, e.stateDir, 5*time.Minute)) {
+		t.Fatalf("systemd-run calls = %v", runs)
+	}
+	if !slices.Contains(runs[0], "--on-active=300s") || !slices.Contains(runs[0], e.bin+BackupSuffix) {
+		t.Errorf("rollback timer = %v", runs[0])
+	}
+}
+
+func TestRollbackUnitsQuoting(t *testing.T) {
+	st := State{ID: "0123456789abcdef", Backup: `/opt/zen deck/50%$HOME"\agent.bak`}
+	_, service := RollbackUnits(st, "/var/lib/zenitdeck", 1500*time.Millisecond)
+	want := `ExecStart="/opt/zen deck/50%%$$HOME\"\\agent.bak" "self-update-rollback" "--state-dir" "/var/lib/zenitdeck" "--id" "0123456789abcdef"` + "\n"
+	if !strings.Contains(service, want) {
+		t.Errorf("service = %q, want line %q", service, want)
+	}
+	timer, _ := RollbackUnits(st, "/x", 1500*time.Millisecond)
+	if !strings.Contains(timer, "OnActiveSec=2s\n") {
+		t.Errorf("timer = %q", timer)
+	}
+	if err := validUnitInput(State{ID: st.ID, Backup: "/a\nb"}, "/x"); err == nil {
+		t.Error("newline in path accepted")
+	}
+}
+
+func TestStartupRemovesStaleUnits(t *testing.T) {
+	e := newEnv(t)
+	stale := State{ID: "00000000000000aa", Backup: e.bin + BackupSuffix}
+	if err := armPersistent(context.Background(), e.sys.run, stale, e.stateDir, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	st := installUpdate(t, e)
+	Startup(context.Background(), e.stateDir, "v1.1.0", e.sys.run, slogDiscard())
+	if _, err := os.Stat(filepath.Join(unitDir, RollbackUnitPrefix+stale.ID+".timer")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stale timer kept: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(unitDir, RollbackUnitPrefix+st.ID+".timer")); err != nil {
+		t.Errorf("timer of the pending update removed: %v", err)
 	}
 }
 
@@ -318,9 +385,15 @@ func TestRollback(t *testing.T) {
 	if got := e.content(e.bin); got != string(script("v1.0.0")) {
 		t.Errorf("binary not restored: %q", got)
 	}
-	restarts := e.sys.called("systemctl")
-	if len(restarts) != 1 || !slices.Equal(restarts[0], []string{"systemctl", "restart", "--no-block", DefaultUnit}) {
-		t.Errorf("systemctl calls = %v", restarts)
+	// The rollback removes its own units, then restarts the agent.
+	name := RollbackUnitPrefix + st.ID + ".timer"
+	calls := e.sys.called("systemctl")[3:] // [3:]: arming
+	if want := [][]string{{"systemctl", "stop", name}, {"systemctl", "disable", name}, {"systemctl", "daemon-reload"},
+		{"systemctl", "restart", "--no-block", DefaultUnit}}; !slices.EqualFunc(calls, want, slices.Equal) {
+		t.Errorf("systemctl calls = %v, want %v", calls, want)
+	}
+	if units, _ := filepath.Glob(filepath.Join(unitDir, "*")); len(units) != 0 {
+		t.Errorf("rollback units left behind: %v", units)
 	}
 	// Repeated timer runs are no-ops.
 	if ok, err := Rollback(context.Background(), e.stateDir, st.ID, e.sys.run, nil, slogDiscard()); ok || err != nil {
@@ -363,9 +436,13 @@ func TestConfirm(t *testing.T) {
 	if _, err := ReadState(e.stateDir); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("state not removed: %v", err)
 	}
-	stops := slices.DeleteFunc(e.sys.called("systemctl"), func(c []string) bool { return c[1] == "is-active" })
-	if len(stops) != 1 || !slices.Equal(stops[0], []string{"systemctl", "stop", RollbackUnitPrefix + st.ID + ".timer"}) {
-		t.Errorf("systemctl calls = %v", stops)
+	name := RollbackUnitPrefix + st.ID + ".timer"
+	stops := slices.DeleteFunc(e.sys.called("systemctl")[3:], func(c []string) bool { return c[1] == "is-active" })
+	if want := [][]string{{"systemctl", "stop", name}, {"systemctl", "disable", name}, {"systemctl", "daemon-reload"}}; !slices.EqualFunc(stops, want, slices.Equal) {
+		t.Errorf("systemctl calls = %v, want %v", stops, want)
+	}
+	if units, _ := filepath.Glob(filepath.Join(unitDir, "*")); len(units) != 0 {
+		t.Errorf("rollback units left behind: %v", units)
 	}
 	// The timer firing late changes nothing.
 	if ok, err := Rollback(context.Background(), e.stateDir, st.ID, e.sys.run, nil, slogDiscard()); ok || err != nil {
@@ -379,32 +456,41 @@ func TestConfirm(t *testing.T) {
 func TestStartupRearmsMissingTimer(t *testing.T) {
 	e := newEnv(t)
 	st := installUpdate(t, e)
-	armed := len(e.sys.called("systemd-run"))
+	name := RollbackUnitPrefix + st.ID + ".timer"
+	restarts := func() int {
+		n := 0
+		for _, c := range e.sys.called("systemctl") {
+			if slices.Equal(c, []string{"systemctl", "restart", name}) {
+				n++
+			}
+		}
+		return n
+	}
+	armed := restarts()
 	// The timer is active: nothing to do.
 	Startup(context.Background(), e.stateDir, "v1.1.0", e.sys.run, slogDiscard())
-	if n := len(e.sys.called("systemd-run")); n != armed {
-		t.Fatalf("re-armed although the timer is active (%d calls)", n)
+	if n := restarts(); n != armed {
+		t.Fatalf("re-armed although the timer is active (%d starts)", n)
 	}
-	// After a reboot the transient timer is gone ("is-active" fails).
+	// The timer is not active (e.g. a transient timer of an older agent
+	// after a reboot): re-armed as persistent units.
 	e.sys.mu.Lock()
-	e.sys.fail["systemctl"] = errors.New("inactive")
+	e.sys.fail["systemctl is-active"] = errors.New("inactive")
 	e.sys.mu.Unlock()
 	c := Startup(context.Background(), e.stateDir, "v1.1.0", e.sys.run, slogDiscard())
 	if !c.Pending() {
 		t.Fatal("update not pending")
 	}
-	runs := e.sys.called("systemd-run")
-	if len(runs) != armed+1 {
-		t.Fatalf("systemd-run calls = %v", runs)
+	if n := restarts(); n != armed+1 {
+		t.Fatalf("timer started %d times, want %d", n, armed+1)
 	}
-	last := runs[len(runs)-1]
 	// The original deadline (5 min after the update) is kept.
-	if !slices.Equal(last, append([]string{"systemd-run"}, RollbackArgs(st, e.stateDir, time.Until(st.Deadline))...)) &&
-		!slices.Equal(last, append([]string{"systemd-run"}, RollbackArgs(st, e.stateDir, time.Until(st.Deadline)+time.Second)...)) {
-		t.Errorf("re-armed with %v", last)
-	}
-	if want := fmt.Sprintf("--unit=%s%s", RollbackUnitPrefix, st.ID); !slices.Contains(last, want) {
-		t.Errorf("re-armed with %v, want %s", last, want)
+	timer, _ := rollbackUnitPaths(st.ID)
+	got := e.content(timer)
+	w1, _ := RollbackUnits(st, e.stateDir, time.Until(st.Deadline))
+	w2, _ := RollbackUnits(st, e.stateDir, time.Until(st.Deadline)+time.Second)
+	if got != w1 && got != w2 {
+		t.Errorf("re-armed with %q", got)
 	}
 }
 
@@ -521,3 +607,47 @@ func TestConfigValidate(t *testing.T) {
 }
 
 func slogDiscard() *slog.Logger { return slog.New(slog.DiscardHandler) }
+
+// An update interrupted while arming (agent shutting down) leaves no unit
+// that would start again at boot and does not fall back to systemd-run.
+func TestArmInterruptedCleansUp(t *testing.T) {
+	e := newEnv(t)
+	st := State{ID: "00000000000000bb", Backup: e.bin + BackupSuffix}
+	ctx, cancel := context.WithCancel(context.Background())
+	e.sys.fail["systemctl restart"] = errors.New("signal: terminated")
+	cancel()
+	if err := os.MkdirAll(filepath.Dir(rollbackWantsLink(st.ID)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	timer, _ := rollbackUnitPaths(st.ID)
+	if err := os.Symlink(timer, rollbackWantsLink(st.ID)); err != nil { // as "systemctl enable" did
+		t.Fatal(err)
+	}
+	if err := armRollbackTimer(ctx, e.sys.run, st, e.stateDir, time.Minute, slogDiscard()); err == nil {
+		t.Fatal("no error")
+	}
+	if runs := e.sys.called("systemd-run"); len(runs) != 0 {
+		t.Errorf("fell back to systemd-run: %v", runs)
+	}
+	for _, p := range []string{timer, rollbackWantsLink(st.ID)} {
+		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s left behind: %v", p, err)
+		}
+	}
+}
+
+// A dangling enable symlink (unit file already gone) is removed at startup.
+func TestStartupRemovesDanglingWantsLink(t *testing.T) {
+	e := newEnv(t)
+	link := rollbackWantsLink("00000000000000cc")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(unitDir, "gone.timer"), link); err != nil {
+		t.Fatal(err)
+	}
+	Startup(context.Background(), e.stateDir, "v1.0.0", e.sys.run, slogDiscard())
+	if _, err := os.Lstat(link); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("dangling link kept: %v", err)
+	}
+}

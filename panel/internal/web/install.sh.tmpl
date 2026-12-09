@@ -313,6 +313,38 @@ fi
 
 [ "$(id -u)" -eq 0 ] || die "must run as root (use sudo)"
 
+# ------------------------------------------------------ agent self-update
+
+# cancel_self_update stops the rollback timer of a pending agent self-update
+# (zenitdeck-agent-rollback-<id>, docs/INSTALL-AGENT.md 5.1), removes its
+# persistent units next to the agent unit and the update state: this script
+# replaces (or removes) the binary itself, and a late rollback must not put
+# the previous binary back over it.
+cancel_self_update() {
+	local unit_dir f found=0
+	unit_dir="$(dirname "$UNIT_PATH")"
+	if systemctl list-units --all --plain --no-legend 'zenitdeck-agent-rollback-*' 2>/dev/null | grep -q 'zenitdeck-agent-rollback-'; then
+		systemctl stop 'zenitdeck-agent-rollback-*.timer' >/dev/null 2>&1 || true
+		found=1
+	fi
+	for f in "$unit_dir"/zenitdeck-agent-rollback-*.timer "$unit_dir"/zenitdeck-agent-rollback-*.service; do
+		[ -e "$f" ] || continue
+		case "$f" in
+		*.timer) systemctl disable "$(basename "$f")" >/dev/null 2>&1 || true ;;
+		esac
+		rm -f "$f"
+		found=1
+	done
+	if [ -e "$STATE_DIR/self-update.json" ]; then
+		rm -f "$STATE_DIR/self-update.json"
+		found=1
+	fi
+	if [ "$found" -eq 1 ]; then
+		systemctl daemon-reload || true
+		info "cancelled a pending agent self-update (rollback timer removed)"
+	fi
+}
+
 # ---------------------------------------------------------------- uninstall
 
 # Directories below STATE_DIR that hold managed workloads or panel data and
@@ -331,6 +363,7 @@ uninstall() {
 		if [ -n "$(systemctl list-units --plain --no-legend 'zenitdeck-fw-rollback-*.timer' 2>/dev/null || true)" ]; then
 			die "a firewall change is waiting for confirmation or rollback (zenitdeck-fw-rollback-*.timer); confirm it in the panel or wait for the rollback, then uninstall"
 		fi
+		cancel_self_update
 		if systemctl is-active --quiet zenitdeck-agent 2>/dev/null || systemctl is-enabled --quiet zenitdeck-agent 2>/dev/null; then
 			info "stopping and disabling zenitdeck-agent"
 			systemctl disable --now zenitdeck-agent >/dev/null 2>&1 || systemctl stop zenitdeck-agent || true
@@ -344,6 +377,8 @@ uninstall() {
 		rm -f "$INSTALL_PATH"
 		info "removed $INSTALL_PATH"
 	fi
+	# Previous binary kept by the agent self-update.
+	rm -f "$INSTALL_PATH.bak"
 	if [ "$had_systemd" -eq 1 ]; then
 		systemctl daemon-reload
 		systemctl reset-failed zenitdeck-agent >/dev/null 2>&1 || true
@@ -494,6 +529,8 @@ if [ "$MODE" = upgrade ] && [ -e "$INSTALL_PATH" ]; then
 		exit 0
 	fi
 fi
+
+cancel_self_update
 
 WAS_ACTIVE=0
 if systemctl is-active --quiet zenitdeck-agent 2>/dev/null; then

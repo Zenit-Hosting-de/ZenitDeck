@@ -6,7 +6,8 @@
 #
 # Usage:
 #   ZD_URL=https://panel.zdtest:8080 ZD_CACERT=ca.pem ZD_RESOLVE=panel.zdtest:8080:127.0.0.1 \
-#   agent-install-test.sh IMAGE NAME JAR [docker run args...]
+#   [ZD_AGENT_VERSION=v1.2.3] agent-install-test.sh IMAGE NAME JAR [docker run args...]
+# ZD_AGENT_VERSION installs that release instead of the panel's agent_version (--version).
 # (with an HTTP proxy in the environment, add the panel name to NO_PROXY)
 set -euo pipefail
 
@@ -42,7 +43,8 @@ fi'
 docker exec "$name" curl -fsSL -o /root/install.sh "$ZD_URL/install.sh"
 got=$(docker exec "$name" bash /root/install.sh --show-key)
 [ "$got" = "$key" ] || { echo "[$name] release key mismatch: $got != $key" >&2; exit 1; }
-docker exec -e ZENITDECK_ENROLL_TOKEN="$token" "$name" bash /root/install.sh --ca "$ca"
+docker exec -e ZENITDECK_ENROLL_TOKEN="$token" "$name" bash /root/install.sh --ca "$ca" \
+	${ZD_AGENT_VERSION:+--version "$ZD_AGENT_VERSION"}
 
 for _ in $(seq 1 30); do
 	status=$(api servers "$jar" | python3 -I -c 'import json,sys

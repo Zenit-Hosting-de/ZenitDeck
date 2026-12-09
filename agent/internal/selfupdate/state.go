@@ -137,16 +137,22 @@ func Rollback(ctx context.Context, stateDir, id string, run RunFunc, now func() 
 	}
 	o := Outcome{Status: OutcomeRolledBack, ID: st.ID, Version: st.Version, PreviousVersion: st.PreviousVersion, Time: now().UTC(),
 		Message: fmt.Sprintf("agent %s did not reconnect before %s; restored %s", st.Version, st.Deadline.Format(time.RFC3339), st.PreviousVersion)}
+	// The outcome is written before the binary is restored: systemd may
+	// start the restored binary (Restart=always) as soon as it is in place.
+	if err := writeOutcome(stateDir, o); err != nil {
+		log.Warn("record self-update outcome", "err", err)
+	}
 	if err := copyFile(st.Backup, st.Binary); err != nil {
 		o.Status, o.Message = OutcomeFailed, "restoring the previous binary failed: "+err.Error()
 		_ = writeOutcome(stateDir, o)
 		return false, fmt.Errorf("restore %s from %s: %w", st.Binary, st.Backup, err)
 	}
-	if err := writeOutcome(stateDir, o); err != nil {
-		log.Warn("record self-update outcome", "err", err)
-	}
 	_ = os.Remove(claimed)
 	log.Warn("self-update rolled back", "id", st.ID, "version", st.Version, "restored", st.PreviousVersion)
+	// This runs inside the rollback service: stop the timer and remove the
+	// units (the running service finishes normally) so that nothing stays
+	// loaded or starts again at boot.
+	disarm(ctx, run, st.ID, log)
 	rctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	if _, err := run(rctx, "systemctl", "restart", "--no-block", st.Unit); err != nil {
@@ -185,12 +191,15 @@ func Startup(ctx context.Context, stateDir, version string, run RunFunc, log *sl
 	st, err := ReadState(stateDir)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
+		removeStaleUnits(ctx, run, "", log)
 		return c
 	case err != nil:
 		log.Error("self-update state unreadable; removing it", "err", err)
 		_ = RemoveState(stateDir)
+		removeStaleUnits(ctx, run, "", log)
 		return c
 	}
+	removeStaleUnits(ctx, run, st.ID, log)
 	if st.Version == version {
 		log.Info("self-update pending confirmation", "id", st.ID, "version", st.Version,
 			"previous", st.PreviousVersion, "rollback_at", st.Deadline.Format(time.RFC3339))
@@ -213,19 +222,19 @@ func Startup(ctx context.Context, stateDir, version string, run RunFunc, log *sl
 }
 
 // ensureRollbackTimer re-arms the rollback timer of a pending update when it
-// is gone: transient units do not survive a reboot, and without the timer a
-// new binary that never reconnects would not be rolled back. The new timer
-// fires at the original deadline, but not earlier than
-// MinConfirmTimeoutSeconds from now.
+// is not active (a transient fallback timer or one armed by an older agent
+// does not survive a reboot; without it a new binary that never reconnects
+// would not be rolled back). The new timer fires at the original deadline,
+// but not earlier than MinConfirmTimeoutSeconds from now.
 func ensureRollbackTimer(ctx context.Context, run RunFunc, stateDir string, st State, now time.Time, log *slog.Logger) {
 	ctx, cancel := context.WithTimeout(ctx, 2*commandTimeout)
 	defer cancel()
-	timer := RollbackUnitPrefix + st.ID + ".timer"
+	timer := rollbackUnitName(st.ID) + ".timer"
 	if _, err := run(ctx, "systemctl", "is-active", "--quiet", timer); err == nil {
 		return
 	}
 	after := max(st.Deadline.Sub(now), MinConfirmTimeoutSeconds*time.Second)
-	if _, err := run(ctx, "systemd-run", RollbackArgs(st, stateDir, after)...); err != nil {
+	if err := armRollbackTimer(ctx, run, st, stateDir, after, log); err != nil {
 		log.Error("self-update rollback timer missing and could not be re-armed", "id", st.ID, "err", err)
 		return
 	}

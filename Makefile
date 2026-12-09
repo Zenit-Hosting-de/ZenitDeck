@@ -214,6 +214,13 @@ else
 	@echo "skip test-frontend: $(FRONTEND_DIR) not present"
 endif
 
+# End-to-end agent self-update and rollback test in systemd containers (Docker, images
+# from deploy/test/systemd-host.Dockerfile; dev release key). Not part of `make test`.
+SELFUPDATE_IMAGES ?= zd-host-debian12 zd-host-rocky9
+.PHONY: test-agent-selfupdate
+test-agent-selfupdate: $(RELEASE_KEY) ## Agent self-update + rollback on real systemd hosts (Docker).
+	deploy/test/agent-selfupdate-test.sh $(SELFUPDATE_IMAGES)
+
 .PHONY: vuln
 vuln: ## govulncheck for every module (installs govulncheck on demand).
 	@# Built with the workspace toolchain: a govulncheck built with an older Go cannot
