@@ -7,10 +7,15 @@
 #   ZD_URL=https://panel.zdtest:8080 ZD_CACERT=ca.pem ZD_USER=alice \
 #   ZD_PASSWORD=... ZD_TOTP_SECRET=BASE32 [ZD_RESOLVE=panel.zdtest:8080:127.0.0.1] \
 #   api-smoke.sh login|enroll-token|servers|cross-origin [JAR]
+#   api-smoke.sh rpc Service/Method JSON [JAR]   any Connect call with the session
 set -euo pipefail
 
 : "${ZD_URL:?}" "${ZD_CACERT:?}"
 cmd=${1:?command}
+if [ "$cmd" = rpc ]; then
+	method=${2:?Service/Method} body=${3:?JSON}
+	shift 2
+fi
 jar=${2:-${TMPDIR:-/tmp}/zd-api.jar}
 curl_args=(-sS --fail-with-body --cacert "$ZD_CACERT" -b "$jar" -c "$jar"
 	-H 'Content-Type: application/json' -H "Origin: $ZD_URL" -H 'Sec-Fetch-Site: same-origin')
@@ -41,6 +46,9 @@ enroll-token)
 	;;
 servers)
 	rpc ServerService/ListServers '{}'
+	;;
+rpc)
+	rpc "$method" "$body"
 	;;
 cross-origin)
 	# Must be rejected with 403 (SameOrigin middleware).

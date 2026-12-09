@@ -153,7 +153,11 @@ func TestCheckFiles(t *testing.T) {
 			f.o.MigrationEnvPath = filepath.Join(f.dir, "migrate.env")
 			_ = os.WriteFile(f.o.MigrationEnvPath, []byte("X=1\n"), 0o640)
 			_ = os.Chmod(f.o.MigrationEnvPath, 0o640)
-		}, "migration env", LevelWarn, "expected 0600"},
+		}, "migration env", LevelError, "expected 0600"},
+		{"owner url in panel.env", func(t *testing.T, f *fixture) {
+			f.o.EnvPath = filepath.Join(f.dir, "panel.env")
+			_ = os.WriteFile(f.o.EnvPath, []byte("ZENITDECK_DATABASE_URL=postgres://app@h/db\nZENITDECK_MIGRATION_DATABASE_URL=postgres://owner:pw@h/db\n"), 0o640)
+		}, "environment file", LevelWarn, "readable by the panel user"},
 		{"migration env missing", func(t *testing.T, f *fixture) {
 			f.o.MigrationEnvPath = filepath.Join(f.dir, "nope.env")
 		}, "migration env", LevelError, "no such file"},

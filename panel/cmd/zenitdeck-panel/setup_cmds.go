@@ -32,10 +32,15 @@ const setupUsage = `  init --public-url URL [--behind-proxy | --tls-cert FILE --
                                  owner goes to migrate.env, mode 0600)
   healthcheck [--url URL] [--timeout 5s]
                                  probe GET /healthz of the local panel (container health)
-  check [--env-file FILE] [--migration-env-file FILE] [--skip-db]
+  check [--env-file FILE] [--migration-env-file FILE] [--skip-db] [--run-as USER]
                                  installation preflight: permissions, master key, TLS,
                                  releases, PostgreSQL/TimescaleDB, schema version and the
                                  migration/runtime database roles
+  --run-as USER (migrate, check; root only): read the schema owner's URL from the
+                                 root-only --migration-env-file (default
+                                 /etc/zenitdeck/migrate.env if present), then switch to
+                                 USER before doing anything else, so processes of USER
+                                 (the panel) never see that password (zenitdeck-panelctl)
 `
 
 // defaultEnvPath is the EnvironmentFile of the systemd installation.
@@ -175,7 +180,11 @@ func (e *env) check(ctx context.Context, args []string) error {
 	envPath := fs.String("env-file", "", "environment file whose permissions are checked (default "+defaultEnvPath+" if present)")
 	migEnvPath := fs.String("migration-env-file", "", "file with "+dbconn.MigrationEnv+" whose permissions are checked (default "+defaultMigrationEnvPath+" if present)")
 	skipDB := fs.Bool("skip-db", false, "do not connect to the database")
+	runAs := fs.String("run-as", "", "root only: read "+dbconn.MigrationEnv+" from --migration-env-file, then switch to this user")
 	if err := e.parse(fs, args); err != nil {
+		return err
+	}
+	if err := e.switchUser(*runAs, *migEnvPath); err != nil {
 		return err
 	}
 	var (
@@ -224,6 +233,41 @@ func (e *env) check(ctx context.Context, args []string) error {
 		return errors.New("preflight found errors")
 	}
 	return nil
+}
+
+// switchUser implements --run-as of migrate and check: as root, read the
+// schema owner's URL from the root-only migration env file (unless the
+// environment already has it), then drop to the given user. The URL never
+// enters the process environment, and the process stays non-dumpable, so
+// the panel's own user cannot read it from /proc either (docs/INSTALL.md 3.3).
+// Without runAs it does nothing.
+func (e *env) switchUser(runAs, migEnvPath string) error {
+	if runAs == "" {
+		return nil
+	}
+	if os.Geteuid() != 0 {
+		return usageError{"--run-as needs root (sudo zenitdeck-panelctl ...)"}
+	}
+	path := migEnvPath
+	if path == "" {
+		if _, err := os.Stat(defaultMigrationEnvPath); err == nil {
+			path = defaultMigrationEnvPath
+		}
+	}
+	if path != "" && e.getenv(dbconn.MigrationEnv) == "" {
+		url, err := setup.ReadRootOnlyEnv(path, dbconn.MigrationEnv)
+		if err != nil {
+			return err
+		}
+		saved := e.getenv
+		e.getenv = func(k string) string {
+			if k == dbconn.MigrationEnv {
+				return url
+			}
+			return saved(k)
+		}
+	}
+	return dropPrivileges(runAs)
 }
 
 // checkRoles checks the migration/runtime role separation; the migration

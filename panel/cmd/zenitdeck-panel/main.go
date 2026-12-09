@@ -3,8 +3,8 @@
 // Usage:
 //
 //	zenitdeck-panel [--config FILE] serve
-//	zenitdeck-panel [--config FILE] migrate
-//	zenitdeck-panel [--config FILE] admin create --username NAME --role admin|operator|readonly [--display-name NAME]
+//	zenitdeck-panel [--config FILE] migrate [--run-as USER [--migration-env-file FILE]]
+//	zenitdeck-panel [--config FILE] admin create --username NAME --role admin|operator|readonly [--display-name NAME] [--password-stdin]
 //	zenitdeck-panel gen-master-key
 //	zenitdeck-panel [--config FILE] audit verify
 //	zenitdeck-panel [--config FILE] keys show
@@ -77,11 +77,13 @@ func usage(w io.Writer) {
 
 commands:
   serve                          run the panel (applies migrations first)
-  migrate                        apply database migrations (with the role of
+  migrate [--run-as USER [--migration-env-file FILE]]
+                                 apply database migrations (with the role of
                                  ZENITDECK_MIGRATION_DATABASE_URL if set)
-  admin create --username NAME --role ROLE [--display-name NAME]
+  admin create --username NAME --role ROLE [--display-name NAME] [--password-stdin]
                                  create a local user with TOTP; the password is read
-                                 from ZENITDECK_ADMIN_PASSWORD or prompted for
+                                 from stdin (--password-stdin), ZENITDECK_ADMIN_PASSWORD
+                                 or prompted for
   gen-master-key                 print a new random master key (ZENITDECK_MASTER_KEY)
   audit verify                   verify the audit log hash chain
   keys show                      print the active and the staged action signing key
@@ -257,7 +259,16 @@ func (e *env) serve(ctx context.Context, args []string) error {
 }
 
 func (e *env) migrate(ctx context.Context, args []string) error {
-	if err := e.parse(e.newFlagSet("migrate"), args); err != nil {
+	fs := e.newFlagSet("migrate")
+	migEnvPath := fs.String("migration-env-file", "", "with --run-as: root-only file with "+dbconn.MigrationEnv+" (default "+defaultMigrationEnvPath+" if present)")
+	runAs := fs.String("run-as", "", "root only: read "+dbconn.MigrationEnv+" from --migration-env-file, then switch to this user")
+	if err := e.parse(fs, args); err != nil {
+		return err
+	}
+	if *migEnvPath != "" && *runAs == "" {
+		return usageError{"--migration-env-file needs --run-as"}
+	}
+	if err := e.switchUser(*runAs, *migEnvPath); err != nil {
 		return err
 	}
 	cfg, err := e.loadConfig()
@@ -305,6 +316,7 @@ func (e *env) admin(ctx context.Context, args []string) error {
 	username := fs.String("username", "", "login name (required)")
 	roleName := fs.String("role", "", "role: admin, operator or readonly (required)")
 	displayName := fs.String("display-name", "", "display name")
+	pwStdin := fs.Bool("password-stdin", false, "read the password from the first line of standard input (automation; keeps it out of argv and the environment)")
 	if err := e.parse(fs, args[1:]); err != nil {
 		return err
 	}
@@ -315,7 +327,7 @@ func (e *env) admin(ctx context.Context, args []string) error {
 	if err != nil {
 		return usageError{err.Error()}
 	}
-	password, err := e.readPassword()
+	password, err := e.readPassword(*pwStdin)
 	if err != nil {
 		return err
 	}
@@ -338,8 +350,20 @@ func (e *env) admin(ctx context.Context, args []string) error {
 	return nil
 }
 
-// readPassword takes the password from the environment or prompts twice without echo.
-func (e *env) readPassword() (string, error) {
+// readPassword takes the password from the first line of stdin (fromStdin),
+// the environment or prompts twice without echo.
+func (e *env) readPassword(fromStdin bool) (string, error) {
+	if fromStdin {
+		line, err := bufio.NewReader(io.LimitReader(e.stdin, 4096)).ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", fmt.Errorf("read password from stdin: %w", err)
+		}
+		pw := strings.TrimRight(line, "\r\n")
+		if pw == "" {
+			return "", errors.New("--password-stdin: no password on standard input")
+		}
+		return pw, nil
+	}
 	if pw := e.getenv(adminPasswordEnv); pw != "" {
 		return pw, nil
 	}

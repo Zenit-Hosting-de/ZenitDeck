@@ -186,7 +186,8 @@ CREATE EXTENSION IF NOT EXISTS timescaledb;         -- vor dem ersten Start des 
 ```
 
 - `ZENITDECK_DATABASE_URL` nennt `zenitdeck_app` (in `/etc/zenitdeck/panel.env`, liest der Dienst).
-- `ZENITDECK_MIGRATION_DATABASE_URL` nennt `zenitdeck` (in `/etc/zenitdeck/migrate.env`, `root:root 0600`). Nur `zenitdeck-panelctl migrate|check` und `zenitdeck-panel-backup`/`-restore` laden diese Datei, der Panel-Dienst nicht. `zenitdeck-panel init` schreibt sie, wenn die Variable gesetzt ist.
+- `ZENITDECK_MIGRATION_DATABASE_URL` nennt `zenitdeck` (in `/etc/zenitdeck/migrate.env`, `root:root 0600`). Nur `zenitdeck-panelctl migrate|check` und `zenitdeck-panel-backup`/`-restore` lesen diese Datei, der Panel-Dienst nicht. `zenitdeck-panel init` schreibt sie, wenn die Variable gesetzt ist.
+- Das Passwort des Eigentümers ist für den Benutzer `zenitdeck` nie lesbar, auch nicht während einer Migration: `zenitdeck-panelctl migrate|check` startet `zenitdeck-panel … --run-as zenitdeck` als root (Capability-Bounding-Set nur `CAP_SETUID CAP_SETGID`). Das Programm liest `migrate.env` selbst, wechselt vor jedem weiteren Schritt zu `zenitdeck` und bleibt „non-dumpable“: Die URL steht weder in der Prozessumgebung noch in argv oder den Unit-Eigenschaften (`systemctl show`), und ein kompromittierter Panel-Prozess (gleiche UID) kann sie nicht aus `/proc/<pid>/environ` oder dem Speicher lesen. `migrate.env` muss `root` gehören und darf für Gruppe und andere keine Rechte haben, sonst brechen `migrate` und `check` mit einem Fehler ab. Die Variable gehört nie in `panel.env` (für `zenitdeck` lesbar); `check` warnt in diesem Fall.
 - `zenitdeck-panel migrate` verbindet sich mit der Migrationsrolle, wendet die Migrationen und die TimescaleDB-Richtlinien (Retention, Kompression; nur der Eigentümer darf sie ändern) an und gibt danach der Laufzeitrolle ihre Rechte (`GRANT … ON ALL TABLES/SEQUENCES`, Standardrechte für neue Objekte; `goose_db_version` nur lesend; nie `TRUNCATE`). Der Befehl ist idempotent. `install-panel.sh` ruft ihn bei Installation und Update vor dem Start auf.
 - Ist die Variable beim Start gesetzt (Docker Compose), migriert `serve` zuerst mit der Migrationsrolle und läuft dann mit der Laufzeitrolle. Der Prozess kennt dann beide Passwörter; die Trennung schützt dort vor SQL-Injection, nicht vor einem kompromittierten Panel-Prozess.
 - Die Hintergrundjobs von TimescaleDB (Continuous Aggregates, Retention, Kompression) laufen als Eigentümer `zenitdeck`; neue Chunks gehören ebenfalls ihm, auch wenn die Laufzeitrolle die Zeilen schreibt.
@@ -303,7 +304,7 @@ Der Master-Key steht in einer eigenen Datei statt in `panel.env`, damit er nicht
 
 ### 4.4 Admin-Befehle ausführen
 
-Befehle wie `migrate`, `admin create`, `audit verify`, `keys …` brauchen die Datenbank-URL aus `panel.env` und den Master-Key. `zenitdeck-panelctl` führt sie über `systemd-run` als Benutzer `zenitdeck` mit demselben EnvironmentFile aus wie der Dienst, ohne die Secrets in eine Shell zu laden:
+Befehle wie `migrate`, `admin create`, `audit verify`, `keys …` brauchen die Datenbank-URL aus `panel.env` und den Master-Key. `zenitdeck-panelctl` führt sie über `systemd-run` als Benutzer `zenitdeck` mit demselben EnvironmentFile aus wie der Dienst, ohne die Secrets in eine Shell zu laden (`migrate` und `check` starten als root und wechseln nach dem Lesen von `migrate.env` zu `zenitdeck`, Abschnitt 3.3). Für `admin create` ohne Terminal wird `ZENITDECK_ADMIN_PASSWORD` über eine Pipe übergeben (`admin create --password-stdin`), nicht als Umgebungsvariable der Unit:
 
 ```bash
 sudo zenitdeck-panelctl check
@@ -551,14 +552,16 @@ sudo journalctl -u zenitdeck-panel-backup
 
 ### 10.3 Wiederherstellung (VM)
 
-1. Neue VM nach Abschnitt 3 und 4 aufsetzen **ohne** sie zu starten (`install-panel.sh --no-start`), dann den **ursprünglichen** Master-Key nach `/etc/zenitdeck/master.key` legen (`root:zenitdeck 0640`) und `panel.json`/`panel.env`/`tls/` aus `config.tar.gz` übernehmen.
+1. Neue VM nach Abschnitt 3 und 4 aufsetzen **ohne** sie zu starten (`install-panel.sh --no-start`), dann den **ursprünglichen** Master-Key nach `/etc/zenitdeck/master.key` legen (`root:zenitdeck 0640`) und `panel.json`/`panel.env`/`tls/` (bei getrennten Rollen auch `migrate.env`, `root:root 0600`) aus `config.tar.gz` übernehmen. `config.tar.gz` enthält damit das Passwort des Schema-Eigentümers: das Backup-Verzeichnis ist `0700 root`, Kopien entsprechend schützen.
 2. Leere Datenbank mit derselben Rolle anlegen, TimescaleDB in **derselben Version** wie in `meta.txt` (`CREATE EXTENSION timescaledb VERSION '…'`).
 3. Wiederherstellen; für TimescaleDB braucht das Script eine Superuser-Verbindung zur Zieldatenbank (`timescaledb_pre_restore()`/`post_restore()`):
    ```bash
-   read -rs ADMINURL     # z. B. postgres://postgres:…@127.0.0.1/zenitdeck
-   sudo env ZENITDECK_RESTORE_ADMIN_URL="$ADMINURL" zenitdeck-panel-restore --yes /var/backups/zenitdeck/<Zeitstempel>
+   read -rs ZENITDECK_RESTORE_ADMIN_URL && export ZENITDECK_RESTORE_ADMIN_URL   # z. B. postgres://postgres:…@127.0.0.1/zenitdeck
+   sudo --preserve-env=ZENITDECK_RESTORE_ADMIN_URL zenitdeck-panel-restore --yes /var/backups/zenitdeck/<Zeitstempel>
+   unset ZENITDECK_RESTORE_ADMIN_URL
    ```
-4. `sudo zenitdeck-panelctl audit verify && sudo zenitdeck-panelctl check`, dann `sudo systemctl enable --now zenitdeck-panel`.
+   Die URL steht so nur in der Umgebung, nie in einer Befehlszeile (`sudo env VAR=…` zeigt sie in der Prozessliste). Backup und Restore übergeben Passwörter an `pg_dump`/`psql`/`pg_restore` als `PGPASSWORD` und nur die URL ohne Passwort als `--dbname`.
+4. `sudo zenitdeck-panelctl migrate && sudo zenitdeck-panelctl audit verify && sudo zenitdeck-panelctl check`, dann `sudo systemctl enable --now zenitdeck-panel`.
 
 Agents verbinden sich danach von selbst wieder: CA und Signierschlüssel liegen in der Datenbank. Daten, die nach dem Backup entstanden sind (neu registrierte Server, Audit-Einträge), fehlen; solche Server neu registrieren.
 

@@ -75,15 +75,22 @@ func CheckFiles(cfg config.Config, o CheckOptions) []Finding {
 			}
 		}
 	}
-	if o.EnvPath != "" {
-		checkSecretFile(add, "environment file", o.EnvPath)
+	if o.EnvPath != "" && checkSecretFile(add, "environment file", o.EnvPath) {
+		// The service's EnvironmentFile is readable by the panel user: the schema
+		// owner's URL does not belong there (docs/INSTALL.md 3.3).
+		if b, err := os.ReadFile(o.EnvPath); err == nil { // #nosec G304 -- configured path
+			if _, ok := parseEnvValue(b, migrationEnvKey); ok {
+				add(LevelWarn, "environment file", "%s sets %s: the schema owner's password is readable by the panel user; move it to migrate.env (0600 root:root, read by zenitdeck-panelctl migrate|check)", o.EnvPath, migrationEnvKey)
+			}
+		}
 	}
 	if o.MigrationEnvPath != "" {
 		// The owner's password: not for the panel's group (docs/INSTALL.md 3.3).
+		// zenitdeck-panelctl refuses such a file (ReadRootOnlyEnv).
 		if fi, err := os.Stat(o.MigrationEnvPath); err != nil {
 			add(LevelError, "migration env", "%v", err)
 		} else if perm := fi.Mode().Perm(); perm&0o077 != 0 {
-			add(LevelWarn, "migration env", "%s has mode %04o; expected 0600 root:root (it holds the password of the schema owner)", o.MigrationEnvPath, perm)
+			add(LevelError, "migration env", "%s has mode %04o; expected 0600 root:root (it holds the password of the schema owner)", o.MigrationEnvPath, perm)
 		} else {
 			add(LevelOK, "migration env", "%s", o.MigrationEnvPath)
 		}

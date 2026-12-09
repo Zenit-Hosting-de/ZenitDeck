@@ -655,21 +655,32 @@ repo_gpgcheck=1"
 
 set_migration_env() { # write ZENITDECK_MIGRATION_DATABASE_URL into migrate.env (root only)
 	local f=$CONF_DIR/migrate.env
-	{
+	# Written straight to $f.new with umask 077: no copy of the owner's password in
+	# $work (which the panel user may traverse during the release import).
+	rm -f -- "$f.new"
+	(
+		umask 077
 		printf '# ZenitDeck schema owner, written by install-panel.sh. Mode 0600 root:root.\n'
-		printf '# Only "zenitdeck-panelctl migrate|check" and the backup load it; the panel service\n'
-		printf '# runs with ZENITDECK_DATABASE_URL (panel.env), a role with DML privileges only.\n'
+		printf '# Only "zenitdeck-panelctl migrate|check" (read as root, the panel binary then\n'
+		printf '# switches to the panel user) and the backup read it; the panel service runs with\n'
+		printf '# ZENITDECK_DATABASE_URL (panel.env), a role with DML privileges only.\n'
 		printf 'ZENITDECK_MIGRATION_DATABASE_URL=%s\n' "$mig_url"
-	} >"$work/migrate.env"
-	install -m 0600 -o root -g root "$work/migrate.env" "$f.new"
+	) >"$f.new"
+	chown root:root "$f.new"
+	chmod 0600 "$f.new"
 	mv -f -- "$f.new" "$f"
 	say "migration role URL written to $f"
 }
 set_env_url() { # write ZENITDECK_DATABASE_URL into an existing panel.env that lacks it
 	local f=$CONF_DIR/panel.env
-	grep -v '^ZENITDECK_DATABASE_URL=' "$f" >"$work/panel.env" || true
-	printf 'ZENITDECK_DATABASE_URL=%s\n' "$db_url" >>"$work/panel.env"
-	install -m 0640 -o root -g "$SVC_USER" "$work/panel.env" "$f.new"
+	rm -f -- "$f.new"
+	(
+		umask 077
+		grep -v '^ZENITDECK_DATABASE_URL=' "$f" || true
+		printf 'ZENITDECK_DATABASE_URL=%s\n' "$db_url"
+	) >"$f.new"
+	chown root:"$SVC_USER" "$f.new"
+	chmod 0640 "$f.new"
 	mv -f -- "$f.new" "$f"
 	say "database URL written to $f"
 }
@@ -775,7 +786,7 @@ create_admin() { # create_admin CMD...: runs CMD --username U --role admin
 	printf '\nCreating administrator %s. Add the TOTP secret shown below to an authenticator\napp right away (TOTP is mandatory, it is shown only once).\n' "$u"
 	for tries in 1 2 3; do
 		if [ -n "${ZENITDECK_ADMIN_PASSWORD:-}" ]; then
-			"$@" --username "$u" --role admin && return 0
+			ZENITDECK_ADMIN_PASSWORD=$ZENITDECK_ADMIN_PASSWORD "$@" --username "$u" --role admin && return 0
 			return 1
 		fi
 		"$@" --username "$u" --role admin </dev/tty >/dev/tty 2>&1 && return 0
@@ -927,6 +938,11 @@ fi
 
 db_url=${ZENITDECK_DATABASE_URL:-}
 mig_url=${ZENITDECK_MIGRATION_DATABASE_URL:-} mig_new=0
+# From here on the credentials given in the environment stay shell variables: they
+# must not be inherited by the commands below, some of which run as the panel user
+# (runuser ... releases import/healthcheck), whose /proc/<pid>/environ the panel
+# could read. Each is passed on explicitly where it is needed.
+export -n ZENITDECK_DATABASE_URL ZENITDECK_MIGRATION_DATABASE_URL ZENITDECK_ADMIN_PASSWORD 2>/dev/null || true
 [ "$local_db" -eq 0 ] || setup_local_db
 
 pg_major_warning() {
@@ -989,10 +1005,14 @@ if [ ! -f "$CONF_DIR/panel.json" ]; then
 	init_args=(--config "$CONF_DIR/panel.json" init --public-url "$public_url" --group "$SVC_USER" --user "$SVC_USER" --releases-dir "$RELEASES_DIR")
 	[ "$behind_proxy" -eq 1 ] && init_args+=(--behind-proxy)
 	[ -n "$tls_cert" ] && init_args+=(--tls-cert "$tls_cert" --tls-key "$tls_key")
-	# init reads ZENITDECK_DATABASE_URL from the environment (not from argv) and
-	# writes it to panel.env.
+	# init reads ZENITDECK_DATABASE_URL from the environment (not from argv, also not
+	# from the argv of an "env VAR=..." wrapper) and writes it to panel.env.
 	# migrate.env is written below (set_migration_env).
-	env -u ZENITDECK_MIGRATION_DATABASE_URL ZENITDECK_DATABASE_URL="$db_url" "$BIN" "${init_args[@]}" >/dev/null
+	(
+		unset ZENITDECK_MIGRATION_DATABASE_URL
+		export ZENITDECK_DATABASE_URL="$db_url"
+		exec "$BIN" "${init_args[@]}"
+	) >/dev/null
 	say "created $CONF_DIR/panel.json, panel.env and master.key"
 	[ "$no_admin" -eq 1 ] || touch "$admin_pending"
 fi
@@ -1008,11 +1028,16 @@ write_pin "$CONF_DIR"
 
 if [ "$have_agents" -eq 1 ]; then
 	say "importing the signed agent release"
-	chgrp "$SVC_USER" "$work" "$work/$agents_asset"
-	chmod 0750 "$work"
-	chmod 0640 "$work/$agents_asset"
+	# Only a dedicated subdirectory is opened to the panel user; $work itself gets
+	# search permission only (0710), so the user cannot list it and reads nothing but
+	# the release tarball (auth.hdr and the like stay private).
+	install -d -m 0750 -o root -g "$SVC_USER" "$work/import"
+	install -m 0640 -o root -g "$SVC_USER" "$work/$agents_asset" "$work/import/$agents_asset"
+	chgrp "$SVC_USER" "$work"
+	chmod 0710 "$work"
 	runuser -u "$SVC_USER" -- "$BIN" --config "$CONF_DIR/panel.json" releases import \
-		--fingerprint "$fingerprint" "$work/$agents_asset"
+		--fingerprint "$fingerprint" "$work/import/$agents_asset"
+	chmod 0700 "$work"
 else
 	warn "$agents_asset not available: import it later with zenitdeck-panelctl releases import (install.sh answers 503 until then)"
 fi

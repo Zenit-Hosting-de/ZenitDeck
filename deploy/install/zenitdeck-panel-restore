@@ -17,7 +17,9 @@
 #     string of a superuser to the TARGET database (timescaledb_pre_restore() and
 #     timescaledb_post_restore() stop/start background workers, which needs a
 #     superuser), e.g.:
-#       sudo env ZENITDECK_RESTORE_ADMIN_URL='postgres://postgres:PASSWORD@127.0.0.1/zenitdeck' zenitdeck-panel-restore ...
+#       read -rs ZENITDECK_RESTORE_ADMIN_URL && export ZENITDECK_RESTORE_ADMIN_URL
+#       sudo --preserve-env=ZENITDECK_RESTORE_ADMIN_URL zenitdeck-panel-restore ...
+#     (not "sudo env VAR=URL ...": that puts the password into the process list)
 #
 # Usage (as root):
 #   zenitdeck-panel-restore --yes [--stop] /var/backups/zenitdeck/<timestamp>
@@ -32,6 +34,39 @@ envfile=${ZENITDECK_ENV_FILE:-$conf_dir/panel.env}
 migenv=${ZENITDECK_MIGRATION_ENV_FILE:-$conf_dir/migrate.env}
 yes=0 stop=0 dir=""
 
+# split_url URL: split a postgres:// URL into the URL without its password (url_nopw)
+# and the decoded password (url_pw), so that the password is passed to pg_dump/psql
+# in their environment (PGPASSWORD; root's process environment is readable only by
+# root) instead of their argv (/proc/<pid>/cmdline is readable by every local user,
+# including the panel's). Other formats are left unchanged.
+split_url() {
+	local url=$1 scheme rest authority tail userinfo hosts user pass
+	url_nopw=$url url_pw=""
+	case "$url" in postgres://* | postgresql://*) ;; *) return 0 ;; esac
+	scheme=${url%%://*}
+	rest=${url#*://}
+	authority=${rest%%[/?]*}
+	tail=${rest:${#authority}}
+	[[ $authority == *@* ]] || return 0
+	userinfo=${authority%@*}
+	hosts=${authority##*@}
+	[[ $userinfo == *:* ]] || return 0
+	user=${userinfo%%:*}
+	pass=${userinfo#*:}
+	pass=${pass//\\/\\\\}
+	printf -v url_pw '%b' "${pass//%/\\x}"
+	url_nopw="$scheme://$user@$hosts$tail"
+}
+# pgrun PASSWORD CMD...: run CMD with PGPASSWORD (if any) in its environment only.
+pgrun() {
+	local pw=$1
+	shift
+	if [ -n "$pw" ]; then
+		PGPASSWORD=$pw "$@"
+	else
+		"$@"
+	fi
+}
 die() {
 	printf 'zenitdeck-panel-restore: %s\n' "$*" >&2
 	exit 1
@@ -40,7 +75,7 @@ while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--yes) yes=1; shift ;;
 	--stop) stop=1; shift ;;
-	-h | --help) sed -n '2,29p' "$0"; exit 0 ;;
+	-h | --help) sed -n '2,28p' "$0"; exit 0 ;;
 	-*) die "unknown option $1" ;;
 	*) [ -z "$dir" ] || die "only one backup directory"; dir=$1; shift ;;
 	esac
@@ -75,9 +110,14 @@ fi
 db_url=${db_url#\"}
 db_url=${db_url%\"}
 [ -n "$db_url" ] || die "ZENITDECK_DATABASE_URL is not set in $envfile"
-q() { psql --no-password --no-psqlrc -v ON_ERROR_STOP=1 -At --dbname="$db_url" -c "$1"; }
-admin_url=${ZENITDECK_RESTORE_ADMIN_URL:-}
-qa() { psql --no-password --no-psqlrc -v ON_ERROR_STOP=1 -At --dbname="$admin_url" -c "$1"; }
+# Passwords go to psql/pg_restore as PGPASSWORD, never in argv (split_url).
+split_url "$db_url"
+db_url=$url_nopw db_pw=$url_pw
+split_url "${ZENITDECK_RESTORE_ADMIN_URL:-}"
+admin_url=$url_nopw admin_pw=$url_pw
+unset ZENITDECK_RESTORE_ADMIN_URL
+q() { pgrun "$db_pw" psql --no-password --no-psqlrc -v ON_ERROR_STOP=1 -At --dbname="$db_url" -c "$1"; }
+qa() { pgrun "$admin_pw" psql --no-password --no-psqlrc -v ON_ERROR_STOP=1 -At --dbname="$admin_url" -c "$1"; }
 
 tables=$(q "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
 [ "$tables" = 0 ] || die "the target database is not empty ($tables tables in schema public); restore into a new, empty database"
@@ -115,12 +155,14 @@ if [ "$restoring" -eq 1 ]; then
 	# create tables in: restore as superuser and keep the original owners (the panel
 	# role must exist under the same name as at backup time).
 	restore_args=(--dbname="$admin_url")
+	restore_pw=$admin_pw
 else
 	# Plain PostgreSQL: restore as the panel role (the schema owner with separate
 	# roles), which then owns every object.
 	restore_args=(--no-owner --dbname="$db_url")
+	restore_pw=$db_pw
 fi
-pg_restore --no-password --exit-on-error --use-list="$list" "${restore_args[@]}" "$dir/panel.dump" ||
+pgrun "$restore_pw" pg_restore --no-password --exit-on-error --use-list="$list" "${restore_args[@]}" "$dir/panel.dump" ||
 	die "pg_restore failed; drop and recreate the database before retrying"
 post
 restoring=0

@@ -30,6 +30,39 @@ envfile=${ZENITDECK_ENV_FILE:-$conf_dir/panel.env}
 migenv=${ZENITDECK_MIGRATION_ENV_FILE:-$conf_dir/migrate.env}
 bin=${ZENITDECK_PANEL_BIN:-/usr/local/bin/zenitdeck-panel}
 
+# split_url URL: split a postgres:// URL into the URL without its password (url_nopw)
+# and the decoded password (url_pw), so that the password is passed to pg_dump/psql
+# in their environment (PGPASSWORD; root's process environment is readable only by
+# root) instead of their argv (/proc/<pid>/cmdline is readable by every local user,
+# including the panel's). Other formats are left unchanged.
+split_url() {
+	local url=$1 scheme rest authority tail userinfo hosts user pass
+	url_nopw=$url url_pw=""
+	case "$url" in postgres://* | postgresql://*) ;; *) return 0 ;; esac
+	scheme=${url%%://*}
+	rest=${url#*://}
+	authority=${rest%%[/?]*}
+	tail=${rest:${#authority}}
+	[[ $authority == *@* ]] || return 0
+	userinfo=${authority%@*}
+	hosts=${authority##*@}
+	[[ $userinfo == *:* ]] || return 0
+	user=${userinfo%%:*}
+	pass=${userinfo#*:}
+	pass=${pass//\\/\\\\}
+	printf -v url_pw '%b' "${pass//%/\\x}"
+	url_nopw="$scheme://$user@$hosts$tail"
+}
+# pgrun PASSWORD CMD...: run CMD with PGPASSWORD (if any) in its environment only.
+pgrun() {
+	local pw=$1
+	shift
+	if [ -n "$pw" ]; then
+		PGPASSWORD=$pw "$@"
+	else
+		"$@"
+	fi
+}
 die() {
 	printf 'zenitdeck-panel-backup: %s\n' "$*" >&2
 	exit 1
@@ -40,7 +73,7 @@ while [ "$#" -gt 0 ]; do
 	--dest) [ "$#" -ge 2 ] || die "--dest needs a value"; dest=$2; shift 2 ;;
 	--keep) [ "$#" -ge 2 ] || die "--keep needs a value"; keep=$2; shift 2 ;;
 	--with-releases) with_releases=1; shift ;;
-	-h | --help) sed -n '2,24p' "$0"; exit 0 ;;
+	-h | --help) sed -n '2,21p' "$0"; exit 0 ;;
 	*) die "unknown option $1" ;;
 	esac
 done
@@ -66,10 +99,12 @@ fi
 db_url=${db_url#\"}
 db_url=${db_url%\"}
 [ -n "$db_url" ] || die "ZENITDECK_DATABASE_URL is not set in $envfile"
-# The URL is passed to pg_dump/psql as --dbname, so it is visible in this host's process
-# list while the backup runs. On a dedicated panel VM that is acceptable; to avoid a
-# password altogether use peer authentication over the local socket
+# pg_dump/psql get the URL without its password as --dbname and the password as
+# PGPASSWORD: the schema owner's password is never in a process list. Without a
+# password at all: peer authentication over the local socket
 # (postgres:///zenitdeck?host=/run/postgresql) or a ~/.pgpass of root.
+split_url "$db_url"
+db_url=$url_nopw db_pw=$url_pw
 
 ts=$(date -u +%Y%m%dT%H%M%SZ)
 target="$dest/$ts"
@@ -80,7 +115,7 @@ fail() {
 	die "$*"
 }
 
-pg_dump --format=custom --compress=6 --no-password --file="$target/panel.dump" --dbname="$db_url" ||
+pgrun "$db_pw" pg_dump --format=custom --compress=6 --no-password --file="$target/panel.dump" --dbname="$db_url" ||
 	fail "pg_dump failed"
 
 tar -C "$(dirname "$conf_dir")" --exclude="$(basename "$conf_dir")/master.key" --exclude='*.key.new' \
@@ -97,7 +132,7 @@ fi
 {
 	printf 'created=%s\n' "$ts"
 	printf 'panel=%s\n' "$("$bin" version 2>/dev/null || echo unknown)"
-	psql --no-password --no-psqlrc -At --dbname="$db_url" -c \
+	pgrun "$db_pw" psql --no-password --no-psqlrc -At --dbname="$db_url" -c \
 		"SELECT 'postgres=' || current_setting('server_version')
 		 UNION ALL SELECT 'timescaledb=' || coalesce((SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'), 'none')
 		 UNION ALL SELECT 'schema=' || coalesce((SELECT max(version_id)::text FROM goose_db_version WHERE is_applied), 'none')" ||

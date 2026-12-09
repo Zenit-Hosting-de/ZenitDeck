@@ -13,14 +13,20 @@
 #   zenitdeck-panelctl check
 #   zenitdeck-panelctl releases import --fingerprint sha256:<hex> /path/to/zenitdeck-agent-releases-<version>.tar.gz
 #
-# "migrate" and "check" also load /etc/zenitdeck/migrate.env (root only, if present):
+# "migrate" and "check" also use /etc/zenitdeck/migrate.env (root only, if present):
 # ZENITDECK_MIGRATION_DATABASE_URL of the role that owns the schema; the service
-# itself runs with the DML-only role of panel.env (docs/INSTALL.md 3.3).
+# itself runs with the DML-only role of panel.env (docs/INSTALL.md 3.3). That URL
+# must never become visible to the panel user: for these two commands the binary
+# starts as root (only CAP_SETUID/CAP_SETGID), reads the file itself
+# ("--run-as zenitdeck"), then switches to the panel user and stays non-dumpable.
+# The URL is never in the environment, argv or the unit's properties, and a
+# compromised panel (same uid) cannot read it from /proc.
 #
 # Environment overrides (rarely needed): ZENITDECK_PANEL_BIN, ZENITDECK_CONFIG,
 # ZENITDECK_ENV_FILE, ZENITDECK_MIGRATION_ENV_FILE, ZENITDECK_USER.
 # ZENITDECK_ADMIN_PASSWORD is passed on to "admin create" (automation only;
-# otherwise the password is prompted for).
+# otherwise the password is prompted for) on stdin, not as an environment variable
+# of the transient unit ("systemctl show" would list it for every local user).
 set -euo pipefail
 
 bin=${ZENITDECK_PANEL_BIN:-/usr/local/bin/zenitdeck-panel}
@@ -35,7 +41,7 @@ die() {
 }
 
 [ "$#" -gt 0 ] || {
-	sed -n '2,24p' "$0" >&2
+	sed -n '2,29p' "$0" >&2
 	exit 2
 }
 [ "$(id -u)" -eq 0 ] || die "must run as root (sudo zenitdeck-panelctl ...)"
@@ -45,7 +51,6 @@ command -v systemd-run >/dev/null 2>&1 || die "systemd-run not found"
 getent passwd "$user" >/dev/null || die "user $user does not exist"
 
 props=(
-	--uid="$user" --gid="$user"
 	--property=UMask=0077
 	--property=NoNewPrivileges=yes
 	--property=ProtectSystem=strict
@@ -59,29 +64,45 @@ props=(
 if [ -f "$envfile" ]; then
 	props+=(--property=EnvironmentFile="$envfile")
 fi
-# The schema owner's URL only for the commands that need it. systemd reads the file
-# as root, so it stays unreadable for the panel user.
+cmd=("$@")
 case "$1" in
 migrate | check)
-	[ ! -f "$migenv" ] || props+=(--property=EnvironmentFile="$migenv")
+	# The schema owner's URL (docs/INSTALL.md 3.3): the binary reads migrate.env as
+	# root and switches to $user before it does anything else (--run-as). The bounding
+	# set leaves root nothing but the user switch (no CAP_DAC_OVERRIDE: it reads only
+	# root's own files before the switch).
+	props+=(--property="CapabilityBoundingSet=CAP_SETUID CAP_SETGID")
+	cmd=("$1" --run-as "$user")
+	[ ! -f "$migenv" ] || cmd+=(--migration-env-file "$migenv")
+	cmd+=("${@:2}")
+	;;
+*)
+	# Arguments that name files (e.g. a release tarball for "releases import") must
+	# be readable by the panel user; ProtectHome hides /root and /home.
+	props+=(--uid="$user" --gid="$user")
 	;;
 esac
-# Non-interactive "admin create": systemd-run copies the value of a bare
-# --setenv=NAME from its own environment, so the password never reaches argv.
-if [ -n "${ZENITDECK_ADMIN_PASSWORD:-}" ]; then
-	props+=(--setenv=ZENITDECK_ADMIN_PASSWORD)
-fi
-# Arguments that name files (e.g. a release tarball for "releases import") must
-# be readable by the panel user; ProtectHome hides /root and /home.
-if [ -t 0 ] && [ -t 1 ]; then
+admin_create=0
+[ "$#" -ge 2 ] && [ "$1" = admin ] && [ "$2" = create ] && admin_create=1
+if [ "$admin_create" -eq 1 ] && [ -n "${ZENITDECK_ADMIN_PASSWORD:-}" ]; then
+	# Non-interactive "admin create": the password goes through a pipe (printf is a
+	# builtin, so it is in no argv), not through --setenv (unit property).
+	props+=(--pipe)
+	cmd+=(--password-stdin)
+elif [ -t 0 ] && [ -t 1 ]; then
 	props+=(--pty) # password prompts of "admin create" need a terminal
 else
 	props+=(--pipe)
 fi
-if [ "$#" -ge 2 ] && [ "$1" = admin ] && [ "$2" = create ]; then
-	systemd-run "${props[@]}" -- "$bin" --config "$config" "$@"
+if [ "$admin_create" -eq 1 ]; then
+	if [ -n "${ZENITDECK_ADMIN_PASSWORD:-}" ]; then
+		printf '%s\n' "$ZENITDECK_ADMIN_PASSWORD" |
+			systemd-run "${props[@]}" -- "$bin" --config "$config" "${cmd[@]}"
+	else
+		systemd-run "${props[@]}" -- "$bin" --config "$config" "${cmd[@]}"
+	fi
 	# The first administrator exists now: install-panel.sh must not ask for one again.
 	rm -f -- "$(dirname -- "$config")/.admin-pending"
 	exit 0
 fi
-exec systemd-run "${props[@]}" -- "$bin" --config "$config" "$@"
+exec systemd-run "${props[@]}" -- "$bin" --config "$config" "${cmd[@]}"

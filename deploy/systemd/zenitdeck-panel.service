@@ -7,6 +7,10 @@
 # /etc/zenitdeck/panel.env (0640 root:zenitdeck) holds only ZENITDECK_DATABASE_URL;
 # the master key lives in /etc/zenitdeck/master.key (secrets.master_key_file in
 # panel.json, 0640 root:zenitdeck). Secrets are never stored in panel.json.
+# With separate database roles the schema owner's URL lives in
+# /etc/zenitdeck/migrate.env (0600 root:root) and is never given to this service:
+# do not add it as EnvironmentFile here or put it into panel.env (the zenitdeck user
+# could read it). Migrations run via "zenitdeck-panelctl migrate" (docs/INSTALL.md 3.3).
 
 [Unit]
 Description=ZenitDeck panel
