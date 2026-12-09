@@ -1,5 +1,15 @@
+import { Code, ConnectError } from '@connectrpc/connect';
 import { PluginMemberOperation } from '../../../gen/zenitdeck/api/v1/clusterplugins_pb';
-import { planView, prettyJson, stepKindText, toProtoOperation, toggledSet } from './plan-model';
+import {
+  labelTexts,
+  matchesServerFilter,
+  planStaleReason,
+  planView,
+  prettyJson,
+  stepKindText,
+  toProtoOperation,
+  toggledSet,
+} from './plan-model';
 import { pveJoinPlan, pveRemovePlan } from './testing';
 import { TEXTE } from '../../i18n/texte';
 
@@ -78,5 +88,88 @@ describe('plan model', () => {
     expect([...b]).toEqual(['x', 'y']);
     expect([...toggledSet(b, 'x', false)]).toEqual(['y']);
     expect([...a]).toEqual(['x']);
+  });
+
+  describe('planStaleReason', () => {
+    const plain = { destructive: false, needsSecret: false };
+    const err = (msg: string, code: Code) => new ConnectError(msg, code);
+
+    it.each([
+      [
+        'destructive plan: confirm_name must be the cluster name',
+        Code.FailedPrecondition,
+        plain,
+        'destructive',
+      ],
+      ['a destructive plan requires the role admin', Code.PermissionDenied, plain, 'destructive'],
+      ['the plan needs pve_root_password', Code.InvalidArgument, plain, 'secret'],
+      ['plan: removing node-03 would lose quorum', Code.FailedPrecondition, plain, 'changed'],
+      [
+        'plan: removing node-03 would lose quorum',
+        Code.FailedPrecondition,
+        { destructive: true, needsSecret: true },
+        'changed',
+      ],
+    ] as const)('%s -> %s', (msg, code, shown, reason) => {
+      expect(planStaleReason(err(msg, code), shown)).toBe(reason);
+    });
+
+    it.each([
+      // The shown plan already asked for it: a new plan would not help.
+      [
+        'destructive plan: confirm_name must be the cluster name',
+        Code.FailedPrecondition,
+        { destructive: true, needsSecret: false },
+      ],
+      [
+        'a destructive plan requires the role admin',
+        Code.PermissionDenied,
+        { destructive: true, needsSecret: false },
+      ],
+      [
+        'the plan needs pve_root_password',
+        Code.InvalidArgument,
+        { destructive: false, needsSecret: true },
+      ],
+      ['a plan is already queued or running for this cluster', Code.FailedPrecondition, plain],
+      ['fresh second factor required', Code.PermissionDenied, plain],
+      ['plan: x', Code.Unavailable, plain],
+    ] as const)('%s is not stale', (msg, code, shown) => {
+      expect(planStaleReason(err(msg, code), shown)).toBeUndefined();
+    });
+
+    it('ignores other errors', () => {
+      expect(planStaleReason(new Error('plan: x'), plain)).toBeUndefined();
+    });
+  });
+
+  describe('server filter', () => {
+    const web = { name: 'Web-01', labels: { env: 'prod', Role: 'Frontend' } };
+    const db = { name: 'db-01', labels: { env: 'dev' } };
+    const bare = { name: 'bare' };
+
+    it.each([
+      ['', [web, db, bare]],
+      ['   ', [web, db, bare]],
+      ['web', [web]],
+      ['01', [web, db]],
+      ['env=prod', [web]],
+      ['ENV=pr', [web]],
+      ['env=', [web, db]],
+      ['role=frontend', [web]],
+      ['prod', [web]],
+      ['front', [web]],
+      ['01 env=dev', [db]],
+      ['env=prod db', []],
+      ['=prod', []],
+      ['bar', [bare]],
+    ])('"%s"', (query, expected) => {
+      expect([web, db, bare].filter((s) => matchesServerFilter(s, query))).toEqual(expected);
+    });
+
+    it('label texts are sorted key=value pairs', () => {
+      expect(labelTexts({ z: '1', a: '', env: 'prod' })).toEqual(['a', 'env=prod', 'z=1']);
+      expect(labelTexts(undefined)).toEqual([]);
+    });
   });
 });

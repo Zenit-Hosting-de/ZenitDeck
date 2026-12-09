@@ -178,7 +178,7 @@ export function pveJoinPlan(overrides: MessageInitShape<typeof PluginPlanSchema>
 }
 
 /** A destructive Proxmox VE removal plan (pvecm delnode on a remaining node). */
-export function pveRemovePlan(): PluginPlan {
+export function pveRemovePlan(overrides: MessageInitShape<typeof PluginPlanSchema> = {}): PluginPlan {
   return create(PluginPlanSchema, {
     clusterType: 'proxmox',
     operation: 'remove',
@@ -188,5 +188,6 @@ export function pveRemovePlan(): PluginPlan {
       { name: 'delnode-pve3', batch: 0, kind: 'agent', serverId: 'srv-1', actionJson: '{"pve":{"op":"delnode","node":"pve3"}}' },
       { name: 'membership-node-03', batch: 1, kind: 'membership_remove', serverId: 'srv-3' },
     ],
-  });
+    ...overrides,
+  } as MessageInitShape<typeof PluginPlanSchema>);
 }

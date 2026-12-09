@@ -6376,6 +6376,14 @@ export const TEXTE = {
       alleAuswaehlen: 'Alle auswählen',
       ausgewaehlt: (n: number) => (n === 1 ? '1 Server ausgewählt' : `${n} Server ausgewählt`),
       keineAuswahl: 'Wähle mindestens einen Server.',
+      filter: 'Server filtern',
+      filterHinweis: 'Nach Name oder Label, mehrere Begriffe mit Leerzeichen, z. B. web env=prod.',
+      filterKeineTreffer: 'Kein Server passt zum Filter.',
+      filterAngezeigt: (n: number, gesamt: number) => `${n} von ${gesamt} Servern angezeigt`,
+      filterAusgeblendet: (n: number) =>
+        n === 1
+          ? '1 ausgewählter Server ist durch den Filter ausgeblendet und wird mitgeplant.'
+          : `${n} ausgewählte Server sind durch den Filter ausgeblendet und werden mitgeplant.`,
       rollen: 'Rollen',
       rollenHinweis: (max: number) =>
         `Cluster-Rollen der neuen Mitglieder je nach Typ, durch Komma getrennt, höchstens ${max}. Leer lässt das Plugin entscheiden.`,
@@ -6424,6 +6432,17 @@ export const TEXTE = {
       nameFalsch: 'Der Name stimmt nicht überein.',
       fehlerPlan: 'Der Plan konnte nicht erstellt werden.',
       fehlerAusfuehren: 'Der Plan konnte nicht gestartet werden.',
+      veraltetTitel: 'Der Plan hat sich seit der Anzeige geändert.',
+      veraltet: {
+        destructive:
+          'Der Zustand des Clusters hat sich geändert: Der Plan ist jetzt destruktiv und braucht die Rolle Admin, den Cluster-Namen und eine frische Zwei-Faktor-Bestätigung. Erstelle den Plan neu und prüfe ihn.',
+        secret:
+          'Der Zustand des Clusters hat sich geändert: Ein Schritt braucht jetzt das Root-Passwort eines bestehenden Proxmox-Nodes. Erstelle den Plan neu und prüfe ihn.',
+        changed:
+          'Das Panel hat den Plan beim Ausführen neu berechnet und abgelehnt, weil sich der Zustand des Clusters geändert hat. Erstelle den Plan neu, um den aktuellen Stand zu sehen.',
+      } as Record<'destructive' | 'secret' | 'changed', string>,
+      neuPlanen: 'Plan neu erstellen',
+      neuGeplant: 'Der Plan wurde neu erstellt. Prüfe ihn, bevor du ihn ausführst.',
       gestartet: 'Der Plan läuft als Auftrag.',
       erfolg: 'Die Mitgliedschaft des Clusters wurde geändert.',
       laeuftWeiter: 'Der Auftrag läuft im Hintergrund weiter.',

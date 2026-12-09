@@ -4,6 +4,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormField, form, submit, validate } from '@angular/forms/signals';
 import {
   ZAlert,
+  ZAlertAction,
   ZBadge,
   ZButton,
   ZCheckbox,
@@ -12,6 +13,7 @@ import {
   ZDisclosure,
   ZField,
   ZInput,
+  ZInputGroup,
   ZSkeleton,
   ZTable,
   ZTableContainer,
@@ -29,7 +31,17 @@ import { parseRoles } from '../clusters/validation';
 import { JobProgress } from '../updates/job-progress';
 import { ClusterPluginsApi, type PlanMemberInput } from './cluster-plugins-api';
 import { actionError, type ActionErrorView } from './plugin-model';
-import { planView, toProtoOperation, toggledSet, type PlanOperation, type PlanView } from './plan-model';
+import {
+  labelTexts,
+  matchesServerFilter,
+  planStaleReason,
+  planView,
+  toProtoOperation,
+  toggledSet,
+  type PlanOperation,
+  type PlanStaleReason,
+  type PlanView,
+} from './plan-model';
 import { TEXTE } from '../../i18n/texte';
 
 /** A current member of the plugin cluster. */
@@ -65,6 +77,16 @@ interface Candidate {
   readonly id: string;
   readonly name: string;
   readonly badge?: ReturnType<typeof statusView>;
+  readonly labels?: Readonly<Record<string, string>>;
+  /** Labels as sorted `key=value` texts. */
+  readonly labelTexts: readonly string[];
+}
+
+interface DialogError {
+  readonly title: string;
+  readonly view: ActionErrorView;
+  /** Set when ExecutePlan refused because the plan changed; offers a new plan. */
+  readonly stale?: PlanStaleReason;
 }
 
 let nextDialogId = 0;
@@ -79,6 +101,12 @@ let nextDialogId = 0;
  * role admin and a fresh second factor (StepUp). The Proxmox VE root
  * password is asked for only when a step needs it and is never kept after
  * the call. Closes with a {@link MemberPlanResult} once a job was started.
+ *
+ * The panel plans again when it executes. If the cluster changed in between
+ * (the plan became destructive, needs the root password or is refused), the
+ * dialog explains it and offers to create the plan again with one click
+ * instead of showing the raw error. Joining servers can be filtered by name
+ * and labels; the selection survives the filter.
  */
 @Component({
   selector: 'app-member-plan-dialog',
@@ -87,6 +115,7 @@ let nextDialogId = 0;
     JobProgress,
     PhCodeBlock,
     ZAlert,
+    ZAlertAction,
     ZBadge,
     ZButton,
     ZCheckbox,
@@ -95,6 +124,7 @@ let nextDialogId = 0;
     ZDisclosure,
     ZField,
     ZInput,
+    ZInputGroup,
     ZSkeleton,
     ZTable,
     ZTableContainer,
@@ -110,12 +140,32 @@ let nextDialogId = 0;
         />
       } @else {
         @if (error(); as e) {
-          <z-alert status="danger" icon="error" [title]="e.title" data-testid="plan-error">
-            {{ e.view.message }}
-            @if (e.view.detail) {
-              <div class="mono-sm">{{ e.view.detail }}</div>
-            }
-          </z-alert>
+          @if (e.stale; as reason) {
+            <z-alert status="warning" icon="sync_problem" [title]="P.veraltetTitel" data-testid="plan-stale">
+              {{ P.veraltet[reason] }}
+              @if (e.view.detail) {
+                <div class="mono-sm z-subtle">{{ e.view.detail }}</div>
+              }
+              <button
+                zAlertAction
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                data-testid="plan-replan"
+                [loading]="busy()"
+                (click)="replan()"
+              >
+                {{ P.neuPlanen }}
+              </button>
+            </z-alert>
+          } @else {
+            <z-alert status="danger" icon="error" [title]="e.title" data-testid="plan-error">
+              {{ e.view.message }}
+              @if (e.view.detail) {
+                <div class="mono-sm">{{ e.view.detail }}</div>
+              }
+            </z-alert>
+          }
         }
         @if (plan(); as p) {
           <form [id]="id + '-exec'" class="z-stack" novalidate (submit)="execute($event)">
@@ -245,25 +295,62 @@ let nextDialogId = 0;
                   {{ isJoin ? P.keineServer : P.keineMitglieder }}
                 </p>
               } @else {
-                <z-checkbox
-                  [checked]="allSelected().checked"
-                  [indeterminate]="allSelected().indeterminate"
-                  (checkedChange)="toggleAll($event)"
-                >
-                  {{ P.alleAuswaehlen }}
-                </z-checkbox>
-                @for (c of candidates(); track c.id) {
-                  <div class="z-cluster" data-testid="plan-candidate">
-                    <z-checkbox [checked]="selected().has(c.id)" (checkedChange)="toggle(c.id, $event)">
-                      {{ c.name }}
-                    </z-checkbox>
-                    @if (c.badge; as b) {
-                      <z-badge [status]="b.badge" dot>{{ b.text }}</z-badge>
-                    }
-                  </div>
+                @if (isJoin) {
+                  <z-field [label]="P.filter" [for]="id + '-filter'" [hint]="P.filterHinweis">
+                    <z-input-group icon="search">
+                      <input
+                        zInput
+                        type="search"
+                        autocomplete="off"
+                        spellcheck="false"
+                        placeholder="env=prod"
+                        data-testid="plan-filter"
+                        [id]="id + '-filter'"
+                        [value]="filter()"
+                        (input)="setFilter($event)"
+                        (keydown.enter)="$event.preventDefault()"
+                      />
+                    </z-input-group>
+                  </z-field>
+                }
+                @if (visible().length === 0) {
+                  <p class="body-sm z-muted" data-testid="plan-no-match">{{ P.filterKeineTreffer }}</p>
+                } @else {
+                  <z-checkbox
+                    [checked]="allSelected().checked"
+                    [indeterminate]="allSelected().indeterminate"
+                    (checkedChange)="toggleAll($event)"
+                  >
+                    {{ P.alleAuswaehlen }}
+                  </z-checkbox>
+                  @for (c of visible(); track c.id) {
+                    <div class="z-cluster" data-testid="plan-candidate">
+                      <z-checkbox [checked]="selected().has(c.id)" (checkedChange)="toggle(c.id, $event)">
+                        {{ c.name }}
+                      </z-checkbox>
+                      @if (c.badge; as b) {
+                        <z-badge [status]="b.badge" dot>{{ b.text }}</z-badge>
+                      }
+                      @if (c.labelTexts.length > 0) {
+                        <span class="mono-sm z-subtle" data-testid="plan-candidate-labels">
+                          {{ c.labelTexts.join(' ') }}
+                        </span>
+                      }
+                    </div>
+                  }
                 }
               }
+              @if (filtering()) {
+                <span class="caption z-subtle" data-testid="plan-filter-count">
+                  {{ P.filterAngezeigt(visible().length, candidates().length) }}
+                </span>
+              }
               <span class="caption" role="status">{{ P.ausgewaehlt(selected().size) }}</span>
+              @if (hiddenSelected() > 0) {
+                <span class="caption z-subtle" data-testid="plan-hidden-selected">
+                  {{ P.filterAusgeblendet(hiddenSelected()) }}
+                </span>
+              }
               @if (selectionError()) {
                 <span class="z-field__error" role="alert">{{ P.keineAuswahl }}</span>
               }
@@ -298,7 +385,7 @@ let nextDialogId = 0;
             type="submit"
             data-testid="plan-execute"
             [attr.form]="id + '-exec'"
-            [disabled]="p.destructive && !data.isAdmin"
+            [disabled]="(p.destructive && !data.isAdmin) || stale()"
             [loading]="busy()"
           >
             {{ P.ausfuehren }}
@@ -350,7 +437,9 @@ export class MemberPlanDialog {
   protected readonly maxRoles = inject(CLUSTERS_SETTINGS).limits.rolesPerMember;
 
   protected readonly busy = signal(false);
-  protected readonly error = signal<{ title: string; view: ActionErrorView } | undefined>(undefined);
+  protected readonly error = signal<DialogError | undefined>(undefined);
+  /** Filter text of the join selection (name or labels). */
+  protected readonly filter = signal('');
   protected readonly selected = signal<ReadonlySet<string>>(new Set());
   protected readonly selectionError = signal(false);
   protected readonly plan = signal<PlanView | undefined>(undefined);
@@ -382,7 +471,7 @@ export class MemberPlanDialog {
   protected readonly candidates = computed<Candidate[]>(() => {
     if (!this.isJoin) {
       return this.data.members
-        .map((m) => ({ id: m.serverId, name: m.serverName || m.serverId }))
+        .map((m) => ({ id: m.serverId, name: m.serverName || m.serverId, labelTexts: [] }))
         .sort((a, b) => a.name.localeCompare(b.name));
     }
     if (!this.servers.hasValue()) {
@@ -392,7 +481,13 @@ export class MemberPlanDialog {
     return this.servers
       .value()
       .filter((s) => !members.has(s.id))
-      .map((s) => ({ id: s.id, name: s.name, badge: statusView(s.status) }))
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        badge: statusView(s.status),
+        labels: s.labels,
+        labelTexts: labelTexts(s.labels),
+      }))
       .sort((a, b) => a.name.localeCompare(b.name));
   });
 
@@ -408,8 +503,25 @@ export class MemberPlanDialog {
     return map;
   });
 
+  /** The shown plan is outdated (ExecutePlan refused it); only a new plan can run. */
+  protected readonly stale = computed(() => this.error()?.stale !== undefined);
+
+  protected readonly filtering = computed(() => this.isJoin && this.filter().trim() !== '');
+
+  /** Candidates that match the filter; the selection keeps hidden ones. */
+  protected readonly visible = computed<Candidate[]>(() => {
+    const query = this.filter();
+    return this.filtering() ? this.candidates().filter((c) => matchesServerFilter(c, query)) : this.candidates();
+  });
+
+  /** Selected candidates the filter hides; they are planned as well. */
+  protected readonly hiddenSelected = computed(() => {
+    const shown = new Set(this.visible().map((c) => c.id));
+    return this.candidates().filter((c) => this.selected().has(c.id) && !shown.has(c.id)).length;
+  });
+
   protected readonly allSelected = computed(() => {
-    const ids = this.candidates().map((c) => c.id);
+    const ids = this.visible().map((c) => c.id);
     const n = ids.filter((id) => this.selected().has(id)).length;
     return { checked: ids.length > 0 && n === ids.length, indeterminate: n > 0 && n < ids.length };
   });
@@ -444,9 +556,20 @@ export class MemberPlanDialog {
     this.selected.update((set) => toggledSet(set, id, checked));
   }
 
+  /** Selects or clears the visible candidates; hidden selections stay. */
   protected toggleAll(checked: boolean): void {
     this.selectionError.set(false);
-    this.selected.set(checked ? new Set(this.candidates().map((c) => c.id)) : new Set());
+    this.selected.update((set) => {
+      let next = set;
+      for (const c of this.visible()) {
+        next = toggledSet(next, c.id, checked);
+      }
+      return next;
+    });
+  }
+
+  protected setFilter(event: Event): void {
+    this.filter.set((event.target as HTMLInputElement).value);
   }
 
   /** Asks the panel for the plan of the selection. */
@@ -501,11 +624,11 @@ export class MemberPlanDialog {
   protected execute(event: Event): void {
     event.preventDefault();
     const plan = this.plan();
-    if (this.busy() || !plan || (plan.destructive && !this.data.isAdmin)) {
+    if (this.busy() || !plan || (plan.destructive && !this.data.isAdmin) || this.stale()) {
       return;
     }
     void submit(this.execForm, async () => {
-      if (this.busy()) {
+      if (this.busy() || this.stale()) {
         return;
       }
       this.busy.set(true);
@@ -526,12 +649,41 @@ export class MemberPlanDialog {
         this.toast.success(this.P.gestartet);
       } catch (err) {
         if (!(err instanceof StepUpCanceledError)) {
-          this.error.set({ title: this.P.fehlerAusfuehren, view: actionError(err) });
+          this.error.set({
+            title: this.P.fehlerAusfuehren,
+            view: actionError(err),
+            stale: planStaleReason(err, plan),
+          });
         }
       } finally {
         this.busy.set(false);
       }
     });
+  }
+
+  /**
+   * Plans the same members again after ExecutePlan refused a changed plan.
+   * Typed confirmation and password are cleared: the new plan must be
+   * reviewed and confirmed on its own. A refusal of the new plan goes back
+   * to the selection, like a refused first plan.
+   */
+  protected async replan(): Promise<void> {
+    if (this.busy() || !this.plan()) {
+      return;
+    }
+    this.busy.set(true);
+    this.execForm().reset({ password: '', confirmName: '' });
+    try {
+      const plan = await this.api.planMembers(this.data.clusterId, toProtoOperation(this.data.operation), this.planned);
+      this.error.set(undefined);
+      this.plan.set(planView(plan, this.names()));
+      this.toast.info(this.P.neuGeplant);
+    } catch (err) {
+      this.plan.set(undefined);
+      this.error.set({ title: this.P.fehlerPlan, view: actionError(err) });
+    } finally {
+      this.busy.set(false);
+    }
   }
 
   private dismiss(): void {

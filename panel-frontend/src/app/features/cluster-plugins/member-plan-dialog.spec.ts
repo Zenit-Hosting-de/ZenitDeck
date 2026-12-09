@@ -15,16 +15,18 @@ import { CONNECT_TRANSPORT } from '../../core/api/transport';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { buttonByText, label, settle, typeInto } from '../clusters/spec-helpers';
 import { testJob } from '../updates/testing';
+import { ClusterPluginsApi } from './cluster-plugins-api';
 import { MemberPlanDialog, type MemberPlanData } from './member-plan-dialog';
 import { pveJoinPlan, pveRemovePlan } from './testing';
 import { TEXTE } from '../../i18n/texte';
 
 const P = TEXTE.clusterPlugins.plan;
 
-const SERVERS = [
-  { id: 'srv-1', name: 'node-01', status: ServerStatus.ONLINE },
-  { id: 'srv-5', name: 'node-05', status: ServerStatus.OFFLINE },
-  { id: 'srv-4', name: 'node-04', status: ServerStatus.ONLINE },
+const SERVERS: { id: string; name: string; status: ServerStatus; labels?: Record<string, string> }[] = [
+  { id: 'srv-1', name: 'node-01', status: ServerStatus.ONLINE, labels: { env: 'prod' } },
+  { id: 'srv-5', name: 'node-05', status: ServerStatus.OFFLINE, labels: { env: 'dev' } },
+  { id: 'srv-4', name: 'node-04', status: ServerStatus.ONLINE, labels: { env: 'prod', rack: 'r2' } },
+  { id: 'srv-6', name: 'edge-06', status: ServerStatus.ONLINE },
 ];
 
 const MEMBERS = [
@@ -34,6 +36,8 @@ const MEMBERS = [
 
 interface Options {
   plan?: PluginPlan;
+  /** Answers of PlanMembers in order (the last one repeats); wins over `plan`. */
+  planSequence?: PluginPlan[];
   planFail?: ConnectError;
   executeFail?: ConnectError;
 }
@@ -58,6 +62,10 @@ async function setup(data: Partial<MemberPlanData> = {}, options: Options = {}) 
         plans.push({ clusterId: req.clusterId, operation: req.operation, members: members(req.members) });
         if (options.planFail) {
           throw options.planFail;
+        }
+        const seq = options.planSequence;
+        if (seq) {
+          return { plan: seq[Math.min(plans.length - 1, seq.length - 1)] };
         }
         return { plan: options.plan ?? pveJoinPlan() };
       },
@@ -132,16 +140,62 @@ async function setup(data: Partial<MemberPlanData> = {}, options: Options = {}) 
     await settle(fixture, 8);
   };
   const testId = (id: string) => el.querySelector<HTMLElement>(`[data-testid="${id}"]`);
-  return { fixture, el, ref, toast, stepUp, plans, executions, candidates, check, fill, submitForm, testId };
+  const filter = async (value: string) => {
+    typeInto(testId('plan-filter') as HTMLInputElement, value);
+    await settle(fixture);
+  };
+  return { fixture, el, ref, toast, stepUp, plans, executions, candidates, check, fill, submitForm, testId, filter };
 }
 
 describe('MemberPlanDialog', () => {
   it('join offers the servers that are not yet members, sorted by name', async () => {
     const { candidates } = await setup();
     const rows = candidates();
-    expect(rows).toHaveLength(2);
-    expect(rows[0]).toContain('node-04');
-    expect(rows[1]).toContain('node-05');
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toContain('edge-06');
+    expect(rows[1]).toContain('node-04');
+    expect(rows[1]).toContain('env=prod rack=r2');
+    expect(rows[2]).toContain('node-05');
+  });
+
+  it('filters the join candidates by name and label and keeps hidden selections', async () => {
+    const { el, fixture, candidates, check, filter, testId, submitForm, plans } = await setup();
+    await check('node-05');
+    await filter('env=prod');
+    expect(candidates().map((c) => c.trim().split(/\s+/)[0])).toEqual(['node-04']);
+    expect(testId('plan-filter-count')?.textContent).toContain(P.filterAngezeigt(1, 3));
+    expect(testId('plan-hidden-selected')?.textContent).toContain(P.filterAusgeblendet(1));
+
+    // "Select all" acts on the visible candidates only.
+    el.querySelector<HTMLInputElement>('.picker > z-checkbox input[type="checkbox"]')!.click();
+    await settle(fixture);
+    expect(el.textContent).toContain(P.ausgewaehlt(2));
+
+    await filter('nothing');
+    expect(candidates()).toHaveLength(0);
+    expect(testId('plan-no-match')?.textContent).toContain(P.filterKeineTreffer);
+    expect(testId('plan-hidden-selected')?.textContent).toContain(P.filterAusgeblendet(2));
+
+    await filter('');
+    expect(candidates()).toHaveLength(3);
+    expect(testId('plan-filter-count')).toBeNull();
+    await submitForm();
+    expect(plans[0].members.map((m) => m.serverId)).toEqual(['srv-4', 'srv-5']);
+  });
+
+  it('Enter in the filter does not create a plan', async () => {
+    const { testId, plans, fixture } = await setup();
+    const input = testId('plan-filter') as HTMLInputElement;
+    const ev = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true, bubbles: true });
+    input.dispatchEvent(ev);
+    await settle(fixture);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(plans).toHaveLength(0);
+  });
+
+  it('remove has no filter', async () => {
+    const { testId } = await setup({ operation: 'remove' }, { plan: pveRemovePlan() });
+    expect(testId('plan-filter')).toBeNull();
   });
 
   it('needs a selection before it plans', async () => {
@@ -178,6 +232,7 @@ describe('MemberPlanDialog', () => {
     expect(steps[1]).toContain(P.geheimnis);
     expect(steps[1]).toContain('node-04');
     expect(el.querySelector('[id$="-confirm"]')).toBeNull();
+    expect(testId('plan-stale')).toBeNull();
 
     await submitForm();
     expect(el.textContent).toContain(P.passwortFehlt);
@@ -210,7 +265,7 @@ describe('MemberPlanDialog', () => {
     buttonByText(el, P.zurueck).click();
     await settle(fixture);
     expect(testId('plan-view')).toBeNull();
-    expect(candidates()).toHaveLength(2);
+    expect(candidates()).toHaveLength(3);
     expect(el.textContent).toContain(P.ausgewaehlt(1));
   });
 
@@ -224,7 +279,7 @@ describe('MemberPlanDialog', () => {
     expect(testId('plan-error')?.textContent).toContain('running guests');
     expect(testId('plan-error')?.textContent).toContain(P.fehlerPlan);
     expect(testId('plan-view')).toBeNull();
-    expect(el.querySelectorAll('[data-testid="plan-candidate"]')).toHaveLength(2);
+    expect(el.querySelectorAll('[data-testid="plan-candidate"]')).toHaveLength(3);
   });
 
   it('remove offers the members; a destructive plan is blocked for operators', async () => {
@@ -297,7 +352,91 @@ describe('MemberPlanDialog', () => {
     await submitForm();
     expect(testId('plan-error')?.textContent).toContain('already queued');
     expect(testId('plan-error')?.textContent).toContain(P.fehlerAusfuehren);
+    expect(testId('plan-stale')).toBeNull();
+    expect(testId('plan-replan')).toBeNull();
     expect(testId('job-progress')).toBeNull();
+  });
+
+  it('a plan that became destructive offers a new plan instead of the raw error', async () => {
+    const { el, fixture, check, fill, submitForm, testId, plans, executions, toast } = await setup(
+      { operation: 'remove', isAdmin: true },
+      {
+        planSequence: [pveRemovePlan({ destructive: false }), pveRemovePlan()],
+        executeFail: new ConnectError('destructive plan: confirm_name must be the cluster name', Code.FailedPrecondition),
+      },
+    );
+    await check('node-03');
+    await submitForm();
+    expect(testId('plan-destructive')).toBeNull();
+    await submitForm();
+    expect(executions).toHaveLength(1);
+    expect(executions[0].confirmName).toBe('');
+    expect(testId('plan-error')).toBeNull();
+    const stale = testId('plan-stale')!;
+    expect(stale.textContent).toContain(P.veraltetTitel);
+    expect(stale.textContent).toContain(P.veraltet.destructive);
+    expect(testId('plan-view')).not.toBeNull();
+    // The outdated plan cannot be sent again; only a new plan can run.
+    expect((testId('plan-execute') as HTMLButtonElement).disabled).toBe(true);
+    await submitForm();
+    expect(executions).toHaveLength(1);
+
+    testId('plan-replan')!.click();
+    await settle(fixture, 8);
+    expect(plans).toHaveLength(2);
+    expect(plans[1]).toEqual(plans[0]);
+    expect(testId('plan-stale')).toBeNull();
+    expect(testId('plan-destructive')).not.toBeNull();
+    expect((testId('plan-execute') as HTMLButtonElement).disabled).toBe(false);
+    expect(toast.info).toHaveBeenCalledWith(P.neuGeplant);
+    // The new plan asks for the name, without an error before the next submit.
+    const confirm = el.querySelector<HTMLInputElement>('input[id$="-confirm"]')!;
+    expect(confirm.value).toBe('');
+    expect(el.textContent).not.toContain(P.nameFehlt);
+    await fill('input[id$="-confirm"]', 'pve-prod');
+    await submitForm();
+    expect(executions[1].confirmName).toBe('pve-prod');
+  });
+
+  it('a plan that now needs the root password offers a new plan', async () => {
+    const { check, submitForm, testId } = await setup(
+      {},
+      {
+        plan: pveJoinPlan({ steps: [{ name: 'wait', batch: 1, kind: 'wait' }] }),
+        executeFail: new ConnectError('the plan needs pve_root_password', Code.InvalidArgument),
+      },
+    );
+    await check('node-04');
+    await submitForm();
+    await submitForm();
+    expect(testId('plan-stale')?.textContent).toContain(P.veraltet.secret);
+  });
+
+  it('a refused new plan returns to the selection with the error', async () => {
+    const { fixture, check, fill, submitForm, testId, candidates } = await setup(
+      {},
+      {
+        executeFail: new ConnectError('plan: node-04 has running guests', Code.FailedPrecondition),
+      },
+    );
+    await check('node-04');
+    await submitForm();
+    await fill('input[type="password"]', 'pw');
+    await submitForm();
+    expect(testId('plan-stale')?.textContent).toContain(P.veraltet.changed);
+    expect(testId('plan-stale')?.textContent).toContain('running guests');
+    expect(fixture.nativeElement.querySelector('input[type="password"]').value).toBe('pw');
+
+    // The panel now refuses the plan itself.
+    const api = TestBed.inject(ClusterPluginsApi);
+    vi.spyOn(api, 'planMembers').mockRejectedValueOnce(
+      new ConnectError('plan: node-04 has running guests', Code.FailedPrecondition),
+    );
+    testId('plan-replan')!.click();
+    await settle(fixture, 8);
+    expect(testId('plan-view')).toBeNull();
+    expect(testId('plan-error')?.textContent).toContain(P.fehlerPlan);
+    expect(candidates()).toHaveLength(3);
   });
 
   it('Escape after the start closes with the job, not while ExecutePlan runs', async () => {

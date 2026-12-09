@@ -4,6 +4,7 @@ import {
   newPluginCalls,
   pluginHandlers,
   type PluginCalls,
+  type PluginOptions,
   type PluginType,
 } from './cluster-plugins-mock';
 import { login } from './clusters-mock';
@@ -13,14 +14,16 @@ import { mockConnect } from './connect-mock';
  * Cluster plugin status (features/cluster-plugins) inside the logical
  * cluster detail `/clusters/:id`: Proxmox nodes and quorum, Ceph health and
  * OSD out/in/purge (typed name, fresh second factor through StepUp), keepalived VIPs, Patroni switchover
- * and Redis Sentinel failover.
+ * and Redis Sentinel failover, and the membership plans (join/remove with
+ * plan, filter of the joining servers and one-click re-plan when the cluster
+ * changed before the plan ran).
  *
  * `ClusterPluginStatus` is the tab "Plugin-Status" of
  * features/clusters/cluster-detail.html (see docs/cluster-plugins.md).
  */
-async function setup(page: Page, type: PluginType, role?: string): Promise<PluginCalls> {
+async function setup(page: Page, type: PluginType, role?: string, options?: PluginOptions): Promise<PluginCalls> {
   const calls = newPluginCalls();
-  await mockConnect(page, pluginHandlers(calls, type, role));
+  await mockConnect(page, pluginHandlers(calls, type, role, options));
   await login(page);
   return calls;
 }
@@ -121,4 +124,98 @@ test('redis: failover with cluster name', async ({ page }) => {
   await dialog.getByRole('button', { name: 'Failover auslösen' }).click();
   await expect(page.getByText('failover of mymaster started')).toBeVisible();
   expect(calls.failover).toEqual([{ clusterId: 'c1', masterName: 'mymaster', confirmName: 'cache' }]);
+});
+
+test('plan: join filters servers by label, plans and runs the job', async ({ page }) => {
+  const calls = await setup(page, 'proxmox');
+  await open(page);
+  await page.getByTestId('plan-join').click();
+  const dialog = page.getByRole('dialog', { name: 'Server in pve-prod aufnehmen' });
+  // web-01 and web-02 are members; web-03 (env=prod) and db-01 (env=dev) are offered.
+  await expect(dialog.getByTestId('plan-candidate')).toHaveCount(2);
+  await dialog.getByLabel('Server filtern').fill('env=prod');
+  await expect(dialog.getByTestId('plan-candidate')).toHaveCount(1);
+  await expect(dialog.getByTestId('plan-filter-count')).toHaveText('1 von 2 Servern angezeigt');
+  await dialog.getByRole('checkbox', { name: 'web-03' }).check();
+  await dialog.getByLabel('Server filtern').fill('nomatch');
+  await expect(dialog.getByTestId('plan-no-match')).toBeVisible();
+  await expect(dialog.getByTestId('plan-hidden-selected')).toContainText('1 ausgewählter Server');
+  await dialog.getByLabel('Server filtern').fill('');
+  await dialog.getByLabel('Rollen').fill('node');
+  await dialog.getByRole('button', { name: 'Plan erstellen' }).click();
+
+  await expect(dialog.getByTestId('plan-view')).toBeVisible();
+  await expect(dialog.getByTestId('plan-summary')).toHaveText('join 1 member(s)');
+  await expect(dialog.getByTestId('plan-step')).toHaveCount(3);
+  await expect(dialog.getByTestId('plan-destructive')).toHaveCount(0);
+  expect(calls.plans).toEqual([
+    { clusterId: 'c1', operation: 'PLUGIN_MEMBER_OPERATION_JOIN', members: [{ serverId: 'srv-3', roles: ['node'] }] },
+  ]);
+
+  await dialog.getByRole('button', { name: 'Plan ausführen' }).click();
+  await expect(dialog.getByTestId('job-progress')).toBeVisible();
+  expect(calls.executions).toEqual([
+    { clusterId: 'c1', operation: 'PLUGIN_MEMBER_OPERATION_JOIN', members: [{ serverId: 'srv-3', roles: ['node'] }] },
+  ]);
+  await dialog.getByRole('button', { name: 'Schließen' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText('Die Mitgliedschaft des Clusters wurde geändert.')).toBeVisible();
+});
+
+test('plan: a join that now needs the root password is planned again with one click', async ({ page }) => {
+  const calls = await setup(page, 'proxmox', undefined, { changeOnExecute: true });
+  await open(page);
+  await page.getByTestId('plan-join').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('checkbox', { name: 'web-03' }).check();
+  await dialog.getByRole('button', { name: 'Plan erstellen' }).click();
+  await expect(dialog.getByLabel('Root-Passwort eines bestehenden Proxmox-Nodes')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Plan ausführen' }).click();
+
+  const stale = dialog.getByTestId('plan-stale');
+  await expect(stale).toContainText('Der Plan hat sich seit der Anzeige geändert.');
+  await expect(stale).toContainText('Root-Passwort');
+  await expect(dialog.getByTestId('plan-error')).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Plan ausführen' })).toBeDisabled();
+  await stale.getByRole('button', { name: 'Plan neu erstellen' }).click();
+  await expect(stale).toBeHidden();
+  await expect(dialog.getByTestId('plan-warnings')).toContainText('the cluster changed');
+  expect(calls.plans).toHaveLength(2);
+  expect(calls.plans[1]).toEqual(calls.plans[0]);
+
+  await dialog.getByLabel('Root-Passwort eines bestehenden Proxmox-Nodes').fill('s3cret');
+  await dialog.getByRole('button', { name: 'Plan ausführen' }).click();
+  await expect(dialog.getByTestId('job-progress')).toBeVisible();
+  expect(calls.executions).toHaveLength(2);
+  expect(calls.executions[1]).toMatchObject({ pveRootPassword: 's3cret' });
+});
+
+test('plan: a removal that became destructive needs a new plan, the name and a fresh second factor', async ({
+  page,
+}) => {
+  const calls = await setup(page, 'proxmox', undefined, { changeOnExecute: true });
+  await open(page);
+  await page.getByTestId('plan-remove').click();
+  const dialog = page.getByRole('dialog', { name: 'Mitglieder aus pve-prod entfernen' });
+  await expect(dialog.getByLabel('Server filtern')).toHaveCount(0);
+  await dialog.getByRole('checkbox', { name: 'web-02' }).check();
+  await dialog.getByRole('button', { name: 'Plan erstellen' }).click();
+  await expect(dialog.getByTestId('plan-destructive')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Plan ausführen' }).click();
+
+  const stale = dialog.getByTestId('plan-stale');
+  await expect(stale).toContainText('jetzt destruktiv');
+  await expect(dialog.getByRole('button', { name: 'Plan ausführen' })).toBeDisabled();
+  await stale.getByRole('button', { name: 'Plan neu erstellen' }).click();
+  await expect(dialog.getByTestId('plan-destructive')).toBeVisible();
+
+  await dialog.getByLabel('Cluster-Name').fill(CLUSTER_NAMES.proxmox);
+  await dialog.getByRole('button', { name: 'Plan ausführen' }).click();
+  const totp = page.getByRole('dialog', { name: 'Zweiten Faktor bestätigen' });
+  await totp.getByLabel('Einmalcode').fill('654321');
+  await totp.getByRole('button', { name: 'Bestätigen' }).click();
+  await expect(totp).toBeHidden();
+  await expect(dialog.getByTestId('job-progress')).toBeVisible();
+  expect(calls.totp).toBe(1);
+  expect(calls.executions.map((e) => e['confirmName'])).toEqual([undefined, 'pve-prod', 'pve-prod']);
 });

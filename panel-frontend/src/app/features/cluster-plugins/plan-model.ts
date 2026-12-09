@@ -1,3 +1,4 @@
+import { Code, ConnectError } from '@connectrpc/connect';
 import {
   PluginMemberOperation,
   type PluginPlan,
@@ -115,4 +116,81 @@ export function toggledSet(set: ReadonlySet<string>, id: string, on: boolean): R
     next.delete(id);
   }
   return next;
+}
+
+/**
+ * Why ExecutePlan refused a plan that the dialog showed: the panel plans
+ * again when it executes, so the cluster may have changed in between.
+ * - `destructive`: the plan became destructive (confirm_name or the role
+ *   admin missing, because the shown plan did not ask for them),
+ * - `secret`: a step now needs the Proxmox VE root password,
+ * - `changed`: the plugin refused the new plan (quorum, preflight, membership).
+ */
+export type PlanStaleReason = 'destructive' | 'secret' | 'changed';
+
+/**
+ * Classifies an ExecutePlan error against the shown plan; undefined for
+ * errors that a new plan would not fix (validation, permissions, a running
+ * plan, network). Relies on the messages of panel/internal/clusterpluginsapi
+ * (plans.go).
+ */
+export function planStaleReason(
+  err: unknown,
+  shown: Pick<PlanView, 'destructive' | 'needsSecret'>,
+): PlanStaleReason | undefined {
+  if (!(err instanceof ConnectError)) {
+    return undefined;
+  }
+  const raw = err.rawMessage;
+  switch (err.code) {
+    case Code.FailedPrecondition:
+      if (raw.startsWith('plan:')) {
+        return 'changed';
+      }
+      return !shown.destructive && raw.includes('confirm_name') ? 'destructive' : undefined;
+    case Code.PermissionDenied:
+      return !shown.destructive && raw.includes('destructive plan') ? 'destructive' : undefined;
+    case Code.InvalidArgument:
+      return !shown.needsSecret && raw.startsWith('the plan needs ') ? 'secret' : undefined;
+    default:
+      return undefined;
+  }
+}
+
+/** A server offered by the dialog, with its labels for the filter. */
+export interface FilterableServer {
+  readonly name: string;
+  readonly labels?: Readonly<Record<string, string>>;
+}
+
+/**
+ * True if the server matches every whitespace-separated term of `query`
+ * (case-insensitive): `key=value` matches a label exactly (value as
+ * prefix), any other term a part of the name, a label key or a label value.
+ */
+export function matchesServerFilter(server: FilterableServer, query: string): boolean {
+  const labels = Object.entries(server.labels ?? {}).map(
+    ([k, v]) => [k.toLowerCase(), v.toLowerCase()] as const,
+  );
+  const name = server.name.toLowerCase();
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((t) => t !== '')
+    .every((term) => {
+      const eq = term.indexOf('=');
+      if (eq > 0) {
+        const key = term.slice(0, eq);
+        const value = term.slice(eq + 1);
+        return labels.some(([k, v]) => k === key && v.startsWith(value));
+      }
+      return name.includes(term) || labels.some(([k, v]) => k.includes(term) || v.includes(term));
+    });
+}
+
+/** Labels as sorted `key=value` texts for display. */
+export function labelTexts(labels: Readonly<Record<string, string>> | undefined): string[] {
+  return Object.entries(labels ?? {})
+    .map(([k, v]) => (v === '' ? k : `${k}=${v}`))
+    .sort((a, b) => a.localeCompare(b));
 }

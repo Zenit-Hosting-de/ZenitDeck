@@ -1,5 +1,5 @@
-import { ConnectFailure, type ConnectHandler } from './connect-mock';
-import { CLUSTER, USER, clustersHandlers, newCalls } from './clusters-mock';
+import { ConnectFailure, ConnectStream, type ConnectHandler } from './connect-mock';
+import { CLUSTER, SERVERS, USER, clustersHandlers, newCalls } from './clusters-mock';
 
 /**
  * Mock data and handlers for the e2e tests of the cluster plugin status
@@ -8,6 +8,12 @@ import { CLUSTER, USER, clustersHandlers, newCalls } from './clusters-mock';
  * the test. Messages are in the proto3 JSON form (enums as names, 64-bit
  * integers as strings). OSD out/in change the state of the mock, so the
  * reload after an action reflects them.
+ *
+ * Membership plans (PlanMembers/ExecutePlan) render a small plan from the
+ * request. With `changeOnExecute` the cluster "changes" on the first
+ * ExecutePlan: the panel plans again and refuses, as the real panel does,
+ * because a join now needs the Proxmox VE root password or a removal became
+ * destructive (confirm_name and a fresh second factor).
  */
 
 export type PluginType = 'proxmox' | 'ceph' | 'ha-keepalived' | 'ha-patroni' | 'ha-redis-sentinel';
@@ -29,10 +35,57 @@ export interface PluginCalls {
   osd: Record<string, unknown>[];
   switchover: Record<string, unknown>[];
   failover: Record<string, unknown>[];
+  plans: Record<string, unknown>[];
+  executions: Record<string, unknown>[];
 }
 
 export function newPluginCalls(): PluginCalls {
-  return { status: 0, totp: 0, osd: [], switchover: [], failover: [] };
+  return { status: 0, totp: 0, osd: [], switchover: [], failover: [], plans: [], executions: [] };
+}
+
+/** Options of the plugin handlers. */
+export interface PluginOptions {
+  /** The first ExecutePlan finds a changed cluster (see the file comment). */
+  changeOnExecute?: boolean;
+}
+
+interface PlanRequest {
+  clusterId: string;
+  operation?: string;
+  members?: { serverId: string; roles?: string[] }[];
+  confirmName?: string;
+  pveRootPassword?: string;
+}
+
+/** The plan of a request; `changed` adds the root password or the destructive flag. */
+function renderPlan(type: PluginType, req: PlanRequest, changed: boolean): Record<string, unknown> {
+  const join = req.operation === 'PLUGIN_MEMBER_OPERATION_JOIN';
+  const ids = (req.members ?? []).map((m) => m.serverId);
+  const name = (id: string) => SERVERS.find((s) => s.id === id)?.name ?? id;
+  const steps = ids.flatMap((id) =>
+    join
+      ? [
+          { name: `preflight-${name(id)}`, batch: 0, kind: 'agent', serverId: id, actionJson: '{"pve":{"op":"preflight"}}' },
+          {
+            name: `join-${name(id)}`,
+            batch: 1,
+            kind: 'agent',
+            serverId: id,
+            actionJson: '{"pve":{"op":"join","peer":"10.0.0.1"}}',
+            needsSecret: changed,
+          },
+          { name: `membership-${name(id)}`, batch: 2, kind: 'membership_add', serverId: id },
+        ]
+      : [{ name: `membership-${name(id)}`, batch: 0, kind: 'membership_remove', serverId: id }],
+  );
+  return {
+    clusterType: type,
+    operation: join ? 'join' : 'remove',
+    summary: `${join ? 'join' : 'remove'} ${ids.length} member(s)`,
+    warnings: changed ? ['the cluster changed since the last plan'] : [],
+    destructive: !join && changed,
+    steps,
+  };
 }
 
 const iso = () => new Date().toISOString();
@@ -150,6 +203,7 @@ export function pluginHandlers(
   calls: PluginCalls,
   type: PluginType,
   role = 'ROLE_ADMIN',
+  options: PluginOptions = {},
 ): Record<string, ConnectHandler> {
   const base = clustersHandlers(newCalls());
   const user = { ...USER, role };
@@ -167,6 +221,7 @@ export function pluginHandlers(
   // A purge needs a fresh second factor (VerifyTotp after the login).
   let signedIn = false;
   let freshMfa = false;
+  let changed = false;
   const withUser = (handler: ConnectHandler): ConnectHandler => (body) => {
     const res = handler(body);
     return res instanceof ConnectFailure ? res : { ...(res as object), user };
@@ -239,6 +294,62 @@ export function pluginHandlers(
     'ClusterPluginService/RedisFailover': (body) => {
       calls.failover.push(body as Record<string, unknown>);
       return { message: 'failover of mymaster started', auditId: 'a3' };
+    },
+    'ClusterPluginService/PlanMembers': (body) => {
+      calls.plans.push(body as Record<string, unknown>);
+      return { plan: renderPlan(type, body as PlanRequest, changed) };
+    },
+    'ClusterPluginService/ExecutePlan': (body) => {
+      const req = body as PlanRequest;
+      calls.executions.push(req as unknown as Record<string, unknown>);
+      if (options.changeOnExecute) {
+        changed = true;
+      }
+      // The panel plans again with the current state before it runs anything.
+      const plan = renderPlan(type, req, changed) as { destructive: boolean; steps: { needsSecret?: boolean }[] };
+      if (plan.destructive) {
+        if (role !== 'ROLE_ADMIN') {
+          return new ConnectFailure('permission_denied', 'a destructive plan requires the role admin', 403);
+        }
+        if (req.confirmName !== name) {
+          return new ConnectFailure(
+            'failed_precondition',
+            'destructive plan: confirm_name must be the cluster name',
+            400,
+          );
+        }
+        if (!freshMfa) {
+          return new ConnectFailure(
+            'permission_denied',
+            'fresh second factor required: verify your TOTP code again',
+            403,
+          );
+        }
+      }
+      if (plan.steps.some((s) => s.needsSecret) && !req.pveRootPassword) {
+        return new ConnectFailure('invalid_argument', 'the plan needs pve_root_password', 400);
+      }
+      return { jobId: 'job-plan-1', plan, auditId: 'a4' };
+    },
+    'UpdateService/GetJob': (body) => ({
+      job: {
+        id: (body as { jobId: string }).jobId,
+        kind: 'clusterplugins.plan',
+        state: 'JOB_STATE_RUNNING',
+        targetKind: 'logical_cluster',
+        targetId: 'c1',
+        createdBy: 'admin',
+        createdAt: iso(),
+        percent: -1,
+      },
+    }),
+    'UpdateService/WatchJob': (body) => {
+      const jobId = (body as { jobId: string }).jobId;
+      return new ConnectStream([
+        { jobId, seq: '1', time: iso(), kind: 'JOB_EVENT_KIND_STATE', state: 'JOB_STATE_RUNNING' },
+        { jobId, seq: '2', time: iso(), kind: 'JOB_EVENT_KIND_LOG', message: 'batch 1/3 done' },
+        { jobId, seq: '3', time: iso(), kind: 'JOB_EVENT_KIND_STATE', state: 'JOB_STATE_SUCCEEDED', resultJson: '{}' },
+      ]);
     },
   };
 }
