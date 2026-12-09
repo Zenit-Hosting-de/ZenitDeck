@@ -78,7 +78,7 @@ func testConn(clusterID uuid.UUID, serial string) *agentConn {
 	return &agentConn{
 		info:   AgentInfo{AgentID: uuid.New(), ClusterID: clusterID, Serial: serial},
 		send:   make(chan *clusteragentv1.ClusterPanelMessage, 64),
-		cancel: cancel, done: ctx.Done(), pending: map[string]*pendingTunnel{},
+		cancel: cancel, done: ctx.Done(),
 		warns: logthrottle.New(time.Minute, 5), dropWarns: logthrottle.New(time.Minute, 1),
 	}
 }

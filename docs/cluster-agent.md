@@ -79,6 +79,31 @@ Protokoll: `proto/zenitdeck/clusteragent/v1/clusteragent.proto`.
      vollständige Upstream-URL protokolliert (nur die Ursache aus `*url.Error`),
    - TLS zu `https://kubernetes.default.svc` mit der In-Cluster-CA, nur HTTP/1.1 (für Upgrades),
      Antworten werden sofort geflusht (Watch, Logs).
+5. Lebensdauer (Panel: `panel/internal/k8s/tunnel`, Agent: `cluster-agent/internal/conn`):
+   - Ein offener Tunnel gehört nicht zum Steuer-Stream, über den er geöffnet wurde, sondern zur
+     **Sitzung der Agent-Identität** (Agent-ID, an ihren Cluster gebunden). Ein Reconnect des
+     Steuer-Streams desselben Agents – auch der sofortige Reconnect nach einer
+     Zertifikatserneuerung – lässt laufende Watches, Exec- und Port-Forward-Tunnel weiterlaufen; das
+     Tunnel-Limit (`max_tunnels_per_cluster`) zählt über Reconnects hinweg.
+   - Ein `Tunnel`-Stream wird nur angenommen, wenn er mit dem Zertifikat des aktuellen Steuer-Streams
+     des Agents authentifiziert ist oder mit dem des **vorherigen** Steuer-Streams (Erneuerung: der
+     Agent kann einen kurz vor dem Reconnect empfangenen `TunnelOpen` noch über die alte Verbindung
+     öffnen). Das vorherige Zertifikat wird dann wie beim Steuer-Stream gegen `agent_certs` und
+     `cluster_agents` geprüft (nicht widerrufen, nicht abgelaufen, Agent nicht ausgemustert); da das
+     Panel ältere Zertifikate beim ersten Connect mit dem neuen widerruft
+     (`RetirePredecessors`), ist dieses Fenster kurz. Andere Zertifikate → `FailedPrecondition`.
+   - Endet der Steuer-Stream ohne Nachfolger, schlagen noch ausstehende Öffnungen sofort fehl, neue
+     Tunnel werden nicht geöffnet (`ErrNotConnected`), die offenen laufen höchstens
+     `ReconnectGrace` weiter (Standard `missed_heartbeats × heartbeat_interval`, höchstens
+     10 min). Kommt bis dahin kein Steuer-Stream desselben Agents zurück, werden alle Tunnel
+     geschlossen und die Sitzung verworfen. Ein Tunnel endet außerdem, wenn das Zertifikat abläuft,
+     mit dem sein Stream authentifiziert wurde.
+   - **Sofort** geschlossen werden alle Tunnel (auch die über einen Reconnect geretteten), wenn das
+     Panel den Cluster trennt (`Gateway.Disconnect`: Cluster gelöscht oder neu importiert,
+     Zertifikate widerrufen), wenn sich ein anderer Agent für denselben Cluster verbindet (der alte ist
+     ausgemustert) und beim Herunterfahren des Panels.
+   - Beim Herunterfahren lässt der Agent offene Tunnel bis `tunnel.shutdown_grace_seconds`
+     auslaufen, hält dabei den Steuer-Stream offen und schließt ihn zuletzt.
 
 ## 3. Konfiguration (`config.json` im Secret)
 

@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -65,6 +66,7 @@ var (
 	errHeartbeat       = errors.New("heartbeat timeout")
 	errShutdown        = errors.New("panel shutting down")
 	errDisconnectedByP = errors.New("disconnected by the panel")
+	errControlEnded    = errors.New("control stream ended")
 )
 
 func clean(s string, n int) string { return textutil.Clean(s, n) }
@@ -128,6 +130,10 @@ type Options struct {
 	// requests of one connection that reach the renewer (default 1 min,
 	// agent.cert_request_min_interval).
 	CertRequestMinInterval time.Duration
+	// ReconnectGrace is how long the open tunnels of a cluster agent outlive
+	// its control stream when no new control stream of the same agent
+	// connects (default MissedHeartbeats × HeartbeatInterval, at most 10 min).
+	ReconnectGrace time.Duration
 }
 
 func (o *Options) setDefaults() {
@@ -155,6 +161,8 @@ func (o *Options) setDefaults() {
 	}
 	def(&o.HeartbeatMinInterval, o.HeartbeatInterval/2)
 	def(&o.CertRequestMinInterval, time.Minute)
+	def(&o.ReconnectGrace, time.Duration(o.MissedHeartbeats)*o.HeartbeatInterval)
+	o.ReconnectGrace = min(o.ReconnectGrace, 10*time.Minute)
 }
 
 // Gateway serves ClusterAgentGatewayService.
@@ -173,7 +181,10 @@ type Gateway struct {
 	mu      sync.RWMutex
 	byClust map[uuid.UUID]*agentConn
 	byAgent map[uuid.UUID]*agentConn
-	closing bool
+	// sessions holds the tunnel sessions by agent id; a session outlives
+	// the control streams of its agent (see agentSession).
+	sessions map[uuid.UUID]*agentSession
+	closing  bool
 	// statusLocks holds one *sync.Mutex per cluster id (see statusLock).
 	statusLocks sync.Map
 
@@ -188,7 +199,7 @@ func New(store Store, signer Signer, sink StatusSink, renewer Renewer, log *slog
 	}
 	return &Gateway{store: store, signer: signer, sink: sink, renewer: renewer, log: log, opts: opts, now: time.Now,
 		m: newMetrics(), byClust: map[uuid.UUID]*agentConn{}, byAgent: map[uuid.UUID]*agentConn{},
-		warns: logthrottle.New(time.Minute, 10)}
+		sessions: map[uuid.UUID]*agentSession{}, warns: logthrottle.New(time.Minute, 10)}
 }
 
 // Collectors returns the Prometheus collectors of the gateway
@@ -196,20 +207,20 @@ func New(store Store, signer Signer, sink StatusSink, renewer Renewer, log *slog
 // zenitdeck_k8s_tunnels_open, zenitdeck_cluster_agent_messages_dropped_total{kind}).
 func (g *Gateway) Collectors() []prometheus.Collector { return g.m.collectors() }
 
-// agentConn is one connected cluster agent.
+// agentConn is one control stream of a connected cluster agent. Its tunnels
+// belong to the agent's session (sess), which outlives the control stream.
 type agentConn struct {
 	info   AgentInfo
 	cert   *x509.Certificate
 	send   chan *clusteragentv1.ClusterPanelMessage
 	cancel context.CancelCauseFunc
 	done   <-chan struct{}
+	sess   *agentSession // set by register, then constant
 
 	lastSeen atomic.Int64 // unix nanos
-	tunnels  atomic.Int32
 
-	pmu     sync.Mutex
-	pending map[string]*pendingTunnel
-	warns   *logthrottle.Window
+	ended bool // guarded by sess.pmu: no new pending opens via this stream
+	warns *logthrottle.Window
 
 	// Per connection budgets of messages that reach the database; only
 	// used by the receive goroutine.
@@ -218,15 +229,13 @@ type agentConn struct {
 	dropWarns     *logthrottle.Window
 }
 
-type pendingTunnel struct {
-	ch       chan *tunnelStream // the accepted stream, buffered 1
-	rejected chan string        // TunnelAck reason, buffered 1
-}
-
 type tunnelStream struct {
 	stream clusteragentv1.ClusterAgentGatewayService_TunnelServer
-	ended  chan struct{}
-	once   sync.Once
+	// notAfter is the expiry of the client certificate the stream was
+	// authenticated with; the tunnel ends then.
+	notAfter time.Time
+	ended    chan struct{}
+	once     sync.Once
 }
 
 func (t *tunnelStream) end() { t.once.Do(func() { close(t.ended) }) }
@@ -250,18 +259,28 @@ func (g *Gateway) Agent(clusterID uuid.UUID) (AgentInfo, bool) {
 	return c.info, true
 }
 
-// Disconnect closes the connection of a cluster's agent (cluster deleted,
-// certificates revoked).
+// Disconnect closes the connection of a cluster's agent and cuts all its
+// tunnels at once, including tunnels that outlive a control stream
+// reconnect (cluster deleted or re-imported, certificates revoked).
 func (g *Gateway) Disconnect(clusterID uuid.UUID) {
-	g.mu.RLock()
+	g.mu.Lock()
 	c := g.byClust[clusterID]
-	g.mu.RUnlock()
+	var cut []*agentSession
+	for _, s := range g.sessions {
+		if s.clusterID == clusterID {
+			cut = append(cut, g.detachLocked(s))
+		}
+	}
+	g.mu.Unlock()
 	if c != nil {
 		c.cancel(errDisconnectedByP)
 	}
+	for _, s := range cut {
+		g.kill(s, errDisconnectedByP)
+	}
 }
 
-// Shutdown closes all connections and refuses new ones.
+// Shutdown closes all connections and tunnels and refuses new ones.
 func (g *Gateway) Shutdown() {
 	g.mu.Lock()
 	g.closing = true
@@ -269,9 +288,16 @@ func (g *Gateway) Shutdown() {
 	for _, c := range g.byClust {
 		conns = append(conns, c)
 	}
+	cut := make([]*agentSession, 0, len(g.sessions))
+	for _, s := range g.sessions {
+		cut = append(cut, g.detachLocked(s))
+	}
 	g.mu.Unlock()
 	for _, c := range conns {
 		c.cancel(errShutdown)
+	}
+	for _, s := range cut {
+		g.kill(s, errShutdown)
 	}
 }
 
@@ -456,7 +482,7 @@ func (g *Gateway) Control(stream clusteragentv1.ClusterAgentGatewayService_Contr
 		info: AgentInfo{AgentID: id.agentID, ClusterID: agent.K8sClusterID, Serial: id.serial,
 			Version: clean(hello.GetAgentVersion(), 64), Mode: modeFromDB(cl.AgentMode)},
 		cert: id.cert, send: make(chan *clusteragentv1.ClusterPanelMessage, g.opts.SendQueue),
-		cancel: cancel, done: cctx.Done(), pending: map[string]*pendingTunnel{},
+		cancel: cancel, done: cctx.Done(),
 		warns: logthrottle.New(time.Minute, 5), dropWarns: logthrottle.New(time.Minute, 1),
 	}
 	c.lastSeen.Store(g.now().UnixNano())
@@ -553,9 +579,13 @@ func (g *Gateway) register(c *agentConn) bool {
 	if a := g.byAgent[c.info.AgentID]; a != nil && a != old {
 		a.cancel(errReplaced)
 	}
+	_, cut := g.sessionForLocked(c)
 	g.byClust[c.info.ClusterID] = c
 	g.byAgent[c.info.AgentID] = c
 	g.mu.Unlock()
+	for _, s := range cut {
+		g.kill(s, errAgentSuperseded)
+	}
 	if old != nil {
 		old.cancel(errReplaced)
 		g.mu.Lock()
@@ -595,7 +625,9 @@ func (g *Gateway) statusLock(clusterID uuid.UUID) *sync.Mutex {
 }
 
 func (g *Gateway) unregister(c *agentConn, log *slog.Logger) {
-	c.failPending()
+	// Dial must not queue new opens on this stream any more.
+	c.cancel(errControlEnded)
+	g.detachConn(c)
 	// Held until the offline write is done: a reconnecting agent registers
 	// and writes "online" only afterwards, or it registered first and this
 	// connection is no longer current.
@@ -668,14 +700,8 @@ func (g *Gateway) handle(ctx context.Context, log *slog.Logger, c *agentConn, ms
 		if ack.GetAccepted() {
 			return
 		}
-		c.pmu.Lock()
-		p := c.pending[ack.GetStreamId()]
-		c.pmu.Unlock()
-		if p != nil {
-			select {
-			case p.rejected <- clean(ack.GetReason(), 256):
-			default:
-			}
+		if c.sess != nil {
+			c.sess.reject(ack.GetStreamId(), clean(ack.GetReason(), 256))
 		}
 	case *clusteragentv1.ClusterAgentMessage_CertificateRequest:
 		if g.renewer == nil {
@@ -726,50 +752,34 @@ func (m *minInterval) allow(now time.Time, interval time.Duration) bool {
 	return true
 }
 
-func (c *agentConn) failPending() {
-	c.pmu.Lock()
-	defer c.pmu.Unlock()
-	for id, p := range c.pending {
-		select {
-		case p.rejected <- "agent disconnected":
-		default:
-		}
-		delete(c.pending, id)
+// detachConn ends c in its session. Without a successor the opens pending
+// on c fail at once and the session with its tunnels lives on for
+// ReconnectGrace.
+func (g *Gateway) detachConn(c *agentConn) {
+	s := c.sess
+	if s == nil {
+		return
 	}
-}
-
-// claim hands an opened tunnel stream to the waiting Dial.
-func (c *agentConn) claim(streamID string, ts *tunnelStream) bool {
-	c.pmu.Lock()
-	defer c.pmu.Unlock()
-	p := c.pending[streamID]
-	if p == nil {
-		return false
-	}
-	delete(c.pending, streamID)
-	select {
-	case p.ch <- ts:
-		return true
-	default:
-		return false
-	}
-}
-
-func (c *agentConn) acquire(limit int) bool {
-	for {
-		n := c.tunnels.Load()
-		if int(n) >= limit {
-			return false
-		}
-		if c.tunnels.CompareAndSwap(n, n+1) {
-			return true
-		}
+	g.mu.Lock()
+	current := s.ctrl == c
+	kill := current && g.orphanLocked(s)
+	g.mu.Unlock()
+	s.endConn(c, current)
+	if kill {
+		g.kill(s, errControlEnded)
+	} else if current && s.tunnels.Load() > 0 {
+		g.log.Info("cluster agent control stream gone, keeping its tunnels for a reconnect",
+			"agent_id", s.agentID, "cluster_id", s.clusterID, "tunnels", s.tunnels.Load(), "grace", g.opts.ReconnectGrace)
 	}
 }
 
 // Dial opens a tunnel to the cluster's API server for one identity and
 // returns it as net.Conn (raw HTTP/1.1, see Conn). The tunnel header is
 // signed and valid for Options.HeaderTTL; it authorizes exactly this stream.
+//
+// An open tunnel belongs to the agent's session, not to the control stream
+// it was opened through: it survives a reconnect of the same agent (see
+// agentSession) and ends when the session is cut.
 func (g *Gateway) Dial(ctx context.Context, clusterID uuid.UUID, id Identity) (*Conn, error) {
 	if err := id.Validate(); err != nil {
 		return nil, err
@@ -781,12 +791,13 @@ func (g *Gateway) Dial(ctx context.Context, clusterID uuid.UUID, id Identity) (*
 		g.m.tunnels.WithLabelValues(resultNotConnected).Inc()
 		return nil, ErrNotConnected
 	}
-	if !c.acquire(g.opts.MaxTunnelsPerCluster) {
+	s := c.sess
+	if !s.acquire(g.opts.MaxTunnelsPerCluster) {
 		g.m.tunnels.WithLabelValues(resultLimit).Inc()
 		return nil, ErrTooManyTunnels
 	}
 	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { c.tunnels.Add(-1) }) }
+	release := func() { releaseOnce.Do(func() { s.tunnels.Add(-1) }) }
 
 	streamID := uuid.NewString()
 	nonce := make([]byte, 16)
@@ -807,33 +818,28 @@ func (g *Gateway) Dial(ctx context.Context, clusterID uuid.UUID, id Identity) (*
 		release()
 		return nil, fmt.Errorf("sign tunnel header: %w", err)
 	}
-	p := &pendingTunnel{ch: make(chan *tunnelStream, 1), rejected: make(chan string, 1)}
-	c.pmu.Lock()
-	c.pending[streamID] = p
-	c.pmu.Unlock()
-	// removePending forgets the pending open; a stream the agent delivered
-	// in the meantime is ended (claim and remove share c.pmu).
-	removePending := func() {
-		c.pmu.Lock()
-		delete(c.pending, streamID)
-		select {
-		case ts := <-p.ch:
-			ts.end()
-		default:
-		}
-		c.pmu.Unlock()
+	p, ok := s.addPending(streamID, c)
+	if !ok {
+		release()
+		return nil, ErrDisconnected
+	}
+	fail := func(err error) (*Conn, error) {
+		s.removePending(streamID, p)
+		release()
+		return nil, err
 	}
 	timer := time.NewTimer(g.opts.OpenTimeout)
 	defer timer.Stop()
 	if !c.enqueue(ctx, &clusteragentv1.ClusterPanelMessage{Msg: &clusteragentv1.ClusterPanelMessage_TunnelOpen{
 		TunnelOpen: &clusteragentv1.TunnelOpen{StreamId: streamID, Header: signed}}}) {
-		removePending()
-		release()
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return fail(ctx.Err())
 		}
-		return nil, ErrDisconnected
+		return fail(ErrDisconnected)
 	}
+	// The wait does not end with c: after a replacement by a new control
+	// stream of the same agent (certificate renewal) the agent may still
+	// open the tunnel. p.gone reports the end of c without successor.
 	select {
 	case ts := <-p.ch:
 		g.m.tunnels.WithLabelValues(resultOK).Inc()
@@ -843,52 +849,59 @@ func (g *Gateway) Dial(ctx context.Context, clusterID uuid.UUID, id Identity) (*
 			release()
 			g.m.open.Dec()
 		})
-		// The tunnel also ends with the agent connection. When the agent
-		// ends the Tunnel RPC, the frames received before are still read
-		// (the pump reports the end after them); the tunnel is closed once
-		// the reader saw the end, or after tunnelDrainTimeout.
-		go func() {
-			select {
-			case <-c.done:
-				_ = conn.Close()
-			case <-ts.stream.Context().Done():
-				t := time.NewTimer(tunnelDrainTimeout)
-				defer t.Stop()
-				select {
-				case <-conn.pumpDone:
-				case <-c.done:
-				case <-t.C:
-				case <-conn.Done():
-				}
-				_ = conn.Close()
-			case <-conn.Done():
-			}
-		}()
+		go g.watchTunnel(s, ts, conn)
 		return conn, nil
 	case reason := <-p.rejected:
-		removePending()
-		release()
 		g.m.tunnels.WithLabelValues(resultRejected).Inc()
-		return nil, fmt.Errorf("%w: %s", ErrRejected, reason)
+		return fail(fmt.Errorf("%w: %s", ErrRejected, reason))
 	case <-timer.C:
-		removePending()
-		release()
 		g.m.tunnels.WithLabelValues(resultTimeout).Inc()
-		return nil, ErrOpenTimeout
+		return fail(ErrOpenTimeout)
 	case <-ctx.Done():
-		removePending()
-		release()
-		return nil, ctx.Err()
-	case <-c.done:
-		removePending()
-		release()
-		return nil, ErrDisconnected
+		return fail(ctx.Err())
+	case <-p.gone:
+		return fail(ErrDisconnected)
+	case <-s.ctx.Done():
+		return fail(ErrDisconnected)
+	}
+}
+
+// watchTunnel ends an open tunnel with its session or when the certificate
+// its stream was authenticated with expires. When the agent ends the Tunnel
+// RPC, the frames received before are still read (the pump reports the end
+// after them); the tunnel is closed once the reader saw the end, or after
+// tunnelDrainTimeout.
+func (g *Gateway) watchTunnel(s *agentSession, ts *tunnelStream, conn *Conn) {
+	expiry := time.NewTimer(max(ts.notAfter.Sub(g.now()), 0))
+	defer expiry.Stop()
+	select {
+	case <-s.ctx.Done():
+		_ = conn.Close()
+	case <-expiry.C:
+		g.log.Info("cluster agent tunnel closed: certificate expired", "agent_id", s.agentID, "stream_id", conn.StreamID())
+		_ = conn.Close()
+	case <-ts.stream.Context().Done():
+		t := time.NewTimer(tunnelDrainTimeout)
+		defer t.Stop()
+		select {
+		case <-conn.pumpDone:
+		case <-s.ctx.Done():
+		case <-expiry.C:
+		case <-t.C:
+		case <-conn.Done():
+		}
+		_ = conn.Close()
+	case <-conn.Done():
 	}
 }
 
 // Tunnel implements ClusterAgentGatewayServiceServer. The stream must come
-// from the connected agent (same certificate as its control stream) and
-// start with TunnelHello for a pending TunnelOpen.
+// from an agent with a live session and start with TunnelHello for a
+// pending TunnelOpen. It must be authenticated with the certificate of the
+// agent's current control stream, or with the one of its previous control
+// stream (certificate renewal: the agent may still open a tunnel through
+// its old connection) while that one is still valid (checked against
+// agent_certs and cluster_agents like a control stream).
 func (g *Gateway) Tunnel(stream clusteragentv1.ClusterAgentGatewayService_TunnelServer) error {
 	ctx := stream.Context()
 	cert, err := peerCert(ctx)
@@ -900,12 +913,32 @@ func (g *Gateway) Tunnel(stream clusteragentv1.ClusterAgentGatewayService_Tunnel
 		return status.Error(codes.PermissionDenied, "certificate not accepted")
 	}
 	g.mu.RLock()
-	c := g.byAgent[id.agentID]
+	s := g.sessions[id.agentID]
+	var current, known bool
+	if s != nil {
+		current = s.ctrl != nil && s.ctrl.info.Serial == id.serial
+		known = slices.Contains(s.serials, id.serial)
+	}
 	g.mu.RUnlock()
-	if c == nil || c.info.Serial != id.serial {
-		// Tunnels are only accepted while the control stream with the same
-		// (already checked) certificate is connected.
+	if s == nil || !known {
+		// Tunnels are only accepted from an agent whose control stream
+		// connected with this (already checked) certificate.
 		return status.Error(codes.FailedPrecondition, "no control stream for this certificate")
+	}
+	if !current {
+		// Previous certificate: it must still be valid now (not revoked,
+		// e.g. retired after the renewal, agent not retired).
+		if _, _, err := g.identify(ctx); err != nil {
+			if status.Code(err) == codes.PermissionDenied {
+				// Not accepted any more (revoked, retired): forget the
+				// serial so later streams with it are refused without a
+				// database lookup.
+				g.mu.Lock()
+				s.serials = slices.DeleteFunc(s.serials, func(v string) bool { return v == id.serial })
+				g.mu.Unlock()
+			}
+			return err
+		}
 	}
 	type first struct {
 		f   *clusteragentv1.TunnelFrame
@@ -917,23 +950,27 @@ func (g *Gateway) Tunnel(stream clusteragentv1.ClusterAgentGatewayService_Tunnel
 		ch <- first{f, err}
 	}()
 	var f *clusteragentv1.TunnelFrame
+	openTimer := time.NewTimer(g.opts.OpenTimeout)
+	defer openTimer.Stop()
 	select {
 	case r := <-ch:
 		if r.err != nil {
 			return r.err
 		}
 		f = r.f
-	case <-time.After(g.opts.OpenTimeout):
+	case <-openTimer.C:
 		return status.Error(codes.DeadlineExceeded, "expected TunnelHello")
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-s.ctx.Done():
+		return status.Error(codes.Unavailable, "cluster agent disconnected")
 	}
 	hello := f.GetHello()
 	if hello == nil || hello.GetStreamId() == "" || (f.GetStreamId() != "" && f.GetStreamId() != hello.GetStreamId()) {
 		return status.Error(codes.InvalidArgument, "expected TunnelHello")
 	}
-	ts := &tunnelStream{stream: stream, ended: make(chan struct{})}
-	if !c.claim(hello.GetStreamId(), ts) {
+	ts := &tunnelStream{stream: stream, notAfter: cert.NotAfter, ended: make(chan struct{})}
+	if !s.claim(hello.GetStreamId(), ts) {
 		if ok, sup, _ := g.warns.Allow(g.now(), 0); ok {
 			g.log.Info("cluster agent opened an unknown tunnel", "agent_id", id.agentID, "suppressed", sup)
 		}
@@ -944,7 +981,7 @@ func (g *Gateway) Tunnel(stream clusteragentv1.ClusterAgentGatewayService_Tunnel
 		return nil
 	case <-ctx.Done():
 		return nil
-	case <-c.done:
-		return status.Error(codes.Unavailable, "control stream closed")
+	case <-s.ctx.Done():
+		return status.Error(codes.Unavailable, "cluster agent disconnected")
 	}
 }

@@ -76,6 +76,8 @@ type Env struct {
 	addr    string
 	opts    Options
 	tlsCli  *tls.Config
+	serial  string
+	store   *store
 }
 
 // Headers returns the verified tunnel headers the agent received.
@@ -85,8 +87,73 @@ func (e *Env) Headers() []*clusteragentv1.TunnelHeader {
 	return append([]*clusteragentv1.TunnelHeader(nil), e.headers...)
 }
 
-// Disconnect stops the fake agent (its control stream ends).
-func (e *Env) Disconnect() { e.agent.stop() }
+// Disconnect stops the fake agent: its control stream, its tunnels and its
+// connection end.
+func (e *Env) Disconnect() { e.current().stop() }
+
+// StopControl ends only the control stream of the fake agent; its open
+// tunnels keep running on their connection (like the real agent while it
+// reconnects).
+func (e *Env) StopControl() { e.current().stopControl() }
+
+// Serial returns the serial of the certificate the agent currently uses.
+func (e *Env) Serial() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.serial
+}
+
+// RevokeCert marks a certificate as revoked in the fake store (the caller
+// disconnects the cluster like the panel does after a revocation).
+func (e *Env) RevokeCert(serial string) { e.store.revoke(serial) }
+
+// RestartOptions configures RestartControl.
+type RestartOptions struct {
+	// Renew connects the new control stream with a newly issued
+	// certificate (same agent), like after a certificate renewal.
+	Renew bool
+	// TunnelsOnOldLink makes the new agent session open its tunnels through
+	// the previous connection, i.e. with the previous certificate (the race
+	// of a TunnelOpen received just before the renewal reconnect).
+	TunnelsOnOldLink bool
+}
+
+// RestartControl ends the control stream like the real agent does on a
+// reconnect (open tunnels stay on the old connection) and connects a new
+// control stream on a new connection.
+func (e *Env) RestartControl(t testing.TB, o RestartOptions) {
+	t.Helper()
+	old := e.current()
+	old.stopControl()
+	deadline := time.Now().Add(5 * time.Second)
+	for e.Gateway.IsConnected(e.ClusterID) {
+		if time.Now().After(deadline) {
+			t.Fatal("old control stream did not end")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if o.Renew {
+		cert, serial := issueClientCert(t, e.CA, e.AgentID)
+		e.store.add(sqlc.AgentCert{Serial: serial, AgentID: e.AgentID, AgentKind: pki.KindCluster, NotAfter: time.Now().Add(time.Hour)})
+		e.mu.Lock()
+		e.serial = serial
+		cfg := e.tlsCli.Clone()
+		cfg.Certificates = []tls.Certificate{cert}
+		e.tlsCli = cfg
+		e.mu.Unlock()
+	}
+	var via clusteragentv1.ClusterAgentGatewayServiceClient
+	if o.TunnelsOnOldLink {
+		via = old.client
+	}
+	e.connectVia(t, via)
+}
+
+func (e *Env) current() *fakeAgent {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.agent
+}
 
 // HTTPUpstream returns Options.Upstream for an http:// test server URL.
 func HTTPUpstream(serverURL string) (func(ctx context.Context) (net.Conn, error), string) {
@@ -98,16 +165,36 @@ func HTTPUpstream(serverURL string) (func(ctx context.Context) (net.Conn, error)
 }
 
 type store struct {
-	cert    sqlc.AgentCert
+	mu      sync.Mutex
+	certs   map[string]sqlc.AgentCert
 	agent   sqlc.ClusterAgent
 	cluster sqlc.K8sCluster
 }
 
+func (s *store) add(c sqlc.AgentCert) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.certs[c.Serial] = c
+}
+
+func (s *store) revoke(serial string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c, ok := s.certs[serial]; ok {
+		now := time.Now()
+		c.RevokedAt = &now
+		s.certs[serial] = c
+	}
+}
+
 func (s *store) GetAgentCert(_ context.Context, serial string) (sqlc.AgentCert, error) {
-	if serial != s.cert.Serial {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.certs[serial]
+	if !ok {
 		return sqlc.AgentCert{}, pgx.ErrNoRows
 	}
-	return s.cert, nil
+	return c, nil
 }
 
 func (s *store) GetClusterAgent(_ context.Context, id uuid.UUID) (sqlc.ClusterAgent, error) {
@@ -145,10 +232,11 @@ func Start(t testing.TB, opts Options) *Env {
 	clusterID, agentID := uuid.New(), uuid.New()
 	clientCert, serial := issueClientCert(t, ca, agentID)
 	st := &store{
-		cert:    sqlc.AgentCert{Serial: serial, AgentID: agentID, AgentKind: pki.KindCluster, NotAfter: time.Now().Add(time.Hour)},
+		certs:   map[string]sqlc.AgentCert{},
 		agent:   sqlc.ClusterAgent{ID: agentID, K8sClusterID: clusterID},
 		cluster: sqlc.K8sCluster{ID: clusterID, Name: "test", AgentMode: opts.Mode, Status: "offline"},
 	}
+	st.add(sqlc.AgentCert{Serial: serial, AgentID: agentID, AgentKind: pki.KindCluster, NotAfter: time.Now().Add(time.Hour)})
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	gw := tunnel.New(st, signer, opts.Sink, nil, log, opts.Gateway)
 
@@ -175,7 +263,7 @@ func Start(t testing.TB, opts Options) *Env {
 	})
 
 	env := &Env{Gateway: gw, Factory: &tunnel.Factory{Dialer: gw}, ClusterID: clusterID, AgentID: agentID,
-		Signer: signer, CA: ca, addr: ln.Addr().String(), opts: opts,
+		Signer: signer, CA: ca, addr: ln.Addr().String(), opts: opts, serial: serial, store: st,
 		tlsCli: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: ca.Pool(), Certificates: []tls.Certificate{clientCert}, ServerName: "localhost"}}
 	env.connect(t)
 	return env
@@ -184,19 +272,31 @@ func Start(t testing.TB, opts Options) *Env {
 // Reconnect starts a new fake agent connection (after Disconnect).
 func (e *Env) Reconnect(t testing.TB) { e.connect(t) }
 
-func (e *Env) connect(t testing.TB) {
+func (e *Env) connect(t testing.TB) { e.connectVia(t, nil) }
+
+// connectVia connects a new fake agent session on a new connection; its
+// tunnels use tunnels (another session's connection) when set.
+func (e *Env) connectVia(t testing.TB, tunnels clusteragentv1.ClusterAgentGatewayServiceClient) {
 	t.Helper()
 	verifier, err := security.NewVerifier(e.Signer.PublicKeys())
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := grpc.NewClient(e.addr, grpc.WithTransportCredentials(credentials.NewTLS(e.tlsCli)))
+	e.mu.Lock()
+	tlsCli := e.tlsCli
+	e.mu.Unlock()
+	conn, err := grpc.NewClient(e.addr, grpc.WithTransportCredentials(credentials.NewTLS(tlsCli)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &fakeAgent{env: e, client: clusteragentv1.NewClusterAgentGatewayServiceClient(conn), verifier: verifier,
-		cancel: cancel, conn: conn, nonces: map[string]bool{}}
+	tctx, tcancel := context.WithCancel(context.Background())
+	client := clusteragentv1.NewClusterAgentGatewayServiceClient(conn)
+	if tunnels == nil {
+		tunnels = client
+	}
+	a := &fakeAgent{env: e, client: client, tunnels: tunnels, verifier: verifier,
+		cancel: cancel, tunCtx: tctx, tunCancel: tcancel, conn: conn, nonces: map[string]bool{}}
 	e.mu.Lock()
 	e.agent = a
 	e.mu.Unlock()
@@ -233,22 +333,29 @@ func (e *Env) connect(t testing.TB) {
 }
 
 type fakeAgent struct {
-	env      *Env
-	client   clusteragentv1.ClusterAgentGatewayServiceClient
-	verifier *security.Verifier
-	cancel   context.CancelFunc
-	conn     *grpc.ClientConn
-	once     sync.Once
-	mu       sync.Mutex
-	nonces   map[string]bool
+	env       *Env
+	client    clusteragentv1.ClusterAgentGatewayServiceClient
+	tunnels   clusteragentv1.ClusterAgentGatewayServiceClient // Tunnel streams
+	verifier  *security.Verifier
+	cancel    context.CancelFunc // control stream
+	tunCtx    context.Context    // tunnels
+	tunCancel context.CancelFunc
+	conn      *grpc.ClientConn
+	once      sync.Once
+	mu        sync.Mutex
+	nonces    map[string]bool
 }
 
 func (a *fakeAgent) stop() {
 	a.once.Do(func() {
 		a.cancel()
+		a.tunCancel()
 		_ = a.conn.Close()
 	})
 }
+
+// stopControl ends the control stream only.
+func (a *fakeAgent) stopControl() { a.cancel() }
 
 func (a *fakeAgent) run(ctx context.Context, ctrl clusteragentv1.ClusterAgentGatewayService_ControlClient) {
 	var smu sync.Mutex
@@ -293,7 +400,7 @@ func (a *fakeAgent) run(ctx context.Context, ctrl clusteragentv1.ClusterAgentGat
 		a.env.mu.Lock()
 		a.env.headers = append(a.env.headers, h)
 		a.env.mu.Unlock()
-		go a.serveTunnel(ctx, h)
+		go a.serveTunnel(a.tunCtx, h)
 	}
 }
 
@@ -356,7 +463,7 @@ func (r *frameReader) Read(p []byte) (int, error) {
 func (a *fakeAgent) serveTunnel(ctx context.Context, h *clusteragentv1.TunnelHeader) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	st, err := a.client.Tunnel(ctx)
+	st, err := a.tunnels.Tunnel(ctx)
 	if err != nil {
 		return
 	}
