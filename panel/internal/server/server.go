@@ -235,6 +235,9 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 		MaxMessageBytes:       cfg.Agent.MaxMessageBytes,
 		KeepaliveTime:         cfg.Agent.KeepaliveTime.Duration,
 		KeepaliveTimeout:      cfg.Agent.KeepaliveTimeout.Duration,
+		KeepaliveMinTime:      cfg.Agent.KeepaliveMinTime.Duration,
+		MaxSendMessageBytes:   cfg.Agent.MaxSendMessageBytes,
+		MaxHeaderListBytes:    cfg.Agent.MaxHeaderListBytes,
 		ServerCertValidity:    cfg.Agent.ServerCertValidity.Duration,
 		ServerCertRenewBefore: cfg.Agent.ServerCertRenewBefore.Duration,
 
@@ -498,12 +501,19 @@ func (a *App) buildHandler() http.Handler {
 	metricsHandler := metrics.NewHandler(a.MetricsStore, a.MetricsHub, cfg.Metrics, a.Log.With("component", "api"))
 
 	mux := http.NewServeMux()
+	// Two request size classes (http.max_body_bytes and, for the services
+	// that take bulk documents, http.max_large_body_bytes): the HTTP body
+	// limit and the Connect message limits (connectLimits).
 	limit := func(h http.Handler) http.Handler { return web.MaxBody(cfg.HTTP.MaxBodyBytes, h) }
+	limitLarge := func(h http.Handler) http.Handler { return web.MaxBody(cfg.HTTP.MaxLargeBodyBytes, h) }
+	large := connect.WithHandlerOptions(interceptors, connectLimits(cfg.HTTP, true))
+	interceptors = connect.WithHandlerOptions(interceptors, connectLimits(cfg.HTTP, false))
 	path, h := apiv1connect.NewAuthServiceHandler(authHandler, interceptors)
 	mux.Handle(path, limit(h))
 	path, h = apiv1connect.NewServerServiceHandler(serverHandler, interceptors)
 	mux.Handle(path, limit(h))
-	// WatchLatest is a long-lived server stream; http.Server sets no WriteTimeout.
+	// WatchLatest is a long-lived server stream; the public http.Server sets
+	// no read or write timeout (newPublicServer).
 	path, h = apiv1connect.NewMetricsServiceHandler(metricsHandler, interceptors)
 	mux.Handle(path, limit(h))
 	// FollowJournal, WatchJob, WatchRollout and WatchAlerts are long-lived
@@ -538,10 +548,10 @@ func (a *App) buildHandler() http.Handler {
 	mux.Handle(path, limit(h))
 	path, h = apiv1connect.NewProvisioningServiceHandler(a.ProvisioningAPI, interceptors)
 	mux.Handle(path, limit(h))
-	path, h = apiv1connect.NewHelmServiceHandler(a.HelmAPI, interceptors)
-	mux.Handle(path, limit(h))
-	path, h = apiv1connect.NewK8SResourceServiceHandler(a.K8sResourcesAPI, interceptors)
-	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewHelmServiceHandler(a.HelmAPI, large)
+	mux.Handle(path, limitLarge(h))
+	path, h = apiv1connect.NewK8SResourceServiceHandler(a.K8sResourcesAPI, large)
+	mux.Handle(path, limitLarge(h))
 	path, h = apiv1connect.NewK8SNodeServiceHandler(a.K8sNodesAPI, interceptors)
 	mux.Handle(path, limit(h))
 	path, h = apiv1connect.NewK8SMonitoringServiceHandler(a.K8sMonitorAPI, interceptors)
@@ -550,12 +560,12 @@ func (a *App) buildHandler() http.Handler {
 	// gameservers, backups and Velero, cluster type plugins.
 	path, h = apiv1connect.NewContainerServiceHandler(a.ContainersAPI, interceptors)
 	mux.Handle(path, limit(h))
-	path, h = apiv1connect.NewComposeServiceHandler(a.ContainersAPI, interceptors)
-	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewComposeServiceHandler(a.ContainersAPI, large)
+	mux.Handle(path, limitLarge(h))
 	path, h = apiv1connect.NewAPITokenServiceHandler(a.APITokensAPI, interceptors)
 	mux.Handle(path, limit(h))
-	path, h = apiv1connect.NewPlaybookServiceHandler(a.PlaybooksAPI, interceptors)
-	mux.Handle(path, limit(h))
+	path, h = apiv1connect.NewPlaybookServiceHandler(a.PlaybooksAPI, large)
+	mux.Handle(path, limitLarge(h))
 	path, h = apiv1connect.NewGameserverServiceHandler(a.GameserversAPI, interceptors)
 	mux.Handle(path, limit(h))
 	path, h = apiv1connect.NewBackupServiceHandler(a.BackupsAPI, interceptors)
@@ -582,7 +592,7 @@ func (a *App) buildHandler() http.Handler {
 	// session; cluster agent registrations (AGENT_KIND_CLUSTER) go to the
 	// Kubernetes importer.
 	path, h = agentv1connect.NewEnrollmentServiceHandler(importer.Dispatch(a.Enroll, a.K8sImport),
-		connect.WithInterceptors(rpcMetrics, rpclog.Interceptor(rlog)), rpclog.Recover(rlog))
+		connect.WithInterceptors(rpcMetrics, rpclog.Interceptor(rlog)), rpclog.Recover(rlog), connectLimits(cfg.HTTP, false))
 	mux.Handle(path, limit(h))
 
 	mux.Handle("GET /install.sh", web.InstallScriptHandler(web.InstallScriptOptions{
@@ -719,14 +729,8 @@ func (a *App) Serve(ctx context.Context) error {
 	}
 	defer bg.Wait()
 
-	httpSrv := &http.Server{
-		Handler:           a.handler,
-		TLSConfig:         a.publicTLS,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		ErrorLog:          slog.NewLogLogger(a.Log.Handler(), slog.LevelWarn),
-		BaseContext:       func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
-	}
+	httpSrv := newPublicServer(a.Cfg.HTTP, a.handler, a.publicTLS, slog.NewLogLogger(a.Log.Handler(), slog.LevelWarn))
+	httpSrv.BaseContext = func(net.Listener) context.Context { return context.WithoutCancel(ctx) }
 	// Shutdown does not cancel running handlers: unary requests get the full
 	// shutdown_timeout, long-lived streams are ended at once (they end with
 	// Unavailable, clients reconnect).

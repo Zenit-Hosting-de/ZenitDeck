@@ -140,8 +140,33 @@ type HTTPConfig struct {
 	// are checked for changes (modification time or size); a changed pair is
 	// loaded without a restart (e.g. after certbot renewed it).
 	TLSReloadInterval Duration `json:"tls_reload_interval"`
-	// MaxBodyBytes limits API request bodies.
+	// MaxBodyBytes limits API request bodies (the whole HTTP body and each
+	// Connect request message) of every service outside the bulk class.
 	MaxBodyBytes int64 `json:"max_body_bytes"`
+	// MaxLargeBodyBytes is the request limit of the services that take bulk
+	// documents: Kubernetes resource apply, Helm values, playbook
+	// definitions and Compose files. It must be at least twice the largest
+	// of the matching feature limits (JSON encoding escapes YAML/JSON text).
+	MaxLargeBodyBytes int64 `json:"max_large_body_bytes"`
+	// MaxResponseBytes bounds a single Connect response message (each message
+	// of a stream); larger responses fail with resource_exhausted instead of
+	// being buffered and sent.
+	MaxResponseBytes int `json:"max_response_bytes"`
+	// MaxHeaderBytes bounds the request header (HTTP/1.1) and the header
+	// list (HTTP/2) of the public listener.
+	MaxHeaderBytes int `json:"max_header_bytes"`
+	// ReadHeaderTimeout bounds reading the request header. There is no
+	// read or write timeout for the whole request: server streams
+	// (WatchJob, FollowJournal, pod logs) and WebSockets (terminal, exec,
+	// container logs) live much longer and have their own limits
+	// (auth.max_stream_duration, streams.*, terminal.*).
+	ReadHeaderTimeout Duration `json:"read_header_timeout"`
+	// IdleTimeout closes keep-alive connections without an active request
+	// (HTTP/2: without an open stream) after this time.
+	IdleTimeout Duration `json:"idle_timeout"`
+	// MaxConcurrentStreams bounds the concurrent HTTP/2 streams of one
+	// client connection.
+	MaxConcurrentStreams int `json:"max_concurrent_streams"`
 	// ShutdownTimeout bounds the graceful shutdown of open requests and streams.
 	ShutdownTimeout Duration `json:"shutdown_timeout"`
 }
@@ -199,6 +224,15 @@ type AgentConfig struct {
 	MaxStreamsPerConnection uint32 `json:"max_streams_per_connection"`
 	// MaxMessageBytes is the largest gRPC message accepted from an agent.
 	MaxMessageBytes int `json:"max_message_bytes"`
+	// MaxSendMessageBytes is the largest gRPC message sent to an agent. The
+	// agents accept at most 8 MiB, so this cannot be raised beyond that.
+	MaxSendMessageBytes int `json:"max_send_message_bytes"`
+	// MaxHeaderListBytes bounds the HTTP/2 header list of an agent request.
+	MaxHeaderListBytes uint32 `json:"max_header_list_bytes"`
+	// KeepaliveMinTime is the shortest client ping interval tolerated; a
+	// connection pinging more often is closed (GOAWAY too_many_pings).
+	// Agents ping every 30 s.
+	KeepaliveMinTime Duration `json:"keepalive_min_time"`
 	// KeepaliveTime and KeepaliveTimeout: the gateway pings an idle
 	// connection after KeepaliveTime and closes it when the ping is not
 	// answered within KeepaliveTimeout.
@@ -334,7 +368,9 @@ func Default() Config {
 	return Config{
 		PublicURL: "https://localhost:8080",
 		HTTP: HTTPConfig{Listen: ":8080", MaxBodyBytes: 1 << 20, ShutdownTimeout: Duration{10 * time.Second},
-			TLSReloadInterval: Duration{time.Minute}},
+			TLSReloadInterval: Duration{time.Minute}, MaxLargeBodyBytes: 4 << 20, MaxResponseBytes: 128 << 20,
+			MaxHeaderBytes: 64 << 10, ReadHeaderTimeout: Duration{10 * time.Second}, IdleTimeout: Duration{120 * time.Second},
+			MaxConcurrentStreams: 250},
 		Agent: AgentConfig{
 			Listen:                       ":8443",
 			HeartbeatIntervalSeconds:     15,
@@ -355,6 +391,9 @@ func Default() Config {
 			MaxConnections:               10000,
 			MaxStreamsPerConnection:      16,
 			MaxMessageBytes:              8 << 20,
+			MaxSendMessageBytes:          8 << 20,
+			MaxHeaderListBytes:           16 << 10,
+			KeepaliveMinTime:             Duration{10 * time.Second},
 			KeepaliveTime:                Duration{30 * time.Second},
 			KeepaliveTimeout:             Duration{10 * time.Second},
 			ServerCertValidity:           Duration{365 * 24 * time.Hour},
@@ -557,8 +596,8 @@ func (c *Config) finalize() error {
 	if c.Agent.CertValidity.Duration < minCertValidity || c.Agent.CertValidity.Duration > maxCertValidity {
 		return fmt.Errorf("agent.cert_validity must be between %s and %s", minCertValidity, maxCertValidity)
 	}
-	if c.HTTP.MaxBodyBytes <= 0 {
-		return errors.New("http.max_body_bytes must be positive")
+	if err := c.validateHTTPLimits(); err != nil {
+		return err
 	}
 	if c.HTTP.TLSCertFile != "" && c.HTTP.TLSKeyFile == "" || c.HTTP.TLSCertFile == "" && c.HTTP.TLSKeyFile != "" {
 		return errors.New("http.tls_cert_file and http.tls_key_file must be set together")
@@ -661,7 +700,7 @@ func (c *Config) finalize() error {
 // layer that is shorter than the inner one would end the work early with a
 // misleading error.
 func (c *Config) validateCrossLimits() error {
-	var errs []error
+	errs := []error{c.validateBodyLimits()}
 	// The terminal runs over a broker data stream: the broker would close the
 	// stream (agent_error, "connection lost") before the terminal's own limits.
 	if c.Terminal.Enabled {
@@ -676,6 +715,66 @@ func (c *Config) validateCrossLimits() error {
 	// the whole child job; on step timeout the child is canceled.
 	if need := max(c.Updates.InstallJobTimeout(), c.Updates.RebootJobTimeout()); c.Rollout.StepTimeout.Duration < need {
 		errs = append(errs, fmt.Errorf("rollout.step_timeout (%s) must not be shorter than the updates job timeout (%s: upgrade_timeout + 4 x action_timeout + reconnect_timeout + max_reboot_delay + 2 x hook_timeout)", c.Rollout.StepTimeout.Duration, need))
+	}
+	return errors.Join(errs...)
+}
+
+// validateHTTPLimits checks the limits of the public listener.
+func (c *Config) validateHTTPLimits() error {
+	h := c.HTTP
+	var errs []error
+	rng := func(name string, v, lo, hi int64) {
+		if v < lo || v > hi {
+			errs = append(errs, fmt.Errorf("http.%s must be between %d and %d", name, lo, hi))
+		}
+	}
+	rng("max_body_bytes", h.MaxBodyBytes, 1<<10, 64<<20)
+	rng("max_large_body_bytes", h.MaxLargeBodyBytes, h.MaxBodyBytes, 256<<20)
+	rng("max_response_bytes", int64(h.MaxResponseBytes), 1<<20, 2<<30)
+	rng("max_header_bytes", int64(h.MaxHeaderBytes), 4<<10, 1<<20)
+	rng("max_concurrent_streams", int64(h.MaxConcurrentStreams), 10, 10000)
+	if d := h.ReadHeaderTimeout.Duration; d < time.Second || d > 5*time.Minute {
+		errs = append(errs, errors.New("http.read_header_timeout must be between 1s and 5m"))
+	}
+	if d := h.IdleTimeout.Duration; d < time.Second || d > time.Hour {
+		errs = append(errs, errors.New("http.idle_timeout must be between 1s and 1h"))
+	}
+	return errors.Join(errs...)
+}
+
+// validateBodyLimits checks the request and response limits of the public
+// listener against the feature limits they carry: a body limit below a
+// feature limit would refuse documents the feature accepts with a misleading
+// resource_exhausted. The browser speaks the Connect JSON encoding, which
+// escapes YAML and JSON text, hence the factor 2.
+func (c *Config) validateBodyLimits() error {
+	var errs []error
+	large := c.HTTP.MaxLargeBodyBytes
+	for _, l := range []struct {
+		name string
+		n    int
+	}{
+		{"kubernetes_resources.max_apply_bytes", c.KubernetesResources.MaxApplyBytes},
+		{"helm.max_values_bytes", c.Helm.MaxValuesBytes},
+		{"playbooks.max_definition_bytes", c.Playbooks.MaxDefinitionBytes},
+		{"containers.max_compose_bytes", c.Containers.MaxComposeBytes},
+	} {
+		if large < 2*int64(l.n) {
+			errs = append(errs, fmt.Errorf("http.max_large_body_bytes (%d) must be at least twice %s (%d)", large, l.name, l.n))
+		}
+	}
+	resp := int64(c.HTTP.MaxResponseBytes)
+	for _, l := range []struct {
+		name string
+		n    int64
+	}{
+		{"kubernetes_resources.max_response_bytes", c.KubernetesResources.MaxResponseBytes},
+		{"2 x helm.max_manifest_bytes", 2 * int64(c.Helm.MaxManifestBytes)},
+		{"2 x helm.max_text_bytes", 2 * int64(c.Helm.MaxTextBytes)},
+	} {
+		if resp < l.n {
+			errs = append(errs, fmt.Errorf("http.max_response_bytes (%d) must be at least %s (%d)", resp, l.name, l.n))
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -760,6 +859,15 @@ func (c *Config) validateAgentLimits() error {
 	}
 	if a.MaxMessageBytes < 64<<10 || a.MaxMessageBytes > 64<<20 {
 		return errors.New("agent.max_message_bytes must be between 65536 and 67108864")
+	}
+	if a.MaxSendMessageBytes < 64<<10 || a.MaxSendMessageBytes > 8<<20 {
+		return errors.New("agent.max_send_message_bytes must be between 65536 and 8388608 (the agents' receive limit)")
+	}
+	if a.MaxHeaderListBytes < 4<<10 || a.MaxHeaderListBytes > 1<<20 {
+		return errors.New("agent.max_header_list_bytes must be between 4096 and 1048576")
+	}
+	if d := a.KeepaliveMinTime.Duration; d < time.Second || d > 30*time.Second {
+		return errors.New("agent.keepalive_min_time must be between 1s and 30s (agents ping every 30s)")
 	}
 	if a.MaxMessageBytes < c.Metrics.MaxBatchBytes {
 		return errors.New("agent.max_message_bytes must be at least metrics.max_batch_bytes")

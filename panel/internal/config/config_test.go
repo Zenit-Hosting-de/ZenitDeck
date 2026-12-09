@@ -73,6 +73,37 @@ func TestLoad(t *testing.T) {
 		{name: "terminal limits within stream limits", env: base,
 			file: `{"terminal":{"max_duration":"24h","idle_timeout":"0s"},"streams":{"max_duration":"0s","idle_timeout":"0s"}}`},
 		{name: "disabled terminal not checked", env: base, file: `{"terminal":{"enabled":false,"max_duration":"24h"}}`},
+		// Listener limits and the feature limits they must carry.
+		{name: "http limits", env: base,
+			file: `{"http":{"max_large_body_bytes":8388608,"max_header_bytes":32768,"read_header_timeout":"5s","idle_timeout":"30s","max_concurrent_streams":100}}`,
+			check: func(t *testing.T, c Config) {
+				if c.HTTP.MaxLargeBodyBytes != 8<<20 || c.HTTP.MaxHeaderBytes != 32<<10 || c.HTTP.ReadHeaderTimeout.Duration != 5*time.Second ||
+					c.HTTP.IdleTimeout.Duration != 30*time.Second || c.HTTP.MaxConcurrentStreams != 100 || c.HTTP.MaxResponseBytes != 128<<20 {
+					t.Fatalf("http %+v", c.HTTP)
+				}
+			}},
+		{name: "body limit too small", env: base, file: `{"http":{"max_body_bytes":100}}`, wantErr: true},
+		{name: "large body below body limit", env: base, file: `{"http":{"max_body_bytes":2097152,"max_large_body_bytes":1048576}}`, wantErr: true},
+		{name: "large body below twice the apply limit", env: base, file: `{"kubernetes_resources":{"max_apply_bytes":4194304}}`, wantErr: true},
+		{name: "large body raised with the apply limit", env: base,
+			file: `{"kubernetes_resources":{"max_apply_bytes":4194304},"http":{"max_large_body_bytes":8388608}}`},
+		{name: "large body below twice the playbook limit", env: base, file: `{"playbooks":{"max_definition_bytes":4194304}}`, wantErr: true},
+		{name: "response limit below helm manifests", env: base, file: `{"helm":{"max_manifest_bytes":67108864},"http":{"max_response_bytes":104857600}}`, wantErr: true},
+		{name: "response limit below kubernetes lists", env: base, file: `{"http":{"max_response_bytes":33554432}}`, wantErr: true},
+		{name: "header limit too large", env: base, file: `{"http":{"max_header_bytes":2097152}}`, wantErr: true},
+		{name: "no read header timeout", env: base, file: `{"http":{"read_header_timeout":"0s"}}`, wantErr: true},
+		{name: "idle timeout too long", env: base, file: `{"http":{"idle_timeout":"2h"}}`, wantErr: true},
+		{name: "too few http2 streams", env: base, file: `{"http":{"max_concurrent_streams":1}}`, wantErr: true},
+		{name: "agent send limit above agent receive limit", env: base, file: `{"agent":{"max_send_message_bytes":16777216}}`, wantErr: true},
+		{name: "agent header list too small", env: base, file: `{"agent":{"max_header_list_bytes":1024}}`, wantErr: true},
+		{name: "agent keepalive min time above agent ping interval", env: base, file: `{"agent":{"keepalive_min_time":"1m"}}`, wantErr: true},
+		{name: "agent transport limits", env: base,
+			file: `{"agent":{"max_send_message_bytes":4194304,"max_header_list_bytes":8192,"keepalive_min_time":"20s"}}`,
+			check: func(t *testing.T, c Config) {
+				if c.Agent.MaxSendMessageBytes != 4<<20 || c.Agent.MaxHeaderListBytes != 8<<10 || c.Agent.KeepaliveMinTime.Duration != 20*time.Second {
+					t.Fatalf("agent %+v", c.Agent)
+				}
+			}},
 		{name: "rollout step shorter than install job", env: base, file: `{"rollout":{"step_timeout":"2h"}}`, wantErr: true},
 		{name: "rollout step fits shorter update timeouts", env: base,
 			file: `{"rollout":{"step_timeout":"2h"},"updates":{"upgrade_timeout":"30m","hook_timeout":"5m","max_reboot_delay":"30m"}}`},

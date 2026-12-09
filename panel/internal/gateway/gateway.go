@@ -78,9 +78,14 @@ const (
 	DefaultServerCertValidity      = 365 * 24 * time.Hour
 	DefaultServerCertRenewBefore   = 30 * 24 * time.Hour
 	DefaultEventsKeep              = 100
-	// keepaliveMinTime is the shortest client keepalive interval the
-	// listener tolerates (agents ping every 30 s at most).
-	keepaliveMinTime = 10 * time.Second
+	// DefaultKeepaliveMinTime is the shortest client keepalive interval the
+	// listener tolerates (agents ping every 30 s).
+	DefaultKeepaliveMinTime = 10 * time.Second
+	// DefaultMaxSendMessageBytes is the receive limit of the agents.
+	DefaultMaxSendMessageBytes = 8 << 20
+	// DefaultMaxHeaderListBytes bounds the request header list of an agent
+	// stream (agents send no metadata beyond the gRPC headers).
+	DefaultMaxHeaderListBytes = 16 << 10
 	// DefaultClockMaxCorrection is the agent's clock.max_correction_seconds
 	// default, assumed for agents that do not report their setting.
 	DefaultClockMaxCorrection = 10 * time.Minute
@@ -135,8 +140,16 @@ type Options struct {
 	// bounded by MaxStreamsPerConnection per connection. 0 = no extra.
 	TransportMaxStreams uint32
 	MaxMessageBytes     int
-	KeepaliveTime       time.Duration
-	KeepaliveTimeout    time.Duration
+	// MaxSendMessageBytes bounds the messages sent to agents (their
+	// receive limit); a larger message fails on the panel side with
+	// ResourceExhausted instead of breaking the agent's stream.
+	MaxSendMessageBytes int
+	// MaxHeaderListBytes bounds the HTTP/2 header list of a request.
+	MaxHeaderListBytes uint32
+	// KeepaliveMinTime is the shortest client ping interval tolerated.
+	KeepaliveMinTime time.Duration
+	KeepaliveTime    time.Duration
+	KeepaliveTimeout time.Duration
 	// ServerCertValidity is the lifetime of the gateway server certificate
 	// issued from the internal CA; it is replaced ServerCertRenewBefore its expiry.
 	ServerCertValidity    time.Duration
@@ -324,6 +337,7 @@ func setDefaults(o *Options) {
 	def(&o.HandshakeTimeout, DefaultHandshakeTimeout)
 	def(&o.KeepaliveTime, DefaultKeepaliveTime)
 	def(&o.KeepaliveTimeout, DefaultKeepaliveTimeout)
+	def(&o.KeepaliveMinTime, DefaultKeepaliveMinTime)
 	def(&o.ServerCertValidity, DefaultServerCertValidity)
 	def(&o.ServerCertRenewBefore, DefaultServerCertRenewBefore)
 	if o.MaxConnections == 0 {
@@ -334,6 +348,12 @@ func setDefaults(o *Options) {
 	}
 	if o.MaxMessageBytes == 0 {
 		o.MaxMessageBytes = DefaultMaxMessageBytes
+	}
+	if o.MaxSendMessageBytes == 0 {
+		o.MaxSendMessageBytes = DefaultMaxSendMessageBytes
+	}
+	if o.MaxHeaderListBytes == 0 {
+		o.MaxHeaderListBytes = DefaultMaxHeaderListBytes
 	}
 	if o.EventsKeep == 0 {
 		o.EventsKeep = DefaultEventsKeep
@@ -387,9 +407,11 @@ func (g *Gateway) GRPCServer() *grpc.Server {
 	opts := []grpc.ServerOption{
 		grpc.Creds(credentials.NewTLS(g.TLSConfig())),
 		grpc.ConnectionTimeout(g.opts.HandshakeTimeout),
-		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: keepaliveMinTime, PermitWithoutStream: true}),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: g.opts.KeepaliveMinTime, PermitWithoutStream: true}),
 		grpc.KeepaliveParams(keepalive.ServerParameters{Time: g.opts.KeepaliveTime, Timeout: g.opts.KeepaliveTimeout}),
 		grpc.MaxRecvMsgSize(g.opts.MaxMessageBytes),
+		grpc.MaxSendMsgSize(g.opts.MaxSendMessageBytes),
+		grpc.MaxHeaderListSize(g.opts.MaxHeaderListBytes),
 	}
 	if g.opts.TransportMaxStreams > maxStreams {
 		// The transport allows the cluster agent tunnels; node agent
