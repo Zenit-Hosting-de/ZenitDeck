@@ -70,7 +70,7 @@ func SPAHandler(fsys fs.FS, apiPrefixes ...string) http.Handler {
 		}
 		if name != "" {
 			if data, ok := readRegular(fsys, name); ok {
-				serveBytes(w, r, name, data, "public, max-age=3600")
+				serveBytes(w, r, name, data, assetCacheControl(name))
 				return
 			}
 			if path.Ext(name) != "" {
@@ -87,6 +87,26 @@ func SPAHandler(fsys fs.FS, apiPrefixes ...string) http.Handler {
 		}
 		serveBytes(w, r, "index.html", index, "no-cache")
 	})
+}
+
+// hashedAssetRe matches the content hashed file names of the Angular build
+// (main-3KREOHTT.js, chunk--byK6p1-.js, media/inter-...-G4TQJ72A.woff2): an
+// 8 character hash before the extension. At the top level only the bundle
+// names the builder emits qualify, so a file copied verbatim from public/
+// whose name happens to end in "-" plus 8 characters (theme-settings.js) is
+// never cached for a year; media/ holds only builder output. Files copied
+// verbatim (assets/, favicon.ico, theme-init.js) do not match.
+var hashedAssetRe = regexp.MustCompile(`^(?:(?:main|polyfills|styles|scripts|chunk|worker)-[A-Za-z0-9_-]{8}\.(?:js|mjs|css)` +
+	`|media/[A-Za-z0-9._-]+-[A-Za-z0-9_-]{8}\.(?:woff2?|ttf|otf|eot|svg|png|jpe?g|gif|webp|avif|ico))$`)
+
+// assetCacheControl returns the cache policy of a static file: content
+// hashed build output never changes under its name and is cached for a year,
+// everything else is revalidated after an hour.
+func assetCacheControl(name string) string {
+	if hashedAssetRe.MatchString(name) {
+		return "public, max-age=31536000, immutable"
+	}
+	return "public, max-age=3600"
 }
 
 func readRegular(fsys fs.FS, name string) ([]byte, bool) {

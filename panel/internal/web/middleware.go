@@ -109,15 +109,30 @@ func ClientIPMiddleware(trusted []string, next http.Handler) http.Handler {
 	})
 }
 
-// SecurityHeaders sets the security headers for every response.
+// ContentSecurityPolicy is the CSP of every panel response. Scripts are
+// same-origin files only (no inline script, no eval; theme-init.js exists for
+// that reason). style-src keeps 'unsafe-inline' because Angular injects its
+// component styles as <style> elements at runtime; dropping it would need a
+// per-response nonce (ngCspNonce) in index.html. frame-src 'none': the UI never
+// embeds frames.
+const ContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'none'; " +
+	"frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+
+// SecurityHeaders sets the security headers for every response. Responses
+// default to Cache-Control: no-store.
 func SecurityHeaders(hsts bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		if hsts {
 			h.Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
 		}
-		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'")
+		h.Set("Content-Security-Policy", ContentSecurityPolicy)
 		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Permitted-Cross-Domain-Policies", "none")
+		// API responses carry secrets and must not end up in any cache.
+		// Static handlers replace this with their own policy.
+		h.Set("Cache-Control", "no-store")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
@@ -132,15 +147,16 @@ func SecurityHeaders(hsts bool, next http.Handler) http.Handler {
 // Requests without Origin header (agents, CLI, curl) are passed through; they cannot
 // carry the browser session cookie cross-site.
 func SameOrigin(publicURL string, next http.Handler) http.Handler {
-	u, _ := url.Parse(publicURL)
-	want := u.Scheme + "://" + u.Host
+	want := originOf(publicURL)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
-			if o := r.Header.Get("Origin"); o != "" && o != want {
+			if o := r.Header.Get("Origin"); o != "" && (want == "" || originOf(o) != want) {
 				http.Error(w, "cross-origin request rejected", http.StatusForbidden)
 				return
 			}
-			if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			// same-site is rejected too: a sibling subdomain is a different
+			// origin, and SameSite=Strict cookies still reach us from it.
+			if s := r.Header.Get("Sec-Fetch-Site"); s == "cross-site" || s == "same-site" {
 				http.Error(w, "cross-site request rejected", http.StatusForbidden)
 				return
 			}
@@ -149,9 +165,51 @@ func SameOrigin(publicURL string, next http.Handler) http.Handler {
 	})
 }
 
-// MaxBody limits request bodies.
+// originOf returns the serialized origin (scheme://host[:port]) of a URL in
+// the form browsers send it: lower case, default ports (80 for http, 443 for
+// https) omitted. It returns "" for anything that is not an absolute http(s)
+// URL, including the opaque origin "null".
+func originOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	host, port := strings.ToLower(u.Hostname()), u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return scheme + "://" + host
+}
+
+// compressionHeaders are the request headers with which Connect, gRPC and
+// gRPC-Web announce compressed request messages.
+var compressionHeaders = []string{"Content-Encoding", "Connect-Content-Encoding", "Grpc-Encoding"}
+
+// MaxBody limits request bodies to n bytes. Compressed request bodies are
+// rejected with 415: the limit applies to the bytes on the wire, and a small
+// gzip body can expand to gigabytes when the handler decompresses it (Connect
+// handlers have no read limit of their own). No panel client compresses
+// requests.
 func MaxBody(n int64, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, name := range compressionHeaders {
+			for _, v := range r.Header.Values(name) {
+				if enc := strings.TrimSpace(v); enc != "" && !strings.EqualFold(enc, "identity") {
+					http.Error(w, "compressed request bodies are not accepted", http.StatusUnsupportedMediaType)
+					return
+				}
+			}
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, n)
 		next.ServeHTTP(w, r)
 	})

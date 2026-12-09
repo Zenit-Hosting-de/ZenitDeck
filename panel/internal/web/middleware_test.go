@@ -1,8 +1,10 @@
 package web
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -99,6 +101,133 @@ func TestSameOrigin(t *testing.T) {
 			h.ServeHTTP(w, r)
 			if w.Code != tt.want {
 				t.Fatalf("got %d", w.Code)
+			}
+		})
+	}
+}
+
+func TestSameOriginNormalization(t *testing.T) {
+	tests := []struct {
+		public string
+		origin string
+		want   int
+	}{
+		{"https://deck.example.org:443", "https://deck.example.org", 200},
+		{"https://Deck.Example.org/panel/", "https://deck.example.org", 200},
+		{"http://deck.example.org:80", "http://deck.example.org", 200},
+		{"https://deck.example.org:8443", "https://deck.example.org:8443", 200},
+		{"https://deck.example.org:8443", "https://deck.example.org", 403},
+		{"https://deck.example.org", "http://deck.example.org", 403},
+		{"https://deck.example.org", "https://deck.example.org.evil.example", 403},
+		{"https://deck.example.org", "null", 403},
+		{"https://[2001:db8::1]:443", "https://[2001:db8::1]", 200},
+		{"", "https://deck.example.org", 403},
+	}
+	for _, tt := range tests {
+		t.Run(tt.public+" "+tt.origin, func(t *testing.T) {
+			h := SameOrigin(tt.public, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			r := httptest.NewRequest(http.MethodPost, "/", nil)
+			r.Header.Set("Origin", tt.origin)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tt.want {
+				t.Fatalf("got %d want %d", w.Code, tt.want)
+			}
+		})
+	}
+}
+
+func TestSameOriginFetchMetadata(t *testing.T) {
+	h := SameOrigin("https://deck.example.org", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	for site, want := range map[string]int{"cross-site": 403, "same-site": 403, "same-origin": 200, "none": 200} {
+		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		r.Header.Set("Sec-Fetch-Site", site)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("Sec-Fetch-Site %s: got %d want %d", site, w.Code, want)
+		}
+	}
+}
+
+func TestSecurityHeaders(t *testing.T) {
+	for _, hsts := range []bool{false, true} {
+		h := SecurityHeaders(hsts, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+		hdr := w.Result().Header
+		if got := hdr.Get("Strict-Transport-Security") != ""; got != hsts {
+			t.Fatalf("hsts=%v: Strict-Transport-Security present = %v", hsts, got)
+		}
+		for name, want := range map[string]string{
+			"X-Content-Type-Options":            "nosniff",
+			"X-Frame-Options":                   "DENY",
+			"Referrer-Policy":                   "no-referrer",
+			"Cross-Origin-Opener-Policy":        "same-origin",
+			"Cross-Origin-Resource-Policy":      "same-origin",
+			"X-Permitted-Cross-Domain-Policies": "none",
+			"Cache-Control":                     "no-store",
+		} {
+			if got := hdr.Get(name); got != want {
+				t.Fatalf("%s = %q, want %q", name, got, want)
+			}
+		}
+		if hdr.Get("Access-Control-Allow-Origin") != "" {
+			t.Fatal("CORS header set")
+		}
+		csp := hdr.Get("Content-Security-Policy")
+		for _, d := range []string{"script-src 'self';", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'self'", "frame-src 'none'"} {
+			if !strings.Contains(csp, d) {
+				t.Fatalf("CSP %q lacks %q", csp, d)
+			}
+		}
+		if strings.Contains(strings.SplitN(strings.SplitN(csp, "script-src", 2)[1], ";", 2)[0], "unsafe") {
+			t.Fatalf("script-src allows unsafe sources: %q", csp)
+		}
+	}
+	// Handlers may replace the default cache policy.
+	h := SecurityHeaders(false, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+	}))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	if got := w.Result().Header.Values("Cache-Control"); len(got) != 1 || got[0] != "public, max-age=3600" {
+		t.Fatalf("Cache-Control = %q", got)
+	}
+}
+
+func TestMaxBody(t *testing.T) {
+	h := MaxBody(8, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			http.Error(w, "too large", http.StatusRequestEntityTooLarge)
+		}
+	}))
+	tests := []struct {
+		name   string
+		body   string
+		header string
+		value  string
+		want   int
+	}{
+		{"small", "1234", "", "", 200},
+		{"too large", "123456789", "", "", http.StatusRequestEntityTooLarge},
+		{"identity", "1234", "Content-Encoding", "identity", 200},
+		{"gzip unary", "1234", "Content-Encoding", "gzip", http.StatusUnsupportedMediaType},
+		{"gzip connect stream", "1234", "Connect-Content-Encoding", "gzip", http.StatusUnsupportedMediaType},
+		{"gzip grpc", "1234", "Grpc-Encoding", "gzip", http.StatusUnsupportedMediaType},
+		{"accept-encoding allowed", "1234", "Accept-Encoding", "gzip", 200},
+		{"connect accept-encoding allowed", "1234", "Connect-Accept-Encoding", "gzip", 200},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tt.body))
+			if tt.header != "" {
+				r.Header.Set(tt.header, tt.value)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tt.want {
+				t.Fatalf("got %d want %d", w.Code, tt.want)
 			}
 		})
 	}

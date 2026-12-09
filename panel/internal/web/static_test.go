@@ -239,3 +239,40 @@ func TestShellQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestAssetCacheControl(t *testing.T) {
+	const immutable = "public, max-age=31536000, immutable"
+	tests := map[string]string{
+		"main-3KREOHTT.js":                               immutable,
+		"styles-R6M7C66F.css":                            immutable,
+		"chunk--byK6p1-.js":                              immutable,
+		"chunk-B9cG-VrI.js":                              immutable,
+		"media/inter-cyrillic-400-normal-G4TQJ72A.woff2": immutable,
+		"theme-init.js":                                  "public, max-age=3600",
+		"favicon.ico":                                    "public, max-age=3600",
+		"main.js":                                        "public, max-age=3600",
+		"assets/logo-ABCDEFGH.svg":                       "public, max-age=3600",
+		"theme-settings.js":                              "public, max-age=3600",
+		"logo-ABCDEFGH.svg":                              "public, max-age=3600",
+		"media/inter-latin-400-normal-55WT6UWF.woff2.map": "public, max-age=3600",
+		"polyfills-ABCDEFGH.js":                           immutable,
+		"index.html":                                      "public, max-age=3600",
+	}
+	for name, want := range tests {
+		if got := assetCacheControl(name); got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+	fsys := fstest.MapFS{
+		"index.html":       {Data: []byte("<html>app</html>")},
+		"main-3KREOHTT.js": {Data: []byte("js")},
+	}
+	h := SPAHandler(fsys)
+	for path, want := range map[string]string{"/main-3KREOHTT.js": immutable, "/": "no-cache", "/servers/1": "no-cache"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if got := rec.Header().Get("Cache-Control"); got != want {
+			t.Errorf("%s: Cache-Control %q, want %q", path, got, want)
+		}
+	}
+}

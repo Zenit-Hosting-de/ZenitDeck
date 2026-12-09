@@ -95,13 +95,21 @@ func (l *Limiter) Len() int {
 	return len(l.entries)
 }
 
-// gc removes the keys not seen for idleTTL (they are at the back of the list).
+// gc removes the keys not seen for idleTTL (they are at the back of the list)
+// whose bucket has refilled completely: forgetting such a key changes nothing,
+// while forgetting a still limited key (every > idleTTL) would hand an
+// attacker who just waits a fresh bucket early.
 func (l *Limiter) gc(now time.Time) {
-	for el := l.lru.Back(); el != nil; el = l.lru.Back() {
-		if now.Sub(el.Value.(*entry).seen) <= idleTTL {
+	for el := l.lru.Back(); el != nil; {
+		e := el.Value.(*entry)
+		if now.Sub(e.seen) <= idleTTL {
 			break
 		}
-		l.remove(el)
+		prev := el.Prev()
+		if e.l.TokensAt(now) >= float64(l.burst) {
+			l.remove(el)
+		}
+		el = prev
 	}
 	l.lastGC = now
 }

@@ -146,7 +146,28 @@ func TestLimiterIdleGC(t *testing.T) {
 	l.Allow("old")
 	now = now.Add(idleTTL + gcEvery + time.Second)
 	l.Allow("new")
+	if l.Len() != 2 {
+		t.Fatalf("idle but still limited key collected: %d keys", l.Len())
+	}
+	if l.Allow("old") {
+		t.Fatal("idle key got a fresh bucket before its refill time")
+	}
+	// Once the bucket of "old" has refilled it is collected.
+	now = now.Add(2 * time.Hour)
+	l.Allow("new2")
 	if l.Len() != 1 {
-		t.Fatalf("idle key not collected: %d keys", l.Len())
+		t.Fatalf("refilled idle keys not collected: %d keys", l.Len())
+	}
+}
+
+func TestLimiterIdleGCRefilled(t *testing.T) {
+	now := time.Now()
+	l := NewWithMax(time.Second, 3, 100)
+	l.now = func() time.Time { return now }
+	l.Allow("old")
+	now = now.Add(idleTTL + gcEvery + time.Second)
+	l.Allow("new")
+	if l.Len() != 1 {
+		t.Fatalf("idle refilled key not collected: %d keys", l.Len())
 	}
 }
