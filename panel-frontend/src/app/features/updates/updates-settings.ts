@@ -48,6 +48,12 @@ export interface UpdatesSettings {
     /** Delay before the agent reboots; 0 uses the panel default. */
     readonly delaySeconds: number;
   };
+  readonly agentUpdate: {
+    /** Upper bound of servers per UpdateAgents call (panel `updates.max_servers_per_request`). */
+    readonly maxServers: number;
+    /** Interval in which the result view polls the states of its jobs; 0 disables it. */
+    readonly statusPollMs: number;
+  };
 }
 
 /** The settings shipped with the build. */

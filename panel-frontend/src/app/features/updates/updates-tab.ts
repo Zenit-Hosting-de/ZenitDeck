@@ -36,6 +36,7 @@ import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { capabilityState, mayRequest } from '../../shared/capabilities/capability-state';
 import { fieldError } from '../../shared/forms';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
+import { AgentPanel } from './agent-panel';
 import { InstallDialog, type InstallChoice, type InstallDialogData } from './install-dialog';
 import { JobProgress } from './job-progress';
 import { isCancelable, toJobRows } from './job-view';
@@ -64,6 +65,8 @@ import { TEXTE } from '../../i18n/texte';
  * scheduled (operator; with a reboot policy admin) and reboot (admin, typed
  * server name, fresh second factor). Started jobs open in the live
  * {@link JobProgress} view; the recent jobs of the server are listed below.
+ * The {@link AgentPanel} below shows the agent version and starts an agent
+ * self-update; it stays available when the packages capability is off.
  *
  * Inputs: `serverId`, `canWrite` (operator or admin) and `isAdmin`. Hidden
  * actions are a convenience only; the panel enforces roles anyway.
@@ -77,6 +80,7 @@ import { TEXTE } from '../../i18n/texte';
 @Component({
   selector: 'app-updates-tab',
   imports: [
+    AgentPanel,
     FormField,
     JobProgress,
     ZAlert,
@@ -185,6 +189,11 @@ export class UpdatesTab {
     }
     return this.server.hasValue() ? this.server.value().name : '';
   });
+
+  /** The loaded server, for the agent panel; `undefined` while loading or on failure. */
+  protected readonly serverValue = computed(() =>
+    this.server.hasValue() ? this.server.value() : undefined,
+  );
 
   protected readonly runningKernel = computed(() =>
     this.server.hasValue() ? (this.server.value().inventory?.kernel ?? '') : '',
@@ -341,6 +350,14 @@ export class UpdatesTab {
   protected jobFinished(state: JobState): void {
     if (state === JobState.SUCCEEDED) {
       this.clearSelection();
+    }
+    this.reload();
+  }
+
+  /** An agent update ended: reload the server (new agent version) and the jobs. */
+  protected agentChanged(): void {
+    if (!this.server.isLoading()) {
+      this.server.reload();
     }
     this.reload();
   }

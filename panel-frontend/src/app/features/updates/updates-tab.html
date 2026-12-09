@@ -340,4 +340,10 @@
       </z-panel>
     }
   }
+
+  <app-agent-panel
+    [server]="serverValue()"
+    [canWrite]="canWrite()"
+    (changed)="agentChanged()"
+  />
 </div>

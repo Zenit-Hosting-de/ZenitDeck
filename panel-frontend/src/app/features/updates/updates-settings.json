@@ -18,5 +18,9 @@
   },
   "reboot": {
     "delaySeconds": 0
+  },
+  "agentUpdate": {
+    "maxServers": 1000,
+    "statusPollMs": 3000
   }
 }

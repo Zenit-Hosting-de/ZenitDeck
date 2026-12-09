@@ -901,6 +901,7 @@ export const TEXTE = {
       'updates.refresh': 'Paketlisten aktualisieren',
       'updates.install': 'Updates installieren',
       'updates.reboot': 'Neustart',
+      'updates.agent': 'Agent aktualisieren',
       'accounts.ssh_keys.sync': 'SSH-Schlüssel-Abgleich',
       'firewall.apply': 'Firewall anwenden',
       'helm.install': 'Helm-Release installieren',
@@ -1032,6 +1033,77 @@ export const TEXTE = {
       ladeFehlerTitel: 'Der Update-Stand konnte nicht geladen werden.',
       anzahl: (gezeigt: number, gesamt: number) =>
         gezeigt === gesamt ? `${gesamt} Server` : `${gezeigt} von ${gesamt} Servern`,
+    },
+
+    // Agent self-update (UpdateService.UpdateAgents)
+    agent: {
+      panel: 'Agent',
+      version: 'Agent-Version',
+      unbekannt: 'Unbekannt',
+      neuer: 'Neuere Version verfügbar',
+      neuerText: (version: string) =>
+        `Mindestens ein Agent der Flotte läuft bereits mit ${version}.`,
+      aktuell: 'Aktuell',
+      aktuellText:
+        'Kein Agent der Flotte läuft mit einer neueren Version. Welche Release das Panel bereithält, zeigt es erst beim Start der Aktualisierung.',
+      referenzHinweis:
+        'Die neueste Release kennt das Panel nur beim Start der Aktualisierung. Verglichen wird mit dem neuesten Agent der Flotte.',
+      selbstUpdateAus: 'Selbst-Update aus',
+      selbstUpdateAusText:
+        'Die lokale Richtlinie des Agents (policy.self_update) erlaubt kein Selbst-Update, oder seine Version unterstützt es nicht.',
+      getrennt: 'Der Agent ist nicht verbunden; eine Aktualisierung würde übersprungen.',
+      aktualisieren: 'Agent aktualisieren',
+      aktualisierenAuswahl: (anzahl: number) =>
+        anzahl === 1 ? 'Agent aktualisieren (1 Server)' : `Agents aktualisieren (${anzahl} Server)`,
+      auswahlNoetig: 'Wähle zuerst die Server aus, deren Agent aktualisiert werden soll.',
+      gestartet: (auftraege: number, uebersprungen: number) =>
+        uebersprungen === 0
+          ? auftraege === 1
+            ? 'Agent-Aktualisierung gestartet.'
+            : `Agent-Aktualisierung für ${auftraege} Server gestartet.`
+          : `Agent-Aktualisierung für ${auftraege} Server gestartet, ${uebersprungen} übersprungen.`,
+      nichtsGestartet: 'Es wurde keine Agent-Aktualisierung gestartet.',
+      uebersprungenGrund: (grund: string) => `Übersprungen: ${grund}`,
+      fehler: 'Die Agent-Aktualisierung konnte nicht gestartet werden.',
+      dialog: {
+        titelEiner: (server: string) => `Agent von ${server} aktualisieren`,
+        titelMehrere: (anzahl: number) => `Agents von ${anzahl} Servern aktualisieren`,
+        text: 'Der Agent lädt die signierte Release vom Panel, prüft sie mit seinem eingebauten Release-Schlüssel, ersetzt sich und startet neu. Läuft der neue Agent nicht an, rollt er sich selbst zurück.',
+        server: 'Server',
+        zielversion: 'Zielversion',
+        zielversionHinweis: 'Leer lassen für die neueste Release des Panels, sonst zum Beispiel 0.4.2.',
+        zielversionUngueltig:
+          'Erlaubt sind Buchstaben, Ziffern und . _ + - (höchstens 64 Zeichen, nicht mit einem Sonderzeichen beginnend).',
+        downgrade: 'Downgrade erlauben',
+        downgradeHinweis:
+          'Ältere Versionen werden sonst übersprungen. Ein Downgrade verlangt eine frische Bestätigung mit dem zweiten Faktor.',
+        downgradeWarnungTitel: 'Downgrade',
+        downgradeWarnung:
+          'Ältere Agents können Sicherheitskorrekturen fehlen. Gib eine konkrete Zielversion an und bestätige sie.',
+        downgradeVersionNoetig: 'Für ein Downgrade gib eine konkrete Zielversion an.',
+        downgradeErkannt: (anzahl: number) =>
+          anzahl === 1
+            ? '1 Server läuft mit einer neueren Version und wird ohne „Downgrade erlauben“ übersprungen.'
+            : `${anzahl} Server laufen mit einer neueren Version und werden ohne „Downgrade erlauben“ übersprungen.`,
+        weitere: (anzahl: number) => `und ${anzahl} weitere`,
+        zuViele: (max: number) => `Höchstens ${max} Server auf einmal. Verkleinere die Auswahl.`,
+        downgradeMarke: 'Downgrade',
+        bestaetigung: 'Zur Bestätigung die Zielversion erneut eingeben',
+        bestaetigungFalsch: 'Die Eingabe stimmt nicht mit der Zielversion überein.',
+        vonBis: (von: string, bis: string) => `${von} → ${bis}`,
+        abbrechen: 'Abbrechen',
+        starten: 'Aktualisierung starten',
+        downgradeStarten: 'Downgrade starten',
+      },
+      ergebnis: {
+        titel: (version: string) => `Agent-Aktualisierung auf ${version}`,
+        region: 'Agent-Aktualisierung je Server, seitlich scrollbar',
+        spalten: { server: 'Server', von: 'Bisher', zustand: 'Zustand', aktion: 'Verlauf' },
+        uebersprungen: 'Übersprungen',
+        anzeigen: (server: string) => `Verlauf von ${server} anzeigen`,
+        verlauf: 'Verlauf',
+        schliessen: 'Ergebnis schließen',
+      },
     },
 
     fehler: {

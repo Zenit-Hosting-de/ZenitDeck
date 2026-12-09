@@ -188,7 +188,9 @@ describe('UpdatesTab', () => {
         expect(actions.every((a) => a === null)).toBe(true);
         expect(el.querySelector('[data-testid="reboot-alert"]')).toBeNull();
         expect(el.querySelector('table')).toBeNull();
-        expect(el.querySelectorAll('button')).toHaveLength(0);
+        // Only the agent panel stays: agent self-updates are not a packages action.
+        const buttons = [...el.querySelectorAll('button')].map((b) => b.dataset['testid']);
+        expect(buttons).toEqual(['action-agent-update']);
         (fixture.componentInstance as unknown as { reload: () => void }).reload();
         await settle(fixture);
         expect(calls).toEqual([]);

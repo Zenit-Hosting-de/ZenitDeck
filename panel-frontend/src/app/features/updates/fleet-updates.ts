@@ -38,6 +38,8 @@ import {
   type ZSort,
 } from 'zenit-ui';
 import type { Rollout } from '../../../gen/zenitdeck/api/v1/clusters_pb';
+import type { UpdateAgentsResponse } from '../../../gen/zenitdeck/api/v1/updates_pb';
+import { ServerApi } from '../../core/api/server-api';
 import type { Labels } from '../../core/api/server-api';
 import { Session } from '../../core/auth/session';
 import { formatNumber } from '../../core/format';
@@ -46,6 +48,9 @@ import { fieldError } from '../../shared/forms';
 import { parseLabelFilter, sameLabels } from '../../shared/label-editor/labels';
 import { rolloutName } from '../rollouts/rollout-view';
 import { StartRolloutDialog, type StartRolloutDialogData } from '../rollouts/start-rollout-dialog';
+import { AgentUpdateFlow } from './agent-update-flow';
+import { AgentUpdateResults } from './agent-update-results';
+import { agentInfoById, type AgentInfo } from './agent-versions';
 import {
   filterFleetRows,
   fleetSummary,
@@ -67,10 +72,15 @@ import { TEXTE } from '../../i18n/texte';
  * by view, sortable, with a bulk "refresh package lists" for the selected or
  * all visible servers (operator), and "Rollout starten" to install updates,
  * restart a unit or reboot the selected (or visible) servers in batches.
+ * The column "Agent-Version" shows each agent's version and marks agents
+ * older than the newest agent of the fleet; "Agent aktualisieren" (operator)
+ * starts an agent self-update for the selected servers and lists the
+ * outcome per server with the live progress of its job.
  */
 @Component({
   selector: 'app-fleet-updates',
   imports: [
+    AgentUpdateResults,
     FormField,
     RouterLink,
     ZAlert,
@@ -105,10 +115,13 @@ export class FleetUpdates {
   private readonly locale = inject(APP_SETTINGS).locale;
   private readonly router = inject(Router);
   private readonly session = inject(Session);
+  private readonly serverApi = inject(ServerApi);
+  private readonly agentFlow = inject(AgentUpdateFlow);
   protected readonly canWrite = this.session.canWrite;
   protected readonly startRolloutLabel = TEXTE.rollouts.start.button;
 
   protected readonly T = TEXTE.updates.flotte;
+  protected readonly A = TEXTE.updates.agent;
   protected readonly fieldError = fieldError;
   protected readonly skeletonRows = [0, 1, 2, 3];
   protected readonly refreshSeconds = Math.round(this.settings.fleetRefreshMs / 1000);
@@ -123,6 +136,9 @@ export class FleetUpdates {
   private readonly now = signal(new Date());
   private readonly selected = signal<ReadonlySet<string>>(new Set());
   protected readonly bulkBusy = signal(false);
+  protected readonly agentBusy = signal(false);
+  /** Answer of the last UpdateAgents call, shown below the table. */
+  protected readonly agentResult = signal<UpdateAgentsResponse | undefined>(undefined);
 
   protected readonly filterModel = signal({ filter: '' });
   protected readonly filterForm = form(this.filterModel, (p) => {
@@ -150,6 +166,16 @@ export class FleetUpdates {
     loader: ({ params, abortSignal }) =>
       this.api.listUpdates({ labels: params.labels, summaryOnly: true }, abortSignal),
   });
+
+  /** All servers, for the agent versions; failures leave the column empty. */
+  private readonly agents = resource({
+    loader: ({ abortSignal }) => this.serverApi.listServers({}, abortSignal),
+  });
+
+  /** Agent information per server id, compared with the newest agent of the fleet. */
+  protected readonly agentInfo = computed<ReadonlyMap<string, AgentInfo>>(() =>
+    this.agents.hasValue() ? agentInfoById(this.agents.value()) : new Map(),
+  );
 
   private readonly allRows = computed(() =>
     this.servers.hasValue() ? toFleetRows(this.servers.value(), this.now(), this.locale) : [],
@@ -200,6 +226,35 @@ export class FleetUpdates {
     this.now.set(new Date());
     if (!this.servers.isLoading()) {
       this.servers.reload();
+    }
+    this.reloadAgents();
+  }
+
+  protected reloadAgents(): void {
+    if (!this.agents.isLoading()) {
+      this.agents.reload();
+    }
+  }
+
+  /** Starts an agent self-update for the selected servers and shows the outcome. */
+  async updateAgents(): Promise<void> {
+    const selection = this.selection();
+    const info = this.agentInfo();
+    const servers = this.rows()
+      .filter((r) => selection.has(r.id))
+      .map((r) => ({ id: r.id, name: r.name, version: info.get(r.id)?.version ?? '' }));
+    if (servers.length === 0) {
+      return;
+    }
+    this.agentBusy.set(true);
+    try {
+      const res = await this.agentFlow.run(servers);
+      if (res) {
+        this.agentResult.set(res);
+        this.selected.set(new Set());
+      }
+    } finally {
+      this.agentBusy.set(false);
     }
   }
 

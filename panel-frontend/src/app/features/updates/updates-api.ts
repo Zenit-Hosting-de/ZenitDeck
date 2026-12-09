@@ -9,6 +9,7 @@ import {
   type JobState,
   type RebootPolicy,
   type ServerUpdates,
+  type UpdateAgentsResponse,
 } from '../../../gen/zenitdeck/api/v1/updates_pb';
 import type { Labels } from '../../core/api/server-api';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
@@ -92,6 +93,19 @@ export class UpdatesApi {
   /** Enqueues a reboot. `confirmName` must equal the server name; returns the job id. */
   async rebootServer(serverId: string, confirmName: string, delaySeconds = 0): Promise<string> {
     return (await this.client.rebootServer({ serverId, confirmName, delaySeconds })).jobId;
+  }
+
+  /**
+   * Enqueues one agent self-update job per server ("updates.agent").
+   * `version` empty means the newest release of the panel; a downgrade needs
+   * `allowDowngrade` and a fresh second factor (wrap in StepUp.run).
+   */
+  async updateAgents(
+    serverIds: readonly string[],
+    version: string,
+    allowDowngrade: boolean,
+  ): Promise<UpdateAgentsResponse> {
+    return this.client.updateAgents({ serverIds: [...serverIds], version, allowDowngrade });
   }
 
   /** Jobs, newest first. */

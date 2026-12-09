@@ -19,6 +19,19 @@
       >
         <z-icon name="sync" />{{ selection().size > 0 ? T.aktualisieren : T.aktualisierenAlle }}
       </button>
+      <button
+        zBtn="secondary"
+        type="button"
+        data-testid="action-agent-update"
+        [loading]="agentBusy()"
+        [disabled]="selection().size === 0"
+        [attr.title]="selection().size === 0 ? A.auswahlNoetig : null"
+        (click)="updateAgents()"
+      >
+        <z-icon name="upgrade" />{{
+          selection().size > 0 ? A.aktualisierenAuswahl(selection().size) : A.aktualisieren
+        }}
+      </button>
     }
   </z-page-header>
 
@@ -87,6 +100,7 @@
             <tr>
               <th>{{ T.spalten.server }}</th>
               <th>{{ T.spalten.verbindung }}</th>
+              <th>{{ A.version }}</th>
               <th zNum>{{ T.spalten.sicherheit }}</th>
               <th zNum>{{ T.spalten.gesamt }}</th>
               <th>{{ T.spalten.neustart }}</th>
@@ -98,6 +112,7 @@
               <tr>
                 <td><z-skeleton width="120px" /></td>
                 <td><z-skeleton width="80px" /></td>
+                <td><z-skeleton width="64px" /></td>
                 <td><z-skeleton width="32px" /></td>
                 <td><z-skeleton width="32px" /></td>
                 <td><z-skeleton width="80px" /></td>
@@ -135,6 +150,7 @@
               }
               <th zSortHeader="name">{{ T.spalten.server }}</th>
               <th zSortHeader="connected">{{ T.spalten.verbindung }}</th>
+              <th>{{ A.version }}</th>
               <th zNum zSortHeader="security" sortStart="desc">{{ T.spalten.sicherheit }}</th>
               <th zNum zSortHeader="total" sortStart="desc">{{ T.spalten.gesamt }}</th>
               <th zSortHeader="reboot" sortStart="desc">{{ T.spalten.neustart }}</th>
@@ -160,6 +176,25 @@
                   <z-badge [status]="row.connected ? 'success' : 'neutral'" dot>
                     {{ row.connected ? T.verbunden : T.getrennt }}
                   </z-badge>
+                </td>
+                <td data-testid="fleet-agent">
+                  @if (agentInfo().get(row.id); as agent) {
+                    <div class="z-cluster">
+                      <span class="z-mono">{{ agent.version || A.unbekannt }}</span>
+                      @if (agent.freshness === 'newer') {
+                        <span tabindex="0" role="note" [zTooltip]="A.referenzHinweis">
+                          <z-badge status="warning" dot>{{ A.neuer }}</z-badge>
+                        </span>
+                      }
+                      @if (!agent.selfUpdate) {
+                        <span tabindex="0" role="note" [zTooltip]="A.selbstUpdateAusText">
+                          <z-badge status="neutral">{{ A.selbstUpdateAus }}</z-badge>
+                        </span>
+                      }
+                    </div>
+                  } @else {
+                    <span class="z-muted">–</span>
+                  }
                 </td>
                 <td zNum>
                   @if (!row.securityInfoAvailable) {
@@ -206,4 +241,13 @@
       </z-table-container>
     }
   </z-panel>
+
+  @if (agentResult(); as result) {
+    <app-agent-update-results
+      [result]="result"
+      [canWrite]="canWrite()"
+      (closed)="agentResult.set(undefined)"
+      (finished)="reloadAgents()"
+    />
+  }
 </div>

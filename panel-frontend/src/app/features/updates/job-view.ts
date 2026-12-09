@@ -14,6 +14,7 @@ export const JOB_KIND = {
   refresh: 'updates.refresh',
   install: 'updates.install',
   reboot: 'updates.reboot',
+  agent: 'updates.agent',
 } as const;
 
 /** Display of a job state. */
