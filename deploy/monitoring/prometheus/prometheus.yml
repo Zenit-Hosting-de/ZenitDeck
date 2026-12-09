@@ -1,0 +1,61 @@
+# Beispiel-Scrape-Konfiguration für das ZenitDeck-Panel (docs/monitoring.md).
+#
+# Das Panel liefert seine eigenen Metriken auf einem separaten Klartext-HTTP-
+# Listener (telemetry.listen, Standard 127.0.0.1:9100, Env
+# ZENITDECK_TELEMETRY_LISTEN, "off" schaltet ihn ab). Der Listener hat KEINE
+# Authentifizierung und kein TLS: er gehört auf Loopback oder ein internes
+# Netz, das nur Prometheus erreicht (Firewall bzw. im Helm-Chart
+# networkPolicy.metricsFrom). Er ist nie Teil des öffentlichen HTTPS-Listeners.
+#
+# Prüfen: promtool check config prometheus.yml
+
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+
+rule_files:
+  - rules/*.rules.yml
+
+# alerting:
+#   alertmanagers:
+#     - static_configs:
+#         - targets: ["127.0.0.1:9093"]
+
+scrape_configs:
+  # Prometheus läuft auf demselben Host wie das Panel (systemd-Installation,
+  # telemetry.listen = 127.0.0.1:9100). Mehrere Panel-Instanzen: jede als
+  # eigenes Target eintragen; die Regeln summieren über "instance".
+  - job_name: zenitdeck-panel
+    metrics_path: /metrics
+    scheme: http
+    # Der Handler bricht nach 10 s ab; Gauges, die beim Scrape aus der
+    # Datenbank gelesen werden, sind durch jobs.metrics_query_timeout
+    # (Standard 2 s) begrenzt.
+    scrape_timeout: 15s
+    static_configs:
+      - targets: ["127.0.0.1:9100"]
+        labels:
+          service: zenitdeck
+
+  # Kubernetes (Helm-Chart): config.telemetry.listen auf ":9100" setzen, damit
+  # der Container-Port "metrics" angelegt wird, und networkPolicy.metricsFrom
+  # auf die Prometheus-Pods beschränken. Der Job-Name muss "zenitdeck-panel"
+  # bleiben, weil die Alarmregeln danach filtern.
+  #
+  # - job_name: zenitdeck-panel
+  #   metrics_path: /metrics
+  #   scheme: http
+  #   scrape_timeout: 15s
+  #   kubernetes_sd_configs:
+  #     - role: pod
+  #       namespaces:
+  #         names: [zenitdeck]
+  #   relabel_configs:
+  #     - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+  #       regex: zenitdeck
+  #       action: keep
+  #     - source_labels: [__meta_kubernetes_pod_container_port_name]
+  #       regex: metrics
+  #       action: keep
+  #     - source_labels: [__meta_kubernetes_pod_name]
+  #       target_label: pod

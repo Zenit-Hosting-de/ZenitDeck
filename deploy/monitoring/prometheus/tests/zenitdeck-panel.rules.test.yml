@@ -1,0 +1,131 @@
+# Unit-Tests der Alarmregeln: promtool test rules zenitdeck-panel.rules.test.yml
+rule_files:
+  - ../rules/zenitdeck-panel.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: panel down
+    interval: 1m
+    input_series:
+      - series: 'up{job="zenitdeck-panel", instance="127.0.0.1:9100"}'
+        values: '1 1 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ZenitDeckPanelDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ZenitDeckPanelDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: zenitdeck-panel
+              instance: 127.0.0.1:9100
+            exp_annotations:
+              summary: "ZenitDeck-Panel 127.0.0.1:9100 ist nicht erreichbar"
+              description: "Der Metrik-Listener des Panels antwortet seit 2 Minuten nicht (Prozess gestoppt, abgestürzt oder telemetry.listen geändert)."
+
+  - name: backup failed and overdue
+    interval: 1m
+    input_series:
+      - series: 'zenitdeck_backup_runs_finished_total{job="zenitdeck-panel", instance="a", kind="backup", result="failed"}'
+        values: '0 0 0 1 1 1'
+      - series: 'zenitdeck_backup_runs_finished_total{job="zenitdeck-panel", instance="a", kind="restore_test", result="failed"}'
+        values: '0 0 0 0 0 0'
+      - series: 'zenitdeck_backup_jobs_overdue{job="zenitdeck-panel", instance="a"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ZenitDeckBackupFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: zenitdeck-panel
+              kind: backup
+            exp_annotations:
+              summary: "Backup-Läufe (backup) sind fehlgeschlagen"
+              description: "1 Läufe vom Typ backup endeten in der letzten Stunde mit failed."
+      - eval_time: 30m
+        alertname: ZenitDeckBackupJobsOverdue
+        exp_alerts: []
+
+  - name: certificate expiry
+    interval: 1h
+    input_series:
+      # 2 Tage nach Testbeginn (Unix 0) läuft agent_gateway ab, public_tls erst nach 60 Tagen.
+      - series: 'zenitdeck_certificate_not_after_timestamp_seconds{job="zenitdeck-panel", instance="a", cert="agent_gateway"}'
+        values: '172800x2'
+      - series: 'zenitdeck_certificate_not_after_timestamp_seconds{job="zenitdeck-panel", instance="a", cert="public_tls"}'
+        values: '5184000x2'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: ZenitDeckCertificateExpiryCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: zenitdeck-panel
+              instance: a
+              cert: agent_gateway
+            exp_annotations:
+              summary: "Zertifikat agent_gateway läuft in weniger als 3 Tagen ab"
+              description: "Restlaufzeit 1d 23h 0m 0s."
+
+  - name: agents offline ratio
+    interval: 1m
+    input_series:
+      # 10 Agents verbunden, dann fallen 5 weg.
+      - series: 'zenitdeck_agents_connected{job="zenitdeck-panel", instance="a"}'
+        values: '10x30 5x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ZenitDeckAgentsOfflineRatio
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: ZenitDeckAgentsOfflineRatio
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Mehr als 20 % der Agents sind offline"
+              description: "50% weniger verbundene Agents als zum Höchststand der letzten 6 Stunden."
+      - eval_time: 50m
+        alertname: ZenitDeckAllAgentsOffline
+        exp_alerts: []
+
+  - name: job failures need volume for the ratio alert
+    interval: 1m
+    input_series:
+      - series: 'zenitdeck_jobs_finished_total{job="zenitdeck-panel", instance="a", kind="updates.install", result="failed"}'
+        values: '0 1 2 3 3 3'
+      - series: 'zenitdeck_jobs_finished_total{job="zenitdeck-panel", instance="a", kind="updates.install", result="succeeded"}'
+        values: '0 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ZenitDeckJobFailureRatioHigh
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: zenitdeck-panel
+              kind: updates.install
+            exp_annotations:
+              summary: "Über 25 % der Jobs vom Typ updates.install scheitern"
+              description: "Fehlerquote 75% in der letzten Stunde."
+
+  - name: alert evaluation stale but not before the first evaluation
+    interval: 1m
+    input_series:
+      - series: 'zenitdeck_alert_last_evaluation_success_timestamp_seconds{job="zenitdeck-panel", instance="a"}'
+        values: '0x20'
+      - series: 'zenitdeck_alert_last_evaluation_success_timestamp_seconds{job="zenitdeck-panel", instance="b"}'
+        values: '60x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ZenitDeckAlertEvaluationStale
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: zenitdeck-panel
+              instance: b
+            exp_annotations:
+              summary: "Die Alarmauswertung des Panels hängt"
+              description: "Letzte erfolgreiche Auswertung vor 14m 0s (b)."

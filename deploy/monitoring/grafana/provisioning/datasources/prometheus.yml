@@ -1,0 +1,10 @@
+# Beispiel-Datenquelle (docs/monitoring.md). Das Dashboard wählt die
+# Datenquelle über die Variable "datasource" (Typ prometheus); diese Datei
+# ist nur nötig, wenn Grafana noch keine Prometheus-Datenquelle kennt.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://127.0.0.1:9090
+    isDefault: true

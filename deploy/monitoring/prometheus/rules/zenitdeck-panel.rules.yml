@@ -1,0 +1,414 @@
+# Alarmregeln für das ZenitDeck-Panel (docs/monitoring.md).
+#
+# Es werden nur Serien verwendet, die das Panel tatsächlich exportiert
+# (geprüft von deploy/monitoring/check-metrics.sh). Alle Zähler mit festen
+# Label-Werten existieren ab dem Start mit 0, increase()/rate() greifen also
+# auch ohne vorheriges Ereignis. Der Scrape-Job muss "zenitdeck-panel" heißen
+# (deploy/monitoring/prometheus/prometheus.yml).
+#
+# Prüfen: promtool check rules zenitdeck-panel.rules.yml
+#         promtool test rules ../tests/zenitdeck-panel.rules.test.yml
+# Schwellen sind Startwerte und an die Größe der Installation anzupassen.
+
+groups:
+  - name: zenitdeck-panel-availability
+    rules:
+      - alert: ZenitDeckPanelDown
+        expr: up{job="zenitdeck-panel"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ZenitDeck-Panel {{ $labels.instance }} ist nicht erreichbar"
+          description: "Der Metrik-Listener des Panels antwortet seit 2 Minuten nicht (Prozess gestoppt, abgestürzt oder telemetry.listen geändert)."
+
+      - alert: ZenitDeckPanelTargetMissing
+        expr: absent(up{job="zenitdeck-panel"})
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Kein ZenitDeck-Panel-Target in Prometheus"
+          description: "Prometheus kennt kein Target des Jobs zenitdeck-panel (Service Discovery oder Scrape-Konfiguration prüfen)."
+
+      - alert: ZenitDeckPanelRestarting
+        expr: changes(process_start_time_seconds{job="zenitdeck-panel"}[30m]) > 2
+        labels:
+          severity: warning
+        annotations:
+          summary: "ZenitDeck-Panel {{ $labels.instance }} startet wiederholt neu"
+          description: "{{ $value }} Neustarts in 30 Minuten (journalctl -u zenitdeck-panel bzw. Pod-Logs prüfen)."
+
+      - alert: ZenitDeckRPCServerErrors
+        expr: |
+          sum by (job, instance) (rate(zenitdeck_rpc_requests_total{code=~"internal|unavailable|unknown|data_loss"}[5m]))
+            / sum by (job, instance) (rate(zenitdeck_rpc_requests_total[5m])) > 0.05
+          and sum by (job, instance) (rate(zenitdeck_rpc_requests_total[5m])) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Mehr als 5 % Serverfehler in der API von {{ $labels.instance }}"
+          description: "Anteil der Connect-Anfragen mit Code internal/unavailable/unknown/data_loss: {{ $value | humanizePercentage }}."
+
+  - name: zenitdeck-panel-database
+    rules:
+      - alert: ZenitDeckAgentGatewayDBErrors
+        expr: sum by (job, instance, op) (increase(zenitdeck_agent_db_errors_total[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Datenbankfehler im Agent-Gateway ({{ $labels.op }})"
+          description: "{{ $value }} gescheiterte Datenbankzugriffe des Agent-Gateways (op={{ $labels.op }}) in 10 Minuten auf {{ $labels.instance }}."
+
+      - alert: ZenitDeckMetricsIngestDBErrors
+        expr: sum by (job, instance) (increase(zenitdeck_metrics_batches_total{result="error"}[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Metrik-Pakete konnten nicht gespeichert werden"
+          description: "{{ $value }} Metrik-Pakete von Agents scheiterten in 10 Minuten an der Datenbank ({{ $labels.instance }})."
+
+      - alert: ZenitDeckAuditWriteFailures
+        expr: sum by (job, instance) (increase(zenitdeck_audit_write_failures_total[10m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Audit-Einträge gehen verloren"
+          description: "{{ $value }} Audit-Einträge konnten in 10 Minuten nicht geschrieben werden ({{ $labels.instance }}). Datenbank sofort prüfen."
+
+      - alert: ZenitDeckAPITokenBackendUnavailable
+        expr: sum by (job, instance) (increase(zenitdeck_api_token_authentications_total{result="unavailable"}[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "API-Token-Prüfung scheitert an der Datenbank"
+          description: "{{ $value }} API-Token-Anmeldungen mit Ergebnis unavailable in 10 Minuten ({{ $labels.instance }})."
+
+      - alert: ZenitDeckDBPoolSaturated
+        expr: |
+          zenitdeck_db_pool_acquired_connections / zenitdeck_db_pool_max_connections > 0.9
+          and rate(zenitdeck_db_pool_acquire_waits_total[5m]) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Datenbank-Pool von {{ $labels.instance }} ist ausgeschöpft"
+          description: "Über 90 % der Verbindungen (database.max_conns) sind belegt und Anfragen müssen warten."
+
+      - alert: ZenitDeckDBPoolAcquireCanceled
+        expr: sum by (job, instance) (increase(zenitdeck_db_pool_canceled_acquires_total[10m])) > 5
+        labels:
+          severity: warning
+        annotations:
+          summary: "Datenbankverbindungen werden mit Zeitüberschreitung abgebrochen"
+          description: "{{ $value }} Verbindungsanforderungen wurden in 10 Minuten abgebrochen, während sie auf den Pool warteten ({{ $labels.instance }})."
+
+      - alert: ZenitDeckScrapeQueriesFailing
+        expr: |
+          up{job="zenitdeck-panel"} == 1
+          unless on (job, instance) count by (job, instance) (zenitdeck_jobs_queued)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Datenbankabfragen beim Scrape scheitern ({{ $labels.instance }})"
+          description: "zenitdeck_jobs_queued fehlt im Scrape: die Abfrage beim Scrape scheiterte oder überschritt jobs.metrics_query_timeout. Datenbank-Latenz und -Erreichbarkeit prüfen."
+
+  - name: zenitdeck-panel-agents
+    rules:
+      # Das Panel exportiert keine Gesamtzahl der registrierten Server. Der
+      # Offline-Anteil wird deshalb relativ zum Höchststand der verbundenen
+      # Agents in den letzten 6 Stunden berechnet (über alle Panel-Instanzen).
+      - alert: ZenitDeckAgentsOfflineRatio
+        expr: |
+          (
+            1 - sum(zenitdeck_agents_connected{job="zenitdeck-panel"})
+              / max_over_time(sum(zenitdeck_agents_connected{job="zenitdeck-panel"})[6h:1m])
+          ) > 0.2
+          and on () max_over_time(sum(zenitdeck_agents_connected{job="zenitdeck-panel"})[6h:1m]) >= 5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Mehr als 20 % der Agents sind offline"
+          description: "{{ $value | humanizePercentage }} weniger verbundene Agents als zum Höchststand der letzten 6 Stunden."
+
+      - alert: ZenitDeckAllAgentsOffline
+        expr: |
+          sum(zenitdeck_agents_connected{job="zenitdeck-panel"}) == 0
+          and on () max_over_time(sum(zenitdeck_agents_connected{job="zenitdeck-panel"})[6h:1m]) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Kein Agent ist mit dem Panel verbunden"
+          description: "Alle Agents haben die Verbindung verloren (Agent-Listener, Firewall, Serverzertifikat des Agent-Listeners prüfen)."
+
+      - alert: ZenitDeckAgentHeartbeatTimeouts
+        expr: sum by (job, instance) (increase(zenitdeck_agent_heartbeat_timeouts_total[15m])) > 10
+        labels:
+          severity: warning
+        annotations:
+          summary: "Viele Agents verpassen Heartbeats"
+          description: "{{ $value }} Agent-Verbindungen wurden in 15 Minuten wegen fehlender Heartbeats getrennt ({{ $labels.instance }})."
+
+      - alert: ZenitDeckAgentCertificateRejections
+        expr: sum by (job, instance) (increase(zenitdeck_agent_connections_rejected_total{reason="certificate"}[15m])) > 10
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent-Verbindungen mit ungültigem Zertifikat"
+          description: "{{ $value }} Agent-Verbindungen wurden in 15 Minuten wegen des Client-Zertifikats abgelehnt (widerrufen, abgelaufen oder fremde CA)."
+
+      - alert: ZenitDeckClusterAgentsOffline
+        expr: |
+          sum(zenitdeck_cluster_agents_connected{job="zenitdeck-panel"})
+            < max_over_time(sum(zenitdeck_cluster_agents_connected{job="zenitdeck-panel"})[6h:1m])
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cluster-Agents haben die Verbindung verloren"
+          description: "Weniger Cluster-Agents verbunden als zum Höchststand der letzten 6 Stunden (aktuell {{ $value }})."
+
+  - name: zenitdeck-panel-jobs
+    rules:
+      - alert: ZenitDeckJobFailures
+        expr: sum by (job, kind) (increase(zenitdeck_jobs_finished_total{result="failed"}[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Jobs vom Typ {{ $labels.kind }} schlagen fehl"
+          description: "{{ $value }} gescheiterte Jobs vom Typ {{ $labels.kind }} in der letzten Stunde (Jobliste im Panel prüfen)."
+
+      - alert: ZenitDeckJobFailureRatioHigh
+        expr: |
+          sum by (job, kind) (increase(zenitdeck_jobs_finished_total{result="failed"}[1h]))
+            / sum by (job, kind) (increase(zenitdeck_jobs_finished_total{result=~"succeeded|failed"}[1h])) > 0.25
+          and sum by (job, kind) (increase(zenitdeck_jobs_finished_total{result=~"succeeded|failed"}[1h])) >= 4
+        labels:
+          severity: critical
+        annotations:
+          summary: "Über 25 % der Jobs vom Typ {{ $labels.kind }} scheitern"
+          description: "Fehlerquote {{ $value | humanizePercentage }} in der letzten Stunde."
+
+      - alert: ZenitDeckJobLeasesExpired
+        expr: sum by (job) (increase(zenitdeck_jobs_lease_expired_total[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Jobs einer abgestürzten Panel-Instanz wurden übernommen"
+          description: "{{ $value }} laufende Jobs verloren in der letzten Stunde ihren Lease (Instanz abgestürzt oder hängend)."
+
+      - alert: ZenitDeckJobQueueBacklog
+        expr: max by (job, kind) (zenitdeck_jobs_queued) > 100
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Job-Warteschlange {{ $labels.kind }} staut sich"
+          description: "{{ $value }} wartende Jobs vom Typ {{ $labels.kind }} seit 30 Minuten."
+
+      - alert: ZenitDeckRolloutFailed
+        expr: sum by (job) (increase(zenitdeck_rollouts_finished_total{status="failed"}[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ein Rollout ist fehlgeschlagen"
+          description: "{{ $value }} Rollouts endeten in der letzten Stunde mit failed."
+
+      - alert: ZenitDeckRolloutPausedOnFailure
+        expr: max by (job) (zenitdeck_rollouts_active{status="paused_on_failure"}) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Rollout wartet nach einem Fehler auf Eingriff"
+          description: "{{ $value }} Rollouts stehen seit 30 Minuten in paused_on_failure."
+
+      - alert: ZenitDeckUpdateInstallFailed
+        expr: sum by (job) (increase(zenitdeck_update_installs_total{result="failed"}[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Paket-Updates sind fehlgeschlagen"
+          description: "{{ $value }} Update-Installationen scheiterten in der letzten Stunde."
+
+  - name: zenitdeck-panel-backups
+    rules:
+      - alert: ZenitDeckBackupFailed
+        expr: sum by (job, kind) (increase(zenitdeck_backup_runs_finished_total{result="failed"}[1h])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Backup-Läufe ({{ $labels.kind }}) sind fehlgeschlagen"
+          description: "{{ $value }} Läufe vom Typ {{ $labels.kind }} endeten in der letzten Stunde mit failed."
+
+      - alert: ZenitDeckBackupJobsOverdue
+        expr: max by (job) (zenitdeck_backup_jobs_overdue) > 0
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Backup-Jobs sind überfällig"
+          description: "{{ $value }} geplante Backup-Jobs haben länger als backups.overdue_factor × Intervall kein erfolgreiches Backup."
+
+      - alert: ZenitDeckBackupSchedulerStale
+        expr: |
+          time() - max by (job) (zenitdeck_backup_scheduler_last_success_timestamp_seconds) > 600
+          and max by (job) (zenitdeck_backup_scheduler_last_success_timestamp_seconds) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Der Backup-Scheduler läuft nicht mehr erfolgreich"
+          description: "Letzter erfolgreicher Scheduler-Tick vor {{ $value | humanizeDuration }}."
+
+      - alert: ZenitDeckBackupSchedulerJobErrors
+        expr: sum by (job, kind) (increase(zenitdeck_backup_scheduler_job_errors_total[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Backup-Jobs ({{ $labels.kind }}) scheitern im Scheduler"
+          description: "{{ $value }} Aktivierungen einzelner Jobs scheiterten in der letzten Stunde."
+
+      - alert: ZenitDeckBackupScheduledSkipped
+        expr: sum by (job, kind) (increase(zenitdeck_backup_scheduled_skipped_total[6h])) > 2
+        labels:
+          severity: warning
+        annotations:
+          summary: "Geplante Backups ({{ $labels.kind }}) werden übersprungen"
+          description: "{{ $value }} geplante Aktivierungen ohne Lauf in 6 Stunden (vorheriger Lauf hängt oder Server nicht auflösbar)."
+
+      - alert: ZenitDeckBackupEventsDropped
+        expr: sum by (job) (increase(zenitdeck_backup_events_dropped_total[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Backup-Alarmereignisse gehen verloren"
+          description: "{{ $value }} Backup-Ereignisse wurden in der letzten Stunde wegen voller Warteschlange verworfen."
+
+  - name: zenitdeck-panel-certificates
+    rules:
+      - alert: ZenitDeckCertificateExpiringSoon
+        expr: zenitdeck_certificate_not_after_timestamp_seconds - time() < 14 * 86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Zertifikat {{ $labels.cert }} läuft in weniger als 14 Tagen ab"
+          description: "Restlaufzeit {{ $value | humanizeDuration }}. public_tls und agent_gateway werden normalerweise 30 Tage vorher erneuert; eine Erneuerung ist offenbar gescheitert."
+
+      - alert: ZenitDeckCertificateExpiryCritical
+        expr: zenitdeck_certificate_not_after_timestamp_seconds - time() < 3 * 86400
+        labels:
+          severity: critical
+        annotations:
+          summary: "Zertifikat {{ $labels.cert }} läuft in weniger als 3 Tagen ab"
+          description: "Restlaufzeit {{ $value | humanizeDuration }}."
+
+      - alert: ZenitDeckTLSReloadErrors
+        expr: sum by (job, instance) (increase(zenitdeck_tls_reload_errors_total[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Öffentliches TLS-Zertifikat konnte nicht neu geladen werden"
+          description: "Die neue Zertifikatsdatei ist ungültig; das bisherige Zertifikat bleibt in Gebrauch ({{ $labels.instance }})."
+
+      - alert: ZenitDeckAgentCertRenewalErrors
+        expr: sum by (job, instance, result) (increase(zenitdeck_agent_cert_renewals_total{result=~"error|key_mismatch|invalid_csr"}[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Erneuerung von Agent-Zertifikaten scheitert ({{ $labels.result }})"
+          description: "{{ $value }} Erneuerungsanfragen mit Ergebnis {{ $labels.result }} in der letzten Stunde."
+
+  - name: zenitdeck-panel-rate-limits
+    rules:
+      - alert: ZenitDeckAPIRateLimitSpike
+        expr: sum by (job, instance) (rate(zenitdeck_rpc_requests_total{code="resource_exhausted"}[5m])) * 60 > 30
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Viele API-Anfragen laufen in Rate-Limits"
+          description: "{{ $value | humanize }} Anfragen pro Minute mit resource_exhausted auf {{ $labels.instance }}."
+
+      - alert: ZenitDeckLoginRateLimited
+        expr: |
+          sum by (job, instance) (increase(zenitdeck_rpc_requests_total{procedure=~"/zenitdeck.api.v1.AuthService/(Login|VerifyTotp)", code="resource_exhausted"}[15m])) > 10
+        labels:
+          severity: warning
+        annotations:
+          summary: "Anmeldeversuche werden gedrosselt (möglicher Brute-Force)"
+          description: "{{ $value }} gedrosselte Login-/TOTP-Anfragen in 15 Minuten (Audit-Log prüfen)."
+
+      - alert: ZenitDeckAPITokenRateLimited
+        expr: sum by (job, instance, result) (increase(zenitdeck_api_token_authentications_total{result=~"rate_limited|ip_limited"}[15m])) > 20
+        labels:
+          severity: warning
+        annotations:
+          summary: "API-Token-Anmeldungen werden gedrosselt ({{ $labels.result }})"
+          description: "{{ $value }} gedrosselte Token-Anmeldungen in 15 Minuten. ip_limited deutet auf ungültige Tokens von einer Adresse hin."
+
+      - alert: ZenitDeckAPITokenInvalidSpike
+        expr: sum by (job, instance) (increase(zenitdeck_api_token_authentications_total{result="invalid"}[15m])) > 50
+        labels:
+          severity: warning
+        annotations:
+          summary: "Viele ungültige API-Tokens"
+          description: "{{ $value }} Anmeldungen mit ungültigem Token in 15 Minuten."
+
+      - alert: ZenitDeckEnrollAbuse
+        expr: sum by (job, instance) (increase(zenitdeck_enroll_registrations_total{result=~"rate_limited|invalid_token"}[15m])) > 10
+        labels:
+          severity: warning
+        annotations:
+          summary: "Auffällige Agent-Registrierungsversuche"
+          description: "{{ $value }} Registrierungen mit ungültigem Token oder Rate-Limit in 15 Minuten."
+
+      - alert: ZenitDeckMetricsIngestRateLimited
+        expr: sum by (job, instance) (increase(zenitdeck_metrics_batches_total{result=~"rate_limited|too_large"}[15m])) > 10
+        labels:
+          severity: warning
+        annotations:
+          summary: "Metrik-Pakete von Agents werden verworfen"
+          description: "{{ $value }} Pakete in 15 Minuten über metrics.ingest_rows_per_minute bzw. metrics.max_batch_bytes."
+
+      - alert: ZenitDeckAgentMessagesDropped
+        expr: sum by (job, instance, kind) (increase(zenitdeck_agent_messages_dropped_total[15m])) > 50
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent-Nachrichten ({{ $labels.kind }}) werden gedrosselt"
+          description: "{{ $value }} Nachrichten in 15 Minuten kamen öfter als erlaubt (fehlerhafter oder missbrauchter Agent)."
+
+      - alert: ZenitDeckClusterAgentMessagesDropped
+        expr: sum by (job, instance, kind) (increase(zenitdeck_cluster_agent_messages_dropped_total[15m])) > 50
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cluster-Agent-Nachrichten ({{ $labels.kind }}) werden gedrosselt"
+          description: "{{ $value }} Nachrichten in 15 Minuten kamen öfter als erlaubt."
+
+  - name: zenitdeck-panel-alerting
+    rules:
+      - alert: ZenitDeckAlertEvaluationStale
+        expr: |
+          time() - zenitdeck_alert_last_evaluation_success_timestamp_seconds > 300
+          and zenitdeck_alert_last_evaluation_success_timestamp_seconds > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Die Alarmauswertung des Panels hängt"
+          description: "Letzte erfolgreiche Auswertung vor {{ $value | humanizeDuration }} ({{ $labels.instance }})."
+
+      - alert: ZenitDeckAlertNotificationsFailing
+        expr: sum by (job, instance, channel_kind, result) (increase(zenitdeck_alert_notifications_total{result=~"failed|dropped"}[30m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Alarm-Benachrichtigungen über {{ $labels.channel_kind }} scheitern"
+          description: "{{ $value }} Benachrichtigungen mit Ergebnis {{ $labels.result }} in 30 Minuten."

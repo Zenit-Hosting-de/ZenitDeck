@@ -20,6 +20,7 @@ Jedes Release enthält ein mit dem Release-Schlüssel signiertes `SHA256SUMS` ü
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): Architektur
 - [docs/SECURITY.md](docs/SECURITY.md): Sicherheitsmodell
+- [docs/monitoring.md](docs/monitoring.md): Monitoring des Panels (Prometheus-Scrape-Konfiguration, Alarmregeln, Grafana-Dashboard)
 - [docs/RELEASES.md](docs/RELEASES.md): Release-Layout und `install.sh`
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): Entwicklung, Build (`make help`), Tests, CI
 - [docs/cli.md](docs/cli.md): CLI

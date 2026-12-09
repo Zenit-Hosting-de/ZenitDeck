@@ -1,0 +1,14 @@
+# Grafana-Provisioning für das ZenitDeck-Dashboard (docs/monitoring.md).
+# Nach /etc/grafana/provisioning/dashboards/ kopieren und
+# deploy/monitoring/grafana/dashboards/*.json nach options.path legen.
+apiVersion: 1
+providers:
+  - name: zenitdeck
+    folder: ZenitDeck
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 60
+    options:
+      path: /var/lib/grafana/dashboards/zenitdeck
+      foldersFromFilesStructure: false
