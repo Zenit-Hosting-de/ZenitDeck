@@ -9,61 +9,25 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
 
-	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/migrations"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/testpg"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
 )
 
 const (
-	timescaleImage = "timescale/timescaledb:2.17.2-pg16"
-	postgresImage  = "postgres:16-alpine"
+	timescaleImage = testpg.TimescaleImage
+	postgresImage  = testpg.PostgresImage
 )
 
 // startDB starts a database container, applies all migrations and returns a pool
-// together with the goose provider.
+// together with the goose provider (testpg; skips without Docker).
 func startDB(t *testing.T, image string) (*pgxpool.Pool, *goose.Provider) {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("integration test (docker) skipped in -short mode")
-	}
-	testcontainers.SkipIfProviderIsNotHealthy(t)
-	ctx := context.Background()
-	ctr, err := postgres.Run(ctx, image,
-		postgres.WithDatabase("zenitdeck"),
-		postgres.WithUsername("zenitdeck"),
-		postgres.WithPassword("zenitdeck"),
-		postgres.BasicWaitStrategies(),
-	)
-	testcontainers.CleanupContainer(t, ctr)
-	if err != nil {
-		t.Fatalf("start %s: %v", image, err)
-	}
-	dsn, err := ctr.ConnectionString(ctx, "sslmode=disable")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-
-	db := stdlib.OpenDBFromPool(pool)
-	t.Cleanup(func() { _ = db.Close() })
-	p, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.Up(ctx); err != nil {
-		t.Fatalf("migrations up: %v", err)
-	}
-	return pool, p
+	db := testpg.Start(t, testpg.WithImage(image), testpg.FailIfUnavailable())
+	return db.Pool, db.Migrations
 }
 
 func quietLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }

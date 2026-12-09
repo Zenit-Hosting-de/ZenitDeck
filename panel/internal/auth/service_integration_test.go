@@ -8,56 +8,19 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pquerna/otp/totp"
-	"github.com/pressly/goose/v3"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/crypto"
-	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/migrations"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/testpg"
 )
 
 const testPassword = "correct-horse-battery-staple"
 
-// startDB starts PostgreSQL with all migrations applied or skips without Docker.
+// startDB starts a migrated database for this test (testpg; skips without Docker).
 func startDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("integration test (docker) skipped in -short mode")
-	}
-	testcontainers.SkipIfProviderIsNotHealthy(t)
-	ctx := context.Background()
-	ctr, err := postgres.Run(ctx, "postgres:16-alpine",
-		postgres.WithDatabase("zenitdeck"),
-		postgres.WithUsername("zenitdeck"),
-		postgres.WithPassword("zenitdeck"),
-		postgres.BasicWaitStrategies(),
-	)
-	testcontainers.CleanupContainer(t, ctr)
-	if err != nil {
-		t.Fatalf("start postgres: %v", err)
-	}
-	dsn, err := ctr.ConnectionString(ctx, "sslmode=disable")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	db := stdlib.OpenDBFromPool(pool)
-	t.Cleanup(func() { _ = db.Close() })
-	p, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.Up(ctx); err != nil {
-		t.Fatalf("migrations up: %v", err)
-	}
-	return pool
+	return testpg.Pool(t, testpg.WithImage(testpg.PostgresImage), testpg.FailIfUnavailable())
 }
 
 func newTestService(t *testing.T, pool *pgxpool.Pool, maxFailed int) *Service {

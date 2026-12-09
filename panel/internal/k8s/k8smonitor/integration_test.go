@@ -8,66 +8,35 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/alerts"
-	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/migrations"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/k8smetrics"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/testpg"
 )
 
-// startDB starts a database container and applies all migrations (skips
-// without Docker or with -short).
+// startDB starts a database container and applies all migrations (testpg;
+// skips without Docker or with -short).
 func startDB(t *testing.T, image string) *pgxpool.Pool {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("integration test (docker) skipped in -short mode")
-	}
-	testcontainers.SkipIfProviderIsNotHealthy(t)
+	db := testpg.Start(t, testpg.WithImage(image))
 	ctx := context.Background()
-	ctr, err := postgres.Run(ctx, image, postgres.WithDatabase("zenitdeck"), postgres.WithUsername("zenitdeck"),
-		postgres.WithPassword("zenitdeck"), postgres.BasicWaitStrategies())
-	testcontainers.CleanupContainer(t, ctr)
-	if err != nil {
-		t.Skipf("start %s (image unavailable?): %v", image, err)
-	}
-	dsn, err := ctr.ConnectionString(ctx, "sslmode=disable")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	db := stdlib.OpenDBFromPool(pool)
-	t.Cleanup(func() { _ = db.Close() })
-	p, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.Up(ctx); err != nil {
-		t.Fatalf("migrations up: %v", err)
-	}
 	// Down and up again: 00015 must be reversible.
-	if _, err := p.Down(ctx); err != nil {
+	if _, err := db.Migrations.Down(ctx); err != nil {
 		t.Fatalf("migration down: %v", err)
 	}
-	if _, err := p.Up(ctx); err != nil {
+	if _, err := db.Migrations.Up(ctx); err != nil {
 		t.Fatalf("migrations up again: %v", err)
 	}
-	return pool
+	return db.Pool
 }
 
 func TestIntegrationTimescale(t *testing.T) {
-	runIntegration(t, "timescale/timescaledb:2.17.2-pg16", true)
+	runIntegration(t, testpg.TimescaleImage, true)
 }
 
 func TestIntegrationPlainPostgres(t *testing.T) {
-	runIntegration(t, "postgres:16-alpine", false)
+	runIntegration(t, testpg.PostgresImage, false)
 }
 
 func runIntegration(t *testing.T, image string, wantHyper bool) {

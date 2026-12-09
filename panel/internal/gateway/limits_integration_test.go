@@ -340,7 +340,9 @@ func TestMaxStreamsPerConnection(t *testing.T) {
 			second, err := client.Control(sctx)
 			if err == nil {
 				err = second.Send(helloMsg(&agentv1.Hello{}))
-				if err == nil {
+				// Send reports io.EOF once the server ended the stream;
+				// the refusal status is only available from Recv.
+				if err == nil || errors.Is(err, io.EOF) {
 					_, err = second.Recv()
 				}
 			}

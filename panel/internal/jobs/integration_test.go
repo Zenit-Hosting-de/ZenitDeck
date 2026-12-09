@@ -17,81 +17,25 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
 	"github.com/prometheus/client_golang/prometheus/testutil"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
 
-	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/migrations"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/testpg"
 )
-
-const timescaleImage = "timescale/timescaledb:2.17.2-pg16"
 
 // One database container is shared by all integration tests of the package;
 // every test uses its own job kinds so tests do not interfere.
-var (
-	dbOnce    sync.Once
-	dbPool    *pgxpool.Pool
-	dbErr     error
-	dbCleanup func()
-)
+var sharedDB = testpg.NewShared()
 
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if dbCleanup != nil {
-		dbCleanup()
-	}
+	sharedDB.Close()
 	os.Exit(code)
 }
 
 func testDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("integration test (docker) skipped in -short mode")
-	}
-	testcontainers.SkipIfProviderIsNotHealthy(t)
-	dbOnce.Do(func() {
-		ctx := context.Background()
-		ctr, err := postgres.Run(ctx, timescaleImage,
-			postgres.WithDatabase("zenitdeck"), postgres.WithUsername("zenitdeck"), postgres.WithPassword("zenitdeck"),
-			postgres.BasicWaitStrategies(),
-		)
-		if err != nil {
-			dbErr = err
-			if ctr != nil {
-				_ = ctr.Terminate(ctx)
-			}
-			return
-		}
-		dsn, err := ctr.ConnectionString(ctx, "sslmode=disable")
-		if err != nil {
-			dbErr = err
-			return
-		}
-		pool, err := pgxpool.New(ctx, dsn)
-		if err != nil {
-			dbErr = err
-			return
-		}
-		db := stdlib.OpenDBFromPool(pool)
-		p, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS)
-		if err == nil {
-			_, err = p.Up(ctx)
-		}
-		_ = db.Close()
-		if err != nil {
-			dbErr = fmt.Errorf("migrations: %w", err)
-			return
-		}
-		dbPool = pool
-		dbCleanup = func() { pool.Close(); _ = ctr.Terminate(context.Background()) }
-	})
-	if dbErr != nil {
-		t.Skipf("database container not available: %v", dbErr)
-	}
-	return dbPool
+	return sharedDB.Pool(t)
 }
 
 func testConfig() Config {
