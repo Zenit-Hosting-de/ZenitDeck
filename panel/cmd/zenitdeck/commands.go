@@ -285,6 +285,97 @@ func runServicesRestart(c *cmdCtx, args []string) error {
 	})
 }
 
+// agentVersionRE mirrors the release version names of the panel.
+var agentVersionRE = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$`)
+
+// runServersAgentUpdate starts an agent self-update (one job per server):
+// the agents fetch the signed release from the panel, verify it against
+// their embedded release key, replace their binary and restart.
+func runServersAgentUpdate(c *cmdCtx, args []string) error {
+	fs := c.flags()
+	labels := labelMap{}
+	fs.Var(labels, "label", "select servers by label key=value (repeatable)")
+	version := fs.String("version", "", "target agent version (default: agent/latest of the panel)")
+	allowDowngrade := fs.Bool("allow-downgrade", false, "permit an older version (needs a dangerous token / fresh second factor)")
+	wait := fs.Bool("wait", false, "follow the jobs until they end")
+	pos, err := c.parse(fs, args, 0, -1)
+	if err != nil {
+		return err
+	}
+	if len(pos) == 0 && len(labels) == 0 {
+		return usagef("name at least one SERVER or --label")
+	}
+	if *version != "" && *version != "latest" && !agentVersionRE.MatchString(*version) {
+		return usagef("invalid --version %q", *version)
+	}
+	cl, err := c.api()
+	if err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(pos))
+	for _, s := range pos {
+		id, err := c.resolveServer(cl, s)
+		if err != nil {
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if len(labels) > 0 {
+		ctx, cancel := c.call()
+		res, err := cl.Servers.ListServers(ctx, connect.NewRequest(&apiv1.ListServersRequest{Labels: labels}))
+		cancel()
+		if err != nil {
+			return err
+		}
+		for _, s := range res.Msg.Servers {
+			ids = append(ids, s.Id)
+		}
+		if len(ids) == 0 {
+			return usagef("no server matches the labels")
+		}
+	}
+	ctx, cancel := c.call()
+	defer cancel()
+	res, err := cl.Updates.UpdateAgents(ctx, connect.NewRequest(&apiv1.UpdateAgentsRequest{
+		ServerIds: ids, Version: *version, AllowDowngrade: *allowDowngrade}))
+	if err != nil {
+		return err
+	}
+	if !*wait || c.output != "json" {
+		if err := c.print(res.Msg, func(w io.Writer) { printAgentUpdateTargets(w, res.Msg) }); err != nil || !*wait {
+			return err
+		}
+	}
+	var failed []string
+	for _, t := range res.Msg.Targets {
+		if t.JobId == "" {
+			continue
+		}
+		if c.output != "json" {
+			c.printf("%s: following job %s\n", safe(t.ServerName), safe(t.JobId))
+		}
+		if err := c.watchJob(cl, t.JobId); err != nil {
+			var fe *failedError
+			if !errors.As(err, &fe) {
+				return err
+			}
+			failed = append(failed, t.ServerName)
+		}
+	}
+	if len(failed) > 0 {
+		return &failedError{msg: fmt.Sprintf("agent update failed on %d server(s): %s", len(failed), safe(strings.Join(failed, ", ")))}
+	}
+	return nil
+}
+
+func printAgentUpdateTargets(w io.Writer, m *apiv1.UpdateAgentsResponse) {
+	fmt.Fprintf(w, "Target version %s\n", safe(m.Version))
+	fmt.Fprintln(w, "SERVER\tCURRENT\tJOB\tSKIPPED")
+	for _, t := range m.Targets {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", safe(t.ServerName), dash(t.CurrentVersion), dash(t.JobId), dash(t.SkippedReason))
+	}
+}
+
 // ---------------------------------------------------------------- updates
 
 func runUpdatesPlan(c *cmdCtx, args []string) error {

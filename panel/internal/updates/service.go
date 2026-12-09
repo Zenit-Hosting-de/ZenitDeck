@@ -39,6 +39,9 @@ type ServiceOptions struct {
 	// mapped to the hint returned to the caller; e.g. the rollout runner,
 	// which is stopped with AbortRollout.
 	NonCancelableKinds map[string]string
+	// ReleasesDir is the panel's releases_dir; UpdateAgents resolves and
+	// checks the target agent version there.
+	ReleasesDir string
 }
 
 // Service implements apiv1connect.UpdateServiceHandler.

@@ -115,6 +115,10 @@ func (r *Runner) Register(e *jobs.Engine) error {
 			Timeout: r.cfg.InstallJobTimeout(), OnLeaseExpiry: jobs.LeaseFail}},
 		{KindReboot, r.reboot, jobs.KindOptions{MaxAttempts: r.cfg.BusyMaxAttempts,
 			Timeout: r.cfg.RebootJobTimeout(), OnLeaseExpiry: jobs.LeaseFail}},
+		// An agent self-update replaces the agent binary: never repeated
+		// blindly (the agent's rollback timer covers a lost panel).
+		{KindAgentUpdate, r.agentUpdate, jobs.KindOptions{MaxAttempts: 1,
+			Timeout: r.cfg.AgentUpdateJobTimeout(), OnLeaseExpiry: jobs.LeaseFail}},
 	}
 	for _, reg := range regs {
 		h := reg.h

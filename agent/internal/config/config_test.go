@@ -385,12 +385,12 @@ func TestAgentExampleIsComplete(t *testing.T) {
 // existing policy that does not mention them keeps them off (SECURITY.md 4.2).
 func TestPolicyLaterCapabilities(t *testing.T) {
 	panel := `"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}`
-	phase3 := []string{"containers", "gameservers", "backups"}
+	phase3 := []string{"containers", "gameservers", "backups", "self_update"}
 	type policyState struct {
-		services, system, containers, gameservers, backups, clustertools bool
+		services, system, containers, gameservers, backups, clustertools, selfUpdate bool
 	}
 	stateOf := func(p Policy) policyState {
-		return policyState{p.Services, p.System, p.Containers, p.Gameservers, p.Backups, p.ClusterTools}
+		return policyState{p.Services, p.System, p.Containers, p.Gameservers, p.Backups, p.ClusterTools, p.SelfUpdate}
 	}
 	tests := []struct {
 		name        string
@@ -402,7 +402,7 @@ func TestPolicyLaterCapabilities(t *testing.T) {
 			name: "no policy section",
 			json: `{` + panel + `}`,
 			// clustertools stays off even for a new installation.
-			want: policyState{services: true, system: true, containers: true, gameservers: true, backups: true},
+			want: policyState{services: true, system: true, containers: true, gameservers: true, backups: true, selfUpdate: true},
 		},
 		{
 			name:        "old restrictive policy",
@@ -416,7 +416,7 @@ func TestPolicyLaterCapabilities(t *testing.T) {
 		},
 		{
 			name: "explicit keys",
-			json: `{` + panel + `, "policy": {"services": true, "system": false, "containers": true, "gameservers": false, "backups": true, "clustertools": true}}`,
+			json: `{` + panel + `, "policy": {"services": true, "system": false, "containers": true, "gameservers": false, "backups": true, "clustertools": true, "self_update": false}}`,
 			want: policyState{services: true, containers: true, backups: true, clustertools: true},
 		},
 		{

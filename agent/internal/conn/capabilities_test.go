@@ -27,7 +27,7 @@ func TestCapabilitiesFromPolicy(t *testing.T) {
 			want: &agentv1.Capabilities{
 				Terminal: true, Files: true, Firewall: true, Packages: true, Users: true,
 				Services: true, Kubernetes: true, System: true,
-				Containers: true, Gameservers: true, Backups: true,
+				Containers: true, Gameservers: true, Backups: true, SelfUpdate: true,
 				FileRoots: []string{"/etc", "/srv", "/var/log", "/home"},
 			},
 		},

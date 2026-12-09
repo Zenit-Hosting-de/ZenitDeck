@@ -348,6 +348,14 @@
       "ca_file": ""
     }
   },
+  "self_update": {
+    "binary_path": "",
+    "unit": "zenitdeck-agent.service",
+    "confirm_timeout_seconds": 300,
+    "download_timeout_seconds": 600,
+    "max_binary_bytes": 134217728,
+    "allow_downgrade": false
+  },
   "policy": {
     "terminal": true,
     "terminal_users": ["root"],
@@ -364,7 +372,8 @@
     "containers": true,
     "gameservers": true,
     "backups": true,
-    "clustertools": false
+    "clustertools": false,
+    "self_update": true
   },
   "log": {
     "level": "info"

@@ -112,6 +112,9 @@ func Policy() map[string]auth.Access {
 		apiv1connect.UpdateServiceGetJobProcedure:         {MinRole: auth.RoleReadonly},
 		apiv1connect.UpdateServiceCancelJobProcedure:      {MinRole: auth.RoleOperator},
 		apiv1connect.UpdateServiceWatchJobProcedure:       {MinRole: auth.RoleReadonly},
+		// Agent self-update; a downgrade also needs a fresh second factor
+		// (checked by the handler).
+		apiv1connect.UpdateServiceUpdateAgentsProcedure: {MinRole: auth.RoleOperator},
 
 		// AlertService
 		apiv1connect.AlertServiceListRulesProcedure:        {MinRole: auth.RoleReadonly},

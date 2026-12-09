@@ -156,6 +156,14 @@ func (f *fakeUpdates) InstallUpdates(_ context.Context, r *connect.Request[apiv1
 	return connect.NewResponse(&apiv1.InstallUpdatesResponse{JobId: jobIDValid}), nil
 }
 
+func (f *fakeUpdates) UpdateAgents(_ context.Context, r *connect.Request[apiv1.UpdateAgentsRequest]) (*connect.Response[apiv1.UpdateAgentsResponse], error) {
+	f.rec.add("UpdateAgents", r.Msg)
+	return connect.NewResponse(&apiv1.UpdateAgentsResponse{Version: "v1.3.0", Targets: []*apiv1.AgentUpdateTarget{
+		{ServerId: serverID, ServerName: "web1", CurrentVersion: "1.2.3", JobId: jobIDValid},
+		{ServerId: "x", ServerName: "web2", CurrentVersion: "v1.3.0", SkippedReason: "already at version v1.3.0"},
+	}}), nil
+}
+
 func (f *fakeUpdates) GetJob(_ context.Context, r *connect.Request[apiv1.GetJobRequest]) (*connect.Response[apiv1.GetJobResponse], error) {
 	f.rec.add("GetJob", r.Msg)
 	return connect.NewResponse(&apiv1.GetJobResponse{Job: &apiv1.Job{Id: r.Msg.JobId, State: apiv1.JobState_JOB_STATE_RUNNING}}), nil

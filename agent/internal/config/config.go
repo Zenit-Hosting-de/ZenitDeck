@@ -31,6 +31,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/journal"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/k8sprov"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/pkgmgr"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/selfupdate"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/streams"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/sysctl"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/systemd"
@@ -84,8 +85,11 @@ type Config struct {
 	// ClusterTools configures the Proxmox VE, Ceph, keepalived, Patroni and
 	// Redis Sentinel tools (policy.clustertools switches them on or off).
 	ClusterTools clustertools.Config `json:"clustertools"`
-	Policy       Policy              `json:"policy"`
-	Log          Log                 `json:"log"`
+	// SelfUpdate tunes the agent self-update (policy.self_update switches
+	// it on or off). Zero values take the package defaults.
+	SelfUpdate selfupdate.Config `json:"self_update"`
+	Policy     Policy            `json:"policy"`
+	Log        Log               `json:"log"`
 
 	// policyNotices lists capabilities that were switched off because an
 	// existing "policy" section predates them (see failClosedPolicy).
@@ -221,6 +225,12 @@ type Policy struct {
 	// ClusterTools allows the Proxmox VE, Ceph, keepalived, Patroni and
 	// Redis Sentinel actions. Off by default: only relevant on such nodes.
 	ClusterTools bool `json:"clustertools"`
+	// SelfUpdate allows the signed agent_update action: the agent replaces
+	// its own binary with a release signed by the release key embedded in
+	// the running agent (the panel cannot sign releases). On for new
+	// installations; an existing policy section without the key keeps it
+	// off (laterCapabilities).
+	SelfUpdate bool `json:"self_update"`
 }
 
 // FilesPolicy controls the file manager.
@@ -260,6 +270,7 @@ func Default() Config {
 		Gameservers:  gameservers.Config{}.WithDefaults(),
 		Backups:      backups.DefaultConfig(),
 		ClusterTools: clustertools.DefaultConfig(),
+		SelfUpdate:   selfupdate.DefaultConfig(),
 		Policy: Policy{
 			Terminal:      true,
 			TerminalUsers: termconfig.DefaultAllowedUsers(),
@@ -274,6 +285,7 @@ func Default() Config {
 			Gameservers:   true,
 			Backups:       true,
 			ClusterTools:  false,
+			SelfUpdate:    true,
 		},
 		Log: Log{Level: "info"},
 	}
@@ -351,6 +363,7 @@ var laterCapabilities = []struct {
 	{key: "containers", set: func(p *Policy) { p.Containers = false }},
 	{key: "gameservers", set: func(p *Policy) { p.Gameservers = false }},
 	{key: "backups", set: func(p *Policy) { p.Backups = false }},
+	{key: "self_update", set: func(p *Policy) { p.SelfUpdate = false }},
 }
 
 func (c *Config) failClosedPolicy(data []byte) error {
@@ -530,6 +543,10 @@ func (c Config) Validate() error {
 	if err := c.ClusterTools.Validate(); err != nil {
 		errs = append(errs, err)
 	}
+	// The self_update errors carry their prefix.
+	if err := c.SelfUpdate.WithDefaults().Validate(); err != nil {
+		errs = append(errs, err)
+	}
 	if err := termconfig.ValidateAllowedUsers(c.Policy.TerminalUsers); err != nil {
 		errs = append(errs, err)
 	}
@@ -574,6 +591,8 @@ const (
 	CapabilityGameservers  Capability = "gameservers"
 	CapabilityBackups      Capability = "backups"
 	CapabilityClusterTools Capability = "clustertools"
+	// CapabilitySelfUpdate gates the signed agent_update action.
+	CapabilitySelfUpdate Capability = "self_update"
 )
 
 // Allows reports whether the policy permits the capability.
@@ -605,6 +624,8 @@ func (p Policy) Allows(c Capability) bool {
 		return p.Backups
 	case CapabilityClusterTools:
 		return p.ClusterTools
+	case CapabilitySelfUpdate:
+		return p.SelfUpdate
 	}
 	// Unknown capabilities are denied (fail closed).
 	return false

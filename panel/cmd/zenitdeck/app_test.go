@@ -109,6 +109,24 @@ func TestCommands(t *testing.T) {
 			}},
 		{name: "updates apply names without package", args: []string{"updates", "apply", "web1", "--mode", "names"}, wantCode: exitUsage},
 		{name: "updates apply bad package", args: []string{"updates", "apply", "web1", "--mode", "names", "--package", "-rf"}, wantCode: exitUsage},
+		{name: "servers agent-update", args: []string{"servers", "agent-update", "web1", "--version", "v1.3.0"},
+			wantOut: []string{"Target version v1.3.0", jobIDValid, "already at version"},
+			check: func(t *testing.T, r *recorder) {
+				m := r.reqs["UpdateAgents"].(*apiv1.UpdateAgentsRequest)
+				if len(m.ServerIds) != 1 || m.ServerIds[0] != serverID || m.Version != "v1.3.0" || m.AllowDowngrade {
+					t.Errorf("request %v", m)
+				}
+			}},
+		{name: "servers agent-update by label wait", args: []string{"servers", "agent-update", "--label", "env=prod", "--allow-downgrade", "--wait"},
+			wantOut: []string{"following job " + jobIDValid, "state: succeeded"},
+			check: func(t *testing.T, r *recorder) {
+				m := r.reqs["UpdateAgents"].(*apiv1.UpdateAgentsRequest)
+				if len(m.ServerIds) != 1 || !m.AllowDowngrade || m.Version != "" {
+					t.Errorf("request %v", m)
+				}
+			}},
+		{name: "servers agent-update no target", args: []string{"servers", "agent-update"}, wantCode: exitUsage},
+		{name: "servers agent-update bad version", args: []string{"servers", "agent-update", "web1", "--version", "../x"}, wantCode: exitUsage},
 		{name: "clusters list", args: []string{"clusters", "list"}, wantOut: []string{"prod", "generic", "3"}},
 		{name: "rollouts list", args: []string{"rollouts", "status", "--active"}, wantOut: []string{"patch-day", "running", "2/3"},
 			check: func(t *testing.T, r *recorder) {

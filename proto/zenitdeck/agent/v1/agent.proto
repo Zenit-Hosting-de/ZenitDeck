@@ -3,6 +3,7 @@ syntax = "proto3";
 package zenitdeck.agent.v1;
 
 import "google/protobuf/timestamp.proto";
+import "zenitdeck/agent/v1/agent_update.proto";
 import "zenitdeck/agent/v1/backups.proto";
 import "zenitdeck/agent/v1/clustertools.proto";
 import "zenitdeck/agent/v1/config_state.proto";
@@ -140,6 +141,9 @@ message Capabilities {
   // Cluster tools: Proxmox VE, Ceph, keepalived, Patroni, Redis Sentinel
   // (policy.clustertools).
   bool clustertools = 15;
+  // Agent self-update through a signed agent_update action
+  // (policy.self_update).
+  bool self_update = 16;
 }
 
 message Welcome {
@@ -299,6 +303,8 @@ message ActionEnvelope {
     // Cluster tools: Proxmox VE, Ceph, keepalived, Patroni, Redis Sentinel
     // (clustertools.proto), field 110 (110-119 reserved).
     ClusterToolAction clustertools = 110;
+    // Agent self-update (agent_update.proto), field 120 (120-129 reserved).
+    AgentUpdateAction agent_update = 120;
   }
 }
 
@@ -400,6 +406,8 @@ message ActionResult {
     KeepalivedState keepalived_state = 116;
     PatroniClusterState patroni_cluster_state = 117;
     RedisSentinelState redis_sentinel_state = 118;
+    // Agent self-update (agent_update.proto), fields 120-129.
+    AgentUpdateResult agent_update = 120;
   }
 }
 

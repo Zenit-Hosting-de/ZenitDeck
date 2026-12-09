@@ -27,6 +27,7 @@ const (
 	UpdateService_GetJob_FullMethodName         = "/zenitdeck.api.v1.UpdateService/GetJob"
 	UpdateService_CancelJob_FullMethodName      = "/zenitdeck.api.v1.UpdateService/CancelJob"
 	UpdateService_WatchJob_FullMethodName       = "/zenitdeck.api.v1.UpdateService/WatchJob"
+	UpdateService_UpdateAgents_FullMethodName   = "/zenitdeck.api.v1.UpdateService/UpdateAgents"
 )
 
 // UpdateServiceClient is the client API for UpdateService service.
@@ -38,7 +39,8 @@ const (
 // reboots servers. Long running work is a Job; progress is streamed by WatchJob.
 //
 // Access: list/get/watch read-only; refresh/install/cancel operator;
-// RebootServer admin plus confirm_name and a fresh second factor.
+// RebootServer admin plus confirm_name and a fresh second factor;
+// UpdateAgents operator (a downgrade additionally a fresh second factor).
 type UpdateServiceClient interface {
 	// ListUpdates returns the cached update state per server (as of the last
 	// refresh). Without server_ids and labels all servers are returned.
@@ -62,6 +64,14 @@ type UpdateServiceClient interface {
 	// WatchJob streams the events of a job (stored ones after after_seq first)
 	// and ends after the job reached a final state.
 	WatchJob(ctx context.Context, in *WatchJobRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[JobEvent], error)
+	// UpdateAgents enqueues one "updates.agent" job per server: the agent
+	// downloads the signed release of the target version from the panel,
+	// verifies it against its embedded release key, replaces its binary and
+	// restarts; the job succeeds once the agent reconnects with the new
+	// version (docs/ARCHITECTURE.md, agent self-update). Servers already at
+	// the target version are skipped. A downgrade requires allow_downgrade
+	// and a fresh second factor.
+	UpdateAgents(ctx context.Context, in *UpdateAgentsRequest, opts ...grpc.CallOption) (*UpdateAgentsResponse, error)
 }
 
 type updateServiceClient struct {
@@ -161,6 +171,16 @@ func (c *updateServiceClient) WatchJob(ctx context.Context, in *WatchJobRequest,
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type UpdateService_WatchJobClient = grpc.ServerStreamingClient[JobEvent]
 
+func (c *updateServiceClient) UpdateAgents(ctx context.Context, in *UpdateAgentsRequest, opts ...grpc.CallOption) (*UpdateAgentsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpdateAgentsResponse)
+	err := c.cc.Invoke(ctx, UpdateService_UpdateAgents_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // UpdateServiceServer is the server API for UpdateService service.
 // All implementations must embed UnimplementedUpdateServiceServer
 // for forward compatibility.
@@ -170,7 +190,8 @@ type UpdateService_WatchJobClient = grpc.ServerStreamingClient[JobEvent]
 // reboots servers. Long running work is a Job; progress is streamed by WatchJob.
 //
 // Access: list/get/watch read-only; refresh/install/cancel operator;
-// RebootServer admin plus confirm_name and a fresh second factor.
+// RebootServer admin plus confirm_name and a fresh second factor;
+// UpdateAgents operator (a downgrade additionally a fresh second factor).
 type UpdateServiceServer interface {
 	// ListUpdates returns the cached update state per server (as of the last
 	// refresh). Without server_ids and labels all servers are returned.
@@ -194,6 +215,14 @@ type UpdateServiceServer interface {
 	// WatchJob streams the events of a job (stored ones after after_seq first)
 	// and ends after the job reached a final state.
 	WatchJob(*WatchJobRequest, grpc.ServerStreamingServer[JobEvent]) error
+	// UpdateAgents enqueues one "updates.agent" job per server: the agent
+	// downloads the signed release of the target version from the panel,
+	// verifies it against its embedded release key, replaces its binary and
+	// restarts; the job succeeds once the agent reconnects with the new
+	// version (docs/ARCHITECTURE.md, agent self-update). Servers already at
+	// the target version are skipped. A downgrade requires allow_downgrade
+	// and a fresh second factor.
+	UpdateAgents(context.Context, *UpdateAgentsRequest) (*UpdateAgentsResponse, error)
 	mustEmbedUnimplementedUpdateServiceServer()
 }
 
@@ -227,6 +256,9 @@ func (UnimplementedUpdateServiceServer) CancelJob(context.Context, *CancelJobReq
 }
 func (UnimplementedUpdateServiceServer) WatchJob(*WatchJobRequest, grpc.ServerStreamingServer[JobEvent]) error {
 	return status.Error(codes.Unimplemented, "method WatchJob not implemented")
+}
+func (UnimplementedUpdateServiceServer) UpdateAgents(context.Context, *UpdateAgentsRequest) (*UpdateAgentsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateAgents not implemented")
 }
 func (UnimplementedUpdateServiceServer) mustEmbedUnimplementedUpdateServiceServer() {}
 func (UnimplementedUpdateServiceServer) testEmbeddedByValue()                       {}
@@ -386,6 +418,24 @@ func _UpdateService_WatchJob_Handler(srv interface{}, stream grpc.ServerStream) 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type UpdateService_WatchJobServer = grpc.ServerStreamingServer[JobEvent]
 
+func _UpdateService_UpdateAgents_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateAgentsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(UpdateServiceServer).UpdateAgents(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: UpdateService_UpdateAgents_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(UpdateServiceServer).UpdateAgents(ctx, req.(*UpdateAgentsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // UpdateService_ServiceDesc is the grpc.ServiceDesc for UpdateService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -420,6 +470,10 @@ var UpdateService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CancelJob",
 			Handler:    _UpdateService_CancelJob_Handler,
+		},
+		{
+			MethodName: "UpdateAgents",
+			Handler:    _UpdateService_UpdateAgents_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

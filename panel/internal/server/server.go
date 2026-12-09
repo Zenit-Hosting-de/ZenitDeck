@@ -310,6 +310,8 @@ func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRoute
 			// and child jobs aborted); a canceled runner would leave the
 			// workflow active.
 			NonCancelableKinds: map[string]string{rollout.KindRun: "use AbortRollout to stop a rollout"},
+			// UpdateAgents resolves the target agent version here.
+			ReleasesDir: cfg.ReleasesDir,
 		}); err != nil {
 		return fmt.Errorf("updates: %w", err)
 	}

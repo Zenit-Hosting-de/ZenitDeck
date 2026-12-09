@@ -1092,6 +1092,204 @@ func (x *RebootServerResponse) GetJobId() string {
 	return ""
 }
 
+type UpdateAgentsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Servers to update (1 .. updates.max_servers_per_request).
+	ServerIds []string `protobuf:"bytes,1,rep,name=server_ids,json=serverIds,proto3" json:"server_ids,omitempty"`
+	// Target agent version (a release imported into releases_dir); empty or
+	// "latest" resolves agent/latest of the releases directory.
+	Version string `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
+	// Permits installing a version older than the running one. Requires a
+	// fresh second factor.
+	AllowDowngrade bool `protobuf:"varint,3,opt,name=allow_downgrade,json=allowDowngrade,proto3" json:"allow_downgrade,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *UpdateAgentsRequest) Reset() {
+	*x = UpdateAgentsRequest{}
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateAgentsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateAgentsRequest) ProtoMessage() {}
+
+func (x *UpdateAgentsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateAgentsRequest.ProtoReflect.Descriptor instead.
+func (*UpdateAgentsRequest) Descriptor() ([]byte, []int) {
+	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *UpdateAgentsRequest) GetServerIds() []string {
+	if x != nil {
+		return x.ServerIds
+	}
+	return nil
+}
+
+func (x *UpdateAgentsRequest) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+func (x *UpdateAgentsRequest) GetAllowDowngrade() bool {
+	if x != nil {
+		return x.AllowDowngrade
+	}
+	return false
+}
+
+// AgentUpdateTarget is the outcome of UpdateAgents for one server.
+type AgentUpdateTarget struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	ServerId   string                 `protobuf:"bytes,1,opt,name=server_id,json=serverId,proto3" json:"server_id,omitempty"`
+	ServerName string                 `protobuf:"bytes,2,opt,name=server_name,json=serverName,proto3" json:"server_name,omitempty"`
+	// Agent version stored from the last Hello.
+	CurrentVersion string `protobuf:"bytes,3,opt,name=current_version,json=currentVersion,proto3" json:"current_version,omitempty"`
+	// Enqueued job; empty when skipped.
+	JobId string `protobuf:"bytes,4,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
+	// Why no job was enqueued (e.g. "already at version").
+	SkippedReason string `protobuf:"bytes,5,opt,name=skipped_reason,json=skippedReason,proto3" json:"skipped_reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AgentUpdateTarget) Reset() {
+	*x = AgentUpdateTarget{}
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentUpdateTarget) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentUpdateTarget) ProtoMessage() {}
+
+func (x *AgentUpdateTarget) ProtoReflect() protoreflect.Message {
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentUpdateTarget.ProtoReflect.Descriptor instead.
+func (*AgentUpdateTarget) Descriptor() ([]byte, []int) {
+	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *AgentUpdateTarget) GetServerId() string {
+	if x != nil {
+		return x.ServerId
+	}
+	return ""
+}
+
+func (x *AgentUpdateTarget) GetServerName() string {
+	if x != nil {
+		return x.ServerName
+	}
+	return ""
+}
+
+func (x *AgentUpdateTarget) GetCurrentVersion() string {
+	if x != nil {
+		return x.CurrentVersion
+	}
+	return ""
+}
+
+func (x *AgentUpdateTarget) GetJobId() string {
+	if x != nil {
+		return x.JobId
+	}
+	return ""
+}
+
+func (x *AgentUpdateTarget) GetSkippedReason() string {
+	if x != nil {
+		return x.SkippedReason
+	}
+	return ""
+}
+
+type UpdateAgentsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Resolved target version.
+	Version       string               `protobuf:"bytes,1,opt,name=version,proto3" json:"version,omitempty"`
+	Targets       []*AgentUpdateTarget `protobuf:"bytes,2,rep,name=targets,proto3" json:"targets,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateAgentsResponse) Reset() {
+	*x = UpdateAgentsResponse{}
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateAgentsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateAgentsResponse) ProtoMessage() {}
+
+func (x *UpdateAgentsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateAgentsResponse.ProtoReflect.Descriptor instead.
+func (*UpdateAgentsResponse) Descriptor() ([]byte, []int) {
+	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *UpdateAgentsResponse) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+func (x *UpdateAgentsResponse) GetTargets() []*AgentUpdateTarget {
+	if x != nil {
+		return x.Targets
+	}
+	return nil
+}
+
 // Job is a unit of work of the panel job engine.
 type Job struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1125,7 +1323,7 @@ type Job struct {
 
 func (x *Job) Reset() {
 	*x = Job{}
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[11]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1137,7 +1335,7 @@ func (x *Job) String() string {
 func (*Job) ProtoMessage() {}
 
 func (x *Job) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[11]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1150,7 +1348,7 @@ func (x *Job) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Job.ProtoReflect.Descriptor instead.
 func (*Job) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{11}
+	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *Job) GetId() string {
@@ -1304,7 +1502,7 @@ type ListJobsRequest struct {
 
 func (x *ListJobsRequest) Reset() {
 	*x = ListJobsRequest{}
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[12]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1316,7 +1514,7 @@ func (x *ListJobsRequest) String() string {
 func (*ListJobsRequest) ProtoMessage() {}
 
 func (x *ListJobsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[12]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1329,7 +1527,7 @@ func (x *ListJobsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListJobsRequest.ProtoReflect.Descriptor instead.
 func (*ListJobsRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{12}
+	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ListJobsRequest) GetServerId() string {
@@ -1378,7 +1576,7 @@ type ListJobsResponse struct {
 
 func (x *ListJobsResponse) Reset() {
 	*x = ListJobsResponse{}
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[13]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1390,7 +1588,7 @@ func (x *ListJobsResponse) String() string {
 func (*ListJobsResponse) ProtoMessage() {}
 
 func (x *ListJobsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[13]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1403,7 +1601,7 @@ func (x *ListJobsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListJobsResponse.ProtoReflect.Descriptor instead.
 func (*ListJobsResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{13}
+	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ListJobsResponse) GetJobs() []*Job {
@@ -1429,7 +1627,7 @@ type GetJobRequest struct {
 
 func (x *GetJobRequest) Reset() {
 	*x = GetJobRequest{}
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[14]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1441,7 +1639,7 @@ func (x *GetJobRequest) String() string {
 func (*GetJobRequest) ProtoMessage() {}
 
 func (x *GetJobRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[14]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1454,7 +1652,7 @@ func (x *GetJobRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetJobRequest.ProtoReflect.Descriptor instead.
 func (*GetJobRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{14}
+	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *GetJobRequest) GetJobId() string {
@@ -1473,7 +1671,7 @@ type GetJobResponse struct {
 
 func (x *GetJobResponse) Reset() {
 	*x = GetJobResponse{}
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[15]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1485,7 +1683,7 @@ func (x *GetJobResponse) String() string {
 func (*GetJobResponse) ProtoMessage() {}
 
 func (x *GetJobResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[15]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1498,7 +1696,7 @@ func (x *GetJobResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetJobResponse.ProtoReflect.Descriptor instead.
 func (*GetJobResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{15}
+	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *GetJobResponse) GetJob() *Job {
@@ -1517,7 +1715,7 @@ type CancelJobRequest struct {
 
 func (x *CancelJobRequest) Reset() {
 	*x = CancelJobRequest{}
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[16]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1529,7 +1727,7 @@ func (x *CancelJobRequest) String() string {
 func (*CancelJobRequest) ProtoMessage() {}
 
 func (x *CancelJobRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[16]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1542,7 +1740,7 @@ func (x *CancelJobRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelJobRequest.ProtoReflect.Descriptor instead.
 func (*CancelJobRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{16}
+	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *CancelJobRequest) GetJobId() string {
@@ -1561,7 +1759,7 @@ type CancelJobResponse struct {
 
 func (x *CancelJobResponse) Reset() {
 	*x = CancelJobResponse{}
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[17]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1573,7 +1771,7 @@ func (x *CancelJobResponse) String() string {
 func (*CancelJobResponse) ProtoMessage() {}
 
 func (x *CancelJobResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[17]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1586,7 +1784,7 @@ func (x *CancelJobResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelJobResponse.ProtoReflect.Descriptor instead.
 func (*CancelJobResponse) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{17}
+	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *CancelJobResponse) GetJob() *Job {
@@ -1607,7 +1805,7 @@ type WatchJobRequest struct {
 
 func (x *WatchJobRequest) Reset() {
 	*x = WatchJobRequest{}
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[18]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1619,7 +1817,7 @@ func (x *WatchJobRequest) String() string {
 func (*WatchJobRequest) ProtoMessage() {}
 
 func (x *WatchJobRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[18]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1632,7 +1830,7 @@ func (x *WatchJobRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchJobRequest.ProtoReflect.Descriptor instead.
 func (*WatchJobRequest) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{18}
+	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *WatchJobRequest) GetJobId() string {
@@ -1670,7 +1868,7 @@ type JobEvent struct {
 
 func (x *JobEvent) Reset() {
 	*x = JobEvent{}
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[19]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1682,7 +1880,7 @@ func (x *JobEvent) String() string {
 func (*JobEvent) ProtoMessage() {}
 
 func (x *JobEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[19]
+	mi := &file_zenitdeck_api_v1_updates_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1695,7 +1893,7 @@ func (x *JobEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobEvent.ProtoReflect.Descriptor instead.
 func (*JobEvent) Descriptor() ([]byte, []int) {
-	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{19}
+	return file_zenitdeck_api_v1_updates_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *JobEvent) GetJobId() string {
@@ -1831,7 +2029,22 @@ const file_zenitdeck_api_v1_updates_proto_rawDesc = "" +
 	"\fconfirm_name\x18\x02 \x01(\tR\vconfirmName\x12#\n" +
 	"\rdelay_seconds\x18\x03 \x01(\rR\fdelaySeconds\"-\n" +
 	"\x14RebootServerResponse\x12\x15\n" +
-	"\x06job_id\x18\x01 \x01(\tR\x05jobId\"\xb2\x05\n" +
+	"\x06job_id\x18\x01 \x01(\tR\x05jobId\"w\n" +
+	"\x13UpdateAgentsRequest\x12\x1d\n" +
+	"\n" +
+	"server_ids\x18\x01 \x03(\tR\tserverIds\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\tR\aversion\x12'\n" +
+	"\x0fallow_downgrade\x18\x03 \x01(\bR\x0eallowDowngrade\"\xb8\x01\n" +
+	"\x11AgentUpdateTarget\x12\x1b\n" +
+	"\tserver_id\x18\x01 \x01(\tR\bserverId\x12\x1f\n" +
+	"\vserver_name\x18\x02 \x01(\tR\n" +
+	"serverName\x12'\n" +
+	"\x0fcurrent_version\x18\x03 \x01(\tR\x0ecurrentVersion\x12\x15\n" +
+	"\x06job_id\x18\x04 \x01(\tR\x05jobId\x12%\n" +
+	"\x0eskipped_reason\x18\x05 \x01(\tR\rskippedReason\"o\n" +
+	"\x14UpdateAgentsResponse\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\tR\aversion\x12=\n" +
+	"\atargets\x18\x02 \x03(\v2#.zenitdeck.api.v1.AgentUpdateTargetR\atargets\"\xb2\x05\n" +
 	"\x03Job\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x120\n" +
@@ -1917,7 +2130,7 @@ const file_zenitdeck_api_v1_updates_proto_rawDesc = "" +
 	"\x1aJOB_EVENT_KIND_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17JOB_EVENT_KIND_PROGRESS\x10\x01\x12\x18\n" +
 	"\x14JOB_EVENT_KIND_STATE\x10\x02\x12\x16\n" +
-	"\x12JOB_EVENT_KIND_LOG\x10\x032\xd7\x05\n" +
+	"\x12JOB_EVENT_KIND_LOG\x10\x032\xb6\x06\n" +
 	"\rUpdateService\x12Z\n" +
 	"\vListUpdates\x12$.zenitdeck.api.v1.ListUpdatesRequest\x1a%.zenitdeck.api.v1.ListUpdatesResponse\x12c\n" +
 	"\x0eRefreshUpdates\x12'.zenitdeck.api.v1.RefreshUpdatesRequest\x1a(.zenitdeck.api.v1.RefreshUpdatesResponse\x12c\n" +
@@ -1926,7 +2139,8 @@ const file_zenitdeck_api_v1_updates_proto_rawDesc = "" +
 	"\bListJobs\x12!.zenitdeck.api.v1.ListJobsRequest\x1a\".zenitdeck.api.v1.ListJobsResponse\x12K\n" +
 	"\x06GetJob\x12\x1f.zenitdeck.api.v1.GetJobRequest\x1a .zenitdeck.api.v1.GetJobResponse\x12T\n" +
 	"\tCancelJob\x12\".zenitdeck.api.v1.CancelJobRequest\x1a#.zenitdeck.api.v1.CancelJobResponse\x12K\n" +
-	"\bWatchJob\x12!.zenitdeck.api.v1.WatchJobRequest\x1a\x1a.zenitdeck.api.v1.JobEvent0\x01B\xce\x01\n" +
+	"\bWatchJob\x12!.zenitdeck.api.v1.WatchJobRequest\x1a\x1a.zenitdeck.api.v1.JobEvent0\x01\x12]\n" +
+	"\fUpdateAgents\x12%.zenitdeck.api.v1.UpdateAgentsRequest\x1a&.zenitdeck.api.v1.UpdateAgentsResponseB\xce\x01\n" +
 	"\x14com.zenitdeck.api.v1B\fUpdatesProtoP\x01ZFgithub.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1;apiv1\xa2\x02\x03ZAX\xaa\x02\x10Zenitdeck.Api.V1\xca\x02\x10Zenitdeck\\Api\\V1\xe2\x02\x1cZenitdeck\\Api\\V1\\GPBMetadata\xea\x02\x12Zenitdeck::Api::V1b\x06proto3"
 
 var (
@@ -1942,7 +2156,7 @@ func file_zenitdeck_api_v1_updates_proto_rawDescGZIP() []byte {
 }
 
 var file_zenitdeck_api_v1_updates_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_zenitdeck_api_v1_updates_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_zenitdeck_api_v1_updates_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_zenitdeck_api_v1_updates_proto_goTypes = []any{
 	(UpgradeStatus)(0),             // 0: zenitdeck.api.v1.UpgradeStatus
 	(InstallMode)(0),               // 1: zenitdeck.api.v1.InstallMode
@@ -1960,63 +2174,69 @@ var file_zenitdeck_api_v1_updates_proto_goTypes = []any{
 	(*InstallUpdatesResponse)(nil), // 13: zenitdeck.api.v1.InstallUpdatesResponse
 	(*RebootServerRequest)(nil),    // 14: zenitdeck.api.v1.RebootServerRequest
 	(*RebootServerResponse)(nil),   // 15: zenitdeck.api.v1.RebootServerResponse
-	(*Job)(nil),                    // 16: zenitdeck.api.v1.Job
-	(*ListJobsRequest)(nil),        // 17: zenitdeck.api.v1.ListJobsRequest
-	(*ListJobsResponse)(nil),       // 18: zenitdeck.api.v1.ListJobsResponse
-	(*GetJobRequest)(nil),          // 19: zenitdeck.api.v1.GetJobRequest
-	(*GetJobResponse)(nil),         // 20: zenitdeck.api.v1.GetJobResponse
-	(*CancelJobRequest)(nil),       // 21: zenitdeck.api.v1.CancelJobRequest
-	(*CancelJobResponse)(nil),      // 22: zenitdeck.api.v1.CancelJobResponse
-	(*WatchJobRequest)(nil),        // 23: zenitdeck.api.v1.WatchJobRequest
-	(*JobEvent)(nil),               // 24: zenitdeck.api.v1.JobEvent
-	nil,                            // 25: zenitdeck.api.v1.ListUpdatesRequest.LabelsEntry
-	(*timestamppb.Timestamp)(nil),  // 26: google.protobuf.Timestamp
+	(*UpdateAgentsRequest)(nil),    // 16: zenitdeck.api.v1.UpdateAgentsRequest
+	(*AgentUpdateTarget)(nil),      // 17: zenitdeck.api.v1.AgentUpdateTarget
+	(*UpdateAgentsResponse)(nil),   // 18: zenitdeck.api.v1.UpdateAgentsResponse
+	(*Job)(nil),                    // 19: zenitdeck.api.v1.Job
+	(*ListJobsRequest)(nil),        // 20: zenitdeck.api.v1.ListJobsRequest
+	(*ListJobsResponse)(nil),       // 21: zenitdeck.api.v1.ListJobsResponse
+	(*GetJobRequest)(nil),          // 22: zenitdeck.api.v1.GetJobRequest
+	(*GetJobResponse)(nil),         // 23: zenitdeck.api.v1.GetJobResponse
+	(*CancelJobRequest)(nil),       // 24: zenitdeck.api.v1.CancelJobRequest
+	(*CancelJobResponse)(nil),      // 25: zenitdeck.api.v1.CancelJobResponse
+	(*WatchJobRequest)(nil),        // 26: zenitdeck.api.v1.WatchJobRequest
+	(*JobEvent)(nil),               // 27: zenitdeck.api.v1.JobEvent
+	nil,                            // 28: zenitdeck.api.v1.ListUpdatesRequest.LabelsEntry
+	(*timestamppb.Timestamp)(nil),  // 29: google.protobuf.Timestamp
 }
 var file_zenitdeck_api_v1_updates_proto_depIdxs = []int32{
 	0,  // 0: zenitdeck.api.v1.UpgradeSummary.status:type_name -> zenitdeck.api.v1.UpgradeStatus
-	26, // 1: zenitdeck.api.v1.UpgradeSummary.started_at:type_name -> google.protobuf.Timestamp
-	26, // 2: zenitdeck.api.v1.UpgradeSummary.finished_at:type_name -> google.protobuf.Timestamp
+	29, // 1: zenitdeck.api.v1.UpgradeSummary.started_at:type_name -> google.protobuf.Timestamp
+	29, // 2: zenitdeck.api.v1.UpgradeSummary.finished_at:type_name -> google.protobuf.Timestamp
 	5,  // 3: zenitdeck.api.v1.ServerUpdates.updates:type_name -> zenitdeck.api.v1.PackageUpdate
-	26, // 4: zenitdeck.api.v1.ServerUpdates.refreshed_at:type_name -> google.protobuf.Timestamp
+	29, // 4: zenitdeck.api.v1.ServerUpdates.refreshed_at:type_name -> google.protobuf.Timestamp
 	6,  // 5: zenitdeck.api.v1.ServerUpdates.last_upgrade:type_name -> zenitdeck.api.v1.UpgradeSummary
-	25, // 6: zenitdeck.api.v1.ListUpdatesRequest.labels:type_name -> zenitdeck.api.v1.ListUpdatesRequest.LabelsEntry
+	28, // 6: zenitdeck.api.v1.ListUpdatesRequest.labels:type_name -> zenitdeck.api.v1.ListUpdatesRequest.LabelsEntry
 	7,  // 7: zenitdeck.api.v1.ListUpdatesResponse.servers:type_name -> zenitdeck.api.v1.ServerUpdates
 	1,  // 8: zenitdeck.api.v1.InstallUpdatesRequest.mode:type_name -> zenitdeck.api.v1.InstallMode
 	2,  // 9: zenitdeck.api.v1.InstallUpdatesRequest.reboot_policy:type_name -> zenitdeck.api.v1.RebootPolicy
-	26, // 10: zenitdeck.api.v1.InstallUpdatesRequest.schedule_at:type_name -> google.protobuf.Timestamp
-	3,  // 11: zenitdeck.api.v1.Job.state:type_name -> zenitdeck.api.v1.JobState
-	26, // 12: zenitdeck.api.v1.Job.created_at:type_name -> google.protobuf.Timestamp
-	26, // 13: zenitdeck.api.v1.Job.run_at:type_name -> google.protobuf.Timestamp
-	26, // 14: zenitdeck.api.v1.Job.started_at:type_name -> google.protobuf.Timestamp
-	26, // 15: zenitdeck.api.v1.Job.finished_at:type_name -> google.protobuf.Timestamp
-	3,  // 16: zenitdeck.api.v1.ListJobsRequest.states:type_name -> zenitdeck.api.v1.JobState
-	16, // 17: zenitdeck.api.v1.ListJobsResponse.jobs:type_name -> zenitdeck.api.v1.Job
-	16, // 18: zenitdeck.api.v1.GetJobResponse.job:type_name -> zenitdeck.api.v1.Job
-	16, // 19: zenitdeck.api.v1.CancelJobResponse.job:type_name -> zenitdeck.api.v1.Job
-	26, // 20: zenitdeck.api.v1.JobEvent.time:type_name -> google.protobuf.Timestamp
-	4,  // 21: zenitdeck.api.v1.JobEvent.kind:type_name -> zenitdeck.api.v1.JobEventKind
-	3,  // 22: zenitdeck.api.v1.JobEvent.state:type_name -> zenitdeck.api.v1.JobState
-	8,  // 23: zenitdeck.api.v1.UpdateService.ListUpdates:input_type -> zenitdeck.api.v1.ListUpdatesRequest
-	10, // 24: zenitdeck.api.v1.UpdateService.RefreshUpdates:input_type -> zenitdeck.api.v1.RefreshUpdatesRequest
-	12, // 25: zenitdeck.api.v1.UpdateService.InstallUpdates:input_type -> zenitdeck.api.v1.InstallUpdatesRequest
-	14, // 26: zenitdeck.api.v1.UpdateService.RebootServer:input_type -> zenitdeck.api.v1.RebootServerRequest
-	17, // 27: zenitdeck.api.v1.UpdateService.ListJobs:input_type -> zenitdeck.api.v1.ListJobsRequest
-	19, // 28: zenitdeck.api.v1.UpdateService.GetJob:input_type -> zenitdeck.api.v1.GetJobRequest
-	21, // 29: zenitdeck.api.v1.UpdateService.CancelJob:input_type -> zenitdeck.api.v1.CancelJobRequest
-	23, // 30: zenitdeck.api.v1.UpdateService.WatchJob:input_type -> zenitdeck.api.v1.WatchJobRequest
-	9,  // 31: zenitdeck.api.v1.UpdateService.ListUpdates:output_type -> zenitdeck.api.v1.ListUpdatesResponse
-	11, // 32: zenitdeck.api.v1.UpdateService.RefreshUpdates:output_type -> zenitdeck.api.v1.RefreshUpdatesResponse
-	13, // 33: zenitdeck.api.v1.UpdateService.InstallUpdates:output_type -> zenitdeck.api.v1.InstallUpdatesResponse
-	15, // 34: zenitdeck.api.v1.UpdateService.RebootServer:output_type -> zenitdeck.api.v1.RebootServerResponse
-	18, // 35: zenitdeck.api.v1.UpdateService.ListJobs:output_type -> zenitdeck.api.v1.ListJobsResponse
-	20, // 36: zenitdeck.api.v1.UpdateService.GetJob:output_type -> zenitdeck.api.v1.GetJobResponse
-	22, // 37: zenitdeck.api.v1.UpdateService.CancelJob:output_type -> zenitdeck.api.v1.CancelJobResponse
-	24, // 38: zenitdeck.api.v1.UpdateService.WatchJob:output_type -> zenitdeck.api.v1.JobEvent
-	31, // [31:39] is the sub-list for method output_type
-	23, // [23:31] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	29, // 10: zenitdeck.api.v1.InstallUpdatesRequest.schedule_at:type_name -> google.protobuf.Timestamp
+	17, // 11: zenitdeck.api.v1.UpdateAgentsResponse.targets:type_name -> zenitdeck.api.v1.AgentUpdateTarget
+	3,  // 12: zenitdeck.api.v1.Job.state:type_name -> zenitdeck.api.v1.JobState
+	29, // 13: zenitdeck.api.v1.Job.created_at:type_name -> google.protobuf.Timestamp
+	29, // 14: zenitdeck.api.v1.Job.run_at:type_name -> google.protobuf.Timestamp
+	29, // 15: zenitdeck.api.v1.Job.started_at:type_name -> google.protobuf.Timestamp
+	29, // 16: zenitdeck.api.v1.Job.finished_at:type_name -> google.protobuf.Timestamp
+	3,  // 17: zenitdeck.api.v1.ListJobsRequest.states:type_name -> zenitdeck.api.v1.JobState
+	19, // 18: zenitdeck.api.v1.ListJobsResponse.jobs:type_name -> zenitdeck.api.v1.Job
+	19, // 19: zenitdeck.api.v1.GetJobResponse.job:type_name -> zenitdeck.api.v1.Job
+	19, // 20: zenitdeck.api.v1.CancelJobResponse.job:type_name -> zenitdeck.api.v1.Job
+	29, // 21: zenitdeck.api.v1.JobEvent.time:type_name -> google.protobuf.Timestamp
+	4,  // 22: zenitdeck.api.v1.JobEvent.kind:type_name -> zenitdeck.api.v1.JobEventKind
+	3,  // 23: zenitdeck.api.v1.JobEvent.state:type_name -> zenitdeck.api.v1.JobState
+	8,  // 24: zenitdeck.api.v1.UpdateService.ListUpdates:input_type -> zenitdeck.api.v1.ListUpdatesRequest
+	10, // 25: zenitdeck.api.v1.UpdateService.RefreshUpdates:input_type -> zenitdeck.api.v1.RefreshUpdatesRequest
+	12, // 26: zenitdeck.api.v1.UpdateService.InstallUpdates:input_type -> zenitdeck.api.v1.InstallUpdatesRequest
+	14, // 27: zenitdeck.api.v1.UpdateService.RebootServer:input_type -> zenitdeck.api.v1.RebootServerRequest
+	20, // 28: zenitdeck.api.v1.UpdateService.ListJobs:input_type -> zenitdeck.api.v1.ListJobsRequest
+	22, // 29: zenitdeck.api.v1.UpdateService.GetJob:input_type -> zenitdeck.api.v1.GetJobRequest
+	24, // 30: zenitdeck.api.v1.UpdateService.CancelJob:input_type -> zenitdeck.api.v1.CancelJobRequest
+	26, // 31: zenitdeck.api.v1.UpdateService.WatchJob:input_type -> zenitdeck.api.v1.WatchJobRequest
+	16, // 32: zenitdeck.api.v1.UpdateService.UpdateAgents:input_type -> zenitdeck.api.v1.UpdateAgentsRequest
+	9,  // 33: zenitdeck.api.v1.UpdateService.ListUpdates:output_type -> zenitdeck.api.v1.ListUpdatesResponse
+	11, // 34: zenitdeck.api.v1.UpdateService.RefreshUpdates:output_type -> zenitdeck.api.v1.RefreshUpdatesResponse
+	13, // 35: zenitdeck.api.v1.UpdateService.InstallUpdates:output_type -> zenitdeck.api.v1.InstallUpdatesResponse
+	15, // 36: zenitdeck.api.v1.UpdateService.RebootServer:output_type -> zenitdeck.api.v1.RebootServerResponse
+	21, // 37: zenitdeck.api.v1.UpdateService.ListJobs:output_type -> zenitdeck.api.v1.ListJobsResponse
+	23, // 38: zenitdeck.api.v1.UpdateService.GetJob:output_type -> zenitdeck.api.v1.GetJobResponse
+	25, // 39: zenitdeck.api.v1.UpdateService.CancelJob:output_type -> zenitdeck.api.v1.CancelJobResponse
+	27, // 40: zenitdeck.api.v1.UpdateService.WatchJob:output_type -> zenitdeck.api.v1.JobEvent
+	18, // 41: zenitdeck.api.v1.UpdateService.UpdateAgents:output_type -> zenitdeck.api.v1.UpdateAgentsResponse
+	33, // [33:42] is the sub-list for method output_type
+	24, // [24:33] is the sub-list for method input_type
+	24, // [24:24] is the sub-list for extension type_name
+	24, // [24:24] is the sub-list for extension extendee
+	0,  // [0:24] is the sub-list for field type_name
 }
 
 func init() { file_zenitdeck_api_v1_updates_proto_init() }
@@ -2030,7 +2250,7 @@ func file_zenitdeck_api_v1_updates_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_zenitdeck_api_v1_updates_proto_rawDesc), len(file_zenitdeck_api_v1_updates_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   21,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

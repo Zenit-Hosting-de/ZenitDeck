@@ -49,6 +49,14 @@ func (f *fakeStore) addServer(name string, boot time.Time) uuid.UUID {
 	return id
 }
 
+func (f *fakeStore) setAgentVersion(id uuid.UUID, v string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.servers[id]
+	s.AgentVersion = v
+	f.servers[id] = s
+}
+
 func (f *fakeStore) setBoot(id uuid.UUID, boot time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -146,6 +154,26 @@ type fakeAgent struct {
 	router     *ProgressRouter
 	progress   []*agentv1.ActionProgress // sent during Upgrade
 	onReboot   func(serverID uuid.UUID)
+	// respondUpdate answers agent_update actions.
+	respondUpdate func(serverID uuid.UUID, a *agentv1.AgentUpdateAction) (*agentv1.ActionResult, error)
+	// caps are the announced capabilities (absent: unknown).
+	caps map[uuid.UUID]*agentv1.Capabilities
+}
+
+func (a *fakeAgent) Capabilities(id uuid.UUID) (*agentv1.Capabilities, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	c, ok := a.caps[id]
+	return c, ok
+}
+
+func (a *fakeAgent) setCaps(id uuid.UUID, c *agentv1.Capabilities) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.caps == nil {
+		a.caps = map[uuid.UUID]*agentv1.Capabilities{}
+	}
+	a.caps[id] = c
 }
 
 func newFakeAgent() *fakeAgent { return &fakeAgent{connected: map[uuid.UUID]bool{}} }
@@ -190,6 +218,16 @@ func (a *fakeAgent) Execute(ctx context.Context, r gateway.Request) (*agentv1.Ac
 	}
 	env := &agentv1.ActionEnvelope{ActionId: uuid.NewString(), AgentId: r.AgentID.String()}
 	r.Set(env)
+	if au := env.GetAgentUpdate(); au != nil {
+		a.mu.Lock()
+		a.actions = append(a.actions, "agent_update:"+au.GetVersion())
+		a.mu.Unlock()
+		res, err := a.respondUpdate(r.AgentID, au)
+		if err == nil && res != nil {
+			res.ActionId = env.ActionId
+		}
+		return res, err
+	}
 	pa := env.GetPackages()
 	if pa == nil {
 		return nil, errors.New("no package action")

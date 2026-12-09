@@ -103,6 +103,11 @@ type Options struct {
 	// creates a private counter.
 	Generations *conngen.Counter
 
+	// OnWelcome, if set, is called in a new goroutine after every Welcome
+	// once the session accepts outgoing messages (self-update
+	// confirmation).
+	OnWelcome func(ctx context.Context)
+
 	// Backoff overrides the reconnect backoff (tests).
 	Backoff *Backoff
 	// WelcomeTimeout overrides DefaultWelcomeTimeout (tests).
@@ -205,6 +210,7 @@ func CapabilitiesFromPolicy(p config.Policy) *agentv1.Capabilities {
 		Gameservers:  p.Gameservers,
 		Backups:      p.Backups,
 		Clustertools: p.ClusterTools,
+		SelfUpdate:   p.SelfUpdate,
 	}
 	if p.Files.Enabled {
 		caps.FileRoots = append([]string(nil), p.Files.AllowedRoots...)
@@ -341,6 +347,9 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 	c.deliverMu.Lock()
 	c.cur = s
 	c.deliverMu.Unlock()
+	if c.opts.OnWelcome != nil {
+		go c.opts.OnWelcome(ctx)
+	}
 	// Results stored while disconnected go out first, before the writer
 	// starts (the stream is not used concurrently yet).
 	if err := s.flushOutbox(); err != nil {

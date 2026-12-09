@@ -6,6 +6,7 @@
 //	zenitdeck-agent run [--config path] [--state-dir dir]
 //	zenitdeck-agent status [--config path] [--state-dir dir] [--json]
 //	zenitdeck-agent firewall-rollback --apply-id <id> [--config path] [--state-dir dir]
+//	zenitdeck-agent self-update-rollback --id <id> [--state-dir dir]
 //	zenitdeck-agent version
 //
 // Defaults: --config /etc/zenitdeck/agent.json, --state-dir /var/lib/zenitdeck.
@@ -34,6 +35,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/accounts"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions"
 	actionsaccounts "github.com/zenit-hosting-de/zenitdeck/agent/internal/actions/accounts"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions/agentupdate"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions/configstate"
 	fwactions "github.com/zenit-hosting-de/zenitdeck/agent/internal/actions/firewall"
 	k8sactions "github.com/zenit-hosting-de/zenitdeck/agent/internal/actions/k8sprov"
@@ -52,6 +54,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/nonce"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/pkgmgr"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/pkgstate"
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/selfupdate"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/streams"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/sysctl"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/systemd"
@@ -70,6 +73,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
+	if errors.Is(err, errRestartForUpdate) {
+		// systemd (Restart=always) starts the replaced binary.
+		fmt.Fprintln(os.Stderr, "zenitdeck-agent: restarting into the updated binary")
+		os.Exit(selfupdate.ExitCodeRestart)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "zenitdeck-agent:", err)
 		os.Exit(1)
@@ -82,6 +90,7 @@ func usage(w io.Writer) {
   zenitdeck-agent run [--config path] [--state-dir dir]
   zenitdeck-agent status [--config path] [--state-dir dir] [--json]
   zenitdeck-agent firewall-rollback --apply-id <id> [--config path] [--state-dir dir]
+  zenitdeck-agent self-update-rollback --id <id> [--state-dir dir]
   zenitdeck-agent version
 
 defaults: --config %s --state-dir %s
@@ -90,6 +99,8 @@ status reads only local files (no network, no changes) and exits non-zero
 when the agent has no identity or its certificate has expired
 firewall-rollback is started by the fallback timer of a firewall change; it
 restores the previous rules if the change is still unconfirmed
+self-update-rollback is started by the rollback timer of a self-update; it
+restores the previous binary if the new one has not reconnected
 `, config.DefaultPath, config.DefaultStateDir, EnvToken)
 }
 
@@ -107,6 +118,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return cmdStatus(args[1:], stdout, stderr, time.Now)
 	case firewall.RollbackCommand:
 		return cmdFirewallRollback(ctx, args[1:], stderr)
+	case selfupdate.RollbackCommand:
+		return cmdSelfUpdateRollback(ctx, args[1:], stderr)
 	case "version", "--version":
 		fmt.Fprintln(stdout, "zenitdeck-agent", version.String())
 		return nil
@@ -244,6 +257,22 @@ func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	defer feat.close()
 
+	// Self-update: a replaced binary ends the process after the result was
+	// sent (or stored in the outbox); systemd starts the new binary.
+	var restartRequested atomic.Bool
+	upd, err := newSelfUpdater(cfg, *stateDir, log, func() {
+		time.AfterFunc(selfupdate.RestartDelay, func() {
+			restartRequested.Store(true)
+			cancel()
+		})
+	})
+	if err != nil {
+		return err
+	}
+	agentupdate.Register(dispatcher, upd)
+	confirmer := selfupdate.Startup(ctx, *stateDir, version.Version, nil, log.With("component", "selfupdate"))
+	var client *conn.Client
+
 	// Metrics are collected for the whole process lifetime, not per
 	// connection, so samples keep buffering while the panel is unreachable.
 	metricsInterval := time.Duration(cfg.Metrics.IntervalSeconds) * time.Second
@@ -265,7 +294,7 @@ func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 
-	client, err := conn.New(conn.Options{
+	client, err = conn.New(conn.Options{
 		Config:          cfg,
 		Store:           store,
 		Dispatcher:      dispatcher,
@@ -281,6 +310,13 @@ func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
 		Capabilities:    feat.caps,
 		Streams:         feat.streams,
 		Generations:     feat.gens,
+		OnWelcome: func(ctx context.Context) {
+			confirmer.Connected(context.WithoutCancel(ctx), func(kind, message string, attrs map[string]string) bool {
+				ok := client.SendEvent(&agentv1.Event{Kind: kind, Message: message, Attributes: attrs})
+				log.Info("event", "kind", kind, "message", message, "reported", ok)
+				return ok
+			})
+		},
 	})
 	if err != nil {
 		return err
@@ -305,7 +341,63 @@ func cmdRun(ctx context.Context, args []string, stderr io.Writer) error {
 		log.Error("metrics collector stopped", "err", merr)
 	}
 	log.Info("zenitdeck-agent stopped")
+	if restartRequested.Load() {
+		return errRestartForUpdate
+	}
 	return err
+}
+
+// errRestartForUpdate ends "run" after the binary was replaced.
+var errRestartForUpdate = errors.New("restart into the updated binary")
+
+// newSelfUpdater creates the updater of the agent_update action. Release
+// files are fetched from the panel URL with the trust rules of the
+// enrollment (system roots or the pinned panel CA).
+func newSelfUpdater(cfg config.Config, stateDir string, log *slog.Logger, restart func()) (*selfupdate.Updater, error) {
+	absState, err := filepath.Abs(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	hc, err := enroll.NewHTTPClient(cfg.Panel.EnrollURL, cfg.Panel.CAFingerprint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("self_update: %w", err)
+	}
+	u, err := selfupdate.New(selfupdate.Options{
+		Config: cfg.SelfUpdate, StateDir: absState, CurrentVersion: version.Version, PanelURL: cfg.Panel.EnrollURL,
+		HTTPClient: hc, Restart: restart, Log: log.With("component", "selfupdate"),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("self_update: %w", err)
+	}
+	return u, nil
+}
+
+// cmdSelfUpdateRollback runs inside the transient rollback unit of a
+// self-update (started from the previous binary, <binary>.bak). It is a
+// no-op when the update was confirmed or rolled back already.
+func cmdSelfUpdateRollback(ctx context.Context, args []string, stderr io.Writer) error {
+	fs := flag.NewFlagSet(selfupdate.RollbackCommand, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	stateDir := fs.String("state-dir", config.DefaultStateDir, "state directory")
+	id := fs.String("id", "", "id of the pending self-update")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("%s: unexpected arguments %v", selfupdate.RollbackCommand, fs.Args())
+	}
+	if !selfupdate.ValidID(*id) {
+		return fmt.Errorf("%s: --id: invalid update id", selfupdate.RollbackCommand)
+	}
+	log := newLogger(stderr, slog.LevelInfo)
+	done, err := selfupdate.Rollback(ctx, *stateDir, *id, nil, nil, log)
+	if err != nil {
+		return fmt.Errorf("%s: %w", selfupdate.RollbackCommand, err)
+	}
+	if !done {
+		log.Info("nothing to roll back: the self-update was confirmed or rolled back already", "id", *id)
+	}
+	return nil
 }
 
 // features holds the action and stream backends beyond the builtin actions.
@@ -449,7 +541,8 @@ func registerFeatures(ctx context.Context, cfg config.Config, cfgPath, stateDir 
 	log.Info("features", "package_manager", f.caps.GetPackageManager(), "firewall_backend", f.caps.GetFirewallBackend(),
 		"services", cfg.Policy.Services, "terminal", cfg.Policy.Terminal, "system", cfg.Policy.System,
 		"users", cfg.Policy.Users, "kubernetes", cfg.Policy.Kubernetes, "containers", cfg.Policy.Containers,
-		"gameservers", cfg.Policy.Gameservers, "backups", cfg.Policy.Backups, "clustertools", cfg.Policy.ClusterTools)
+		"gameservers", cfg.Policy.Gameservers, "backups", cfg.Policy.Backups, "clustertools", cfg.Policy.ClusterTools,
+		"self_update", cfg.Policy.SelfUpdate)
 	return f, nil
 }
 

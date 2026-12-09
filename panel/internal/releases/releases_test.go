@@ -577,3 +577,40 @@ func TestNormalizeFingerprint(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveAgentVersion(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ResolveAgentVersion(dir, ""); !errors.Is(err, ErrUnknownVersion) {
+		t.Errorf("no latest: err = %v", err)
+	}
+	write("agent/v1.2.0/zenitdeck-agent-linux-amd64", "bin")
+	write("agent/v1.2.0/zenitdeck-agent-linux-amd64.sig", "sig")
+	write("agent/v1.1.0/zenitdeck-agent-linux-amd64", "unsigned")
+	write("agent/latest", "v1.2.0\n")
+	for in, want := range map[string]string{"": "v1.2.0", "latest": "v1.2.0", "v1.2.0": "v1.2.0"} {
+		if got, err := ResolveAgentVersion(dir, in); err != nil || got != want {
+			t.Errorf("ResolveAgentVersion(%q) = %q, %v", in, got, err)
+		}
+	}
+	for _, v := range []string{"v1.1.0", "v9.9.9"} {
+		if _, err := ResolveAgentVersion(dir, v); !errors.Is(err, ErrUnknownVersion) {
+			t.Errorf("%s: err = %v", v, err)
+		}
+	}
+	if _, err := ResolveAgentVersion(dir, "../etc"); err == nil {
+		t.Error("path traversal accepted")
+	}
+	if _, err := ResolveAgentVersion("", "v1.2.0"); err == nil {
+		t.Error("empty dir accepted")
+	}
+}

@@ -9,7 +9,8 @@ import "google/protobuf/timestamp.proto";
 // reboots servers. Long running work is a Job; progress is streamed by WatchJob.
 //
 // Access: list/get/watch read-only; refresh/install/cancel operator;
-// RebootServer admin plus confirm_name and a fresh second factor.
+// RebootServer admin plus confirm_name and a fresh second factor;
+// UpdateAgents operator (a downgrade additionally a fresh second factor).
 service UpdateService {
   // ListUpdates returns the cached update state per server (as of the last
   // refresh). Without server_ids and labels all servers are returned.
@@ -33,6 +34,14 @@ service UpdateService {
   // WatchJob streams the events of a job (stored ones after after_seq first)
   // and ends after the job reached a final state.
   rpc WatchJob(WatchJobRequest) returns (stream JobEvent);
+  // UpdateAgents enqueues one "updates.agent" job per server: the agent
+  // downloads the signed release of the target version from the panel,
+  // verifies it against its embedded release key, replaces its binary and
+  // restarts; the job succeeds once the agent reconnects with the new
+  // version (docs/ARCHITECTURE.md, agent self-update). Servers already at
+  // the target version are skipped. A downgrade requires allow_downgrade
+  // and a fresh second factor.
+  rpc UpdateAgents(UpdateAgentsRequest) returns (UpdateAgentsResponse);
 }
 
 // PackageUpdate is one upgradable package.
@@ -160,6 +169,35 @@ message RebootServerRequest {
 
 message RebootServerResponse {
   string job_id = 1;
+}
+
+message UpdateAgentsRequest {
+  // Servers to update (1 .. updates.max_servers_per_request).
+  repeated string server_ids = 1;
+  // Target agent version (a release imported into releases_dir); empty or
+  // "latest" resolves agent/latest of the releases directory.
+  string version = 2;
+  // Permits installing a version older than the running one. Requires a
+  // fresh second factor.
+  bool allow_downgrade = 3;
+}
+
+// AgentUpdateTarget is the outcome of UpdateAgents for one server.
+message AgentUpdateTarget {
+  string server_id = 1;
+  string server_name = 2;
+  // Agent version stored from the last Hello.
+  string current_version = 3;
+  // Enqueued job; empty when skipped.
+  string job_id = 4;
+  // Why no job was enqueued (e.g. "already at version").
+  string skipped_reason = 5;
+}
+
+message UpdateAgentsResponse {
+  // Resolved target version.
+  string version = 1;
+  repeated AgentUpdateTarget targets = 2;
 }
 
 enum JobState {

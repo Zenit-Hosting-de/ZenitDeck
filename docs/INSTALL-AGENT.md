@@ -180,14 +180,43 @@ Agent und Panel nutzen beide `/etc/zenitdeck` und `/var/lib/zenitdeck`. Der Agen
 
 ## 5. Agent aktualisieren
 
-Das automatische Selbst-Update über das Panel (ARCHITECTURE.md 11, `AgentUpdate`) ist **noch nicht umgesetzt**. Aktualisiert wird mit `install.sh --upgrade`; die Identität (Schlüssel, Zertifikat, `agent.json`) bleibt dabei erhalten, ein Token ist nicht nötig.
+Zwei Wege, beide behalten die Identität (Schlüssel, Zertifikat, `agent.json`); ein Token ist nicht nötig. Vorher das neue Release im Panel importieren (Abschnitt 3); `agent/latest` zeigt danach auf die neue Version.
 
-1. Neues Release im Panel importieren (Abschnitt 3); `agent/latest` zeigt danach auf die neue Version.
-2. Auf dem Server:
-   ```bash
-   curl -fsSL https://deck.example.org/install.sh | sudo bash -s -- --upgrade
-   # oder gezielt: … --upgrade --version v1.4.3
-   ```
+### 5.1 Selbst-Update über das Panel (empfohlen)
+
+```bash
+zenitdeck servers agent-update web-1 web-2                 # auf agent/latest
+zenitdeck servers agent-update --label env=prod --version v1.4.3 --wait
+zenitdeck servers agent-update web-1 --version v1.4.2 --allow-downgrade   # Downgrade, siehe unten
+```
+
+API: `UpdateService.UpdateAgents` (Rolle *operator*, auditiert als `agent.update`). Das Panel legt je Server einen Job `updates.agent` an (in `ListJobs`/`WatchJob` sichtbar, je Server höchstens einer gleichzeitig). Übersprungen und im Ergebnis begründet werden Server, die die Zielversion schon haben, nicht verbunden sind, ein Downgrade ohne `allow_downgrade` bräuchten oder kein Selbst-Update melden (Capability `self_update` fehlt: `policy.self_update` aus oder Agent zu alt). Eine unbekannte Server-ID lässt die ganze Anfrage scheitern, bevor ein Job angelegt wird.
+
+Ablauf auf dem Server (signierte Aktion `agent_update`, ARCHITECTURE.md 11):
+
+1. Der Agent lädt `zenitdeck-agent-linux-<arch>` und `.sig` von `<panel.enroll_url>/releases/agent/<version>/` (HTTPS mit denselben Vertrauensregeln wie bei der Registrierung; die URL baut der Agent selbst, das Panel nennt nur die Version).
+2. Er prüft die Ed25519-Signatur gegen den **im laufenden Agent eingebetteten** Release-Key (ein kompromittiertes Panel kann kein eigenes Binary unterschieben), startet das neue Binary probeweise mit `version` und verlangt exakt die angeforderte Version.
+3. Er sichert das laufende Binary als `/usr/local/bin/zenitdeck-agent.bak`, schreibt `/var/lib/zenitdeck/self-update.json` und stellt einen Rollback-Timer (`systemd-run`, transiente Unit `zenitdeck-agent-rollback-<id>`), ersetzt das Binary atomar (rename), meldet das Ergebnis und beendet sich mit Exit-Code 75; systemd (`Restart=always` der Unit) startet das neue Binary.
+4. Das neue Binary bestätigt das Update, sobald es sich wieder mit dem Panel verbunden hat (erstes `Welcome`): Zustandsdatei weg, Timer gestoppt, Event `agent_update_confirmed`. Der Job endet erfolgreich, wenn der Server mit der neuen Version im `Hello` zurück ist.
+5. Verbindet sich das neue Binary nicht innerhalb von `self_update.confirm_timeout_seconds` (Standard 300 s), startet der Timer das alte Binary (`.bak`) mit `self-update-rollback`: es kopiert `.bak` zurück, startet die Unit neu und meldet nach dem Reconnect `agent_update_rolled_back`. Der Job endet dann mit Fehler („rolled back“). Transiente Timer überleben keinen Reboot: startet das neue Binary mit noch unbestätigtem Update und fehlt der Timer, stellt es ihn mit der ursprünglichen Frist (mindestens 60 s) neu.
+
+Voraussetzungen und Grenzen:
+
+- Agent läuft als systemd-Dienst (die Unit aus `install.sh` hat `Restart=always`); ohne systemd lehnt der Agent das Update ab.
+- Lokale Policy `policy.self_update` (Standard bei Neuinstallationen `true`). Ein bestehender `policy`-Abschnitt ohne diesen Schlüssel lässt das Selbst-Update **aus** (wie bei allen später hinzugekommenen Fähigkeiten); einmalig `"self_update": true` setzen und den Agent neu starten. Der erste Wechsel auf eine Version mit Selbst-Update geht daher noch über `install.sh --upgrade` (5.2).
+- **Downgrade**: braucht im Panel `allow_downgrade` plus frischen zweiten Faktor **und** lokal `self_update.allow_downgrade: true` in `agent.json` (Standard `false`). Als Downgrade gilt auch eine Zielversion ohne semantische Version (z. B. `nightly`), wenn der laufende Agent eine Release-Version hat; von einem Entwicklungs-Build (`dev`) aus ist nichts ein Downgrade. So kann auch ein kompromittiertes Panel keine alte, signierte, aber verwundbare Version einspielen. Ohne lokale Freigabe: Downgrade per `install.sh --upgrade --version …` auf dem Server.
+- Weitere Einstellungen (`agent.json`, Abschnitt `self_update`): `binary_path` (leer = laufendes Binary), `unit` (Standard `zenitdeck-agent.service`), `download_timeout_seconds` (600), `max_binary_bytes` (128 MiB).
+- Ist das Panel während der Bestätigungsfrist nicht erreichbar, wird auch ein funktionierendes neues Binary zurückgerollt (sicherer Standard); das Update danach einfach wiederholen.
+- Eine unbestätigte Firewall-Änderung wird beim Neustart des Agents wie sonst auch zurückgerollt; Selbst-Updates nicht während einer Firewall-Änderung starten.
+
+### 5.2 `install.sh --upgrade`
+
+Für Agents ohne Selbst-Update (ältere Versionen, `policy.self_update` aus) oder wenn das Panel den Agent nicht erreicht:
+
+```bash
+curl -fsSL https://deck.example.org/install.sh | sudo bash -s -- --upgrade
+# oder gezielt: … --upgrade --version v1.4.3
+```
 
 Ablauf: Signatur und Prüfsumme prüfen; ist das Binary bereits installiert, nur Unit aktualisieren und sicherstellen, dass der Dienst läuft (idempotent). Sonst altes Binary sichern, Dienst stoppen, neues Binary und Unit installieren, starten und **15 Sekunden** beobachten. Beendet sich der Agent in dieser Zeit, stellt das Script das vorherige Binary und die vorherige Unit wieder her, startet den alten Agent und endet mit Fehler (Ursache: `journalctl -u zenitdeck-agent`).
 

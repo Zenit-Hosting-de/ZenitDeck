@@ -1,0 +1,61 @@
+syntax = "proto3";
+
+package zenitdeck.agent.v1;
+
+// ---------------------------------------------------------------------------
+// Agent self-update
+//
+// ActionEnvelope.agent_update (field 120, 120-129 reserved) carries an
+// AgentUpdateAction; the result is ActionResult.agent_update (field 120).
+// Requires the local policy capability "self_update" (agent.json
+// policy.self_update).
+//
+// The panel only names the target version. The agent builds the download
+// URLs itself from its configured panel URL (panel.enroll_url):
+//
+//   <enroll_url>/releases/agent/<version>/zenitdeck-agent-linux-<arch>
+//   <enroll_url>/releases/agent/<version>/zenitdeck-agent-linux-<arch>.sig
+//
+// and accepts the binary only if
+//   1. the raw Ed25519 signature verifies against the release key embedded
+//      in the running agent (never a key from the panel, SECURITY.md 4.10),
+//   2. "<binary> version" reports exactly the requested version, and
+//   3. the version is not older than the running one, unless
+//      allow_downgrade is set (the panel requires a fresh second factor).
+//
+// The agent then keeps the old binary as <binary>.bak, arms a rollback
+// timer (transient systemd unit), replaces its binary atomically, reports
+// this result and restarts through systemd (Restart=always). The new binary
+// disarms the rollback once it has reconnected to the panel; otherwise the
+// timer restores the .bak binary after confirm_timeout_seconds
+// (docs/ARCHITECTURE.md, agent self-update).
+//
+// Validation (agent and panel): version matches
+// ^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$ and is not "latest".
+// ---------------------------------------------------------------------------
+
+message AgentUpdateAction {
+  // Target version (name of the release directory on the panel).
+  string version = 1;
+  // Permits installing an older version than the running one.
+  bool allow_downgrade = 2;
+  // Seconds the new binary has to reconnect before the rollback timer
+  // restores the previous one; 0 uses the agent default
+  // (self_update.confirm_timeout_seconds). The agent clamps it to 60..3600.
+  uint32 confirm_timeout_seconds = 3;
+}
+
+message AgentUpdateResult {
+  // Version that was running when the action arrived.
+  string previous_version = 1;
+  // Version that was installed (equals the requested version).
+  string version = 2;
+  // True when the binary was replaced and the agent restarts after
+  // sending this result; false when the requested version already runs.
+  bool restart_scheduled = 3;
+  // Hex SHA-256 of the installed binary.
+  string sha256 = 4;
+  // Seconds until the rollback timer restores the previous binary unless
+  // the new one reconnects.
+  uint32 confirm_timeout_seconds = 5;
+}

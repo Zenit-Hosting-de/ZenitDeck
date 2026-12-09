@@ -53,6 +53,9 @@ const (
 	UpdateServiceCancelJobProcedure = "/zenitdeck.api.v1.UpdateService/CancelJob"
 	// UpdateServiceWatchJobProcedure is the fully-qualified name of the UpdateService's WatchJob RPC.
 	UpdateServiceWatchJobProcedure = "/zenitdeck.api.v1.UpdateService/WatchJob"
+	// UpdateServiceUpdateAgentsProcedure is the fully-qualified name of the UpdateService's
+	// UpdateAgents RPC.
+	UpdateServiceUpdateAgentsProcedure = "/zenitdeck.api.v1.UpdateService/UpdateAgents"
 )
 
 // UpdateServiceClient is a client for the zenitdeck.api.v1.UpdateService service.
@@ -79,6 +82,14 @@ type UpdateServiceClient interface {
 	// WatchJob streams the events of a job (stored ones after after_seq first)
 	// and ends after the job reached a final state.
 	WatchJob(context.Context, *connect.Request[v1.WatchJobRequest]) (*connect.ServerStreamForClient[v1.JobEvent], error)
+	// UpdateAgents enqueues one "updates.agent" job per server: the agent
+	// downloads the signed release of the target version from the panel,
+	// verifies it against its embedded release key, replaces its binary and
+	// restarts; the job succeeds once the agent reconnects with the new
+	// version (docs/ARCHITECTURE.md, agent self-update). Servers already at
+	// the target version are skipped. A downgrade requires allow_downgrade
+	// and a fresh second factor.
+	UpdateAgents(context.Context, *connect.Request[v1.UpdateAgentsRequest]) (*connect.Response[v1.UpdateAgentsResponse], error)
 }
 
 // NewUpdateServiceClient constructs a client for the zenitdeck.api.v1.UpdateService service. By
@@ -140,6 +151,12 @@ func NewUpdateServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithSchema(updateServiceMethods.ByName("WatchJob")),
 			connect.WithClientOptions(opts...),
 		),
+		updateAgents: connect.NewClient[v1.UpdateAgentsRequest, v1.UpdateAgentsResponse](
+			httpClient,
+			baseURL+UpdateServiceUpdateAgentsProcedure,
+			connect.WithSchema(updateServiceMethods.ByName("UpdateAgents")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -153,6 +170,7 @@ type updateServiceClient struct {
 	getJob         *connect.Client[v1.GetJobRequest, v1.GetJobResponse]
 	cancelJob      *connect.Client[v1.CancelJobRequest, v1.CancelJobResponse]
 	watchJob       *connect.Client[v1.WatchJobRequest, v1.JobEvent]
+	updateAgents   *connect.Client[v1.UpdateAgentsRequest, v1.UpdateAgentsResponse]
 }
 
 // ListUpdates calls zenitdeck.api.v1.UpdateService.ListUpdates.
@@ -195,6 +213,11 @@ func (c *updateServiceClient) WatchJob(ctx context.Context, req *connect.Request
 	return c.watchJob.CallServerStream(ctx, req)
 }
 
+// UpdateAgents calls zenitdeck.api.v1.UpdateService.UpdateAgents.
+func (c *updateServiceClient) UpdateAgents(ctx context.Context, req *connect.Request[v1.UpdateAgentsRequest]) (*connect.Response[v1.UpdateAgentsResponse], error) {
+	return c.updateAgents.CallUnary(ctx, req)
+}
+
 // UpdateServiceHandler is an implementation of the zenitdeck.api.v1.UpdateService service.
 type UpdateServiceHandler interface {
 	// ListUpdates returns the cached update state per server (as of the last
@@ -219,6 +242,14 @@ type UpdateServiceHandler interface {
 	// WatchJob streams the events of a job (stored ones after after_seq first)
 	// and ends after the job reached a final state.
 	WatchJob(context.Context, *connect.Request[v1.WatchJobRequest], *connect.ServerStream[v1.JobEvent]) error
+	// UpdateAgents enqueues one "updates.agent" job per server: the agent
+	// downloads the signed release of the target version from the panel,
+	// verifies it against its embedded release key, replaces its binary and
+	// restarts; the job succeeds once the agent reconnects with the new
+	// version (docs/ARCHITECTURE.md, agent self-update). Servers already at
+	// the target version are skipped. A downgrade requires allow_downgrade
+	// and a fresh second factor.
+	UpdateAgents(context.Context, *connect.Request[v1.UpdateAgentsRequest]) (*connect.Response[v1.UpdateAgentsResponse], error)
 }
 
 // NewUpdateServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -276,6 +307,12 @@ func NewUpdateServiceHandler(svc UpdateServiceHandler, opts ...connect.HandlerOp
 		connect.WithSchema(updateServiceMethods.ByName("WatchJob")),
 		connect.WithHandlerOptions(opts...),
 	)
+	updateServiceUpdateAgentsHandler := connect.NewUnaryHandler(
+		UpdateServiceUpdateAgentsProcedure,
+		svc.UpdateAgents,
+		connect.WithSchema(updateServiceMethods.ByName("UpdateAgents")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/zenitdeck.api.v1.UpdateService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case UpdateServiceListUpdatesProcedure:
@@ -294,6 +331,8 @@ func NewUpdateServiceHandler(svc UpdateServiceHandler, opts ...connect.HandlerOp
 			updateServiceCancelJobHandler.ServeHTTP(w, r)
 		case UpdateServiceWatchJobProcedure:
 			updateServiceWatchJobHandler.ServeHTTP(w, r)
+		case UpdateServiceUpdateAgentsProcedure:
+			updateServiceUpdateAgentsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -333,4 +372,8 @@ func (UnimplementedUpdateServiceHandler) CancelJob(context.Context, *connect.Req
 
 func (UnimplementedUpdateServiceHandler) WatchJob(context.Context, *connect.Request[v1.WatchJobRequest], *connect.ServerStream[v1.JobEvent]) error {
 	return connect.NewError(connect.CodeUnimplemented, errors.New("zenitdeck.api.v1.UpdateService.WatchJob is not implemented"))
+}
+
+func (UnimplementedUpdateServiceHandler) UpdateAgents(context.Context, *connect.Request[v1.UpdateAgentsRequest]) (*connect.Response[v1.UpdateAgentsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("zenitdeck.api.v1.UpdateService.UpdateAgents is not implemented"))
 }

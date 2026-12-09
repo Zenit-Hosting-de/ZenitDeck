@@ -99,6 +99,8 @@ func commands() []*command {
 			{name: "list", summary: "list servers", usage: "[--label key=value]... [--cluster ID]", run: runServersList},
 			{name: "get", summary: "show a server", usage: "SERVER", run: runServersGet},
 			{name: "ping", summary: "measure the round trip to the agent", usage: "SERVER", run: runServersPing},
+			{name: "agent-update", summary: "update the agent of servers to a signed release (self-update)",
+				usage: "[SERVER]... [--label key=value]... [--version VERSION] [--allow-downgrade] [--wait]", run: runServersAgentUpdate},
 		}},
 		{name: "services", summary: "systemd units of a server", sub: []*command{
 			{name: "list", summary: "list units", usage: "SERVER [--pattern GLOB]... [--state STATE]...", run: runServicesList},

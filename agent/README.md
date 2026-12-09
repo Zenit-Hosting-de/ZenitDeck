@@ -13,6 +13,7 @@ zenitdeck-agent enroll --panel <url> --token <token> --ca <sha256:...> [--config
 zenitdeck-agent run [--config path] [--state-dir dir]
 zenitdeck-agent status [--config path] [--state-dir dir] [--json]
 zenitdeck-agent firewall-rollback --apply-id <id> [--config path] [--state-dir dir]
+zenitdeck-agent self-update-rollback --id <id> [--state-dir dir]
 zenitdeck-agent version
 ```
 
@@ -28,6 +29,13 @@ applied, the agent arms a transient systemd timer (`systemd-run`) that calls it
 after the rollback deadline. It restores the saved ruleset of that apply unless
 the panel confirmed it in the meantime, so a ruleset that cuts the agent off is
 undone even if the agent process itself hangs or is restarted.
+
+`self-update-rollback` is not meant to be run by hand either: a self-update
+(signed action `agent_update`) keeps the previous binary as `<binary>.bak` and
+arms a transient timer that runs `<binary>.bak self-update-rollback` after
+`self_update.confirm_timeout_seconds`. Unless the new binary reconnected to the
+panel in the meantime (which disarms the timer), it restores the previous
+binary and restarts the unit. See docs/INSTALL-AGENT.md 5.1.
 You can pass the token in `ZENITDECK_ENROLL_TOKEN` instead of `--token` to keep
 it out of the process list.
 
@@ -193,8 +201,9 @@ accepts; the panel cannot change it. Each flag is reported in
 | `gameservers`    | `true`   | `gameservers` (install, update, start/stop, RCON/stdin console), data stream `GAMESERVER_CONSOLE` |
 | `backups`        | `true`   | `backups` (file and database backups to S3, restore, restore tests) |
 | `clustertools`   | `false`  | `clustertools` (Proxmox VE, Ceph, keepalived, Patroni, Redis Sentinel status and operations) |
+| `self_update`    | `true`   | `agent_update` (replace the agent binary with a release signed by the embedded release key, automatic rollback) |
 
-`services`, `system`, `containers`, `gameservers` and `backups` were added
+`services`, `system`, `containers`, `gameservers`, `backups` and `self_update` were added
 after the first release. Their default
 `true` only applies to a configuration without a `policy` section. An
 existing `policy` section that does not name them (for example one written by
@@ -292,6 +301,11 @@ Settings of the features (all optional; missing keys keep their default):
   limits. Credentials and passwords travel only in
   the signed action and reach child processes through their environment. See
   [docs/backups.md](../docs/backups.md).
+- `self_update`: `binary_path` (empty: the running binary), `unit`,
+  `confirm_timeout_seconds` (time the new binary has to reconnect before the
+  rollback, 60-3600, default 300), `download_timeout_seconds`,
+  `max_binary_bytes` and `allow_downgrade` (default `false`: a signed
+  downgrade request is refused unless the administrator allows it here).
 - `clustertools`: `read_only` (status only), timeouts and output limits,
   and per tool (`pve`, `ceph`, `keepalived`, `patroni`, `redis_sentinel`) the
   program paths and settings, e.g. the keepalived state file. See

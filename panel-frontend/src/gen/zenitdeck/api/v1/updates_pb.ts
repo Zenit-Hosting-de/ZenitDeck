@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file zenitdeck/api/v1/updates.proto.
  */
 export const file_zenitdeck_api_v1_updates: GenFile = /*@__PURE__*/
-  fileDesc("Ch56ZW5pdGRlY2svYXBpL3YxL3VwZGF0ZXMucHJvdG8SEHplbml0ZGVjay5hcGkudjEijQEKDVBhY2thZ2VVcGRhdGUSDAoEbmFtZRgBIAEoCRIMCgRhcmNoGAIgASgJEhcKD2N1cnJlbnRfdmVyc2lvbhgDIAEoCRITCgtuZXdfdmVyc2lvbhgEIAEoCRIOCgZvcmlnaW4YBSABKAkSEAoIc2VjdXJpdHkYBiABKAgSEAoIc2V2ZXJpdHkYByABKAkiyAIKDlVwZ3JhZGVTdW1tYXJ5Eg4KBmpvYl9pZBgBIAEoCRIvCgZzdGF0dXMYAiABKA4yHy56ZW5pdGRlY2suYXBpLnYxLlVwZ3JhZGVTdGF0dXMSLgoKc3RhcnRlZF9hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLwoLZmluaXNoZWRfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhYKDnVwZ3JhZGVkX2NvdW50GAUgASgNEhAKCHVwZ3JhZGVkGAggAygJEg0KBWVycm9yGAkgASgJEhcKD3JlYm9vdF9yZXF1aXJlZBgKIAEoCBIQCghyZWJvb3RlZBgLIAEoCBIUCgxyZXF1ZXN0ZWRfYnkYDCABKAkSDgoGZmFpbGVkGA0gAygJSgQIBhAHSgQIBxAIIo0DCg1TZXJ2ZXJVcGRhdGVzEhEKCXNlcnZlcl9pZBgBIAEoCRITCgtzZXJ2ZXJfbmFtZRgCIAEoCRIRCgljb25uZWN0ZWQYAyABKAgSDwoHbWFuYWdlchgEIAEoCRIwCgd1cGRhdGVzGAUgAygLMh8uemVuaXRkZWNrLmFwaS52MS5QYWNrYWdlVXBkYXRlEhYKDnNlY3VyaXR5X2NvdW50GAYgASgNEhMKC3RvdGFsX2NvdW50GAcgASgNEhcKD3JlYm9vdF9yZXF1aXJlZBgIIAEoCBIWCg5yZWJvb3RfcmVhc29ucxgJIAMoCRIwCgxyZWZyZXNoZWRfYXQYCiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhUKDXJlZnJlc2hfZXJyb3IYCyABKAkSNgoMbGFzdF91cGdyYWRlGAwgASgLMiAuemVuaXRkZWNrLmFwaS52MS5VcGdyYWRlU3VtbWFyeRIfChdzZWN1cml0eV9pbmZvX2F2YWlsYWJsZRgNIAEoCCKvAQoSTGlzdFVwZGF0ZXNSZXF1ZXN0EhIKCnNlcnZlcl9pZHMYASADKAkSQAoGbGFiZWxzGAIgAygLMjAuemVuaXRkZWNrLmFwaS52MS5MaXN0VXBkYXRlc1JlcXVlc3QuTGFiZWxzRW50cnkSFAoMc3VtbWFyeV9vbmx5GAMgASgIGi0KC0xhYmVsc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiRwoTTGlzdFVwZGF0ZXNSZXNwb25zZRIwCgdzZXJ2ZXJzGAEgAygLMh8uemVuaXRkZWNrLmFwaS52MS5TZXJ2ZXJVcGRhdGVzIioKFVJlZnJlc2hVcGRhdGVzUmVxdWVzdBIRCglzZXJ2ZXJfaWQYASABKAkiKAoWUmVmcmVzaFVwZGF0ZXNSZXNwb25zZRIOCgZqb2JfaWQYASABKAki4gEKFUluc3RhbGxVcGRhdGVzUmVxdWVzdBIRCglzZXJ2ZXJfaWQYASABKAkSKwoEbW9kZRgCIAEoDjIdLnplbml0ZGVjay5hcGkudjEuSW5zdGFsbE1vZGUSDQoFbmFtZXMYAyADKAkSEgoKYXV0b3JlbW92ZRgEIAEoCBI1Cg1yZWJvb3RfcG9saWN5GAUgASgOMh4uemVuaXRkZWNrLmFwaS52MS5SZWJvb3RQb2xpY3kSLwoLc2NoZWR1bGVfYXQYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIigKFkluc3RhbGxVcGRhdGVzUmVzcG9uc2USDgoGam9iX2lkGAEgASgJIlUKE1JlYm9vdFNlcnZlclJlcXVlc3QSEQoJc2VydmVyX2lkGAEgASgJEhQKDGNvbmZpcm1fbmFtZRgCIAEoCRIVCg1kZWxheV9zZWNvbmRzGAMgASgNIiYKFFJlYm9vdFNlcnZlclJlc3BvbnNlEg4KBmpvYl9pZBgBIAEoCSL0AwoDSm9iEgoKAmlkGAEgASgJEgwKBGtpbmQYAiABKAkSKQoFc3RhdGUYAyABKA4yGi56ZW5pdGRlY2suYXBpLnYxLkpvYlN0YXRlEhMKC3RhcmdldF9raW5kGAQgASgJEhEKCXRhcmdldF9pZBgFIAEoCRISCgpjcmVhdGVkX2J5GAYgASgJEi4KCmNyZWF0ZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEioKBnJ1bl9hdBgIIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLgoKc3RhcnRlZF9hdBgJIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLwoLZmluaXNoZWRfYXQYCiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhAKCGF0dGVtcHRzGAsgASgNEhQKDG1heF9hdHRlbXB0cxgMIAEoDRINCgVlcnJvchgNIAEoCRIUCgxwYXlsb2FkX2pzb24YDiABKAkSEwoLcmVzdWx0X2pzb24YDyABKAkSEwoLY2FuY2VsZWRfYnkYECABKAkSEQoJcGFyZW50X2lkGBEgASgJEhQKDGxhc3RfbWVzc2FnZRgSIAEoCRIPCgdwZXJjZW50GBMgASgFIoUBCg9MaXN0Sm9ic1JlcXVlc3QSEQoJc2VydmVyX2lkGAEgASgJEgwKBGtpbmQYAiABKAkSKgoGc3RhdGVzGAMgAygOMhouemVuaXRkZWNrLmFwaS52MS5Kb2JTdGF0ZRIRCglwYWdlX3NpemUYBCABKA0SEgoKcGFnZV90b2tlbhgFIAEoCSJQChBMaXN0Sm9ic1Jlc3BvbnNlEiMKBGpvYnMYASADKAsyFS56ZW5pdGRlY2suYXBpLnYxLkpvYhIXCg9uZXh0X3BhZ2VfdG9rZW4YAiABKAkiHwoNR2V0Sm9iUmVxdWVzdBIOCgZqb2JfaWQYASABKAkiNAoOR2V0Sm9iUmVzcG9uc2USIgoDam9iGAEgASgLMhUuemVuaXRkZWNrLmFwaS52MS5Kb2IiIgoQQ2FuY2VsSm9iUmVxdWVzdBIOCgZqb2JfaWQYASABKAkiNwoRQ2FuY2VsSm9iUmVzcG9uc2USIgoDam9iGAEgASgLMhUuemVuaXRkZWNrLmFwaS52MS5Kb2IiNAoPV2F0Y2hKb2JSZXF1ZXN0Eg4KBmpvYl9pZBgBIAEoCRIRCglhZnRlcl9zZXEYAiABKAQi4QEKCEpvYkV2ZW50Eg4KBmpvYl9pZBgBIAEoCRILCgNzZXEYAiABKAQSKAoEdGltZRgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLAoEa2luZBgEIAEoDjIeLnplbml0ZGVjay5hcGkudjEuSm9iRXZlbnRLaW5kEikKBXN0YXRlGAUgASgOMhouemVuaXRkZWNrLmFwaS52MS5Kb2JTdGF0ZRIPCgdtZXNzYWdlGAYgASgJEg8KB3BlcmNlbnQYByABKAUSEwoLcmVzdWx0X2pzb24YCCABKAkqhQEKDVVwZ3JhZGVTdGF0dXMSHgoaVVBHUkFERV9TVEFUVVNfVU5TUEVDSUZJRUQQABIcChhVUEdSQURFX1NUQVRVU19TVUNDRUVERUQQARIZChVVUEdSQURFX1NUQVRVU19GQUlMRUQQAhIbChdVUEdSQURFX1NUQVRVU19DQU5DRUxFRBADKnQKC0luc3RhbGxNb2RlEhwKGElOU1RBTExfTU9ERV9VTlNQRUNJRklFRBAAEhQKEElOU1RBTExfTU9ERV9BTEwQARIZChVJTlNUQUxMX01PREVfU0VDVVJJVFkQAhIWChJJTlNUQUxMX01PREVfTkFNRVMQAyp/CgxSZWJvb3RQb2xpY3kSHQoZUkVCT09UX1BPTElDWV9VTlNQRUNJRklFRBAAEhcKE1JFQk9PVF9QT0xJQ1lfTkVWRVIQARIdChlSRUJPT1RfUE9MSUNZX0lGX1JFUVVJUkVEEAISGAoUUkVCT09UX1BPTElDWV9BTFdBWVMQAyqZAQoISm9iU3RhdGUSGQoVSk9CX1NUQVRFX1VOU1BFQ0lGSUVEEAASFAoQSk9CX1NUQVRFX1FVRVVFRBABEhUKEUpPQl9TVEFURV9SVU5OSU5HEAISFwoTSk9CX1NUQVRFX1NVQ0NFRURFRBADEhQKEEpPQl9TVEFURV9GQUlMRUQQBBIWChJKT0JfU1RBVEVfQ0FOQ0VMRUQQBSp9CgxKb2JFdmVudEtpbmQSHgoaSk9CX0VWRU5UX0tJTkRfVU5TUEVDSUZJRUQQABIbChdKT0JfRVZFTlRfS0lORF9QUk9HUkVTUxABEhgKFEpPQl9FVkVOVF9LSU5EX1NUQVRFEAISFgoSSk9CX0VWRU5UX0tJTkRfTE9HEAMy1wUKDVVwZGF0ZVNlcnZpY2USWgoLTGlzdFVwZGF0ZXMSJC56ZW5pdGRlY2suYXBpLnYxLkxpc3RVcGRhdGVzUmVxdWVzdBolLnplbml0ZGVjay5hcGkudjEuTGlzdFVwZGF0ZXNSZXNwb25zZRJjCg5SZWZyZXNoVXBkYXRlcxInLnplbml0ZGVjay5hcGkudjEuUmVmcmVzaFVwZGF0ZXNSZXF1ZXN0GiguemVuaXRkZWNrLmFwaS52MS5SZWZyZXNoVXBkYXRlc1Jlc3BvbnNlEmMKDkluc3RhbGxVcGRhdGVzEicuemVuaXRkZWNrLmFwaS52MS5JbnN0YWxsVXBkYXRlc1JlcXVlc3QaKC56ZW5pdGRlY2suYXBpLnYxLkluc3RhbGxVcGRhdGVzUmVzcG9uc2USXQoMUmVib290U2VydmVyEiUuemVuaXRkZWNrLmFwaS52MS5SZWJvb3RTZXJ2ZXJSZXF1ZXN0GiYuemVuaXRkZWNrLmFwaS52MS5SZWJvb3RTZXJ2ZXJSZXNwb25zZRJRCghMaXN0Sm9icxIhLnplbml0ZGVjay5hcGkudjEuTGlzdEpvYnNSZXF1ZXN0GiIuemVuaXRkZWNrLmFwaS52MS5MaXN0Sm9ic1Jlc3BvbnNlEksKBkdldEpvYhIfLnplbml0ZGVjay5hcGkudjEuR2V0Sm9iUmVxdWVzdBogLnplbml0ZGVjay5hcGkudjEuR2V0Sm9iUmVzcG9uc2USVAoJQ2FuY2VsSm9iEiIuemVuaXRkZWNrLmFwaS52MS5DYW5jZWxKb2JSZXF1ZXN0GiMuemVuaXRkZWNrLmFwaS52MS5DYW5jZWxKb2JSZXNwb25zZRJLCghXYXRjaEpvYhIhLnplbml0ZGVjay5hcGkudjEuV2F0Y2hKb2JSZXF1ZXN0GhouemVuaXRkZWNrLmFwaS52MS5Kb2JFdmVudDABYgZwcm90bzM", [file_google_protobuf_timestamp]);
+  fileDesc("Ch56ZW5pdGRlY2svYXBpL3YxL3VwZGF0ZXMucHJvdG8SEHplbml0ZGVjay5hcGkudjEijQEKDVBhY2thZ2VVcGRhdGUSDAoEbmFtZRgBIAEoCRIMCgRhcmNoGAIgASgJEhcKD2N1cnJlbnRfdmVyc2lvbhgDIAEoCRITCgtuZXdfdmVyc2lvbhgEIAEoCRIOCgZvcmlnaW4YBSABKAkSEAoIc2VjdXJpdHkYBiABKAgSEAoIc2V2ZXJpdHkYByABKAkiyAIKDlVwZ3JhZGVTdW1tYXJ5Eg4KBmpvYl9pZBgBIAEoCRIvCgZzdGF0dXMYAiABKA4yHy56ZW5pdGRlY2suYXBpLnYxLlVwZ3JhZGVTdGF0dXMSLgoKc3RhcnRlZF9hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLwoLZmluaXNoZWRfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhYKDnVwZ3JhZGVkX2NvdW50GAUgASgNEhAKCHVwZ3JhZGVkGAggAygJEg0KBWVycm9yGAkgASgJEhcKD3JlYm9vdF9yZXF1aXJlZBgKIAEoCBIQCghyZWJvb3RlZBgLIAEoCBIUCgxyZXF1ZXN0ZWRfYnkYDCABKAkSDgoGZmFpbGVkGA0gAygJSgQIBhAHSgQIBxAIIo0DCg1TZXJ2ZXJVcGRhdGVzEhEKCXNlcnZlcl9pZBgBIAEoCRITCgtzZXJ2ZXJfbmFtZRgCIAEoCRIRCgljb25uZWN0ZWQYAyABKAgSDwoHbWFuYWdlchgEIAEoCRIwCgd1cGRhdGVzGAUgAygLMh8uemVuaXRkZWNrLmFwaS52MS5QYWNrYWdlVXBkYXRlEhYKDnNlY3VyaXR5X2NvdW50GAYgASgNEhMKC3RvdGFsX2NvdW50GAcgASgNEhcKD3JlYm9vdF9yZXF1aXJlZBgIIAEoCBIWCg5yZWJvb3RfcmVhc29ucxgJIAMoCRIwCgxyZWZyZXNoZWRfYXQYCiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhUKDXJlZnJlc2hfZXJyb3IYCyABKAkSNgoMbGFzdF91cGdyYWRlGAwgASgLMiAuemVuaXRkZWNrLmFwaS52MS5VcGdyYWRlU3VtbWFyeRIfChdzZWN1cml0eV9pbmZvX2F2YWlsYWJsZRgNIAEoCCKvAQoSTGlzdFVwZGF0ZXNSZXF1ZXN0EhIKCnNlcnZlcl9pZHMYASADKAkSQAoGbGFiZWxzGAIgAygLMjAuemVuaXRkZWNrLmFwaS52MS5MaXN0VXBkYXRlc1JlcXVlc3QuTGFiZWxzRW50cnkSFAoMc3VtbWFyeV9vbmx5GAMgASgIGi0KC0xhYmVsc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiRwoTTGlzdFVwZGF0ZXNSZXNwb25zZRIwCgdzZXJ2ZXJzGAEgAygLMh8uemVuaXRkZWNrLmFwaS52MS5TZXJ2ZXJVcGRhdGVzIioKFVJlZnJlc2hVcGRhdGVzUmVxdWVzdBIRCglzZXJ2ZXJfaWQYASABKAkiKAoWUmVmcmVzaFVwZGF0ZXNSZXNwb25zZRIOCgZqb2JfaWQYASABKAki4gEKFUluc3RhbGxVcGRhdGVzUmVxdWVzdBIRCglzZXJ2ZXJfaWQYASABKAkSKwoEbW9kZRgCIAEoDjIdLnplbml0ZGVjay5hcGkudjEuSW5zdGFsbE1vZGUSDQoFbmFtZXMYAyADKAkSEgoKYXV0b3JlbW92ZRgEIAEoCBI1Cg1yZWJvb3RfcG9saWN5GAUgASgOMh4uemVuaXRkZWNrLmFwaS52MS5SZWJvb3RQb2xpY3kSLwoLc2NoZWR1bGVfYXQYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIigKFkluc3RhbGxVcGRhdGVzUmVzcG9uc2USDgoGam9iX2lkGAEgASgJIlUKE1JlYm9vdFNlcnZlclJlcXVlc3QSEQoJc2VydmVyX2lkGAEgASgJEhQKDGNvbmZpcm1fbmFtZRgCIAEoCRIVCg1kZWxheV9zZWNvbmRzGAMgASgNIiYKFFJlYm9vdFNlcnZlclJlc3BvbnNlEg4KBmpvYl9pZBgBIAEoCSJTChNVcGRhdGVBZ2VudHNSZXF1ZXN0EhIKCnNlcnZlcl9pZHMYASADKAkSDwoHdmVyc2lvbhgCIAEoCRIXCg9hbGxvd19kb3duZ3JhZGUYAyABKAgifAoRQWdlbnRVcGRhdGVUYXJnZXQSEQoJc2VydmVyX2lkGAEgASgJEhMKC3NlcnZlcl9uYW1lGAIgASgJEhcKD2N1cnJlbnRfdmVyc2lvbhgDIAEoCRIOCgZqb2JfaWQYBCABKAkSFgoOc2tpcHBlZF9yZWFzb24YBSABKAkiXQoUVXBkYXRlQWdlbnRzUmVzcG9uc2USDwoHdmVyc2lvbhgBIAEoCRI0Cgd0YXJnZXRzGAIgAygLMiMuemVuaXRkZWNrLmFwaS52MS5BZ2VudFVwZGF0ZVRhcmdldCL0AwoDSm9iEgoKAmlkGAEgASgJEgwKBGtpbmQYAiABKAkSKQoFc3RhdGUYAyABKA4yGi56ZW5pdGRlY2suYXBpLnYxLkpvYlN0YXRlEhMKC3RhcmdldF9raW5kGAQgASgJEhEKCXRhcmdldF9pZBgFIAEoCRISCgpjcmVhdGVkX2J5GAYgASgJEi4KCmNyZWF0ZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEioKBnJ1bl9hdBgIIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLgoKc3RhcnRlZF9hdBgJIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLwoLZmluaXNoZWRfYXQYCiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhAKCGF0dGVtcHRzGAsgASgNEhQKDG1heF9hdHRlbXB0cxgMIAEoDRINCgVlcnJvchgNIAEoCRIUCgxwYXlsb2FkX2pzb24YDiABKAkSEwoLcmVzdWx0X2pzb24YDyABKAkSEwoLY2FuY2VsZWRfYnkYECABKAkSEQoJcGFyZW50X2lkGBEgASgJEhQKDGxhc3RfbWVzc2FnZRgSIAEoCRIPCgdwZXJjZW50GBMgASgFIoUBCg9MaXN0Sm9ic1JlcXVlc3QSEQoJc2VydmVyX2lkGAEgASgJEgwKBGtpbmQYAiABKAkSKgoGc3RhdGVzGAMgAygOMhouemVuaXRkZWNrLmFwaS52MS5Kb2JTdGF0ZRIRCglwYWdlX3NpemUYBCABKA0SEgoKcGFnZV90b2tlbhgFIAEoCSJQChBMaXN0Sm9ic1Jlc3BvbnNlEiMKBGpvYnMYASADKAsyFS56ZW5pdGRlY2suYXBpLnYxLkpvYhIXCg9uZXh0X3BhZ2VfdG9rZW4YAiABKAkiHwoNR2V0Sm9iUmVxdWVzdBIOCgZqb2JfaWQYASABKAkiNAoOR2V0Sm9iUmVzcG9uc2USIgoDam9iGAEgASgLMhUuemVuaXRkZWNrLmFwaS52MS5Kb2IiIgoQQ2FuY2VsSm9iUmVxdWVzdBIOCgZqb2JfaWQYASABKAkiNwoRQ2FuY2VsSm9iUmVzcG9uc2USIgoDam9iGAEgASgLMhUuemVuaXRkZWNrLmFwaS52MS5Kb2IiNAoPV2F0Y2hKb2JSZXF1ZXN0Eg4KBmpvYl9pZBgBIAEoCRIRCglhZnRlcl9zZXEYAiABKAQi4QEKCEpvYkV2ZW50Eg4KBmpvYl9pZBgBIAEoCRILCgNzZXEYAiABKAQSKAoEdGltZRgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLAoEa2luZBgEIAEoDjIeLnplbml0ZGVjay5hcGkudjEuSm9iRXZlbnRLaW5kEikKBXN0YXRlGAUgASgOMhouemVuaXRkZWNrLmFwaS52MS5Kb2JTdGF0ZRIPCgdtZXNzYWdlGAYgASgJEg8KB3BlcmNlbnQYByABKAUSEwoLcmVzdWx0X2pzb24YCCABKAkqhQEKDVVwZ3JhZGVTdGF0dXMSHgoaVVBHUkFERV9TVEFUVVNfVU5TUEVDSUZJRUQQABIcChhVUEdSQURFX1NUQVRVU19TVUNDRUVERUQQARIZChVVUEdSQURFX1NUQVRVU19GQUlMRUQQAhIbChdVUEdSQURFX1NUQVRVU19DQU5DRUxFRBADKnQKC0luc3RhbGxNb2RlEhwKGElOU1RBTExfTU9ERV9VTlNQRUNJRklFRBAAEhQKEElOU1RBTExfTU9ERV9BTEwQARIZChVJTlNUQUxMX01PREVfU0VDVVJJVFkQAhIWChJJTlNUQUxMX01PREVfTkFNRVMQAyp/CgxSZWJvb3RQb2xpY3kSHQoZUkVCT09UX1BPTElDWV9VTlNQRUNJRklFRBAAEhcKE1JFQk9PVF9QT0xJQ1lfTkVWRVIQARIdChlSRUJPT1RfUE9MSUNZX0lGX1JFUVVJUkVEEAISGAoUUkVCT09UX1BPTElDWV9BTFdBWVMQAyqZAQoISm9iU3RhdGUSGQoVSk9CX1NUQVRFX1VOU1BFQ0lGSUVEEAASFAoQSk9CX1NUQVRFX1FVRVVFRBABEhUKEUpPQl9TVEFURV9SVU5OSU5HEAISFwoTSk9CX1NUQVRFX1NVQ0NFRURFRBADEhQKEEpPQl9TVEFURV9GQUlMRUQQBBIWChJKT0JfU1RBVEVfQ0FOQ0VMRUQQBSp9CgxKb2JFdmVudEtpbmQSHgoaSk9CX0VWRU5UX0tJTkRfVU5TUEVDSUZJRUQQABIbChdKT0JfRVZFTlRfS0lORF9QUk9HUkVTUxABEhgKFEpPQl9FVkVOVF9LSU5EX1NUQVRFEAISFgoSSk9CX0VWRU5UX0tJTkRfTE9HEAMytgYKDVVwZGF0ZVNlcnZpY2USWgoLTGlzdFVwZGF0ZXMSJC56ZW5pdGRlY2suYXBpLnYxLkxpc3RVcGRhdGVzUmVxdWVzdBolLnplbml0ZGVjay5hcGkudjEuTGlzdFVwZGF0ZXNSZXNwb25zZRJjCg5SZWZyZXNoVXBkYXRlcxInLnplbml0ZGVjay5hcGkudjEuUmVmcmVzaFVwZGF0ZXNSZXF1ZXN0GiguemVuaXRkZWNrLmFwaS52MS5SZWZyZXNoVXBkYXRlc1Jlc3BvbnNlEmMKDkluc3RhbGxVcGRhdGVzEicuemVuaXRkZWNrLmFwaS52MS5JbnN0YWxsVXBkYXRlc1JlcXVlc3QaKC56ZW5pdGRlY2suYXBpLnYxLkluc3RhbGxVcGRhdGVzUmVzcG9uc2USXQoMUmVib290U2VydmVyEiUuemVuaXRkZWNrLmFwaS52MS5SZWJvb3RTZXJ2ZXJSZXF1ZXN0GiYuemVuaXRkZWNrLmFwaS52MS5SZWJvb3RTZXJ2ZXJSZXNwb25zZRJRCghMaXN0Sm9icxIhLnplbml0ZGVjay5hcGkudjEuTGlzdEpvYnNSZXF1ZXN0GiIuemVuaXRkZWNrLmFwaS52MS5MaXN0Sm9ic1Jlc3BvbnNlEksKBkdldEpvYhIfLnplbml0ZGVjay5hcGkudjEuR2V0Sm9iUmVxdWVzdBogLnplbml0ZGVjay5hcGkudjEuR2V0Sm9iUmVzcG9uc2USVAoJQ2FuY2VsSm9iEiIuemVuaXRkZWNrLmFwaS52MS5DYW5jZWxKb2JSZXF1ZXN0GiMuemVuaXRkZWNrLmFwaS52MS5DYW5jZWxKb2JSZXNwb25zZRJLCghXYXRjaEpvYhIhLnplbml0ZGVjay5hcGkudjEuV2F0Y2hKb2JSZXF1ZXN0GhouemVuaXRkZWNrLmFwaS52MS5Kb2JFdmVudDABEl0KDFVwZGF0ZUFnZW50cxIlLnplbml0ZGVjay5hcGkudjEuVXBkYXRlQWdlbnRzUmVxdWVzdBomLnplbml0ZGVjay5hcGkudjEuVXBkYXRlQWdlbnRzUmVzcG9uc2ViBnByb3RvMw", [file_google_protobuf_timestamp]);
 
 /**
  * PackageUpdate is one upgradable package.
@@ -429,6 +429,110 @@ export const RebootServerResponseSchema: GenMessage<RebootServerResponse> = /*@_
   messageDesc(file_zenitdeck_api_v1_updates, 10);
 
 /**
+ * @generated from message zenitdeck.api.v1.UpdateAgentsRequest
+ */
+export type UpdateAgentsRequest = Message<"zenitdeck.api.v1.UpdateAgentsRequest"> & {
+  /**
+   * Servers to update (1 .. updates.max_servers_per_request).
+   *
+   * @generated from field: repeated string server_ids = 1;
+   */
+  serverIds: string[];
+
+  /**
+   * Target agent version (a release imported into releases_dir); empty or
+   * "latest" resolves agent/latest of the releases directory.
+   *
+   * @generated from field: string version = 2;
+   */
+  version: string;
+
+  /**
+   * Permits installing a version older than the running one. Requires a
+   * fresh second factor.
+   *
+   * @generated from field: bool allow_downgrade = 3;
+   */
+  allowDowngrade: boolean;
+};
+
+/**
+ * Describes the message zenitdeck.api.v1.UpdateAgentsRequest.
+ * Use `create(UpdateAgentsRequestSchema)` to create a new message.
+ */
+export const UpdateAgentsRequestSchema: GenMessage<UpdateAgentsRequest> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_api_v1_updates, 11);
+
+/**
+ * AgentUpdateTarget is the outcome of UpdateAgents for one server.
+ *
+ * @generated from message zenitdeck.api.v1.AgentUpdateTarget
+ */
+export type AgentUpdateTarget = Message<"zenitdeck.api.v1.AgentUpdateTarget"> & {
+  /**
+   * @generated from field: string server_id = 1;
+   */
+  serverId: string;
+
+  /**
+   * @generated from field: string server_name = 2;
+   */
+  serverName: string;
+
+  /**
+   * Agent version stored from the last Hello.
+   *
+   * @generated from field: string current_version = 3;
+   */
+  currentVersion: string;
+
+  /**
+   * Enqueued job; empty when skipped.
+   *
+   * @generated from field: string job_id = 4;
+   */
+  jobId: string;
+
+  /**
+   * Why no job was enqueued (e.g. "already at version").
+   *
+   * @generated from field: string skipped_reason = 5;
+   */
+  skippedReason: string;
+};
+
+/**
+ * Describes the message zenitdeck.api.v1.AgentUpdateTarget.
+ * Use `create(AgentUpdateTargetSchema)` to create a new message.
+ */
+export const AgentUpdateTargetSchema: GenMessage<AgentUpdateTarget> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_api_v1_updates, 12);
+
+/**
+ * @generated from message zenitdeck.api.v1.UpdateAgentsResponse
+ */
+export type UpdateAgentsResponse = Message<"zenitdeck.api.v1.UpdateAgentsResponse"> & {
+  /**
+   * Resolved target version.
+   *
+   * @generated from field: string version = 1;
+   */
+  version: string;
+
+  /**
+   * @generated from field: repeated zenitdeck.api.v1.AgentUpdateTarget targets = 2;
+   */
+  targets: AgentUpdateTarget[];
+};
+
+/**
+ * Describes the message zenitdeck.api.v1.UpdateAgentsResponse.
+ * Use `create(UpdateAgentsResponseSchema)` to create a new message.
+ */
+export const UpdateAgentsResponseSchema: GenMessage<UpdateAgentsResponse> = /*@__PURE__*/
+  messageDesc(file_zenitdeck_api_v1_updates, 13);
+
+/**
  * Job is a unit of work of the panel job engine.
  *
  * @generated from message zenitdeck.api.v1.Job
@@ -545,7 +649,7 @@ export type Job = Message<"zenitdeck.api.v1.Job"> & {
  * Use `create(JobSchema)` to create a new message.
  */
 export const JobSchema: GenMessage<Job> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_updates, 11);
+  messageDesc(file_zenitdeck_api_v1_updates, 14);
 
 /**
  * @generated from message zenitdeck.api.v1.ListJobsRequest
@@ -592,7 +696,7 @@ export type ListJobsRequest = Message<"zenitdeck.api.v1.ListJobsRequest"> & {
  * Use `create(ListJobsRequestSchema)` to create a new message.
  */
 export const ListJobsRequestSchema: GenMessage<ListJobsRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_updates, 12);
+  messageDesc(file_zenitdeck_api_v1_updates, 15);
 
 /**
  * @generated from message zenitdeck.api.v1.ListJobsResponse
@@ -616,7 +720,7 @@ export type ListJobsResponse = Message<"zenitdeck.api.v1.ListJobsResponse"> & {
  * Use `create(ListJobsResponseSchema)` to create a new message.
  */
 export const ListJobsResponseSchema: GenMessage<ListJobsResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_updates, 13);
+  messageDesc(file_zenitdeck_api_v1_updates, 16);
 
 /**
  * @generated from message zenitdeck.api.v1.GetJobRequest
@@ -633,7 +737,7 @@ export type GetJobRequest = Message<"zenitdeck.api.v1.GetJobRequest"> & {
  * Use `create(GetJobRequestSchema)` to create a new message.
  */
 export const GetJobRequestSchema: GenMessage<GetJobRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_updates, 14);
+  messageDesc(file_zenitdeck_api_v1_updates, 17);
 
 /**
  * @generated from message zenitdeck.api.v1.GetJobResponse
@@ -650,7 +754,7 @@ export type GetJobResponse = Message<"zenitdeck.api.v1.GetJobResponse"> & {
  * Use `create(GetJobResponseSchema)` to create a new message.
  */
 export const GetJobResponseSchema: GenMessage<GetJobResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_updates, 15);
+  messageDesc(file_zenitdeck_api_v1_updates, 18);
 
 /**
  * @generated from message zenitdeck.api.v1.CancelJobRequest
@@ -667,7 +771,7 @@ export type CancelJobRequest = Message<"zenitdeck.api.v1.CancelJobRequest"> & {
  * Use `create(CancelJobRequestSchema)` to create a new message.
  */
 export const CancelJobRequestSchema: GenMessage<CancelJobRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_updates, 16);
+  messageDesc(file_zenitdeck_api_v1_updates, 19);
 
 /**
  * @generated from message zenitdeck.api.v1.CancelJobResponse
@@ -684,7 +788,7 @@ export type CancelJobResponse = Message<"zenitdeck.api.v1.CancelJobResponse"> & 
  * Use `create(CancelJobResponseSchema)` to create a new message.
  */
 export const CancelJobResponseSchema: GenMessage<CancelJobResponse> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_updates, 17);
+  messageDesc(file_zenitdeck_api_v1_updates, 20);
 
 /**
  * @generated from message zenitdeck.api.v1.WatchJobRequest
@@ -708,7 +812,7 @@ export type WatchJobRequest = Message<"zenitdeck.api.v1.WatchJobRequest"> & {
  * Use `create(WatchJobRequestSchema)` to create a new message.
  */
 export const WatchJobRequestSchema: GenMessage<WatchJobRequest> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_updates, 18);
+  messageDesc(file_zenitdeck_api_v1_updates, 21);
 
 /**
  * JobEvent is a progress line, a log line or a state change of a job.
@@ -770,7 +874,7 @@ export type JobEvent = Message<"zenitdeck.api.v1.JobEvent"> & {
  * Use `create(JobEventSchema)` to create a new message.
  */
 export const JobEventSchema: GenMessage<JobEvent> = /*@__PURE__*/
-  messageDesc(file_zenitdeck_api_v1_updates, 19);
+  messageDesc(file_zenitdeck_api_v1_updates, 22);
 
 /**
  * @generated from enum zenitdeck.api.v1.UpgradeStatus
@@ -949,7 +1053,8 @@ export const JobEventKindSchema: GenEnum<JobEventKind> = /*@__PURE__*/
  * reboots servers. Long running work is a Job; progress is streamed by WatchJob.
  *
  * Access: list/get/watch read-only; refresh/install/cancel operator;
- * RebootServer admin plus confirm_name and a fresh second factor.
+ * RebootServer admin plus confirm_name and a fresh second factor;
+ * UpdateAgents operator (a downgrade additionally a fresh second factor).
  *
  * @generated from service zenitdeck.api.v1.UpdateService
  */
@@ -1038,6 +1143,22 @@ export const UpdateService: GenService<{
     methodKind: "server_streaming";
     input: typeof WatchJobRequestSchema;
     output: typeof JobEventSchema;
+  },
+  /**
+   * UpdateAgents enqueues one "updates.agent" job per server: the agent
+   * downloads the signed release of the target version from the panel,
+   * verifies it against its embedded release key, replaces its binary and
+   * restarts; the job succeeds once the agent reconnects with the new
+   * version (docs/ARCHITECTURE.md, agent self-update). Servers already at
+   * the target version are skipped. A downgrade requires allow_downgrade
+   * and a fresh second factor.
+   *
+   * @generated from rpc zenitdeck.api.v1.UpdateService.UpdateAgents
+   */
+  updateAgents: {
+    methodKind: "unary";
+    input: typeof UpdateAgentsRequestSchema;
+    output: typeof UpdateAgentsResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_zenitdeck_api_v1_updates, 0);
