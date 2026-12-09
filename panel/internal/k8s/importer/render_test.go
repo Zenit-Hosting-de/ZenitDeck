@@ -6,6 +6,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/k8sconfig"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/tunnel"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files")
@@ -127,7 +129,7 @@ func TestRenderSemantics(t *testing.T) {
 					}
 				}
 				for _, v := range r.Verbs {
-					if v != "get" && v != "list" && v != "watch" && (v != "create" || r.APIGroups[0] != "authorization.k8s.io") {
+					if v != "get" && v != "list" && v != "watch" {
 						t.Errorf("readonly role has verb %q", v)
 					}
 				}
@@ -138,10 +140,23 @@ func TestRenderSemantics(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, r := range imp.Rules {
+				// Only users and groups: no serviceaccounts, uids or
+				// userextras (the agent never sets Impersonate-Uid or
+				// Impersonate-Extra-*).
+				if !slices.Equal(r.APIGroups, []string{""}) || len(r.Resources) != 1 ||
+					(r.Resources[0] != "users" && r.Resources[0] != "groups") ||
+					!slices.Equal(r.Verbs, []string{"impersonate"}) {
+					t.Errorf("impersonation rule %+v", r)
+					continue
+				}
 				if r.Resources[0] == "groups" {
 					for _, n := range r.ResourceNames {
 						if !strings.HasPrefix(n, "zenitdeck:") {
 							t.Errorf("may impersonate group %q", n)
+						}
+						// The RBAC manager group is only impersonable in full mode.
+						if n == tunnel.RBACManagerGroup && !tc.wantRBACMgr {
+							t.Errorf("may impersonate %q in mode %s", n, tc.mode)
 						}
 					}
 					if len(r.ResourceNames) == 0 {
@@ -156,6 +171,24 @@ func TestRenderSemantics(t *testing.T) {
 			}
 			if len(role.Rules) != 1 || len(role.Rules[0].ResourceNames) != 1 || role.Rules[0].ResourceNames[0] != SecretName {
 				t.Errorf("secret role %+v", role.Rules)
+			}
+			// Least privilege: exactly the verbs cluster-agent/internal/state uses.
+			if len(role.Rules) == 1 && (!slices.Equal(role.Rules[0].APIGroups, []string{""}) ||
+				!slices.Equal(role.Rules[0].Resources, []string{"secrets"}) ||
+				!slices.Equal(role.Rules[0].Verbs, []string{"get", "update"})) {
+				t.Errorf("secret role rule %+v, want core secrets [get update]", role.Rules[0])
+			}
+			// The RBAC manager role is bound to the impersonated group only,
+			// never to the ServiceAccount itself.
+			if tc.wantRBACMgr {
+				var crb rbacv1.ClusterRoleBinding
+				if err := yaml.Unmarshal(d["ClusterRoleBinding/"+ClusterRoleRBACMgr], &crb); err != nil {
+					t.Fatal(err)
+				}
+				if crb.RoleRef.Name != ClusterRoleRBACMgr || len(crb.Subjects) != 1 ||
+					crb.Subjects[0].Kind != rbacv1.GroupKind || crb.Subjects[0].Name != tunnel.RBACManagerGroup {
+					t.Errorf("rbac manager binding %+v", crb)
+				}
 			}
 
 			// Bootstrap configuration as expected by the cluster agent.

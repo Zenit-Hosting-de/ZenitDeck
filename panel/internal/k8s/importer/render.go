@@ -137,9 +137,12 @@ func Render(p ManifestParams) ([]byte, error) {
 		&rbacv1.ClusterRole{TypeMeta: tm("rbac.authorization.k8s.io/v1", "ClusterRole"), ObjectMeta: meta(ClusterRoleImpersonte, ""),
 			Rules: impersonateRules(p.Mode)},
 		clusterRoleBinding(meta(ClusterRoleImpersonte, ""), ClusterRoleImpersonte, sa),
+		// The cluster agent only reads its Secret and writes it back with a
+		// full Update (optimistic concurrency, cluster-agent/internal/state):
+		// no patch, list, watch, create or delete.
 		&rbacv1.Role{TypeMeta: tm("rbac.authorization.k8s.io/v1", "Role"), ObjectMeta: meta(RoleSecret, Namespace),
 			Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"},
-				ResourceNames: []string{SecretName}, Verbs: []string{"get", "update", "patch"}}}},
+				ResourceNames: []string{SecretName}, Verbs: []string{"get", "update"}}}},
 		&rbacv1.RoleBinding{TypeMeta: tm("rbac.authorization.k8s.io/v1", "RoleBinding"), ObjectMeta: meta(RoleSecret, Namespace),
 			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: RoleSecret},
 			Subjects: []rbacv1.Subject{sa}},
@@ -203,10 +206,13 @@ func readonlyRules(extra []string) []rbacv1.PolicyRule {
 	slices.Sort(groups)
 	groups = slices.Compact(groups)
 	read := []string{"get", "list", "watch"}
+	// No "create" on selfsubjectaccessreviews: the panel's access checks
+	// run impersonated as the user (authorized by the user's RBAC), and the
+	// agent never sends a POST as its own ServiceAccount (background
+	// tunnels are read-only).
 	return []rbacv1.PolicyRule{
 		{APIGroups: []string{""}, Resources: readonlyCoreResources, Verbs: read},
 		{APIGroups: groups, Resources: []string{"*"}, Verbs: read},
-		{APIGroups: []string{"authorization.k8s.io"}, Resources: []string{"selfsubjectaccessreviews", "selfsubjectrulesreviews"}, Verbs: []string{"create"}},
 		{NonResourceURLs: []string{"/api", "/api/*", "/apis", "/apis/*", "/healthz", "/livez", "/readyz", "/openapi", "/openapi/*", "/version", "/version/"}, Verbs: []string{"get"}},
 	}
 }

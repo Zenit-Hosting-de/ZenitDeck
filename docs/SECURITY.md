@@ -108,19 +108,28 @@ Der Cluster-Agent hält nur seinen eigenen ServiceAccount-Token und hat keine Ge
 | Ressource | Verben | Zweck |
 |---|---|---|
 | `*` (alle API-Gruppen außer `secrets`) | `get`, `list`, `watch` | Explorer, Informer, Health |
-| `users`, `groups` (impersonate) | `impersonate`, `resourceNames` auf `zenitdeck:*` | RBAC des Benutzers durchsetzen |
-| `secrets` in `zenitdeck-system`, `resourceNames: [zenitdeck-cluster-agent]` | `get`, `update` | eigenes Zertifikat speichern |
-| `selfsubjectaccessreviews` | `create` | Berechtigungsprüfung vor Live-Ansichten |
+| `groups` | `impersonate`, `resourceNames` = exakte ZenitDeck-Gruppen (`zenitdeck:role:*`) | RBAC des Benutzers durchsetzen |
+| `users` | `impersonate` (RBAC kennt keine Namensmuster; der Agent nimmt nur `zenitdeck:user:*` aus einem signierten Header an) | RBAC des Benutzers durchsetzen |
+| `secrets` in `zenitdeck-system`, `resourceNames: [zenitdeck-cluster-agent]` | `get`, `update` (kein `patch`, `list`, `watch`) | eigenes Zertifikat speichern |
+
+Bewusst nicht gewährt: `create` auf `selfsubjectaccessreviews` (die Berechtigungsprüfungen vor Live-Ansichten laufen impersoniert als Benutzer und werden mit dessen Identität autorisiert) sowie Impersonation von `serviceaccounts`, `uids` und `userextras`. Die Rollen erzeugt `panel/internal/k8s/importer`; Tests prüfen, dass der Lese-Rolle nie `secrets` oder andere Verben als `get`/`list`/`watch` zufallen und die Secret-Rolle genau `get`/`update` auf das eigene Secret hat.
 
 In diesem Modus erhalten auch Admin-Benutzer nur `view`-Bindings; Schreibaktionen sind im UI deaktiviert.
 
 **Modus `full`:**
 
-- Wie `readonly`, plus Bindung des SA an eine ClusterRole `zenitdeck-cluster-agent-full`, die `bind`/`escalate` auf ClusterRoles und Verwaltung von (Cluster)RoleBindings mit Label `zenitdeck.io/managed=true` erlaubt, damit die RBAC-Abbildung (ARCHITECTURE 5.4) eingerichtet werden kann.
+- Wie `readonly`, plus eine ClusterRole `zenitdeck-rbac-manager`, die `bind`/`escalate` auf ClusterRoles und Verwaltung von (Cluster)RoleBindings mit Label `zenitdeck.io/managed=true` erlaubt, damit die RBAC-Abbildung (ARCHITECTURE 5.4) eingerichtet werden kann. Sie ist nicht an den SA gebunden, sondern an die Gruppe `zenitdeck:rbac-manager`, die der Agent nur auf einen signierten Tunnel-Header hin zusätzlich zum handelnden Benutzer impersoniert; diese Schreibvorgänge erscheinen im Kubernetes-Audit-Log als dieser Benutzer.
 - **Ehrliche Einordnung**: Wer RoleBindings auf `cluster-admin` anlegen darf, ist effektiv cluster-admin-äquivalent. Der `full`-Modus ist also so mächtig wie Rancher's `cattle-cluster-agent`. Abgemildert wird das dadurch, dass der SA selbst nur liest und Bindings verwaltet; alle anderen Schreibvorgänge (Apply, Delete, Helm, Exec) laufen impersoniert und unterliegen damit der RBAC des Benutzers.
 - Netzwerk: NetworkPolicy erlaubt nur Egress zum Panel und zum API-Server; Pod läuft non-root, read-only Root-FS, ohne Capabilities, `seccompProfile: RuntimeDefault`.
 
-Die konkreten Manifeste werden im Repo unter `deploy/cluster-agent/` gepflegt und sind beim Import vor dem Anwenden einsehbar.
+**Reverse-Proxy im Agent** (beide Modi, `cluster-agent/internal/kubeproxy`, Details in cluster-agent.md 2):
+
+- Hintergrund-Tunnel (`read_only_background`, ohne Impersonation, also mit den Rechten des SA) sind nur lesend und dürfen **keine core/v1-Secrets** lesen (einzeln, Liste, Watch, auch `/api/v1/watch/…`): Antwort 403 und Warnung im Log. Der SA darf sein eigenes Secret mit Privatschlüssel und Zertifikat lesen; es darf den Cluster nie über einen Tunnel verlassen.
+- Lesezugriffe werden nur mit kanonischem Pfad als solche erkannt: keine kodierten Zeichen, keine leeren, `.`- oder `..`-Segmente, keine Backslashes. Andere Pfade gelten als Schreibzugriff bzw. als Secret-Zugriff (fail closed), damit der API-Server keinen anderen Pfad auflösen kann als den geprüften.
+- Request-Bodies sind auf 16 MiB begrenzt (Antwort 413 `RequestEntityTooLarge`); Upgrade-Streams (exec, attach, port-forward) sind davon nicht betroffen.
+- Der Agent protokolliert nur Methode und Pfad, nie die Query; Befehlszeilen und Argumente von Pod-Exec (die Geheimnisse enthalten können) landen damit weder bei Ablehnungen noch bei Fehlern zum API-Server im Log.
+
+Die konkreten Manifeste erzeugt das Panel (`panel/internal/k8s/importer`, Golden-Files in `testdata/`); sie sind beim Import vor dem Anwenden einsehbar.
 
 ### 4.5 Authentifizierung und Autorisierung im Panel
 
@@ -177,7 +186,7 @@ Das Backend prüft die Bestätigung (Name im Request) und die frische 2FA (`Prin
 ### 4.9 Audit
 
 - Jede Aktion (UI, API, CLI, kubeconfig-Proxy-Schreibzugriffe, Workflows, Logins, fehlgeschlagene Logins, Berechtigungsverweigerungen) erzeugt einen Eintrag mit Akteur, IP, Ziel, Parametern (Secrets geschwärzt) und **Ergebnis**.
-- Append-only: Jeder Eintrag enthält den Hash des vorherigen (Manipulation erkennbar). Trigger verhindern `UPDATE`, `DELETE` und – als Statement-Trigger – auch `TRUNCATE`. Einschränkung: Das Panel migriert beim Start mit seiner Laufzeitrolle, diese Rolle ist daher Eigentümerin des Schemas und könnte die Trigger entfernen; eine getrennte Migrationsrolle mit nur `INSERT`/`SELECT` für die Laufzeitrolle auf `audit_log` ist noch nicht umgesetzt (INSTALL.md 3.3). Gegen ein kompromittiertes Panel schützt deshalb die Hash-Kette zusammen mit einem Export bzw. regelmäßigen Backups außerhalb des Panels. `zenitdeck-panel audit verify` meldet den ersten veränderten oder fehlenden Eintrag. Optionaler Export an Syslog/externes System.
+- Append-only: Jeder Eintrag enthält den Hash des vorherigen (Manipulation erkennbar). Trigger verhindern `UPDATE`, `DELETE` und – als Statement-Trigger – auch `TRUNCATE`. Getrennte Datenbankrollen (INSTALL.md 3.3; Standard bei Neuinstallationen mit `install-panel.sh --with-local-db` und Docker Compose): Die Migrationsrolle (`ZENITDECK_MIGRATION_DATABASE_URL`, nur in der root-eigenen `migrate.env`, nie in der Umgebung des systemd-Dienstes) besitzt das Schema; die Laufzeitrolle des Panels hat nur DML-Rechte, auf `audit_log` nur `SELECT`/`INSERT`, auf `goose_db_version` nur `SELECT`, nie `TRUNCATE` und kann weder Tabellen anlegen, ändern oder löschen noch die Trigger entfernen (Integrationstest `panel/internal/dbconn`, `zenitdeck-panel check` prüft es). Unter Docker Compose migriert `serve` beim Start, der Panel-Container kennt daher auch die URL des Eigentümers: Dort schützt die Trennung vor SQL-Injection, nicht vor einem kompromittierten Panel-Prozess. Einschränkung: Ohne `ZENITDECK_MIGRATION_DATABASE_URL` (bestehende Installationen mit einer Rolle) migriert das Panel mit seiner Laufzeitrolle, die dann Eigentümerin des Schemas ist und die Trigger entfernen könnte. In beiden Fällen schützt gegen ein kompromittiertes Panel zusätzlich die Hash-Kette zusammen mit einem Export bzw. regelmäßigen Backups außerhalb des Panels. `zenitdeck-panel audit verify` meldet den ersten veränderten oder fehlenden Eintrag. Optionaler Export an Syslog/externes System.
 - Die Hash-Berechnung ist unabhängig von der Darstellung durch `jsonb` (Schlüsselreihenfolge, Leerraum, Escaping von `<>&`, große Ganzzahlen bleiben exakt). Felder werden vor dem Hashen bereinigt und begrenzt (Akteur, Ziel 256 Bytes, Fehler 1024 Bytes, jeder Detailwert 1024 Bytes). Fehlgeschlagene Audit-Schreibvorgänge zählt `zenitdeck_audit_write_failures_total`.
 - Aktionen an Agents tragen eine Audit-ID (`ActionEnvelope.audit_id`), die vor dem Senden vergeben und im Audit-Eintrag (`details.audit_id`) gespeichert wird, bei Erfolg wie bei Fehler oder Zeitüberschreitung; Panel-Audit und lokales Aktionslog des Agents lassen sich so zuordnen.
 - Lesende Journal-Abfragen (`QueryJournal`) werden als `service.journal.query` auditiert (Unit, Limit, Filter wie Priorität, Grep-Muster, Zeitraum und Boot, Anzahl der Einträge, Ergebnis und `audit_id`), weil Logs vertrauliche Daten enthalten können. Kann der Eintrag nach einer erfolgreichen Abfrage nicht geschrieben werden, liefert das Panel keine Daten aus (Internal).
@@ -245,6 +254,7 @@ Begrenzungen:
 - Kein Zugriff auf andere Cluster oder Server (Bindung an `cluster_id`, keine Signaturschlüssel).
 - Die vom Cluster-Agent gelieferten Daten werden vom Panel als **nicht vertrauenswürdig** behandelt: Größenlimits, kein HTML-Rendering, Antworten nur an den anfragenden Stream.
 - kubeconfig-Tokens der Benutzer werden **nicht** an den Cluster-Agent weitergereicht (Panel authentifiziert, Agent sieht nur Impersonation-Angaben).
+- Das eigene Secret kann der SA nur lesen und vollständig ersetzen (`get`, `update`), keine anderen Secrets lesen oder anlegen.
 
 Wiederherstellung: Cluster-Agent-Zertifikat widerrufen, Deployment und Secret löschen, SA-Token-Secrets rotieren, Cluster neu importieren; Kubernetes-Audit-Log auf Aktionen des SA prüfen. Wenn der Pod kompromittiert wurde, ist meist ein tieferes Problem im Cluster zu untersuchen.
 

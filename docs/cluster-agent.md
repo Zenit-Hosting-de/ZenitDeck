@@ -58,10 +58,25 @@ Protokoll: `proto/zenitdeck/clusteragent/v1/clusteragent.proto`.
    - setzt den eigenen ServiceAccount-Token (projiziert, wird alle `kubernetes.token_reload_seconds`
      neu gelesen) und `Impersonate-User`/`Impersonate-Group` aus dem signierten Header,
    - **Hintergrundzugriff** (`read_only_background`): keine Impersonation, nur Lesezugriffe,
+     und **keine core/v1-Secrets** (einzelnes Secret, Liste, Watch, auch über den alten
+     `/api/v1/watch/…`-Pfad): 403, Warnung im Log mit `requested_by`. Der ServiceAccount darf sein
+     eigenes Secret (Privatschlüssel, Zertifikat) lesen; ohne diese Sperre könnte ein Hintergrund-
+     Request es aus dem Cluster tragen. Pfade, die sich nicht eindeutig einordnen lassen (siehe
+     unten), gelten dabei als Secret-Zugriff (fail closed),
    - **Modus `readonly`**: alle Nicht-Lesezugriffe werden abgelehnt, auch für impersonierte Benutzer,
-   - Lesezugriff = `GET`/`HEAD` ohne Protokoll-Upgrade, ohne kodierte Pfadzeichen und ohne die
-     Subressourcen `exec`, `attach`, `portforward`, `proxy` (Logs und Watches sind erlaubt),
-   - Ablehnungen kommen als Kubernetes-`Status` (403), damit client-go sie sauber meldet,
+   - Lesezugriff = `GET`/`HEAD` ohne Protokoll-Upgrade, ohne die Subressourcen `exec`, `attach`,
+     `portforward`, `proxy` (auch nicht in der Form `/api/v1/proxy/…`; Logs und Watches sind
+     erlaubt) und nur mit einem kanonischen Pfad: absolut, keine kodierten Zeichen (`RawPath`),
+     keine leeren (`//`), `.`- oder `..`-Segmente und keine Backslashes. Sonst könnte der API-Server
+     (oder eine Komponente davor) einen anderen Pfad auflösen als den geprüften,
+   - Request-Body höchstens 16 MiB (`DefaultMaxRequestBodyBytes`, deutlich über dem eigenen Limit
+     des API-Servers von 3 MiB): größere `Content-Length` sofort, Bodies ohne Länge beim Lesen →
+     413 `RequestEntityTooLarge`. Upgrade-Streams (exec, attach, port-forward) sind kein Body und
+     nicht betroffen,
+   - Ablehnungen kommen als Kubernetes-`Status` (403 bzw. 413), damit client-go sie sauber meldet,
+   - Logs enthalten nur Methode und Pfad, nie die Query: bei Pod-Exec stehen dort die Befehlszeile
+     (`command=…`) und ggf. Argumente mit Geheimnissen. Fehler zum API-Server werden ohne die
+     vollständige Upstream-URL protokolliert (nur die Ursache aus `*url.Error`),
    - TLS zu `https://kubernetes.default.svc` mit der In-Cluster-CA, nur HTTP/1.1 (für Upgrades),
      Antworten werden sofort geflusht (Watch, Logs).
 
@@ -117,17 +132,29 @@ Schlüssel im Secret nach der Registrierung: `config.json`, `agent.key` (PKCS#8,
 
 **RBAC**
 
-- Role in `zenitdeck-system`: `secrets` `get`, `update` mit `resourceNames: [zenitdeck-cluster-agent]`
-  (kein `list`/`watch`/`create`; der Agent ruft nur genau diese beiden Verben für dieses Secret auf).
-- ClusterRole `zenitdeck-cluster-agent-read`: `get`, `list`, `watch` auf alle Ressourcen aller API-Gruppen
-  **außer** `secrets` (Kubernetes-RBAC kennt keine Ausnahmen: die Regeln müssen die Ressourcen
-  aufzählen, bzw. das Panel generiert die Liste aus der Discovery des Clusters; Nodes müssen
-  enthalten sein, der Health-Check listet sie), außerdem `nonResourceURLs: ["/version", "/healthz",
-  "/readyz", "/api", "/api/*", "/apis", "/apis/*", "/openapi/*"]` `get`.
-- `selfsubjectaccessreviews` (`authorization.k8s.io`) `create`.
-- Impersonation: `groups` `impersonate` mit `resourceNames` = exakte Gruppennamen
-  (`zenitdeck:role:admin`, `zenitdeck:role:operator`, `zenitdeck:role:readonly`, ggf. weitere).
-  **Offener Punkt für den Import-Builder:** RBAC-`resourceNames` erlauben keine Platzhalter
+Erzeugt von `panel/internal/k8s/importer` (Golden-Files unter `testdata/`); Grundsatz: nur die Verben,
+die der Agent bzw. das Panel über den Tunnel als ServiceAccount tatsächlich benutzt.
+
+- Role `zenitdeck-cluster-agent-secret` in `zenitdeck-system`: `secrets` `get`, `update` mit
+  `resourceNames: [zenitdeck-cluster-agent]` (kein `patch`/`list`/`watch`/`create`/`delete`;
+  `cluster-agent/internal/state` liest das Secret und schreibt es mit einem vollständigen `Update`
+  samt `resourceVersion` zurück, Konflikte werden mit neuem Lesen wiederholt).
+- ClusterRole `zenitdeck-cluster-agent-readonly`: `get`, `list`, `watch` auf alle Ressourcen aller
+  API-Gruppen **außer** `secrets` (Kubernetes-RBAC kennt keine Ausnahmen: die Core-Ressourcen werden
+  aufgezählt, dazu die eingebauten API-Gruppen ohne Secrets und
+  `kubernetes.readonly_extra_api_groups`; Nodes sind enthalten, der Health-Check listet sie),
+  außerdem `nonResourceURLs` (`/api`, `/api/*`, `/apis`, `/apis/*`, `/healthz`, `/livez`, `/readyz`,
+  `/openapi`, `/openapi/*`, `/version`) `get`.
+- Kein `create` auf `selfsubjectaccessreviews`/`selfsubjectrulesreviews` für den ServiceAccount: die
+  Berechtigungsprüfungen des Panels laufen impersoniert als Benutzer (Kubernetes autorisiert sie mit
+  dessen Identität; `system:basic-user` erlaubt sie allen authentifizierten Benutzern), und als
+  ServiceAccount (Hintergrundzugriff) sendet der Agent nie einen `POST`.
+- ClusterRole `zenitdeck-cluster-agent-impersonate`: `groups` `impersonate` mit `resourceNames` =
+  exakte Gruppennamen (`zenitdeck:role:admin`, `zenitdeck:role:operator`, `zenitdeck:role:readonly`,
+  im Modus `full` zusätzlich `zenitdeck:rbac-manager`) und `users` `impersonate`. Keine
+  Impersonation von `serviceaccounts`, `uids` oder `userextras` (der Agent setzt nie
+  `Impersonate-Uid`/`Impersonate-Extra-*` und entfernt sie aus eingehenden Requests).
+  Abwägung bei `users`: RBAC-`resourceNames` erlauben keine Platzhalter
   (`zenitdeck:*` aus SECURITY.md 4.4 ist so nicht umsetzbar). Für `users` gibt es zwei Varianten:
   (a) `impersonate` auf `users` ohne `resourceNames` – der Agent erlaubt nur `zenitdeck:user:*`
   (Prüfung im Agent), ein kompromittierter Pod mit dem SA-Token könnte aber jeden Benutzer
@@ -135,9 +162,13 @@ Schlüssel im Secret nach der Registrierung: `config.json`, `agent.key` (PKCS#8,
   Modus `readonly` hebt es die Lesebeschränkung bei Kompromittierung auf. (b) `resourceNames` mit
   den exakten `zenitdeck:user:<name>` aller ZenitDeck-Benutzer, vom Panel bei Benutzeränderungen
   nachgeführt (im Modus `readonly` nur durch erneutes Anwenden des Import-YAML möglich).
-  Empfehlung: `full` → (a), `readonly` → (b).
-- Nur Modus `full`: ClusterRole `zenitdeck-cluster-agent-full` mit `bind`, `escalate` auf
-  `clusterroles`/`roles` und `get`, `list`, `watch`, `create`, `update`, `patch`, `delete` auf
+  Umgesetzt ist derzeit (a) in beiden Modi; (b) bleibt ein möglicher Härtungsschritt für `readonly`.
+- Nur Modus `full`: ClusterRole `zenitdeck-rbac-manager`, gebunden **nicht** an den ServiceAccount,
+  sondern an die Gruppe `zenitdeck:rbac-manager`, die nur der Agent auf eine signierte Panel-Anfrage
+  hin impersonieren darf (Schreibvorgänge erscheinen so als handelnder Benutzer im Audit-Log):
+  `bind`, `escalate` (und `get`, `list`, `watch`) auf `clusterroles`/`roles`, `create` auf
+  `clusterroles`, `update`, `patch`, `delete` nur auf `zenitdeck-operator`/`zenitdeck-operator-nodes`,
+  und `get`, `list`, `watch`, `create`, `update`, `patch`, `delete` auf
   `clusterrolebindings`/`rolebindings` (Bindings mit Label `zenitdeck.io/managed=true`, ARCHITECTURE.md 5.4).
 
 **Deployment** `zenitdeck-cluster-agent`, 1 Replica, `strategy: Recreate` (nie zwei Agents mit
