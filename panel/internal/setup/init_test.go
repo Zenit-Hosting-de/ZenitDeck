@@ -212,3 +212,60 @@ func TestSecretModeProblem(t *testing.T) {
 		}
 	}
 }
+
+func TestInitMigrationEnv(t *testing.T) {
+	dir := t.TempDir()
+	o := InitOptions{
+		ConfigPath:           filepath.Join(dir, "etc", "panel.json"),
+		ReleasesDir:          filepath.Join(dir, "lib", "releases"),
+		PublicURL:            "https://deck.example.org",
+		DatabaseURL:          "postgres://zenitdeck_app:app@127.0.0.1/zenitdeck",
+		MigrationDatabaseURL: "postgres://zenitdeck:owner@127.0.0.1/zenitdeck",
+		ConfigOwner:          NoOwner,
+		ReleasesOwner:        NoOwner,
+	}
+	if _, err := Init(o); err != nil {
+		t.Fatal(err)
+	}
+	mig := filepath.Join(dir, "etc", "migrate.env")
+	fi, err := os.Stat(mig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != MigrationEnvFileMode {
+		t.Fatalf("migrate.env mode %04o", got)
+	}
+	b, _ := os.ReadFile(mig)
+	if !strings.Contains(string(b), "\nZENITDECK_MIGRATION_DATABASE_URL="+o.MigrationDatabaseURL+"\n") {
+		t.Fatalf("migrate.env:\n%s", b)
+	}
+	// The owner's URL never ends up in the panel's environment file.
+	env, _ := os.ReadFile(filepath.Join(dir, "etc", "panel.env"))
+	if strings.Contains(string(env), "owner@") || !strings.Contains(string(env), o.DatabaseURL) {
+		t.Fatalf("panel.env:\n%s", env)
+	}
+	// Kept on the second run.
+	o.MigrationDatabaseURL = "postgres://zenitdeck:changed@127.0.0.1/zenitdeck"
+	steps, err := Init(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range steps {
+		if s.Path == mig && s.Created {
+			t.Fatal("migrate.env replaced")
+		}
+	}
+	// Without a migration URL no file is written.
+	dir2 := t.TempDir()
+	o2 := o
+	o2.ConfigPath, o2.ReleasesDir, o2.MigrationDatabaseURL, o2.MigrationEnvPath = filepath.Join(dir2, "panel.json"), filepath.Join(dir2, "rel"), "", ""
+	if _, err := Init(o2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir2, "migrate.env")); !os.IsNotExist(err) {
+		t.Fatalf("migrate.env without migration url: %v", err)
+	}
+	if _, err := RenderMigrationEnv("postgres://db\nZENITDECK_MASTER_KEY=x", time.Now()); err == nil {
+		t.Fatal("newline accepted")
+	}
+}

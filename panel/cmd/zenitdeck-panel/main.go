@@ -39,6 +39,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/config"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/crypto"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/dbconn"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/server"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/version"
 )
@@ -76,7 +77,8 @@ func usage(w io.Writer) {
 
 commands:
   serve                          run the panel (applies migrations first)
-  migrate                        apply database migrations
+  migrate                        apply database migrations (with the role of
+                                 ZENITDECK_MIGRATION_DATABASE_URL if set)
   admin create --username NAME --role ROLE [--display-name NAME]
                                  create a local user with TOTP; the password is read
                                  from ZENITDECK_ADMIN_PASSWORD or prompted for
@@ -223,9 +225,16 @@ func (e *env) serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if dbconn.Separate(cfg.DB) {
+		// Migrations and TimescaleDB policies need the owner of the schema;
+		// the panel itself then runs with the runtime role.
+		if err := dbconn.Migrate(ctx, cfg, log); err != nil {
+			return err
+		}
+	}
 	app, err := server.New(ctx, cfg, log)
 	if err != nil {
-		return err
+		return runtimeRoleHint(cfg, err)
 	}
 	defer app.Close()
 	// SIGHUP reloads the action signing keys at once (after "keys rotate").
@@ -259,16 +268,33 @@ func (e *env) migrate(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if dbconn.Separate(cfg.DB) {
+		if err := dbconn.Migrate(ctx, cfg, log); err != nil {
+			return err
+		}
+		fmt.Fprintln(e.stdout, "migrations applied (migration role; runtime role granted DML privileges)")
+		return nil
+	}
 	pool, err := server.OpenPool(ctx, cfg.DB)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
 	if err := server.Migrate(ctx, pool, log); err != nil {
-		return err
+		return runtimeRoleHint(cfg, err)
 	}
 	fmt.Fprintln(e.stdout, "migrations applied")
 	return nil
+}
+
+// runtimeRoleHint explains a permission error of a runtime role without DDL
+// privileges: pending migrations or changed TimescaleDB policies (metrics
+// retention) need the migration role.
+func runtimeRoleHint(cfg config.Config, err error) error {
+	if !dbconn.InsufficientPrivilege(err) || dbconn.Separate(cfg.DB) {
+		return err
+	}
+	return fmt.Errorf("%w (the database role of ZENITDECK_DATABASE_URL may not change the schema: run \"zenitdeck-panel migrate\" with %s set to the owner role, e.g. zenitdeck-panelctl migrate; docs/INSTALL.md 3.3)", err, dbconn.MigrationEnv)
 }
 
 func (e *env) admin(ctx context.Context, args []string) error {

@@ -13,14 +13,20 @@
 #   zenitdeck-panelctl check
 #   zenitdeck-panelctl releases import --fingerprint sha256:<hex> /path/to/zenitdeck-agent-releases-<version>.tar.gz
 #
+# "migrate" and "check" also load /etc/zenitdeck/migrate.env (root only, if present):
+# ZENITDECK_MIGRATION_DATABASE_URL of the role that owns the schema; the service
+# itself runs with the DML-only role of panel.env (docs/INSTALL.md 3.3).
+#
 # Environment overrides (rarely needed): ZENITDECK_PANEL_BIN, ZENITDECK_CONFIG,
-# ZENITDECK_ENV_FILE, ZENITDECK_USER. ZENITDECK_ADMIN_PASSWORD is passed on to
-# "admin create" (automation only; otherwise the password is prompted for).
+# ZENITDECK_ENV_FILE, ZENITDECK_MIGRATION_ENV_FILE, ZENITDECK_USER.
+# ZENITDECK_ADMIN_PASSWORD is passed on to "admin create" (automation only;
+# otherwise the password is prompted for).
 set -euo pipefail
 
 bin=${ZENITDECK_PANEL_BIN:-/usr/local/bin/zenitdeck-panel}
 config=${ZENITDECK_CONFIG:-/etc/zenitdeck/panel.json}
 envfile=${ZENITDECK_ENV_FILE:-/etc/zenitdeck/panel.env}
+migenv=${ZENITDECK_MIGRATION_ENV_FILE:-/etc/zenitdeck/migrate.env}
 user=${ZENITDECK_USER:-zenitdeck}
 
 die() {
@@ -29,7 +35,7 @@ die() {
 }
 
 [ "$#" -gt 0 ] || {
-	sed -n '2,15p' "$0" >&2
+	sed -n '2,24p' "$0" >&2
 	exit 2
 }
 [ "$(id -u)" -eq 0 ] || die "must run as root (sudo zenitdeck-panelctl ...)"
@@ -53,6 +59,13 @@ props=(
 if [ -f "$envfile" ]; then
 	props+=(--property=EnvironmentFile="$envfile")
 fi
+# The schema owner's URL only for the commands that need it. systemd reads the file
+# as root, so it stays unreadable for the panel user.
+case "$1" in
+migrate | check)
+	[ ! -f "$migenv" ] || props+=(--property=EnvironmentFile="$migenv")
+	;;
+esac
 # Non-interactive "admin create": systemd-run copies the value of a bare
 # --setenv=NAME from its own environment, so the password never reaches argv.
 if [ -n "${ZENITDECK_ADMIN_PASSWORD:-}" ]; then

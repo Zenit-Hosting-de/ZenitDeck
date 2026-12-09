@@ -66,9 +66,37 @@ echo "[$image] first installation"
 inst --public-url https://deck.example.test --with-local-db --key-fingerprint "$fp" \
 	--behind-proxy "$@"
 docker exec "$name" systemctl is-active zenitdeck-panel
-docker exec "$name" stat -c '%a %U:%G %n' /etc/zenitdeck/panel.env /etc/zenitdeck/master.key /etc/zenitdeck/release-key.fingerprint
-docker exec "$name" grep -c '^ZENITDECK_DATABASE_URL=postgres://zenitdeck:' /etc/zenitdeck/panel.env
-docker exec "$name" zenitdeck-panelctl check
+docker exec "$name" stat -c '%a %U:%G %n' /etc/zenitdeck/panel.env /etc/zenitdeck/master.key /etc/zenitdeck/release-key.fingerprint \
+	/etc/zenitdeck/migrate.env
+# Separate database roles (docs/INSTALL.md 3.3): the service runs as zenitdeck_app (DML
+# only), the owner zenitdeck is only in the root-only migrate.env.
+docker exec "$name" grep -c '^ZENITDECK_DATABASE_URL=postgres://zenitdeck_app:' /etc/zenitdeck/panel.env
+docker exec "$name" grep -c '^ZENITDECK_MIGRATION_DATABASE_URL=postgres://zenitdeck:' /etc/zenitdeck/migrate.env
+[ "$(docker exec "$name" stat -c '%a %U:%G' /etc/zenitdeck/migrate.env)" = "600 root:root" ] || {
+	echo "[$image] FAIL: migrate.env is not 0600 root:root" >&2
+	exit 1
+}
+if docker exec "$name" grep -q MIGRATION /etc/zenitdeck/panel.env; then
+	echo "[$image] FAIL: the owner URL is in panel.env" >&2
+	exit 1
+fi
+docker exec "$name" zenitdeck-panelctl check | tee "$work/check.log"
+grep -q 'database roles .*DML privileges only' "$work/check.log" || {
+	echo "[$image] FAIL: check does not confirm the DML-only runtime role" >&2
+	exit 1
+}
+# The runtime role must not change the schema; the owner owns every table.
+if docker exec "$name" sh -c 'psql -X "$(sed -n "s/^ZENITDECK_DATABASE_URL=//p" /etc/zenitdeck/panel.env)" -c "CREATE TABLE evil (id int)"' 2>/dev/null; then
+	echo "[$image] FAIL: the runtime role may create tables" >&2
+	exit 1
+fi
+owners=$(docker exec "$name" runuser -u postgres -- psql -X -d zenitdeck -Atc \
+	"SELECT string_agg(DISTINCT tableowner, ',') FROM pg_tables WHERE schemaname = 'public'")
+[ "$owners" = zenitdeck ] || {
+	echo "[$image] FAIL: table owners $owners" >&2
+	exit 1
+}
+docker exec "$name" zenitdeck-panel-backup --dest /var/backups/zenitdeck-test >/dev/null
 docker exec "$name" test ! -e /etc/zenitdeck/.admin-pending
 
 echo "[$image] second run (pinned key, no flags besides --from-dir): must be idempotent"

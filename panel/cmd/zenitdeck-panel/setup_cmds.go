@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/config"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/dbconn"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/server"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/setup"
 )
@@ -26,16 +27,23 @@ const setupUsage = `  init --public-url URL [--behind-proxy | --tls-cert FILE --
        [--agent-endpoint HOST:PORT] [--trusted-proxy CIDR]...
                                  write panel.json, panel.env and a new master key and
                                  create the releases directory; existing files are kept
-                                 (the database URL is taken from ZENITDECK_DATABASE_URL)
+                                 (the database URL is taken from ZENITDECK_DATABASE_URL; an
+                                 optional ZENITDECK_MIGRATION_DATABASE_URL of the schema
+                                 owner goes to migrate.env, mode 0600)
   healthcheck [--url URL] [--timeout 5s]
                                  probe GET /healthz of the local panel (container health)
-  check [--env-file FILE] [--skip-db]
+  check [--env-file FILE] [--migration-env-file FILE] [--skip-db]
                                  installation preflight: permissions, master key, TLS,
-                                 releases, PostgreSQL/TimescaleDB and schema version
+                                 releases, PostgreSQL/TimescaleDB, schema version and the
+                                 migration/runtime database roles
 `
 
 // defaultEnvPath is the EnvironmentFile of the systemd installation.
 const defaultEnvPath = "/etc/zenitdeck/panel.env"
+
+// defaultMigrationEnvPath holds ZENITDECK_MIGRATION_DATABASE_URL of the
+// systemd installation (root only, loaded by zenitdeck-panelctl).
+const defaultMigrationEnvPath = "/etc/zenitdeck/migrate.env"
 
 // placeholderDatabaseURL lets commands that do not touch the database load
 // the configuration without ZENITDECK_DATABASE_URL.
@@ -87,6 +95,7 @@ func (e *env) initCmd(args []string) error {
 	o.TrustedProxies = proxies
 	o.ConfigPath = e.configPath
 	o.DatabaseURL = e.getenv("ZENITDECK_DATABASE_URL")
+	o.MigrationDatabaseURL = e.getenv(dbconn.MigrationEnv)
 	if *owner == "" {
 		*owner = *group
 	}
@@ -164,6 +173,7 @@ func (e *env) healthcheck(ctx context.Context, args []string) error {
 func (e *env) check(ctx context.Context, args []string) error {
 	fs := e.newFlagSet("check")
 	envPath := fs.String("env-file", "", "environment file whose permissions are checked (default "+defaultEnvPath+" if present)")
+	migEnvPath := fs.String("migration-env-file", "", "file with "+dbconn.MigrationEnv+" whose permissions are checked (default "+defaultMigrationEnvPath+" if present)")
 	skipDB := fs.Bool("skip-db", false, "do not connect to the database")
 	if err := e.parse(fs, args); err != nil {
 		return err
@@ -180,13 +190,18 @@ func (e *env) check(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	o := setup.CheckOptions{EnvPath: *envPath}
+	o := setup.CheckOptions{EnvPath: *envPath, MigrationEnvPath: *migEnvPath}
 	if _, err := os.Stat(e.configPath); err == nil {
 		o.ConfigPath = e.configPath
 	}
 	if o.EnvPath == "" {
 		if _, err := os.Stat(defaultEnvPath); err == nil {
 			o.EnvPath = defaultEnvPath
+		}
+	}
+	if o.MigrationEnvPath == "" {
+		if _, err := os.Stat(defaultMigrationEnvPath); err == nil {
+			o.MigrationEnvPath = defaultMigrationEnvPath
 		}
 	}
 	findings := setup.CheckFiles(cfg, o)
@@ -198,6 +213,7 @@ func (e *env) check(ctx context.Context, args []string) error {
 			findings = append(findings, setup.Finding{Level: setup.LevelError, Check: "database", Message: err.Error()})
 		} else {
 			findings = append(findings, setup.CheckDatabase(cctx, pool)...)
+			findings = append(findings, checkRoles(cctx, cfg, pool)...)
 			pool.Close()
 		}
 	}
@@ -208,4 +224,18 @@ func (e *env) check(ctx context.Context, args []string) error {
 		return errors.New("preflight found errors")
 	}
 	return nil
+}
+
+// checkRoles checks the migration/runtime role separation; the migration
+// role is only connected when ZENITDECK_MIGRATION_DATABASE_URL is set.
+func checkRoles(ctx context.Context, cfg config.Config, runtime setup.Row) []setup.Finding {
+	if !dbconn.Separate(cfg.DB) {
+		return setup.CheckRoles(ctx, runtime, nil)
+	}
+	mig, err := dbconn.Open(ctx, cfg.DB.MigrationURL, 1)
+	if err != nil {
+		return []setup.Finding{{Level: setup.LevelError, Check: "database roles", Message: "migration role (" + dbconn.MigrationEnv + "): " + err.Error()}}
+	}
+	defer mig.Close()
+	return setup.CheckRoles(ctx, runtime, mig)
 }

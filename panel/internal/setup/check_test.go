@@ -145,6 +145,18 @@ func TestCheckFiles(t *testing.T) {
 			_ = os.WriteFile(f.o.EnvPath, []byte("X=1\n"), 0o660)
 			_ = os.Chmod(f.o.EnvPath, 0o660)
 		}, "environment file", LevelError, "group write"},
+		{"migration env root only", func(t *testing.T, f *fixture) {
+			f.o.MigrationEnvPath = filepath.Join(f.dir, "migrate.env")
+			_ = os.WriteFile(f.o.MigrationEnvPath, []byte("X=1\n"), 0o600)
+		}, "migration env", LevelOK, "migrate.env"},
+		{"migration env group readable", func(t *testing.T, f *fixture) {
+			f.o.MigrationEnvPath = filepath.Join(f.dir, "migrate.env")
+			_ = os.WriteFile(f.o.MigrationEnvPath, []byte("X=1\n"), 0o640)
+			_ = os.Chmod(f.o.MigrationEnvPath, 0o640)
+		}, "migration env", LevelWarn, "expected 0600"},
+		{"migration env missing", func(t *testing.T, f *fixture) {
+			f.o.MigrationEnvPath = filepath.Join(f.dir, "nope.env")
+		}, "migration env", LevelError, "no such file"},
 		{"config world writable", func(t *testing.T, f *fixture) {
 			f.o.ConfigPath = filepath.Join(f.dir, "panel.json")
 			_ = os.WriteFile(f.o.ConfigPath, []byte("{}"), 0o600)

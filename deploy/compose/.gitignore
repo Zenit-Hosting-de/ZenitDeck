@@ -5,3 +5,4 @@
 /.env
 /tls/
 /import/
+/initdb/

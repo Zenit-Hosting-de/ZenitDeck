@@ -45,6 +45,20 @@ func TestLoad(t *testing.T) {
 				}
 			}},
 		{name: "unknown field", env: base, file: `{"nope":1}`, wantErr: true},
+		{name: "migration url from env only", env: map[string]string{"ZENITDECK_DATABASE_URL": "postgres://app@db/zd",
+			"ZENITDECK_MIGRATION_DATABASE_URL": "postgres://owner@db/zd"},
+			check: func(t *testing.T, c Config) {
+				if c.DB.URL != "postgres://app@db/zd" || c.DB.MigrationURL != "postgres://owner@db/zd" {
+					t.Fatalf("database %+v", c.DB)
+				}
+			}},
+		{name: "no migration url by default", env: base, check: func(t *testing.T, c Config) {
+			if c.DB.MigrationURL != "" {
+				t.Fatalf("migration url %q", c.DB.MigrationURL)
+			}
+		}},
+		// The owner password never belongs into panel.json.
+		{name: "migration url in file", env: base, file: `{"database":{"migration_url":"postgres://owner@db/zd"}}`, wantErr: true},
 		{name: "missing database", env: map[string]string{}, wantErr: true},
 		{name: "bad duration", env: base, file: `{"auth":{"session_max_age":5}}`, wantErr: true},
 		{name: "bad public url", env: base, file: `{"public_url":"deck"}`, wantErr: true},

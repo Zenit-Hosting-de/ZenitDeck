@@ -15,7 +15,9 @@
 # Usage (as root; zenitdeck-panel-backup.timer runs it daily):
 #   zenitdeck-panel-backup [--dest DIR] [--keep N] [--with-releases]
 #
-# The database URL is read from ZENITDECK_DATABASE_URL in /etc/zenitdeck/panel.env.
+# The database URL is read from ZENITDECK_MIGRATION_DATABASE_URL in
+# /etc/zenitdeck/migrate.env (schema owner) if present, else from
+# ZENITDECK_DATABASE_URL in /etc/zenitdeck/panel.env.
 # pg_dump must have the same or a newer major version than the server.
 set -euo pipefail
 umask 077
@@ -25,6 +27,7 @@ keep=14
 with_releases=0
 conf_dir=${ZENITDECK_CONF_DIR:-/etc/zenitdeck}
 envfile=${ZENITDECK_ENV_FILE:-$conf_dir/panel.env}
+migenv=${ZENITDECK_MIGRATION_ENV_FILE:-$conf_dir/migrate.env}
 bin=${ZENITDECK_PANEL_BIN:-/usr/local/bin/zenitdeck-panel}
 
 die() {
@@ -37,7 +40,7 @@ while [ "$#" -gt 0 ]; do
 	--dest) [ "$#" -ge 2 ] || die "--dest needs a value"; dest=$2; shift 2 ;;
 	--keep) [ "$#" -ge 2 ] || die "--keep needs a value"; keep=$2; shift 2 ;;
 	--with-releases) with_releases=1; shift ;;
-	-h | --help) sed -n '2,22p' "$0"; exit 0 ;;
+	-h | --help) sed -n '2,24p' "$0"; exit 0 ;;
 	*) die "unknown option $1" ;;
 	esac
 done
@@ -53,7 +56,13 @@ command -v psql >/dev/null 2>&1 || die "psql not found"
 [ -r "$envfile" ] || die "$envfile not readable"
 
 # Read only the database URL; the env file is never sourced as shell code.
-db_url=$(sed -n 's/^ZENITDECK_DATABASE_URL=//p' "$envfile" | tail -n 1)
+# The schema owner (separate migration role, docs/INSTALL.md 3.3) if configured,
+# otherwise the panel role. Only the URL is read; the files are never sourced.
+db_url=""
+if [ -r "$migenv" ]; then
+	db_url=$(sed -n 's/^ZENITDECK_MIGRATION_DATABASE_URL=//p' "$migenv" | tail -n 1)
+fi
+[ -n "$db_url" ] || db_url=$(sed -n 's/^ZENITDECK_DATABASE_URL=//p' "$envfile" | tail -n 1)
 db_url=${db_url#\"}
 db_url=${db_url%\"}
 [ -n "$db_url" ] || die "ZENITDECK_DATABASE_URL is not set in $envfile"

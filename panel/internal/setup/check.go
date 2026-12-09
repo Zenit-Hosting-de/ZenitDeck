@@ -45,6 +45,9 @@ type CheckOptions struct {
 	ConfigPath string
 	// EnvPath is the EnvironmentFile to check ("" skips the check).
 	EnvPath string
+	// MigrationEnvPath is the root-only file with
+	// ZENITDECK_MIGRATION_DATABASE_URL ("" skips the check).
+	MigrationEnvPath string
 	// Now is the clock for certificate expiry (nil: time.Now).
 	Now func() time.Time
 }
@@ -74,6 +77,16 @@ func CheckFiles(cfg config.Config, o CheckOptions) []Finding {
 	}
 	if o.EnvPath != "" {
 		checkSecretFile(add, "environment file", o.EnvPath)
+	}
+	if o.MigrationEnvPath != "" {
+		// The owner's password: not for the panel's group (docs/INSTALL.md 3.3).
+		if fi, err := os.Stat(o.MigrationEnvPath); err != nil {
+			add(LevelError, "migration env", "%v", err)
+		} else if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+			add(LevelWarn, "migration env", "%s has mode %04o; expected 0600 root:root (it holds the password of the schema owner)", o.MigrationEnvPath, perm)
+		} else {
+			add(LevelOK, "migration env", "%s", o.MigrationEnvPath)
+		}
 	}
 
 	// Master key.
@@ -247,6 +260,82 @@ func CheckDatabase(ctx context.Context, db Row) []Finding {
 		add(LevelWarn, "schema", "schema version %d, this binary applies migrations up to %d on start (take a backup first)", *have, want)
 	default:
 		add(LevelOK, "schema", "schema version %d", *have)
+	}
+	return out
+}
+
+// CheckRoles checks the separation of the role that owns the schema and
+// migrates from the runtime role (docs/INSTALL.md 3.3). migrator is nil
+// without ZENITDECK_MIGRATION_DATABASE_URL (one role does both). It only
+// reads.
+func CheckRoles(ctx context.Context, runtime, migrator Row) []Finding {
+	var out []Finding
+	add := func(l Level, format string, args ...any) {
+		out = append(out, Finding{Level: l, Check: "database roles", Message: fmt.Sprintf(format, args...)})
+	}
+	var (
+		role                    string
+		super, ddlSchema, ddlDB bool
+		owned                   int
+	)
+	err := runtime.QueryRow(ctx, `SELECT current_user, (SELECT rolsuper FROM pg_roles WHERE rolname = current_user),
+		has_schema_privilege(current_schema(), 'CREATE'), has_database_privilege(current_database(), 'CREATE'),
+		(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		 WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p', 'v', 'm') AND pg_has_role(current_user, c.relowner, 'MEMBER'))`).
+		Scan(&role, &super, &ddlSchema, &ddlDB, &owned)
+	if err != nil {
+		add(LevelError, "runtime role: %v", err)
+		return out
+	}
+	if migrator == nil {
+		if super {
+			add(LevelWarn, "the panel connects as superuser %s: use a role that owns only the panel database (docs/INSTALL.md 3.3)", role)
+		} else {
+			add(LevelOK, "%s owns the schema and migrates (one role; a separate migration role is optional, docs/INSTALL.md 3.3)", role)
+		}
+		return out
+	}
+	var mig string
+	if err := migrator.QueryRow(ctx, `SELECT current_user`).Scan(&mig); err != nil {
+		add(LevelError, "migration role (ZENITDECK_MIGRATION_DATABASE_URL): %v", err)
+		return out
+	}
+	if mig == role {
+		add(LevelWarn, "ZENITDECK_MIGRATION_DATABASE_URL and ZENITDECK_DATABASE_URL use the same role %s: the runtime role keeps DDL privileges", role)
+		return out
+	}
+	var problems []string
+	if super {
+		problems = append(problems, "is a superuser")
+	}
+	if owned > 0 {
+		// Owner or member of the owner role (SET ROLE, inherited privileges):
+		// either way it can alter and drop the tables.
+		problems = append(problems, fmt.Sprintf("owns (or is a member of the owner of) %d tables", owned))
+	}
+	if ddlSchema {
+		problems = append(problems, "may CREATE in the schema")
+	}
+	if ddlDB {
+		problems = append(problems, "may CREATE schemas in the database")
+	}
+	if len(problems) > 0 {
+		add(LevelWarn, "runtime role %s %s: it should have DML privileges only (docs/INSTALL.md 3.3)", role, strings.Join(problems, ", "))
+	}
+	// Tables of the migration role the runtime role cannot use: missing
+	// grants (fixed by "zenitdeck-panel migrate").
+	var missing int
+	err = migrator.QueryRow(ctx, `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p', 'v', 'm') AND c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+		  AND NOT (has_table_privilege($1, c.oid, 'SELECT') AND (c.relname = 'goose_db_version' OR (has_table_privilege($1, c.oid, 'INSERT')
+		       AND (c.relname = 'audit_log' OR (has_table_privilege($1, c.oid, 'UPDATE') AND has_table_privilege($1, c.oid, 'DELETE'))))))`, role).Scan(&missing)
+	switch {
+	case err != nil:
+		add(LevelError, "migration role: %v", err)
+	case missing > 0:
+		add(LevelWarn, "runtime role %s lacks privileges on %d tables: run \"zenitdeck-panel migrate\" with ZENITDECK_MIGRATION_DATABASE_URL", role, missing)
+	case len(problems) == 0:
+		add(LevelOK, "runtime role %s has DML privileges only; migrations as %s", role, mig)
 	}
 	return out
 }

@@ -24,13 +24,18 @@ services:
       POSTGRES_PASSWORD_FILE: /run/secrets/db_password
     secrets:
       - db_password
+      - db_app_password
     volumes:
       - db:/var/lib/postgresql/data
+      # Creates the panel's runtime role zenitdeck_app on the first start (setup.sh).
+      - ./initdb/10-zenitdeck-app-role.sh:/docker-entrypoint-initdb.d/100-zenitdeck-app-role.sh:ro
     networks:
       - internal
     shm_size: 256mb
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "zenitdeck", "-d", "zenitdeck"]
+      # Over TCP: the temporary server of the first initialization (initdb scripts,
+      # e.g. the zenitdeck_app role) only listens on the socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "zenitdeck", "-d", "zenitdeck"]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -43,7 +48,9 @@ services:
       db:
         condition: service_healthy
     command: ["serve", "--config", "/etc/zenitdeck/panel.json"]
-    # ZENITDECK_DATABASE_URL (contains the database password, mode 0600).
+    # ZENITDECK_DATABASE_URL (runtime role zenitdeck_app, DML only) and
+    # ZENITDECK_MIGRATION_DATABASE_URL (owner zenitdeck, migrations at start);
+    # they contain the database passwords (mode 0600).
     env_file:
       - ./panel.env
     environment:
@@ -86,6 +93,8 @@ secrets:
   # Written by setup.sh: mode 0400, owned by the container user that reads it.
   db_password:
     file: ./secrets/db_password
+  db_app_password:
+    file: ./secrets/db_app_password
   master_key:
     file: ./secrets/master_key
 

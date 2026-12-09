@@ -8,7 +8,10 @@
 #   - an empty database owned by the panel role (same role name as at backup time),
 #     with the TimescaleDB extension created by a superuser if the dump contains it
 #     (same extension version as in meta.txt),
-#   - ZENITDECK_DATABASE_URL in /etc/zenitdeck/panel.env pointing to that database,
+#   - ZENITDECK_DATABASE_URL in /etc/zenitdeck/panel.env pointing to that database
+#     (with separate roles, docs/INSTALL.md 3.3: ZENITDECK_MIGRATION_DATABASE_URL in
+#     /etc/zenitdeck/migrate.env names the owner, and both roles exist under the
+#     same names as at backup time),
 #   - the panel stopped (the script stops it with --stop),
 #   - for TimescaleDB: ZENITDECK_RESTORE_ADMIN_URL in the environment, a connection
 #     string of a superuser to the TARGET database (timescaledb_pre_restore() and
@@ -26,6 +29,7 @@ umask 077
 
 conf_dir=${ZENITDECK_CONF_DIR:-/etc/zenitdeck}
 envfile=${ZENITDECK_ENV_FILE:-$conf_dir/panel.env}
+migenv=${ZENITDECK_MIGRATION_ENV_FILE:-$conf_dir/migrate.env}
 yes=0 stop=0 dir=""
 
 die() {
@@ -36,7 +40,7 @@ while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--yes) yes=1; shift ;;
 	--stop) stop=1; shift ;;
-	-h | --help) sed -n '2,26p' "$0"; exit 0 ;;
+	-h | --help) sed -n '2,29p' "$0"; exit 0 ;;
 	-*) die "unknown option $1" ;;
 	*) [ -z "$dir" ] || die "only one backup directory"; dir=$1; shift ;;
 	esac
@@ -61,7 +65,13 @@ if systemctl is-active --quiet zenitdeck-panel 2>/dev/null; then
 	systemctl stop zenitdeck-panel
 fi
 
-db_url=$(sed -n 's/^ZENITDECK_DATABASE_URL=//p' "$envfile" | tail -n 1)
+# The schema owner (separate migration role, docs/INSTALL.md 3.3) if configured,
+# otherwise the panel role. Only the URL is read; the files are never sourced.
+db_url=""
+if [ -r "$migenv" ]; then
+	db_url=$(sed -n 's/^ZENITDECK_MIGRATION_DATABASE_URL=//p' "$migenv" | tail -n 1)
+fi
+[ -n "$db_url" ] || db_url=$(sed -n 's/^ZENITDECK_DATABASE_URL=//p' "$envfile" | tail -n 1)
 db_url=${db_url#\"}
 db_url=${db_url%\"}
 [ -n "$db_url" ] || die "ZENITDECK_DATABASE_URL is not set in $envfile"
@@ -106,7 +116,8 @@ if [ "$restoring" -eq 1 ]; then
 	# role must exist under the same name as at backup time).
 	restore_args=(--dbname="$admin_url")
 else
-	# Plain PostgreSQL: restore as the panel role, which then owns every object.
+	# Plain PostgreSQL: restore as the panel role (the schema owner with separate
+	# roles), which then owns every object.
 	restore_args=(--no-owner --dbname="$db_url")
 fi
 pg_restore --no-password --exit-on-error --use-list="$list" "${restore_args[@]}" "$dir/panel.dump" ||
@@ -114,4 +125,4 @@ pg_restore --no-password --exit-on-error --use-list="$list" "${restore_args[@]}"
 post
 restoring=0
 printf 'database restored from %s\n' "$dir"
-printf 'next: zenitdeck-panelctl audit verify && zenitdeck-panelctl check && systemctl start zenitdeck-panel\n'
+printf 'next: zenitdeck-panelctl migrate && zenitdeck-panelctl audit verify && zenitdeck-panelctl check && systemctl start zenitdeck-panel\n'

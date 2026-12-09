@@ -18,10 +18,13 @@
 # Options:
 #   --public-url URL         public https URL of the panel (first installation)
 #   --with-local-db          install PostgreSQL 16 + TimescaleDB on this VM from the
-#                            vendor repositories (PGDG, Timescale) and create role,
-#                            database and a random password (Debian 12, Ubuntu 22.04/
-#                            24.04, RHEL/Rocky/Alma 9). Otherwise the database URL comes
-#                            from ZENITDECK_DATABASE_URL in the environment.
+#                            vendor repositories (PGDG, Timescale) and create the
+#                            database, its owner zenitdeck (migrations, URL in the
+#                            root-only migrate.env) and the runtime role zenitdeck_app
+#                            (DML only, panel.env), with random passwords (Debian 12,
+#                            Ubuntu 22.04/24.04, RHEL/Rocky/Alma 9). Otherwise the
+#                            database URL comes from ZENITDECK_DATABASE_URL (optionally
+#                            ZENITDECK_MIGRATION_DATABASE_URL, docs/INSTALL.md 3.3).
 #   --caddy                  install Caddy (official repository) as TLS reverse proxy
 #                            with an automatic Let's Encrypt certificate
 #   --acme-email ADDR        contact address for Let's Encrypt (with --caddy, optional)
@@ -61,7 +64,7 @@ readonly CONF_DIR=/etc/zenitdeck
 readonly STATE_DIR=/var/lib/zenitdeck
 readonly RELEASES_DIR=$STATE_DIR/releases
 readonly SVC_USER=zenitdeck
-readonly DB_NAME=zenitdeck DB_ROLE=zenitdeck PG_MAJOR=16
+readonly DB_NAME=zenitdeck DB_ROLE=zenitdeck DB_APP_ROLE=zenitdeck_app PG_MAJOR=16
 readonly GITHUB_API=${ZENITDECK_GITHUB_API:-https://api.github.com}
 
 # Vendor repository signing keys (primary key fingerprints, as published by the
@@ -521,6 +524,11 @@ pg_bin="" pg_port=5432
 psql_su() { # psql_su ARGS...: psql as the postgres superuser over the local socket
 	(cd / && runuser -u postgres -- "$pg_bin/psql" -X -q -v ON_ERROR_STOP=1 -p "$pg_port" "$@")
 }
+set_role_password() { # set_role_password ROLE PASSWORD: create the login role or set its password
+	local verb=CREATE
+	[ "$(psql_su -d postgres -Atc "SELECT 1 FROM pg_roles WHERE rolname = '$1'")" = 1 ] && verb=ALTER
+	printf "%s ROLE %s LOGIN PASSWORD '%s';\n" "$verb" "$1" "$2" | psql_su -d postgres -f - >/dev/null
+}
 setup_local_db() {
 	[ -r /etc/os-release ] || die "--with-local-db: /etc/os-release missing"
 	local id ver codename like
@@ -606,15 +614,22 @@ repo_gpgcheck=1"
 		;;
 	esac
 
-	local env_has_url=0
+	local env_has_url=0 two_roles=0
 	grep -Eq '^ZENITDECK_DATABASE_URL=.+' "$CONF_DIR/panel.env" 2>/dev/null && env_has_url=1
 	if [ "$env_has_url" -eq 0 ]; then
-		# New random password; the statement goes through stdin, not the process list.
-		local pw verb=CREATE
+		# Two roles (docs/INSTALL.md 3.3): $DB_ROLE owns the database and applies the
+		# migrations (migrate.env, root only), $DB_APP_ROLE is the panel's runtime role
+		# with DML privileges only (granted by "zenitdeck-panel migrate").
+		# New random passwords; the statements go through stdin, not the process list.
+		local pw app_pw
 		pw=$(openssl rand -hex 24)
-		[ "$(psql_su -d postgres -Atc "SELECT 1 FROM pg_roles WHERE rolname = '$DB_ROLE'")" = 1 ] && verb=ALTER
-		printf "%s ROLE %s LOGIN PASSWORD '%s';\n" "$verb" "$DB_ROLE" "$pw" | psql_su -d postgres -f - >/dev/null
-		db_url="postgres://$DB_ROLE:$pw@127.0.0.1:$pg_port/$DB_NAME?sslmode=disable"
+		app_pw=$(openssl rand -hex 24)
+		set_role_password "$DB_ROLE" "$pw"
+		set_role_password "$DB_APP_ROLE" "$app_pw"
+		mig_url="postgres://$DB_ROLE:$pw@127.0.0.1:$pg_port/$DB_NAME?sslmode=disable"
+		mig_new=1
+		db_url="postgres://$DB_APP_ROLE:$app_pw@127.0.0.1:$pg_port/$DB_NAME?sslmode=disable"
+		two_roles=1
 	elif [ "$(psql_su -d postgres -Atc "SELECT 1 FROM pg_roles WHERE rolname = '$DB_ROLE'")" != 1 ]; then
 		warn "$CONF_DIR/panel.env already names a database; the local role $DB_ROLE was not created"
 		return 0
@@ -622,6 +637,13 @@ repo_gpgcheck=1"
 	if [ "$(psql_su -d postgres -Atc "SELECT 1 FROM pg_database WHERE datname = '$DB_NAME'")" != 1 ]; then
 		psql_su -d postgres -c "CREATE DATABASE $DB_NAME OWNER $DB_ROLE ENCODING 'UTF8' LOCALE 'C.UTF-8' TEMPLATE template0"
 		say "created database $DB_NAME"
+	fi
+	if [ "$two_roles" -eq 1 ]; then
+		# Only the two panel roles may connect; the runtime role cannot create schemas
+		# or temporary tables.
+		psql_su -d postgres -c "REVOKE ALL ON DATABASE $DB_NAME FROM PUBLIC" \
+			-c "GRANT CONNECT ON DATABASE $DB_NAME TO $DB_APP_ROLE" >/dev/null
+		psql_su -d postgres -c "ALTER ROLE $DB_APP_ROLE NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" >/dev/null
 	fi
 	# Before the panel's first migration: the migrations decide once between
 	# hypertables and plain tables.
@@ -631,6 +653,18 @@ repo_gpgcheck=1"
 	say "PostgreSQL $PG_MAJOR with TimescaleDB ready (127.0.0.1:$pg_port, database $DB_NAME)"
 }
 
+set_migration_env() { # write ZENITDECK_MIGRATION_DATABASE_URL into migrate.env (root only)
+	local f=$CONF_DIR/migrate.env
+	{
+		printf '# ZenitDeck schema owner, written by install-panel.sh. Mode 0600 root:root.\n'
+		printf '# Only "zenitdeck-panelctl migrate|check" and the backup load it; the panel service\n'
+		printf '# runs with ZENITDECK_DATABASE_URL (panel.env), a role with DML privileges only.\n'
+		printf 'ZENITDECK_MIGRATION_DATABASE_URL=%s\n' "$mig_url"
+	} >"$work/migrate.env"
+	install -m 0600 -o root -g root "$work/migrate.env" "$f.new"
+	mv -f -- "$f.new" "$f"
+	say "migration role URL written to $f"
+}
 set_env_url() { # write ZENITDECK_DATABASE_URL into an existing panel.env that lacks it
 	local f=$CONF_DIR/panel.env
 	grep -v '^ZENITDECK_DATABASE_URL=' "$f" >"$work/panel.env" || true
@@ -771,6 +805,8 @@ summary() { # summary [PANEL_JSON]
 	else
 		printf '  Configuration:     %s\n' "$cfg"
 		printf '  Secrets:           %s/panel.env (database URL), %s/master.key\n' "$CONF_DIR" "$CONF_DIR"
+		[ ! -f "$CONF_DIR/migrate.env" ] ||
+			printf '  Schema owner:      %s/migrate.env (root only; the panel runs with a DML-only role)\n' "$CONF_DIR"
 		printf '  Backups:           /var/backups/zenitdeck (daily, zenitdeck-panel-backup.timer)\n'
 		printf '  Logs:              journalctl -u zenitdeck-panel\n'
 	fi
@@ -890,6 +926,7 @@ if [ -n "$tls_cert" ]; then
 fi
 
 db_url=${ZENITDECK_DATABASE_URL:-}
+mig_url=${ZENITDECK_MIGRATION_DATABASE_URL:-} mig_new=0
 [ "$local_db" -eq 0 ] || setup_local_db
 
 pg_major_warning() {
@@ -954,12 +991,18 @@ if [ ! -f "$CONF_DIR/panel.json" ]; then
 	[ -n "$tls_cert" ] && init_args+=(--tls-cert "$tls_cert" --tls-key "$tls_key")
 	# init reads ZENITDECK_DATABASE_URL from the environment (not from argv) and
 	# writes it to panel.env.
-	ZENITDECK_DATABASE_URL=$db_url "$BIN" "${init_args[@]}" >/dev/null
+	# migrate.env is written below (set_migration_env).
+	env -u ZENITDECK_MIGRATION_DATABASE_URL ZENITDECK_DATABASE_URL="$db_url" "$BIN" "${init_args[@]}" >/dev/null
 	say "created $CONF_DIR/panel.json, panel.env and master.key"
 	[ "$no_admin" -eq 1 ] || touch "$admin_pending"
 fi
 if [ -n "$db_url" ] && ! grep -Eq '^ZENITDECK_DATABASE_URL=.+' "$CONF_DIR/panel.env" 2>/dev/null; then
 	set_env_url
+fi
+# Separate migration role: new passwords of --with-local-db, or a
+# ZENITDECK_MIGRATION_DATABASE_URL given for an installation without migrate.env.
+if [ -n "$mig_url" ] && { [ "$mig_new" -eq 1 ] || [ ! -f "$CONF_DIR/migrate.env" ]; }; then
+	set_migration_env
 fi
 write_pin "$CONF_DIR"
 

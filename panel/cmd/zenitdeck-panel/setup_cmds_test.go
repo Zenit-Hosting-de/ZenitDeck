@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/config"
 )
 
 // newTestEnv returns an env with an explicit configuration path.
@@ -23,7 +28,8 @@ func TestInitCmd(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "etc", "panel.json")
 	releases := filepath.Join(dir, "releases")
-	dbURL := "postgres://zenitdeck:secret@127.0.0.1/zenitdeck?sslmode=verify-full"
+	dbURL := "postgres://zenitdeck_app:secret@127.0.0.1/zenitdeck?sslmode=verify-full"
+	migURL := "postgres://zenitdeck:owner@127.0.0.1/zenitdeck?sslmode=verify-full"
 	tests := []struct {
 		name     string
 		args     []string
@@ -38,8 +44,9 @@ func TestInitCmd(t *testing.T) {
 		{name: "plain http refused", args: []string{"--public-url", "http://deck.example.org", "--releases-dir", releases}, wantErr: "https URL"},
 		{name: "unknown group", args: []string{"--public-url", "https://deck.example.org", "--group", "zenitdeck-test-no-such-group"}, wantErr: "zenitdeck-test-no-such-group"},
 		{name: "first run", args: []string{"--public-url", "https://deck.example.org", "--behind-proxy", "--releases-dir", releases},
-			vars:    map[string]string{"ZENITDECK_DATABASE_URL": dbURL},
-			wantOut: []string{"created " + cfgPath, "created " + filepath.Join(dir, "etc", "master.key"), "created " + releases, "admin create"}, notInOut: "set ZENITDECK_DATABASE_URL"},
+			vars: map[string]string{"ZENITDECK_DATABASE_URL": dbURL, "ZENITDECK_MIGRATION_DATABASE_URL": migURL},
+			wantOut: []string{"created " + cfgPath, "created " + filepath.Join(dir, "etc", "master.key"), "created " + filepath.Join(dir, "etc", "migrate.env"),
+				"created " + releases, "admin create"}, notInOut: "set ZENITDECK_DATABASE_URL"},
 		{name: "second run keeps everything", args: []string{"--public-url", "https://deck.example.org", "--releases-dir", releases},
 			wantOut: []string{"kept    " + cfgPath, "kept    " + filepath.Join(dir, "etc", "panel.env"), "set ZENITDECK_DATABASE_URL"}, notInOut: "created"},
 	}
@@ -71,6 +78,10 @@ func TestInitCmd(t *testing.T) {
 	if err != nil || !strings.Contains(string(env), "ZENITDECK_DATABASE_URL="+dbURL+"\n") {
 		t.Fatalf("panel.env: %v\n%s", err, env)
 	}
+	if mig, err := os.ReadFile(filepath.Join(dir, "etc", "migrate.env")); err != nil || !strings.Contains(string(mig), "ZENITDECK_MIGRATION_DATABASE_URL="+migURL+"\n") ||
+		strings.Contains(string(env), migURL) {
+		t.Fatalf("migrate.env: %v\n%s", err, mig)
+	}
 	cfg, err := os.ReadFile(cfgPath)
 	if err != nil || !strings.Contains(string(cfg), `"insecure": true`) || !strings.Contains(string(cfg), `"127.0.0.1:8080"`) {
 		t.Fatalf("panel.json: %v\n%s", err, cfg)
@@ -78,9 +89,10 @@ func TestInitCmd(t *testing.T) {
 
 	// The preflight on the fresh installation reports the missing release.
 	e, stdout, _ := newTestEnv(cfgPath, nil)
-	err = e.check(context.Background(), []string{"--skip-db", "--env-file", filepath.Join(dir, "etc", "panel.env")})
+	err = e.check(context.Background(), []string{"--skip-db", "--env-file", filepath.Join(dir, "etc", "panel.env"),
+		"--migration-env-file", filepath.Join(dir, "etc", "migrate.env")})
 	if err == nil || !strings.Contains(stdout.String(), "[error] releases") || !strings.Contains(stdout.String(), "[ok   ] master key") ||
-		!strings.Contains(stdout.String(), "[ok   ] environment file") {
+		!strings.Contains(stdout.String(), "[ok   ] environment file") || !strings.Contains(stdout.String(), "[ok   ] migration env") {
 		t.Fatalf("check: %v\n%s", err, stdout)
 	}
 }
@@ -124,5 +136,22 @@ func TestHealthcheckCmd(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestRuntimeRoleHint(t *testing.T) {
+	denied := fmt.Errorf("metrics retention: %w", &pgconn.PgError{Code: "42501", Message: "must be owner of hypertable"})
+	single := config.Config{DB: config.DBConfig{URL: "postgres://app@db/zd"}}
+	if err := runtimeRoleHint(single, denied); !strings.Contains(err.Error(), "zenitdeck-panelctl migrate") || !errors.Is(err, denied) {
+		t.Fatalf("hint missing: %v", err)
+	}
+	separate := single
+	separate.DB.MigrationURL = "postgres://owner@db/zd"
+	if err := runtimeRoleHint(separate, denied); err.Error() != denied.Error() {
+		t.Fatalf("hint with a migration role: %v", err)
+	}
+	other := errors.New("connection refused")
+	if err := runtimeRoleHint(single, other); !errors.Is(err, other) || err.Error() != other.Error() {
+		t.Fatalf("hint on other error: %v", err)
 	}
 }

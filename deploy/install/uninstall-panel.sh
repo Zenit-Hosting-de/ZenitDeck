@@ -83,5 +83,6 @@ fi
 cat <<'EOF'
 ==> panel removed. The database was NOT touched. To delete it (irreversible), as superuser:
       DROP DATABASE zenitdeck;
+      DROP ROLE IF EXISTS zenitdeck_app;   -- runtime role of newer --with-local-db installations
       DROP ROLE zenitdeck;
 EOF

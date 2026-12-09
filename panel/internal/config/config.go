@@ -226,6 +226,11 @@ type DBConfig struct {
 	// URL is a libpq connection string. Prefer setting ZENITDECK_DATABASE_URL.
 	URL      string `json:"url"`
 	MaxConns int32  `json:"max_conns"`
+	// MigrationURL optionally names a separate role that owns the schema and
+	// applies the migrations (ZENITDECK_MIGRATION_DATABASE_URL only, never in
+	// panel.json). With it, URL can be a role with DML privileges only; it is
+	// granted them after every migration. Empty: URL migrates as well.
+	MigrationURL string `json:"-"`
 }
 
 // SecretsConfig configures the key encryption key.
@@ -458,6 +463,7 @@ func applyEnv(cfg *Config, getenv func(string) string) {
 		set(&cfg.Telemetry.Listen, "ZENITDECK_TELEMETRY_LISTEN")
 	}
 	set(&cfg.DB.URL, "ZENITDECK_DATABASE_URL")
+	set(&cfg.DB.MigrationURL, "ZENITDECK_MIGRATION_DATABASE_URL")
 	set(&cfg.Secrets.MasterKeyFile, "ZENITDECK_MASTER_KEY_FILE")
 	set(&cfg.Secrets.MasterKey, "ZENITDECK_MASTER_KEY")
 	set(&cfg.ReleasesDir, "ZENITDECK_RELEASES_DIR")
