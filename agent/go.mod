@@ -7,7 +7,7 @@ require (
 	github.com/coreos/go-systemd/v22 v22.8.0
 	github.com/google/go-cmp v0.7.0
 	github.com/zenit-hosting-de/zenitdeck/proto v0.0.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
 )
