@@ -231,6 +231,13 @@ func TestSafeSQLRestoreReaderMySQL(t *testing.T) {
 				"long identifier ending with sql_mode in set",
 				"SET a_very_long_var_sql_mode = 'NO_BACKSLASH_ESCAPES'; SELECT 'it\\'s';",
 			},
+			{
+				"mysqldump footer restores OLD_SQL_MODE and client charset",
+				"/*!40101 SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO' */;\n" +
+					"INSERT INTO t VALUES ('ok');\n" +
+					"/*!40101 SET SQL_MODE=@OLD_SQL_MODE */;\n" +
+					"/*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;\n",
+			},
 		}
 		for _, tc := range valid {
 			t.Run(kind.String()+"/allow/"+tc.name, func(t *testing.T) {
@@ -281,6 +288,9 @@ func TestSafeSQLRestoreReaderMySQL(t *testing.T) {
 			{"truncated sql_mode value fails closed", "SET sql_mode='" + strings.Repeat(" ", 520) + "NO_BACKSLASH_ESCAPES'; SELECT 'x\\'';"},
 			{"set multi assign ansi quotes", "SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='ANSI_QUOTES'; SELECT \"x\\\";"},
 			{"set sql_mode user var", "SET @m = 'NO_BACKSLASH_ESCAPES'; SET sql_mode = @m;"},
+			{"set sql_mode old_sql_mode fails closed on trailing backslash quote", "SET @OLD_SQL_MODE='NO_BACKSLASH_ESCAPES'; SET SQL_MODE=@OLD_SQL_MODE; SELECT 'a\\'\n\\! id\n-- ';"},
+			{"set sql_mode old_sql_mode expression rejected", "SET SQL_MODE=@OLD_SQL_MODE + 1;"},
+			{"set sql_mode old_sql_mode prefix rejected", "SET SQL_MODE=@OLD_SQL_MODE_2;"},
 			{"set sql_mode concat", "SET sql_mode = CONCAT('NO_BACKSLASH', '_ESCAPES');"},
 			{"set sql_mode numeric bitmask", "SET sql_mode = 524288;"},
 			{"set sql_mode hex bitmask", "SET sql_mode = 0x80000;"},

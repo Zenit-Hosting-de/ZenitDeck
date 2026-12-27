@@ -1601,6 +1601,24 @@ func (f *sqlFilterReader) processMySQL() error {
 				f.myPrevIdentChar = false
 				f.emit(b)
 			case '@':
+				if f.myStmtIsSet && f.mySetPhase == 2 {
+					const oldMode = "@OLD_SQL_MODE"
+					if len(avail) < len(oldMode)+1 && !f.eof {
+						return nil
+					}
+					if len(avail) >= len(oldMode) && strings.EqualFold(string(avail[:len(oldMode)]), oldMode) &&
+						(len(avail) == len(oldMode) || !isMyIdentCont(avail[len(oldMode)])) {
+						f.mySawANSIQuotes = true
+						f.mySawNoBackslashEsc = true
+						f.mySetPhase = 3
+						f.myLineStart = false
+						f.myStmtFirst = false
+						f.myInCondVersion = false
+						f.myPrevIdentChar = false
+						f.emitN(len(oldMode))
+						continue
+					}
+				}
 				if f.myStmtIsSet && f.mySetPhase == 0 {
 					if len(avail) < 2 && !f.eof {
 						return nil

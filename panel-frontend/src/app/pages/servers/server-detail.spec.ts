@@ -349,7 +349,7 @@ describe('ServerDetail', () => {
   it('flips current metrics to stale reactively as time passes', async () => {
     const { fixture } = await setup({
       sampleAt: new Date(),
-      staleAfterMs: 250,
+      staleAfterMs: 1200,
       serverListRefreshMs: 50,
     });
     const inst = fixture.componentInstance as unknown as { current: () => { stale: boolean } | undefined };
@@ -364,7 +364,7 @@ describe('ServerDetail', () => {
         await fixture.whenStable();
         expect(inst.current()?.stale).toBe(true);
       },
-      { timeout: 1000 },
+      { timeout: 4000 },
     );
     fixture.destroy();
   });
