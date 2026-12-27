@@ -42,6 +42,7 @@ func (s *Store) GetOrCreate(ctx context.Context, name string, generate func() ([
 	if err != nil {
 		return nil, fmt.Errorf("generate %s: %w", name, err)
 	}
+	defer clear(plain)
 	sealed, err := s.sealer.Seal(plain, aad(name))
 	if err != nil {
 		return nil, err

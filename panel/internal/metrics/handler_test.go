@@ -7,12 +7,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
@@ -221,5 +224,61 @@ func TestHandlerWatchLatest(t *testing.T) {
 		if s.Receive() || connect.CodeOf(s.Err()) != connect.CodeInvalidArgument {
 			t.Fatalf("invalid id: %v", s.Err())
 		}
+	}
+}
+
+func TestHandlerWatchLatestLimits(t *testing.T) {
+	fs := &fakeStore{}
+	t.Run("nil hub returns unavailable", func(t *testing.T) {
+		client := newTestClient(t, NewHandler(fs, nil, DefaultConfig(), discardLogger()))
+		s, err := client.WatchLatest(context.Background(), connect.NewRequest(&apiv1.WatchLatestRequest{}))
+		if err != nil {
+			if connect.CodeOf(err) != connect.CodeUnavailable {
+				t.Fatalf("err = %v, want unavailable", err)
+			}
+			return
+		}
+		defer s.Close()
+		if s.Receive() || connect.CodeOf(s.Err()) != connect.CodeUnavailable {
+			t.Fatalf("err = %v, want unavailable", s.Err())
+		}
+	})
+
+	t.Run("subscriber cap returns resource exhausted", func(t *testing.T) {
+		hub := NewHubWithMax(4, 1, 10)
+		held, err := hub.TrySubscribe(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Close()
+		client := newTestClient(t, NewHandler(fs, hub, DefaultConfig(), discardLogger()))
+		s, err := client.WatchLatest(context.Background(), connect.NewRequest(&apiv1.WatchLatestRequest{}))
+		if err != nil {
+			if connect.CodeOf(err) != connect.CodeResourceExhausted {
+				t.Fatalf("err = %v, want resource_exhausted", err)
+			}
+			return
+		}
+		defer s.Close()
+		if s.Receive() || connect.CodeOf(s.Err()) != connect.CodeResourceExhausted {
+			t.Fatalf("err = %v, want resource_exhausted", s.Err())
+		}
+	})
+}
+
+func TestHandlerParseIDsSanitizesError(t *testing.T) {
+	h := NewHandler(&fakeStore{}, NewHub(1), DefaultConfig(), discardLogger())
+	bad := "x\x00\xff" + strings.Repeat("ä", 200)
+	_, err := h.parseIDs([]string{bad})
+	if connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("err = %v, want invalid_argument", err)
+	}
+	var ce *connect.Error
+	if !errors.As(err, &ce) {
+		t.Fatalf("expected *connect.Error, got %T", err)
+	}
+	msg := ce.Message()
+	if !textutil.IsClean(msg) || len(msg) > 128 {
+		t.Fatalf("error message not clean/bounded: len=%d %q", len(msg), msg)
 	}
 }

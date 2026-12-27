@@ -44,6 +44,9 @@ func (e *Engine) Watch(ctx context.Context, id uuid.UUID, afterSeq int64, send f
 					Message: r.rec.Error, Percent: -1, Result: json.RawMessage(r.rec.Result)})
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -85,6 +88,9 @@ func (e *Engine) flush(ctx context.Context, id uuid.UUID, last *int64, send func
 				if ev.State == State(rec.State) && len(rec.Result) > 0 {
 					ev.Result = json.RawMessage(rec.Result)
 				}
+			}
+			if err := ctx.Err(); err != nil {
+				return res, err
 			}
 			if err := send(ev); err != nil {
 				return res, err

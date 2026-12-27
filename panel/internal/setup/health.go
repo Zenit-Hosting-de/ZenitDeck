@@ -63,16 +63,16 @@ func Probe(ctx context.Context, u string, o ProbeOptions) error {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return err
+		return errors.New(scrubError(err))
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return errors.New(scrubError(err))
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: HTTP %d %s", u, resp.StatusCode, string(trimBody(body)))
+		return fmt.Errorf("%s: HTTP %d %s", scrubURL(u), resp.StatusCode, scrubSecrets(string(trimBody(body))))
 	}
 	return nil
 }

@@ -26,7 +26,13 @@ signer=${RELEASE_SIGN:-dist/zenitdeck-release-sign}
 [ -f "$assets/SHA256SUMS" ] || { echo "no release assets in $assets (make dist)" >&2; exit 2; }
 work=$(mktemp -d)
 # KEEP=1 leaves the container running for debugging.
-trap 'rm -rf -- "$work"; [ -n "${KEEP:-}" ] || docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+cleanup() {
+	local rc=$?
+	rm -rf -- "$work" || true
+	[ -n "${KEEP:-}" ] || docker rm -f "$name" >/dev/null 2>&1 || true
+	return "$rc"
+}
+trap cleanup EXIT
 
 # Fresh copy with the current deploy bundle, re-signed with the development key.
 mkdir -p "$work/assets"
@@ -39,11 +45,11 @@ fp="sha256:$(openssl pkey -pubin -in "$pub" -outform DER | sha256sum | awk '{pri
 
 run_args=(-d --name "$name" --hostname deck --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock
 	-v "$work/assets:/assets:ro" -v "$PWD/deploy/install/install-panel.sh:/root/install-panel.sh:ro")
-exec_env=(-e ZENITDECK_ADMIN_PASSWORD=Correct-Horse-Battery-9)
-if [ -n "${HTTPS_PROXY:-${https_proxy:-}}" ]; then
-	p=${HTTPS_PROXY:-${https_proxy:-}}
+exec_env=(-e ZENITDECK_ADMIN_PASSWORD)
+proxy_val=${HTTPS_PROXY:-${https_proxy:-}}
+if [ -n "$proxy_val" ]; then
 	run_args+=(--network host)
-	exec_env+=(-e "https_proxy=$p" -e "HTTPS_PROXY=$p")
+	exec_env+=(-e https_proxy -e HTTPS_PROXY)
 fi
 docker rm -f "$name" >/dev/null 2>&1 || true
 docker run "${run_args[@]}" "$image" >/dev/null
@@ -53,13 +59,21 @@ for _ in $(seq 1 60); do
 	sleep 1
 done
 echo "[$image] systemd: $st"
-if [ -n "${HTTPS_PROXY:-${https_proxy:-}}" ]; then
+if [ -n "$proxy_val" ]; then
 	# HTTPS-only egress proxies: switch the distribution mirrors to https.
 	docker exec "$name" sh -c 'for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
 		[ -f "$f" ] && sed -i "s|http://|https://|g" "$f"; done; true'
 fi
 
-inst() { docker exec "${exec_env[@]}" "$name" bash /root/install-panel.sh --from-dir /assets "$@"; }
+inst() {
+	if [ -n "$proxy_val" ]; then
+		ZENITDECK_ADMIN_PASSWORD=Correct-Horse-Battery-9 https_proxy="$proxy_val" HTTPS_PROXY="$proxy_val" \
+			docker exec "${exec_env[@]}" "$name" bash /root/install-panel.sh --from-dir /assets "$@"
+	else
+		ZENITDECK_ADMIN_PASSWORD=Correct-Horse-Battery-9 \
+			docker exec "${exec_env[@]}" "$name" bash /root/install-panel.sh --from-dir /assets "$@"
+	fi
+}
 
 echo "[$image] first installation"
 # No --admin-user: unattended runs with ZENITDECK_ADMIN_PASSWORD default to "admin".

@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // Latest modes of ImportOptions.Latest besides an explicit version.
@@ -93,7 +95,7 @@ func Import(src string, opts ImportOptions) (ImportResult, error) {
 	if len(opts.Versions) > 0 {
 		for _, v := range opts.Versions {
 			if !slices.Contains(versions, v) {
-				return res, fmt.Errorf("version %q not found in source (has %v)", v, versions)
+				return res, fmt.Errorf("version %q not found in source (has %v)", textutil.Clean(v, maxErrValueLen), versions)
 			}
 		}
 		versions = opts.Versions
@@ -145,7 +147,7 @@ func Import(src string, opts ImportOptions) (ImportResult, error) {
 	if err != nil {
 		return res, err
 	}
-	res.Latest = current
+	res.Latest = textutil.Clean(current, maxErrValueLen)
 	if latest != "" && latest != current {
 		if err := writeAtomic(droot, filepath.Join(AgentDir, LatestFile), []byte(latest+"\n"), 0o644); err != nil {
 			return res, err
@@ -233,7 +235,7 @@ func resolveLatest(sroot, droot *os.Root, mode string, imported []string) (strin
 		return "", nil
 	default:
 		if !ValidVersion(mode) {
-			return "", fmt.Errorf("invalid latest version %q", mode)
+			return "", fmt.Errorf("invalid latest version %q", textutil.Clean(mode, maxErrValueLen))
 		}
 		if slices.Contains(imported, mode) {
 			return mode, nil
@@ -363,9 +365,14 @@ func copyFile(sroot *os.Root, src string, droot *os.Root, dst string, mode os.Fi
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, io.LimitReader(in, maxArtifactSize+1)); err != nil {
+	n, err := io.Copy(out, io.LimitReader(in, maxArtifactSize+1))
+	if err != nil {
 		out.Close()
 		return err
+	}
+	if n > maxArtifactSize {
+		out.Close()
+		return fmt.Errorf("%s exceeds %d bytes", textutil.Clean(src, maxErrValueLen), maxArtifactSize)
 	}
 	// The umask may have reduced the mode; releases must be world readable
 	// for the panel user.

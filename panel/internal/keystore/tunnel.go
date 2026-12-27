@@ -1,6 +1,8 @@
 package keystore
 
 import (
+	"errors"
+
 	"github.com/zenit-hosting-de/zenitdeck/proto/security"
 
 	clusteragentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/clusteragent/v1"
@@ -11,8 +13,13 @@ import (
 // (security.SignTunnelHeader), so it can never be replayed as an action.
 // Cluster agents learn the key over the same signed key sets as node agents.
 func (s *Signer) SignTunnelHeader(h *clusteragentv1.TunnelHeader) (*clusteragentv1.SignedTunnelHeader, error) {
+	if s == nil {
+		return nil, errors.New("signer has no active key")
+	}
 	s.mu.RLock()
-	k := s.active
-	s.mu.RUnlock()
-	return security.SignTunnelHeader(k.priv, k.id, h)
+	defer s.mu.RUnlock()
+	if s.active == nil {
+		return nil, errors.New("signer has no active key")
+	}
+	return security.SignTunnelHeader(s.active.priv, s.active.id, h)
 }

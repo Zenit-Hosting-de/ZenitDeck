@@ -1,18 +1,21 @@
 package serviceunits
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
@@ -26,6 +29,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/keystore"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/streams"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
@@ -356,7 +360,8 @@ func TestControlUnit(t *testing.T) {
 		wantErrMsg string
 	}{
 		{name: "restart ok", server: serverOnline, unit: "nginx.service", op: agentv1.UnitOperation_UNIT_OPERATION_RESTART, result: ok(after), wantAudit: audit.ResultOK, wantCalls: 1},
-		{name: "ok even if audit fails afterwards", server: serverOnline, unit: "nginx.service", op: agentv1.UnitOperation_UNIT_OPERATION_ENABLE, result: ok(after), auditErr: errors.New("db down"), wantAudit: audit.ResultOK, wantCalls: 1},
+		{name: "audit failure fails closed", server: serverOnline, unit: "nginx.service", op: agentv1.UnitOperation_UNIT_OPERATION_ENABLE, result: ok(after), auditErr: errors.New("db down"), wantCode: connect.CodeInternal, wantAudit: audit.ResultOK, wantCalls: 1},
+		{name: "audit failure on error fails closed", server: serverOffline, unit: "nginx.service", op: agentv1.UnitOperation_UNIT_OPERATION_STOP, auditErr: errors.New("db down"), wantCode: connect.CodeInternal, wantAudit: audit.ResultError},
 		{name: "invalid unit not audited", server: serverOnline, unit: "x", op: agentv1.UnitOperation_UNIT_OPERATION_START, wantCode: connect.CodeInvalidArgument},
 		{name: "missing op", server: serverOnline, unit: "nginx.service", wantCode: connect.CodeInvalidArgument},
 		{name: "unknown op", server: serverOnline, unit: "nginx.service", op: agentv1.UnitOperation(99), wantCode: connect.CodeInvalidArgument},
@@ -412,12 +417,14 @@ func TestControlUnit(t *testing.T) {
 					t.Fatalf("audit id not passed to the agent: %q vs %v", e.gw.requests[0].AuditID, a.Details["audit_id"])
 				}
 			}
-			// Only validated operations are counted (op label bounded).
+			// Only validated operations are counted (op label bounded); the
+			// metric tracks the agent action outcome even if audit persistence
+			// subsequently fails closed.
 			if tt.wantAudit != "" {
-				ok, failed := testutil.ToFloat64(met.ServiceControl.WithLabelValues(opName(tt.op), telemetry.ResultOK)),
+				okCnt, failedCnt := testutil.ToFloat64(met.ServiceControl.WithLabelValues(opName(tt.op), telemetry.ResultOK)),
 					testutil.ToFloat64(met.ServiceControl.WithLabelValues(opName(tt.op), telemetry.ResultError))
-				if (err == nil && (ok != 1 || failed != 0)) || (err != nil && (ok != 0 || failed != 1)) {
-					t.Fatalf("service_control_total ok=%v error=%v (err %v)", ok, failed, err)
+				if (tt.wantAudit == audit.ResultOK && (okCnt != 1 || failedCnt != 0)) || (tt.wantAudit == audit.ResultError && (okCnt != 0 || failedCnt != 1)) {
+					t.Fatalf("service_control_total ok=%v error=%v (wantAudit %s, err %v)", okCnt, failedCnt, tt.wantAudit, err)
 				}
 			}
 			if err == nil {
@@ -781,5 +788,246 @@ func TestConfigValidate(t *testing.T) {
 				t.Fatalf("Validate() = %v", err)
 			}
 		})
+	}
+}
+
+type ctxCaptureAuditor struct {
+	mu          sync.Mutex
+	entries     []audit.Entry
+	ctxErr      error
+	hasDeadline bool
+	remaining   time.Duration
+	err         error
+	called      int
+}
+
+func (a *ctxCaptureAuditor) Write(ctx context.Context, e audit.Entry) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.called++
+	a.entries = append(a.entries, e)
+	a.ctxErr = ctx.Err()
+	if dl, ok := ctx.Deadline(); ok {
+		a.hasDeadline = true
+		a.remaining = time.Until(dl)
+	}
+	return a.err
+}
+
+func TestControlUnitFailClosedAndCanceledContext(t *testing.T) {
+	after := &agentv1.Unit{Name: "nginx.service", ActiveState: "active", UnitFileState: "enabled"}
+	tests := []struct {
+		name     string
+		server   uuid.UUID
+		gwRes    *agentv1.ActionResult
+		gwErr    error
+		auditErr error
+		cancel   bool
+		wantCode connect.Code
+		wantLog  bool
+		wantRes  string
+	}{
+		{name: "canceled ctx success still audited", server: serverOnline, gwRes: ok(after), cancel: true, wantRes: audit.ResultOK},
+		{name: "canceled ctx error still audited", server: serverOnline, gwErr: context.Canceled, cancel: true, wantCode: connect.CodeCanceled, wantRes: audit.ResultError},
+		{name: "canceled ctx offline still audited", server: serverOffline, cancel: true, wantCode: connect.CodeUnavailable, wantRes: audit.ResultError},
+		{name: "audit error on ok fails closed and logs", server: serverOnline, gwRes: ok(after), auditErr: errors.New("audit down"), wantCode: connect.CodeInternal, wantLog: true, wantRes: audit.ResultOK},
+		{name: "audit error on fail fails closed and logs", server: serverOffline, auditErr: errors.New("audit down"), wantCode: connect.CodeInternal, wantLog: true, wantRes: audit.ResultError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logBuf bytes.Buffer
+			gw := &fakeGateway{caps: map[uuid.UUID]*agentv1.Capabilities{serverOnline: {Services: true}}, result: tt.gwRes, err: tt.gwErr}
+			aud := &ctxCaptureAuditor{err: tt.auditErr}
+			h, err := NewHandler(gw, &fakeOpener{}, testSigner, aud, slog.New(slog.NewTextHandler(&logBuf, nil)), DefaultConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := auth.WithPrincipal(context.Background(), testPrincipal)
+			if tt.cancel {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			resp, err := h.ControlUnit(ctx, connect.NewRequest(&apiv1.ControlUnitRequest{
+				ServerId: tt.server.String(), Unit: "nginx.service", Op: agentv1.UnitOperation_UNIT_OPERATION_RESTART,
+			}))
+			if codeOf(err) != tt.wantCode {
+				t.Fatalf("code = %v (err=%v), want %v", codeOf(err), err, tt.wantCode)
+			}
+			if tt.wantCode != 0 && resp != nil {
+				t.Fatalf("expected nil response on error, got %v", resp)
+			}
+			if aud.called != 1 {
+				t.Fatalf("audit called %d times, want 1", aud.called)
+			}
+			if aud.ctxErr != nil {
+				t.Fatalf("audit received canceled ctx: %v", aud.ctxErr)
+			}
+			if !aud.hasDeadline || aud.remaining <= 0 || aud.remaining > auditWriteTimeout+time.Second {
+				t.Fatalf("audit ctx deadline ok=%v remaining=%v", aud.hasDeadline, aud.remaining)
+			}
+			if aud.entries[0].Result != tt.wantRes {
+				t.Fatalf("audit result = %q, want %q", aud.entries[0].Result, tt.wantRes)
+			}
+			logged := strings.Contains(logBuf.String(), "audit service control")
+			if logged != tt.wantLog {
+				t.Fatalf("logged=%v (buf=%q), want %v", logged, logBuf.String(), tt.wantLog)
+			}
+		})
+	}
+}
+
+func TestJournalAuditUsesWithoutCancel(t *testing.T) {
+	entries := &agentv1.JournalEntries{Entries: []*agentv1.JournalEntry{{Message: "hi"}}}
+	t.Run("query", func(t *testing.T) {
+		gw := &fakeGateway{caps: map[uuid.UUID]*agentv1.Capabilities{serverOnline: {Services: true}}, result: ok(entries)}
+		aud := &ctxCaptureAuditor{}
+		h, err := NewHandler(gw, &fakeOpener{}, testSigner, aud, nil, DefaultConfig())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(auth.WithPrincipal(context.Background(), testPrincipal))
+		cancel()
+		if _, err := h.QueryJournal(ctx, connect.NewRequest(&apiv1.QueryJournalRequest{ServerId: serverOnline.String()})); err != nil {
+			t.Fatal(err)
+		}
+		if aud.called != 1 || aud.ctxErr != nil || !aud.hasDeadline {
+			t.Fatalf("audit ctx state: called=%d err=%v deadline=%v", aud.called, aud.ctxErr, aud.hasDeadline)
+		}
+	})
+	t.Run("follow", func(t *testing.T) {
+		gw := &fakeGateway{caps: map[uuid.UUID]*agentv1.Capabilities{serverOnline: {Services: true}}}
+		op := &fakeOpener{stream: newFakeStream(io.EOF)}
+		aud := &ctxCaptureAuditor{}
+		h, err := NewHandler(gw, op, testSigner, aud, nil, DefaultConfig())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(auth.WithPrincipal(context.Background(), testPrincipal))
+		cancel()
+		err = h.FollowJournal(ctx, connect.NewRequest(&apiv1.FollowJournalRequest{ServerId: serverOnline.String()}), nil)
+		if codeOf(err) != connect.CodeCanceled {
+			t.Fatalf("err = %v, want Canceled", err)
+		}
+		if aud.called != 1 || aud.ctxErr != nil || !aud.hasDeadline {
+			t.Fatalf("audit ctx state: called=%d err=%v deadline=%v", aud.called, aud.ctxErr, aud.hasDeadline)
+		}
+	})
+}
+
+func TestSanitizeUnitAndErrors(t *testing.T) {
+	dirtyName := strings.Repeat("a", MaxUnitNameLen-1) + "é\x00\xff"
+	dirtyDesc := strings.Repeat("d", maxUnitDescLen-1) + "é\x00\xff"
+	dirtyState := strings.Repeat("s", maxUnitStateLen-1) + "é\x00\xff"
+	rawUnit := &agentv1.Unit{
+		Name:          dirtyName,
+		Description:   dirtyDesc,
+		LoadState:     "load\x00ed\xff",
+		ActiveState:   dirtyState,
+		SubState:      "run\x00ning",
+		UnitFileState: "en\x00abled\xff",
+	}
+
+	gw := &fakeGateway{caps: map[uuid.UUID]*agentv1.Capabilities{serverOnline: {Services: true}}}
+	aud := &fakeAuditor{}
+	dirtyPrincipal := auth.Principal{UserID: testPrincipal.UserID, Username: "al\x00ice\xff" + strings.Repeat("é", 150), Role: auth.RoleOperator}
+	h, err := NewHandler(gw, &fakeOpener{}, testSigner, aud, nil, DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := auth.WithPrincipal(context.Background(), dirtyPrincipal)
+
+	checkUnit := func(t *testing.T, u *agentv1.Unit) {
+		t.Helper()
+		for name, val := range map[string]string{
+			"Name": u.GetName(), "Description": u.GetDescription(),
+			"LoadState": u.GetLoadState(), "ActiveState": u.GetActiveState(),
+			"SubState": u.GetSubState(), "UnitFileState": u.GetUnitFileState(),
+		} {
+			if !textutil.IsClean(val) {
+				t.Fatalf("%s not clean: %q", name, val)
+			}
+		}
+		if len(u.GetName()) != MaxUnitNameLen-1 || len(u.GetDescription()) != maxUnitDescLen-1 || len(u.GetActiveState()) != maxUnitStateLen-1 {
+			t.Fatalf("rune boundary truncation wrong: name=%d desc=%d active=%d", len(u.GetName()), len(u.GetDescription()), len(u.GetActiveState()))
+		}
+		if rawUnit.Name != dirtyName || rawUnit.Description != dirtyDesc || rawUnit.ActiveState != dirtyState {
+			t.Fatal("original unit proto was mutated")
+		}
+	}
+
+	gw.result = ok(&agentv1.UnitList{Units: []*agentv1.Unit{rawUnit}})
+	lresp, err := h.ListUnits(ctx, connect.NewRequest(&apiv1.ListUnitsRequest{ServerId: serverOnline.String()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkUnit(t, lresp.Msg.GetUnits()[0])
+
+	gw.result = ok(rawUnit)
+	gresp, err := h.GetUnit(ctx, connect.NewRequest(&apiv1.GetUnitRequest{ServerId: serverOnline.String(), Unit: "nginx.service"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkUnit(t, gresp.Msg.GetUnit())
+
+	cresp, err := h.ControlUnit(ctx, connect.NewRequest(&apiv1.ControlUnitRequest{
+		ServerId: serverOnline.String(), Unit: "nginx.service", Op: agentv1.UnitOperation_UNIT_OPERATION_START,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkUnit(t, cresp.Msg.GetUnit())
+
+	entry := aud.all()[0]
+	if !textutil.IsClean(entry.Actor) || len(entry.Actor) > audit.MaxFieldLen {
+		t.Fatalf("dirty/oversized actor: %q (len %d)", entry.Actor, len(entry.Actor))
+	}
+	if got := entry.Details["active_state"].(string); !textutil.IsClean(got) || len(got) != maxUnitStateLen-1 {
+		t.Fatalf("dirty active_state in audit: %q", got)
+	}
+	if got := entry.Details["unit_file_state"].(string); !textutil.IsClean(got) {
+		t.Fatalf("dirty unit_file_state in audit: %q", got)
+	}
+
+	// mapResult with NUL-only message and invalid/multibyte UTF-8 on boundary.
+	if err := mapResult(failed("\x00\x00")); !strings.Contains(err.Error(), "action failed on the server") {
+		t.Fatalf("NUL-only mapResult = %v", err)
+	}
+	boundaryErr := strings.Repeat("e", audit.MaxErrorLen-1) + "é\x00\xff"
+	merr := mapResult(failed(boundaryErr))
+	if msg := errorMessage(merr); !utf8.ValidString(msg) || strings.ContainsRune(msg, 0) || len(msg) != audit.MaxErrorLen-1 {
+		t.Fatalf("mapResult msg = %q (len %d)", msg, len(msg))
+	}
+
+	// rejectionError sanitizes and truncates on rune boundary.
+	rerr := rejectionError(": \x00\xff" + strings.Repeat("r", audit.MaxErrorLen) + "é")
+	if msg := errorMessage(rerr); !textutil.IsClean(msg) || len(msg) > len("rejected by agent: ")+audit.MaxErrorLen {
+		t.Fatalf("rejectionError msg = %q (len %d)", msg, len(msg))
+	}
+
+	// FollowJournal close frame error: NUL-only is treated as clean close, dirty multibyte is truncated cleanly.
+	e := newEnv(t)
+	e.opener.stream = newFakeStream(nil, &agentv1.StreamFrame{Frame: &agentv1.StreamFrame_Close{Close: &agentv1.StreamClose{Error: "\x00\x00"}}})
+	cs, err := e.client.FollowJournal(context.Background(), connect.NewRequest(&apiv1.FollowJournalRequest{ServerId: serverOnline.String()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cs.Receive() {
+	}
+	if cs.Err() != nil {
+		t.Fatalf("NUL-only close frame err = %v, want nil", cs.Err())
+	}
+
+	e2 := newEnv(t)
+	closeMsg := strings.Repeat("c", 511) + "é\x00\xff"
+	e2.opener.stream = newFakeStream(nil, &agentv1.StreamFrame{Frame: &agentv1.StreamFrame_Close{Close: &agentv1.StreamClose{Error: closeMsg}}})
+	cs2, err := e2.client.FollowJournal(context.Background(), connect.NewRequest(&apiv1.FollowJournalRequest{ServerId: serverOnline.String()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cs2.Receive() {
+	}
+	if msg := errorMessage(cs2.Err()); !textutil.IsClean(msg) || msg != "agent ended the log stream: "+strings.Repeat("c", 511) {
+		t.Fatalf("dirty close frame msg = %q (len %d)", msg, len(msg))
 	}
 }

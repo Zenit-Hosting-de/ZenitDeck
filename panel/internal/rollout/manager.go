@@ -56,6 +56,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -66,6 +67,12 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/drift"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
+)
+
+const (
+	auditWriteTimeout = 5 * time.Second
+	cancelJobsTimeout = 10 * time.Second
 )
 
 // KindRun is the job kind of the rollout runner.
@@ -146,11 +153,27 @@ type Actor struct {
 func (a Actor) entry(action string, id uuid.UUID) audit.Entry {
 	e := audit.Entry{
 		ActorUserID: uuid.NullUUID{UUID: a.UserID, Valid: a.UserID != uuid.Nil},
-		Actor:       a.Name, IP: a.IP, Action: action, TargetKind: "workflow", Details: map[string]any{}, Result: audit.ResultOK,
+		Actor:       textutil.Clean(a.Name, audit.MaxFieldLen),
+		IP:          textutil.Clean(a.IP, audit.MaxFieldLen),
+		Action:      textutil.Clean(action, audit.MaxFieldLen),
+		TargetKind:  "workflow",
+		Details:     map[string]any{},
+		Result:      audit.ResultOK,
 	}
 	if id != uuid.Nil {
 		e.TargetID = id.String()
 	}
+	return e
+}
+
+func sanitizeAuditEntry(e audit.Entry) audit.Entry {
+	e.Actor = textutil.Clean(e.Actor, audit.MaxFieldLen)
+	e.IP = textutil.Clean(e.IP, audit.MaxFieldLen)
+	e.Action = textutil.Clean(e.Action, audit.MaxFieldLen)
+	e.TargetKind = textutil.Clean(e.TargetKind, audit.MaxFieldLen)
+	e.TargetID = textutil.Clean(e.TargetID, audit.MaxFieldLen)
+	e.Error = textutil.Clean(e.Error, 500)
+	e.Details = textutil.CleanMap(e.Details, audit.MaxDetailValueLen)
 	return e
 }
 
@@ -172,13 +195,24 @@ type StartRequest struct {
 
 func cleanName(s string, n int) (string, error) {
 	s = strings.TrimSpace(s)
-	if strings.ContainsFunc(s, unicode.IsControl) {
+	if !utf8.ValidString(s) || strings.ContainsFunc(s, unicode.IsControl) {
 		return "", invalidf("name contains control characters")
 	}
 	if len([]rune(s)) > n {
 		return "", invalidf("name longer than %d characters", n)
 	}
 	return s, nil
+}
+
+func (m *Manager) writeAuditDetached(ctx context.Context, e audit.Entry, logMsg string) error {
+	e = sanitizeAuditEntry(e)
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWriteTimeout)
+	defer cancel()
+	if aerr := m.Audit.Write(actx, e); aerr != nil {
+		m.Log.Error(logMsg, "action", e.Action, "target_id", e.TargetID, "actor", e.Actor, "result", e.Result, "err", aerr)
+		return aerr
+	}
+	return nil
 }
 
 // auditFail writes the audit entry of a failed request (outside any
@@ -188,11 +222,7 @@ func (m *Manager) auditFail(ctx context.Context, e audit.Entry, err error) {
 	if errors.Is(err, ErrInvalid) || errors.Is(err, ErrConflict) || errors.Is(err, ErrNotFound) {
 		e.Result = audit.ResultDenied
 	}
-	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if aerr := m.Audit.Write(actx, e); aerr != nil {
-		m.Log.Error("audit failed request", "action", e.Action, "err", aerr)
-	}
+	_ = m.writeAuditDetached(ctx, e, "audit failed request")
 }
 
 // Start validates and plans a rollout, stores it and enqueues its runner.
@@ -200,11 +230,19 @@ func (m *Manager) Start(ctx context.Context, a Actor, req StartRequest) (ro Roll
 	if req.Kind == "" {
 		req.Kind = KindRollout
 	}
+	a.Name = textutil.Clean(a.Name, audit.MaxFieldLen)
 	e := a.entry("rollout.start", uuid.Nil)
-	e.Details = map[string]any{"kind": req.Kind, "action": req.Action.Type, "include_maintenance": req.IncludeMaintenance}
+	e.Details = map[string]any{"kind": req.Kind, "action": string(req.Action.Type), "include_maintenance": req.IncludeMaintenance}
+	committed := false
 	if !req.DryRun {
 		defer func() {
-			if err != nil {
+			if r := recover(); r != nil {
+				if !committed {
+					m.auditFail(ctx, e, fmt.Errorf("panic: %s", textutil.Clean(fmt.Sprint(r), 500)))
+				}
+				panic(r)
+			}
+			if err != nil && !committed {
 				m.auditFail(ctx, e, err)
 			}
 		}()
@@ -276,8 +314,8 @@ func (m *Manager) Start(ctx context.Context, a Actor, req StartRequest) (ro Roll
 			}
 			if err := q.CreateWorkflowStep(ctx, sqlc.CreateWorkflowStepParams{
 				ID: sid, WorkflowID: id, Idx: int32(s.Index), Batch: int32(s.Batch),
-				TargetServerID: uuid.NullUUID{UUID: s.ServerID, Valid: true}, ServerName: s.ServerName,
-				Action: mustJSON(s.Action), Status: string(st), Message: s.Message,
+				TargetServerID: uuid.NullUUID{UUID: s.ServerID, Valid: true}, ServerName: textutil.Clean(s.ServerName, 256),
+				Action: mustJSON(s.Action), Status: string(st), Message: textutil.Clean(s.Message, 1000),
 			}); err != nil {
 				return err
 			}
@@ -287,11 +325,12 @@ func (m *Manager) Start(ctx context.Context, a Actor, req StartRequest) (ro Roll
 			return err
 		}
 		e.Details["job_id"] = jobID.String()
-		return m.Audit.WriteTx(ctx, tx, e)
+		return m.Audit.WriteTx(ctx, tx, sanitizeAuditEntry(e))
 	})
 	if err != nil {
 		return Rollout{}, err
 	}
+	committed = true
 	m.hub.publish(id)
 	return m.Get(ctx, id)
 }
@@ -301,7 +340,7 @@ func (m *Manager) Start(ctx context.Context, a Actor, req StartRequest) (ro Roll
 func (m *Manager) enqueueRunner(ctx context.Context, tx pgx.Tx, id uuid.UUID, a Actor) (uuid.UUID, error) {
 	rec, err := m.Jobs.Enqueue(ctx, tx, KindRun, runPayload{WorkflowID: id}, jobs.EnqueueOptions{
 		DedupeKey: "rollout:" + id.String(), MaxAttempts: m.cfg.RunnerMaxAttempts,
-		CreatedBy: a.Name, CreatedByID: a.UserID, TargetKind: "workflow", TargetID: id.String(),
+		CreatedBy: textutil.Clean(a.Name, audit.MaxFieldLen), CreatedByID: a.UserID, TargetKind: "workflow", TargetID: id.String(),
 	})
 	var dup *jobs.DuplicateError
 	var jobID uuid.UUID
@@ -564,7 +603,7 @@ func (m *Manager) transition(ctx context.Context, a Actor, action string, id uui
 				return err
 			}
 		}
-		return m.Audit.WriteTx(ctx, tx, e)
+		return m.Audit.WriteTx(ctx, tx, sanitizeAuditEntry(e))
 	})
 	if err != nil {
 		m.auditFail(ctx, e, err)
@@ -621,7 +660,7 @@ func (m *Manager) abort(ctx context.Context, a Actor, id uuid.UUID, details map[
 					children = append(children, s.ChildJobID.UUID)
 				}
 			}
-			_, err = q.AbortOpenWorkflowSteps(ctx, sqlc.AbortOpenWorkflowStepsParams{WorkflowID: id, Message: "aborted by " + a.Name})
+			_, err = q.AbortOpenWorkflowSteps(ctx, sqlc.AbortOpenWorkflowStepsParams{WorkflowID: id, Message: truncate("aborted by "+textutil.Clean(a.Name, audit.MaxFieldLen), 500)})
 			return err
 		})
 	if err != nil {
@@ -652,9 +691,14 @@ func (m *Manager) ActiveCounts(ctx context.Context) (map[string]int64, error) {
 // cancelJobs cancels the runner and child jobs of a stopped workflow (best
 // effort; jobs that already ended are ignored).
 func (m *Manager) cancelJobs(ctx context.Context, id uuid.UUID, ids []uuid.UUID, by string) {
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cancelJobsTimeout)
 	defer cancel()
-	for _, j := range ids {
+	by = textutil.Clean(by, audit.MaxFieldLen)
+	for i, j := range ids {
+		if cerr := cctx.Err(); cerr != nil {
+			m.Log.Warn("cancel rollout jobs timed out", "workflow_id", id, "remaining", len(ids)-i, "err", cerr)
+			return
+		}
 		if _, err := m.Jobs.Cancel(cctx, j, by); err != nil && !errors.Is(err, jobs.ErrNotCancelable) && !errors.Is(err, jobs.ErrNotFound) {
 			m.Log.Warn("cancel rollout job", "workflow_id", id, "job_id", j, "err", err)
 		}
@@ -703,7 +747,7 @@ func (m *Manager) failWorkflow(ctx context.Context, id uuid.UUID, msg string, de
 			return err
 		}
 		changed = true
-		return m.Audit.WriteTx(ctx, tx, e)
+		return m.Audit.WriteTx(ctx, tx, sanitizeAuditEntry(e))
 	})
 	if err != nil || !changed {
 		return false, err
@@ -762,6 +806,9 @@ func (m *Manager) Run(ctx context.Context) {
 		m.runCleanup(ctx)
 	}
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		if _, err := m.RecoverOrphans(ctx); err != nil && ctx.Err() == nil {
 			m.Log.Warn("recover rollouts", "err", err)
 		}
@@ -812,11 +859,9 @@ func (m *Manager) CleanupFinished(ctx context.Context) (int64, error) {
 			Details: map[string]any{"deleted": total, "finished_before": cutoff.UTC().Format(time.RFC3339), "retention": retention.String()},
 			Result:  audit.ResultOK,
 		}
-		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		if aerr := m.Audit.Write(actx, e); aerr != nil {
-			m.Log.Error("audit write failed", "action", e.Action, "err", aerr)
+		if aerr := m.writeAuditDetached(ctx, e, "audit rollout cleanup failed"); aerr != nil {
+			err = errors.Join(err, fmt.Errorf("audit rollout cleanup: %w", aerr))
 		}
-		cancel()
 	}
 	return total, err
 }
@@ -842,6 +887,9 @@ func (m *Manager) RecoverOrphans(ctx context.Context) (int, error) {
 	}
 	n := 0
 	for _, wf := range wfs {
+		if ctx.Err() != nil {
+			return n, ctx.Err()
+		}
 		if wf.JobID.Valid {
 			rec, err := m.Jobs.Get(ctx, wf.JobID.UUID)
 			switch {
@@ -852,14 +900,15 @@ func (m *Manager) RecoverOrphans(ctx context.Context) (int, error) {
 			case !jobs.State(rec.State).Final():
 				continue
 			case jobs.State(rec.State) == jobs.StateFailed:
-				msg := "rollout runner failed: " + rec.Error
-				if rec.Error == "" {
+				recErr := textutil.Clean(rec.Error, 900)
+				msg := "rollout runner failed: " + recErr
+				if recErr == "" {
 					msg = "rollout runner failed"
 				}
 				if _, err := m.failWorkflow(ctx, wf.ID, msg, map[string]any{"job_id": rec.ID.String(), "attempts": rec.Attempts}); err != nil {
 					return n, err
 				}
-				m.Log.Error("rollout failed: runner job failed", "workflow_id", wf.ID, "job_id", rec.ID, "err", rec.Error)
+				m.Log.Error("rollout failed: runner job failed", "workflow_id", wf.ID, "job_id", rec.ID, "err", recErr)
 				continue
 			case jobs.State(rec.State) == jobs.StateCanceled:
 				by := rec.CanceledBy

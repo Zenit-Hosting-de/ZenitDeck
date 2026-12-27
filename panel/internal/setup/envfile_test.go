@@ -1,9 +1,11 @@
 package setup
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -55,8 +57,38 @@ func TestReadRootOnlyEnv(t *testing.T) {
 		if err := os.Symlink(target, link); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ReadRootOnlyEnv(link, key); err == nil {
-			t.Fatal("symlink accepted")
+		if _, err := ReadRootOnlyEnv(link, key); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("symlink err = %v", err)
+		}
+	})
+	t.Run("fifo refused without blocking", func(t *testing.T) {
+		fifo := filepath.Join(t.TempDir(), "pipe.env")
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Skipf("mkfifo: %v", err)
+		}
+		if _, err := ReadRootOnlyEnv(fifo, key); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("fifo err = %v", err)
+		}
+	})
+	t.Run("oversized refused", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "big.env")
+		if err := os.WriteFile(p, bytes.Repeat([]byte("#"), maxEnvFileSize+1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadRootOnlyEnv(p, key); err == nil || !strings.Contains(err.Error(), "larger than") {
+			t.Fatalf("oversized err = %v", err)
+		}
+	})
+	t.Run("setgid refused", func(t *testing.T) {
+		p := write(t, key+"=postgres://a\n", 0o600)
+		if err := os.Chmod(p, 0o600|os.ModeSetgid); err != nil {
+			t.Skipf("chmod setgid: %v", err)
+		}
+		if fi, err := os.Lstat(p); err != nil || fi.Mode()&os.ModeSetgid == 0 {
+			t.Skip("filesystem stripped setgid bit")
+		}
+		if _, err := ReadRootOnlyEnv(p, key); err == nil || !strings.Contains(err.Error(), "setuid/setgid") {
+			t.Fatalf("setgid err = %v", err)
 		}
 	})
 	t.Run("not owned by root", func(t *testing.T) {

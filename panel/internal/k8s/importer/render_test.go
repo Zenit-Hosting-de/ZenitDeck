@@ -261,6 +261,85 @@ func TestRenderErrors(t *testing.T) {
 	}
 }
 
+func TestRenderImpersonateUsers(t *testing.T) {
+	p := testParams(ModeReadonly)
+	p.ImpersonateUsers = []string{"bob", "zenitdeck:user:alice", "alice"}
+	y, err := Render(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := docs(t, y)
+	var imp rbacv1.ClusterRole
+	if err := yaml.Unmarshal(d["ClusterRole/"+ClusterRoleImpersonte], &imp); err != nil {
+		t.Fatal(err)
+	}
+	wantUsers := []string{"zenitdeck:user:alice", "zenitdeck:user:bob"}
+	var gotUsers []string
+	var foundUsers, foundGroups bool
+	for _, r := range imp.Rules {
+		if slices.Equal(r.Resources, []string{"users"}) {
+			foundUsers = true
+			gotUsers = r.ResourceNames
+		}
+		if slices.Equal(r.Resources, []string{"groups"}) {
+			foundGroups = true
+			if slices.Contains(r.ResourceNames, tunnel.RBACManagerGroup) {
+				t.Errorf("readonly mode must not impersonate %s", tunnel.RBACManagerGroup)
+			}
+		}
+	}
+	if !foundUsers || !foundGroups || !slices.Equal(gotUsers, wantUsers) {
+		t.Fatalf("impersonate rules = %+v, want users resourceNames %v", imp.Rules, wantUsers)
+	}
+	if again, err := Render(p); err != nil || !bytes.Equal(y, again) {
+		t.Fatalf("Render with ImpersonateUsers not deterministic: %v", err)
+	}
+
+	// Full mode leaves user impersonation unscoped (RBAC manager uses zenitdeck-panel).
+	full := testParams(ModeFull)
+	full.ImpersonateUsers = []string{"alice"}
+	fullYAML, err := Render(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fullImp rbacv1.ClusterRole
+	if err := yaml.Unmarshal(docs(t, fullYAML)["ClusterRole/"+ClusterRoleImpersonte], &fullImp); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range fullImp.Rules {
+		if slices.Equal(r.Resources, []string{"users"}) && len(r.ResourceNames) != 0 {
+			t.Fatalf("full mode unexpectedly scoped users: %v", r.ResourceNames)
+		}
+	}
+
+	// Empty and invalid entries are rejected in both modes.
+	invalid := [][]string{
+		{""},
+		{"   "},
+		{"alice", ""},
+		{"zenitdeck:user:"},
+		{"system:admin"},
+		{"zenitdeck:user:system:admin"},
+		{"zenitdeck:user:zenitdeck:user:alice"},
+		{"zenitdeck-panel"},
+		{"zenitdeck:user:zenitdeck-panel"},
+		{"*"},
+		{"alice*"},
+		{"-alice"},
+		{" alice"},
+		{strings.Repeat("a", 65)},
+	}
+	for _, mode := range []string{ModeReadonly, ModeFull} {
+		for _, bad := range invalid {
+			bp := testParams(mode)
+			bp.ImpersonateUsers = bad
+			if _, err := Render(bp); err == nil {
+				t.Errorf("mode %s: expected error for ImpersonateUsers %q", mode, bad)
+			}
+		}
+	}
+}
+
 func TestTokenFormat(t *testing.T) {
 	seen := map[string]bool{}
 	for i := 0; i < 20; i++ {

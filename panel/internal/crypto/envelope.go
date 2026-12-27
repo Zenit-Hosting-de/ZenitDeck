@@ -7,6 +7,7 @@
 package crypto
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -16,14 +17,18 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"os"
-	"strings"
 )
 
 const (
-	formatVersion = 1
-	keySize       = 32
+	formatVersion  = 1
+	keySize        = 32
+	maxKEKFileSize = 4096
 )
+
+var kekIDPrefix = []byte("zenitdeck-kek-id:")
 
 // ErrDecrypt is returned when a ciphertext cannot be decrypted.
 var ErrDecrypt = errors.New("decryption failed")
@@ -38,22 +43,40 @@ type KEK struct {
 // ID returns a short, non-secret identifier derived from the key.
 func (k KEK) ID() string { return k.id }
 
+func (k KEK) valid() bool { return k.id != "" && len(k.key) == keySize }
+
 // NewKEK wraps raw key material (32 bytes).
 func NewKEK(raw []byte) (KEK, error) {
 	if len(raw) != keySize {
 		return KEK{}, fmt.Errorf("master key must be %d bytes, got %d", keySize, len(raw))
 	}
-	sum := sha256.Sum256(append([]byte("zenitdeck-kek-id:"), raw...))
+	idInput := make([]byte, 0, len(kekIDPrefix)+len(raw))
+	idInput = append(idInput, kekIDPrefix...)
+	idInput = append(idInput, raw...)
+	sum := sha256.Sum256(idInput)
+	clear(idInput)
 	return KEK{id: hex.EncodeToString(sum[:4]), key: append([]byte(nil), raw...)}, nil
 }
 
 // ParseKEK decodes a base64 (std or URL) encoded 32 byte key.
 func ParseKEK(encoded string) (KEK, error) {
-	encoded = strings.TrimSpace(encoded)
+	buf := []byte(encoded)
+	defer clear(buf)
+	return parseKEKBytes(buf)
+}
+
+func parseKEKBytes(data []byte) (KEK, error) {
+	trimmed := bytes.TrimSpace(data)
 	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
-		if raw, err := enc.DecodeString(encoded); err == nil {
-			return NewKEK(raw)
+		dst := make([]byte, enc.DecodedLen(len(trimmed)))
+		n, err := enc.Decode(dst, trimmed)
+		if err != nil {
+			clear(dst)
+			continue
 		}
+		kek, kerr := NewKEK(dst[:n])
+		clear(dst)
+		return kek, kerr
 	}
 	return KEK{}, errors.New("master key is not valid base64")
 }
@@ -64,11 +87,20 @@ func LoadKEK(envValue, filePath string) (KEK, error) {
 	case envValue != "":
 		return ParseKEK(envValue)
 	case filePath != "":
-		data, err := os.ReadFile(filePath)
+		f, err := os.Open(filePath)
 		if err != nil {
 			return KEK{}, fmt.Errorf("read master key file: %w", err)
 		}
-		return ParseKEK(string(data))
+		defer f.Close()
+		data, err := io.ReadAll(io.LimitReader(f, maxKEKFileSize+1))
+		defer clear(data)
+		if err != nil {
+			return KEK{}, fmt.Errorf("read master key file: %w", err)
+		}
+		if len(data) > maxKEKFileSize {
+			return KEK{}, fmt.Errorf("read master key file: exceeds %d bytes", maxKEKFileSize)
+		}
+		return parseKEKBytes(data)
 	default:
 		return KEK{}, errors.New("no master key configured (set ZENITDECK_MASTER_KEY or master_key_file)")
 	}
@@ -77,6 +109,7 @@ func LoadKEK(envValue, filePath string) (KEK, error) {
 // GenerateKEKString returns a new random key, base64 encoded.
 func GenerateKEKString() (string, error) {
 	raw := make([]byte, keySize)
+	defer clear(raw)
 	if _, err := rand.Read(raw); err != nil {
 		return "", err
 	}
@@ -91,9 +124,14 @@ type Sealer struct {
 
 // NewSealer returns a sealer that encrypts with primary and can decrypt with primary and old.
 func NewSealer(primary KEK, old ...KEK) *Sealer {
-	s := &Sealer{primary: primary, keys: map[string]KEK{primary.id: primary}}
+	s := &Sealer{primary: primary, keys: make(map[string]KEK, len(old)+1)}
 	for _, k := range old {
-		s.keys[k.id] = k
+		if k.valid() {
+			s.keys[k.id] = k
+		}
+	}
+	if primary.valid() {
+		s.keys[primary.id] = primary
 	}
 	return s
 }
@@ -102,13 +140,20 @@ func NewSealer(primary KEK, old ...KEK) *Sealer {
 //
 //	version(1) | len(kekID)(1) | kekID | wrapNonce(12) | len(wrapped)(2) | wrappedDEK | nonce(12) | ciphertext
 func (s *Sealer) Seal(plaintext, aad []byte) ([]byte, error) {
+	if s == nil || !s.primary.valid() || len(s.primary.id) > math.MaxUint8 {
+		return nil, errors.New("sealer has invalid primary key")
+	}
 	dek := make([]byte, keySize)
+	defer clear(dek)
 	if _, err := rand.Read(dek); err != nil {
 		return nil, err
 	}
 	wrapNonce, wrapped, err := gcmSeal(s.primary.key, dek, []byte("dek:"+s.primary.id))
 	if err != nil {
 		return nil, err
+	}
+	if len(wrapped) > math.MaxUint16 {
+		return nil, errors.New("wrapped DEK exceeds maximum length")
 	}
 	nonce, ct, err := gcmSeal(dek, plaintext, aad)
 	if err != nil {
@@ -127,6 +172,9 @@ func (s *Sealer) Seal(plaintext, aad []byte) ([]byte, error) {
 
 // Open decrypts a value produced by Seal with the same associated data.
 func (s *Sealer) Open(sealed, aad []byte) ([]byte, error) {
+	if s == nil {
+		return nil, ErrDecrypt
+	}
 	r := reader{b: sealed}
 	if v := r.byte(); v != formatVersion {
 		return nil, ErrDecrypt
@@ -140,15 +188,21 @@ func (s *Sealer) Open(sealed, aad []byte) ([]byte, error) {
 		return nil, ErrDecrypt
 	}
 	kek, ok := s.keys[id]
-	if !ok {
-		return nil, fmt.Errorf("%w: unknown key id %s", ErrDecrypt, id)
+	if !ok || !kek.valid() {
+		return nil, fmt.Errorf("%w: unknown key id %q", ErrDecrypt, id)
 	}
 	dek, err := gcmOpen(kek.key, wrapNonce, wrapped, []byte("dek:"+id))
 	if err != nil {
+		clear(dek)
+		return nil, ErrDecrypt
+	}
+	defer clear(dek)
+	if len(dek) != keySize {
 		return nil, ErrDecrypt
 	}
 	pt, err := gcmOpen(dek, nonce, ct, aad)
 	if err != nil {
+		clear(pt)
 		return nil, ErrDecrypt
 	}
 	return pt, nil

@@ -28,6 +28,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // Layout names below releases_dir (docs/RELEASES.md).
@@ -43,6 +45,7 @@ const (
 const (
 	maxSmallFile    = 64 << 10 // release.pub, latest, SHA256SUMS, signatures
 	maxArtifactSize = 1 << 30  // a single release artifact
+	maxErrValueLen  = 128      // untrusted values echoed in errors/metadata
 )
 
 var (
@@ -113,7 +116,7 @@ func Fingerprint(pub ed25519.PublicKey) string {
 func NormalizeFingerprint(fp string) (string, error) {
 	fp = strings.TrimSpace(fp)
 	if !fingerprintRe.MatchString(fp) {
-		return "", fmt.Errorf("invalid fingerprint %q (expected sha256:<64 hex>)", fp)
+		return "", fmt.Errorf("invalid fingerprint %q (expected sha256:<64 hex>)", textutil.Clean(fp, maxErrValueLen))
 	}
 	return strings.ToLower(fp), nil
 }
@@ -161,7 +164,7 @@ func ParseSums(data []byte) ([]SumEntry, error) {
 			return nil, fmt.Errorf("%s line %d: %w", SumsFile, n, err)
 		}
 		if !fileNameRe.MatchString(name) || name == SumsFile || strings.HasSuffix(name, SigSuffix) {
-			return nil, fmt.Errorf("%s line %d: invalid file name %q", SumsFile, n, name)
+			return nil, fmt.Errorf("%s line %d: invalid file name %q", SumsFile, n, textutil.Clean(name, maxErrValueLen))
 		}
 		if seen[name] {
 			return nil, fmt.Errorf("%s line %d: duplicate entry %q", SumsFile, n, name)
@@ -289,8 +292,12 @@ func hashFile(root *os.Root, name string) ([]byte, error) {
 		return nil, fmt.Errorf("%s exceeds %d bytes", name, maxArtifactSize)
 	}
 	h := sha256.New()
-	if _, err := io.Copy(h, io.LimitReader(f, maxArtifactSize+1)); err != nil {
+	n, err := io.Copy(h, io.LimitReader(f, maxArtifactSize+1))
+	if err != nil {
 		return nil, err
+	}
+	if n > maxArtifactSize {
+		return nil, fmt.Errorf("%s exceeds %d bytes", name, maxArtifactSize)
 	}
 	return h.Sum(nil), nil
 }

@@ -1,6 +1,8 @@
 package metrics
 
 import (
+	"container/list"
+	"errors"
 	"sync"
 	"sync/atomic"
 
@@ -9,6 +11,17 @@ import (
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
 
+const (
+	// DefaultMaxSubscribers bounds the number of concurrent subscriptions on a Hub.
+	DefaultMaxSubscribers = 4096
+	// DefaultMaxLatest bounds the number of cached latest samples kept in memory.
+	DefaultMaxLatest = 10000
+)
+
+// ErrTooManySubscribers is returned by TrySubscribe when the hub already has
+// the maximum number of open subscriptions.
+var ErrTooManySubscribers = errors.New("too many metric subscribers")
+
 // Update is a new latest sample of a server.
 type Update struct {
 	ServerID uuid.UUID
@@ -16,26 +29,54 @@ type Update struct {
 	Sample *agentv1.MetricSample
 }
 
+type latestEntry struct {
+	id     uuid.UUID
+	sample *agentv1.MetricSample
+}
+
 // Hub keeps the latest sample per server in memory and fans new samples out to
 // subscribers (WatchLatest streams). Publishing never blocks: when a
 // subscriber's queue is full the update is dropped for that subscriber and
 // counted (Subscription.Dropped).
 type Hub struct {
-	buffer int
+	buffer    int
+	maxSubs   int
+	maxLatest int
 	// dropped counts updates dropped for any subscriber since startup.
 	dropped atomic.Uint64
 
-	mu     sync.RWMutex
-	latest map[uuid.UUID]*agentv1.MetricSample
-	subs   map[*Subscription]struct{}
+	mu        sync.RWMutex
+	latest    map[uuid.UUID]*list.Element // value: *latestEntry
+	latestLRU *list.List                  // front: most recently published
+	subs      map[*Subscription]struct{}
 }
 
-// NewHub returns a hub whose subscriptions queue up to buffer updates.
+// NewHub returns a hub whose subscriptions queue up to buffer updates, with
+// DefaultMaxSubscribers and DefaultMaxLatest bounds.
 func NewHub(buffer int) *Hub {
+	return NewHubWithMax(buffer, DefaultMaxSubscribers, DefaultMaxLatest)
+}
+
+// NewHubWithMax returns a hub with explicit buffer, subscriber and cached-server
+// limits. Values below 1 are treated as 1.
+func NewHubWithMax(buffer, maxSubs, maxLatest int) *Hub {
 	if buffer < 1 {
 		buffer = 1
 	}
-	return &Hub{buffer: buffer, latest: map[uuid.UUID]*agentv1.MetricSample{}, subs: map[*Subscription]struct{}{}}
+	if maxSubs < 1 {
+		maxSubs = 1
+	}
+	if maxLatest < 1 {
+		maxLatest = 1
+	}
+	return &Hub{
+		buffer:    buffer,
+		maxSubs:   maxSubs,
+		maxLatest: maxLatest,
+		latest:    map[uuid.UUID]*list.Element{},
+		latestLRU: list.New(),
+		subs:      map[*Subscription]struct{}{},
+	}
 }
 
 // Publish records s as the latest sample of the server and notifies
@@ -43,15 +84,31 @@ func NewHub(buffer int) *Hub {
 // buffered samples delivered after a reconnect) are ignored; Publish then
 // returns false. s must not be modified afterwards.
 func (h *Hub) Publish(serverID uuid.UUID, s *agentv1.MetricSample) bool {
-	if s == nil || s.GetTime() == nil {
+	if s == nil || s.GetTime() == nil || !s.GetTime().IsValid() {
 		return false
 	}
+	t := s.GetTime().AsTime()
 	h.mu.Lock()
-	if cur, ok := h.latest[serverID]; ok && !s.GetTime().AsTime().After(cur.GetTime().AsTime()) {
-		h.mu.Unlock()
-		return false
+	if el, ok := h.latest[serverID]; ok {
+		e := el.Value.(*latestEntry)
+		if !t.After(e.sample.GetTime().AsTime()) {
+			h.mu.Unlock()
+			return false
+		}
+		e.sample = s
+		h.latestLRU.MoveToFront(el)
+	} else {
+		for len(h.latest) >= h.maxLatest {
+			back := h.latestLRU.Back()
+			if back == nil {
+				break
+			}
+			h.latestLRU.Remove(back)
+			delete(h.latest, back.Value.(*latestEntry).id)
+		}
+		el = h.latestLRU.PushFront(&latestEntry{id: serverID, sample: s})
+		h.latest[serverID] = el
 	}
-	h.latest[serverID] = s
 	// Downgrade is not available on sync.RWMutex; sending under the write lock is
 	// fine because sends never block.
 	u := Update{ServerID: serverID, Sample: s}
@@ -74,20 +131,32 @@ func (h *Hub) Publish(serverID uuid.UUID, s *agentv1.MetricSample) bool {
 func (h *Hub) Latest(serverID uuid.UUID) (*agentv1.MetricSample, bool) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	s, ok := h.latest[serverID]
-	return s, ok
+	el, ok := h.latest[serverID]
+	if !ok {
+		return nil, false
+	}
+	return el.Value.(*latestEntry).sample, true
 }
 
 // Forget drops the cached sample of a deleted server.
 func (h *Hub) Forget(serverID uuid.UUID) {
 	h.mu.Lock()
-	delete(h.latest, serverID)
+	if el, ok := h.latest[serverID]; ok {
+		h.latestLRU.Remove(el)
+		delete(h.latest, serverID)
+	}
 	h.mu.Unlock()
 }
 
-// Subscribe returns a subscription for the given servers; no ids means all
-// servers. The caller must call Close.
-func (h *Hub) Subscribe(serverIDs []uuid.UUID) *Subscription {
+// TrySubscribe returns a subscription for the given servers (no ids means all
+// servers), or ErrTooManySubscribers if the hub is at its subscriber limit.
+// The caller must call Close on a returned subscription.
+func (h *Hub) TrySubscribe(serverIDs []uuid.UUID) (*Subscription, error) {
+	h.mu.Lock()
+	if len(h.subs) >= h.maxSubs {
+		h.mu.Unlock()
+		return nil, ErrTooManySubscribers
+	}
 	sub := &Subscription{hub: h, ch: make(chan Update, h.buffer)}
 	if len(serverIDs) > 0 {
 		sub.filter = make(map[uuid.UUID]struct{}, len(serverIDs))
@@ -95,9 +164,20 @@ func (h *Hub) Subscribe(serverIDs []uuid.UUID) *Subscription {
 			sub.filter[id] = struct{}{}
 		}
 	}
-	h.mu.Lock()
 	h.subs[sub] = struct{}{}
 	h.mu.Unlock()
+	return sub, nil
+}
+
+// Subscribe returns a subscription for the given servers; no ids means all
+// servers. The caller must call Close. If the hub is at its subscriber limit,
+// an unsubscribed handle is returned so callers never panic or exceed the cap;
+// network handlers should use TrySubscribe instead.
+func (h *Hub) Subscribe(serverIDs []uuid.UUID) *Subscription {
+	sub, err := h.TrySubscribe(serverIDs)
+	if err != nil {
+		return &Subscription{hub: h, ch: make(chan Update)}
+	}
 	return sub
 }
 

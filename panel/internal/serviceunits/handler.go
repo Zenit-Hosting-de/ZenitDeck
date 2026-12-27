@@ -10,17 +10,25 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/streams"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
 	"github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1/apiv1connect"
+)
+
+const (
+	auditWriteTimeout = 5 * time.Second
+	maxUnitDescLen    = 1024
+	maxUnitStateLen   = 64
 )
 
 // Gateway is the part of the agent gateway used by the handler.
@@ -129,7 +137,7 @@ func (h *Handler) ListUnits(ctx context.Context, req *connect.Request[apiv1.List
 	if list == nil {
 		return nil, h.unexpected("list units", res)
 	}
-	return connect.NewResponse(&apiv1.ListUnitsResponse{Units: list.GetUnits()}), nil
+	return connect.NewResponse(&apiv1.ListUnitsResponse{Units: sanitizeUnits(list.GetUnits())}), nil
 }
 
 // GetUnit returns the details of a single unit.
@@ -156,7 +164,7 @@ func (h *Handler) GetUnit(ctx context.Context, req *connect.Request[apiv1.GetUni
 	if res.GetUnit() == nil {
 		return nil, h.unexpected("unit status", res)
 	}
-	return connect.NewResponse(&apiv1.GetUnitResponse{Unit: res.GetUnit()}), nil
+	return connect.NewResponse(&apiv1.GetUnitResponse{Unit: sanitizeUnit(res.GetUnit())}), nil
 }
 
 // ControlUnit starts, stops, restarts, reloads, enables or disables a unit.
@@ -195,18 +203,22 @@ func (h *Handler) ControlUnit(ctx context.Context, req *connect.Request[apiv1.Co
 	if err != nil {
 		h.metrics.ServiceControl.WithLabelValues(opName(op), telemetry.ResultError).Inc()
 		entry.Result, entry.Error = audit.ResultError, errorMessage(err)
-		h.writeAudit(ctx, entry)
+		if aerr := h.writeAuditContext(ctx, entry); aerr != nil {
+			h.log.Error("audit service control", "err", aerr, "server_id", id, "unit", textutil.Clean(unit, MaxUnitNameLen))
+			return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		}
 		return nil, err
 	}
+	u := sanitizeUnit(res.GetUnit())
 	h.metrics.ServiceControl.WithLabelValues(opName(op), telemetry.ResultOK).Inc()
-	entry.Details["active_state"] = res.GetUnit().GetActiveState()
-	entry.Details["unit_file_state"] = res.GetUnit().GetUnitFileState()
-	if err := h.audit.Write(ctx, entry); err != nil {
-		// The action already happened on the server; report it but keep the
-		// result visible to the caller.
-		h.log.Error("audit service control", "err", err, "server_id", id, "unit", unit)
+	entry.Details["active_state"] = u.GetActiveState()
+	entry.Details["unit_file_state"] = u.GetUnitFileState()
+	if err := h.writeAuditContext(ctx, entry); err != nil {
+		// Fail closed: never report success without persisting the audit record.
+		h.log.Error("audit service control", "err", err, "server_id", id, "unit", textutil.Clean(unit, MaxUnitNameLen))
+		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
 	}
-	return connect.NewResponse(&apiv1.ControlUnitResponse{Unit: res.GetUnit()}), nil
+	return connect.NewResponse(&apiv1.ControlUnitResponse{Unit: u}), nil
 }
 
 // QueryJournal reads a bounded range of journal entries.
@@ -274,7 +286,7 @@ func (h *Handler) QueryJournal(ctx context.Context, req *connect.Request[apiv1.Q
 		return nil, err
 	}
 	entry.Details["entries"] = len(j.GetEntries())
-	if err := h.audit.Write(ctx, entry); err != nil {
+	if err := h.writeAuditContext(ctx, entry); err != nil {
 		// Do not hand out journal content without an audit record.
 		h.log.Error("audit journal query", "err", err)
 		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
@@ -318,7 +330,7 @@ func (h *Handler) FollowJournal(ctx context.Context, req *connect.Request[apiv1.
 		return err
 	}
 	defer st.Close()
-	if err := h.audit.Write(ctx, entry); err != nil {
+	if err := h.writeAuditContext(ctx, entry); err != nil {
 		// Do not stream without an audit record.
 		h.log.Error("audit journal follow", "err", err)
 		return connect.NewError(connect.CodeInternal, errors.New("internal error"))
@@ -341,8 +353,8 @@ func (h *Handler) FollowJournal(ctx context.Context, req *connect.Request[apiv1.
 				return err
 			}
 		case *agentv1.StreamFrame_Close:
-			if msg := fr.Close.GetError(); msg != "" {
-				return connect.NewError(connect.CodeAborted, errors.New("agent ended the log stream: "+truncate(msg, 512)))
+			if msg := textutil.Clean(fr.Close.GetError(), 512); msg != "" {
+				return connect.NewError(connect.CodeAborted, errors.New("agent ended the log stream: "+msg))
 			}
 			return nil
 		default:
@@ -413,11 +425,15 @@ func (h *Handler) unexpected(what string, res *agentv1.ActionResult) error {
 	return connect.NewError(connect.CodeInternal, errors.New("unexpected answer from agent"))
 }
 
-func (h *Handler) writeAudit(ctx context.Context, e audit.Entry) {
+func (h *Handler) writeAuditContext(ctx context.Context, e audit.Entry) error {
 	// The request context may already be canceled; the record must still be written.
-	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWriteTimeout)
 	defer cancel()
-	if err := h.audit.Write(actx, e); err != nil {
+	return h.audit.Write(actx, e)
+}
+
+func (h *Handler) writeAudit(ctx context.Context, e audit.Entry) {
+	if err := h.writeAuditContext(ctx, e); err != nil {
 		h.log.Error("audit write", "action", e.Action, "err", err)
 	}
 }
@@ -432,7 +448,7 @@ const (
 
 // rejectionError maps an agent rejection reason to a Connect error.
 func rejectionError(reason string) error {
-	reason = strings.TrimPrefix(reason, ": ")
+	reason = textutil.Clean(strings.TrimPrefix(reason, ": "), audit.MaxErrorLen)
 	switch {
 	case strings.HasPrefix(reason, reasonPolicy):
 		return connect.NewError(connect.CodeFailedPrecondition, errors.New("rejected by agent: "+reason))
@@ -469,7 +485,7 @@ func mapResult(res *agentv1.ActionResult) error {
 	case agentv1.ResultStatus_RESULT_STATUS_CANCELED:
 		return connect.NewError(connect.CodeCanceled, errors.New("action canceled on the server"))
 	}
-	msg := truncate(res.GetError(), 1024)
+	msg := textutil.Clean(res.GetError(), audit.MaxErrorLen)
 	lower := strings.ToLower(msg)
 	code := connect.CodeUnknown
 	switch {
@@ -544,18 +560,63 @@ func opName(op agentv1.UnitOperation) string {
 func errorMessage(err error) string {
 	var cerr *connect.Error
 	if errors.As(err, &cerr) {
-		return cerr.Message()
+		return textutil.Clean(cerr.Message(), audit.MaxErrorLen)
 	}
-	return err.Error()
+	return textutil.Clean(err.Error(), audit.MaxErrorLen)
 }
 
 // actorEntry prefills an audit entry with the acting user.
 func actorEntry(ctx context.Context, p auth.Principal, action string) audit.Entry {
 	return audit.Entry{
 		ActorUserID: uuid.NullUUID{UUID: p.UserID, Valid: p.UserID != uuid.Nil},
-		Actor:       p.Username,
-		IP:          web.ClientIP(ctx),
+		Actor:       textutil.Clean(p.Username, audit.MaxFieldLen),
+		IP:          textutil.Clean(web.ClientIP(ctx), audit.MaxFieldLen),
 		Action:      action,
 		Result:      audit.ResultOK,
 	}
+}
+
+func sanitizeUnit(u *agentv1.Unit) *agentv1.Unit {
+	if u == nil {
+		return nil
+	}
+	name := textutil.Clean(u.GetName(), MaxUnitNameLen)
+	desc := textutil.Clean(u.GetDescription(), maxUnitDescLen)
+	load := textutil.Clean(u.GetLoadState(), maxUnitStateLen)
+	active := textutil.Clean(u.GetActiveState(), maxUnitStateLen)
+	sub := textutil.Clean(u.GetSubState(), maxUnitStateLen)
+	fileState := textutil.Clean(u.GetUnitFileState(), maxUnitStateLen)
+	if name == u.Name && desc == u.Description && load == u.LoadState &&
+		active == u.ActiveState && sub == u.SubState && fileState == u.UnitFileState {
+		return u
+	}
+	cp := proto.Clone(u).(*agentv1.Unit)
+	cp.Name = name
+	cp.Description = desc
+	cp.LoadState = load
+	cp.ActiveState = active
+	cp.SubState = sub
+	cp.UnitFileState = fileState
+	return cp
+}
+
+func sanitizeUnits(units []*agentv1.Unit) []*agentv1.Unit {
+	if len(units) == 0 {
+		return units
+	}
+	var out []*agentv1.Unit
+	for i, u := range units {
+		su := sanitizeUnit(u)
+		if su != u && out == nil {
+			out = make([]*agentv1.Unit, len(units))
+			copy(out, units[:i])
+		}
+		if out != nil {
+			out[i] = su
+		}
+	}
+	if out != nil {
+		return out
+	}
+	return units
 }

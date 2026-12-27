@@ -80,4 +80,19 @@ func TestProbe(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("scrubs credentials and secrets", func(t *testing.T) {
+		secretSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "connect failed postgres://owner:bodySecret@db/zenitdeck", http.StatusServiceUnavailable)
+		}))
+		defer secretSrv.Close()
+		withCreds := strings.Replace(secretSrv.URL, "http://", "http://admin:urlSecret@", 1) + "/down"
+		err := Probe(context.Background(), withCreds, ProbeOptions{})
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		if strings.Contains(err.Error(), "urlSecret") || strings.Contains(err.Error(), "bodySecret") {
+			t.Fatalf("Probe leaked secret: %v", err)
+		}
+	})
 }

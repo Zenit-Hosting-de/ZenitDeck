@@ -11,6 +11,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -205,4 +208,153 @@ func TestIngestRejectedLogThrottle(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIngesterServerStateBoundsAndGC(t *testing.T) {
+	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	cfg.IngestBurstRows = 5
+	cfg.IngestRowsPerMinute = 1
+	in := NewIngester(noDB{}, nil, cfg, quietLogger())
+	in.maxServers = 2
+	in.now = func() time.Time { return t0 }
+
+	one := &agentv1.MetricsBatch{Samples: []*agentv1.MetricSample{goodSample(t0.Add(-time.Minute))}}
+	s1, s2, s3 := uuid.New(), uuid.New(), uuid.New()
+	_, _ = in.Ingest(context.Background(), s1, one) // exhausts s1 (5 rows)
+	_, _ = in.Ingest(context.Background(), s2, one)
+	// Touch s1 so s2 is LRU and gets evicted when s3 arrives.
+	if _, err := in.Ingest(context.Background(), s1, one); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("expected s1 rate limited, got %v", err)
+	}
+	_, _ = in.Ingest(context.Background(), s3, one)
+	in.mu.Lock()
+	if len(in.servers) != 2 || in.servers[s2] != nil || in.servers[s1] == nil || in.servers[s3] == nil {
+		t.Fatalf("unexpected server map size=%d", len(in.servers))
+	}
+	in.mu.Unlock()
+
+	// GC after 35m keeps a depleted limiter (40m to refill) and collects an
+	// idle reject-log-only entry (seen at t0+1m, idle 34m > 30m).
+	cfgGC := DefaultConfig()
+	cfgGC.IngestBurstRows = 40
+	cfgGC.IngestRowsPerMinute = 1
+	inGC := NewIngester(noDB{}, nil, cfgGC, quietLogger())
+	inGC.now = func() time.Time { return t0 }
+	eight := &agentv1.MetricsBatch{}
+	for i := range 8 {
+		eight.Samples = append(eight.Samples, goodSample(t0.Add(time.Duration(i-10)*time.Second)))
+	}
+	depleted, idle := uuid.New(), uuid.New()
+	_, _ = inGC.Ingest(context.Background(), depleted, eight) // 40 rows consumed, 40m to refill
+	bad := &agentv1.MetricsBatch{Samples: []*agentv1.MetricSample{{}}}
+	inGC.now = func() time.Time { return t0.Add(time.Minute) }
+	_, _ = inGC.Ingest(context.Background(), idle, bad)
+	inGC.now = func() time.Time { return t0.Add(35 * time.Minute) }
+	_, _ = inGC.Ingest(context.Background(), uuid.New(), bad)
+	inGC.mu.Lock()
+	_, hasDepleted := inGC.servers[depleted]
+	_, hasIdle := inGC.servers[idle]
+	inGC.mu.Unlock()
+	if !hasDepleted {
+		t.Fatal("depleted rate limiter was evicted by GC early")
+	}
+	if hasIdle {
+		t.Fatal("idle reject-log entry was not evicted by GC")
+	}
+
+	inGC.Forget(depleted)
+	inGC.mu.Lock()
+	_, hasDepleted = inGC.servers[depleted]
+	inGC.mu.Unlock()
+	if hasDepleted {
+		t.Fatal("Forget did not remove depleted server")
+	}
+}
+
+func TestIngesterRejectedLogSanitizesError(t *testing.T) {
+	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	rec := &recordHandler{}
+	in := NewIngester(noDB{}, nil, DefaultConfig(), slog.New(rec))
+	in.logRejected(uuid.New(), Result{
+		Rejected:   1,
+		FirstError: errors.New("bad\x00\xff" + strings.Repeat("ä", 600)),
+	}, t0)
+	logs := rec.matching("metrics samples rejected")
+	if len(logs) != 1 {
+		t.Fatalf("got %d logs, want 1", len(logs))
+	}
+	msg, _ := logs[0]["first_error"].(string)
+	if !textutil.IsClean(msg) || len(msg) > maxRejectedLogErrLen {
+		t.Fatalf("first_error not clean/bounded: len=%d %q", len(msg), msg)
+	}
+}
+
+type failingDiskDB struct{ err error }
+
+func (f failingDiskDB) Begin(context.Context) (pgx.Tx, error) {
+	return &failingDiskTx{err: f.err}, nil
+}
+
+type failingDiskTx struct {
+	pgx.Tx
+	calls int
+	err   error
+}
+
+func (t *failingDiskTx) QueryRow(context.Context, string, ...any) pgx.Row { return nil }
+func (t *failingDiskTx) Exec(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
+	t.calls++
+	if t.calls == 1 {
+		return pgconn.NewCommandTag("INSERT 0 3"), nil
+	}
+	return pgconn.CommandTag{}, t.err
+}
+func (t *failingDiskTx) Rollback(context.Context) error { return nil }
+func (t *failingDiskTx) Commit(context.Context) error   { return errors.New("must not commit") }
+
+func TestIngesterRollbackDoesNotReportInserted(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	diskErr := errors.New("disk insert failed")
+	in := NewIngester(failingDiskDB{err: diskErr}, nil, DefaultConfig(), quietLogger())
+	in.now = func() time.Time { return now }
+	batch := &agentv1.MetricsBatch{Samples: []*agentv1.MetricSample{goodSample(now.Add(-time.Minute))}}
+	res, err := in.Ingest(context.Background(), uuid.New(), batch)
+	if !errors.Is(err, diskErr) {
+		t.Fatalf("err = %v, want %v", err, diskErr)
+	}
+	if res.Inserted != 0 {
+		t.Fatalf("res.Inserted = %d after rollback, want 0", res.Inserted)
+	}
+}
+
+func TestIngesterConcurrent(t *testing.T) {
+	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	rec := &recordHandler{}
+	in := NewIngester(noDB{}, nil, DefaultConfig(), slog.New(rec))
+	in.maxServers = 4
+	in.now = func() time.Time { return t0 }
+	ids := make([]uuid.UUID, 8)
+	for i := range ids {
+		ids[i] = uuid.New()
+	}
+	bad := &agentv1.MetricsBatch{Samples: []*agentv1.MetricSample{{}}}
+	good := &agentv1.MetricsBatch{Samples: []*agentv1.MetricSample{goodSample(t0.Add(-time.Minute))}}
+
+	var wg sync.WaitGroup
+	for g := range 6 {
+		wg.Add(1)
+		go func(seed int) {
+			defer wg.Done()
+			for i := range 50 {
+				id := ids[(i+seed)%len(ids)]
+				_, _ = in.Ingest(context.Background(), id, good)
+				_, _ = in.Ingest(context.Background(), id, bad)
+				if i%7 == 0 {
+					in.Forget(id)
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
 }

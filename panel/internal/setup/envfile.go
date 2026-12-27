@@ -3,8 +3,10 @@ package setup
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strings"
 	"syscall"
@@ -32,8 +34,11 @@ var rootOnlyOwner uint32
 // ; comments, optional matching quotes around the whole value; the last
 // assignment wins. A missing key is an error.
 func ReadRootOnlyEnv(path, key string) (string, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return "", fmt.Errorf("%s is a symlink (refusing to follow)", path)
+		}
 		return "", err
 	}
 	defer func() { _ = f.Close() }()
@@ -44,6 +49,9 @@ func ReadRootOnlyEnv(path, key string) (string, error) {
 	if !fi.Mode().IsRegular() {
 		return "", fmt.Errorf("%s is not a regular file", path)
 	}
+	if fi.Mode()&(fs.ModeSetuid|fs.ModeSetgid) != 0 {
+		return "", fmt.Errorf("%s sets setuid/setgid bit; it must be 0600 root:root (chmod 0600 %s)", path, path)
+	}
 	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
 		return "", fmt.Errorf("%s has mode %04o; it holds a database password and must be 0600 root:root (chmod 0600 %s)", path, perm, path)
 	}
@@ -51,6 +59,7 @@ func ReadRootOnlyEnv(path, key string) (string, error) {
 		return "", fmt.Errorf("%s is owned by uid %d; it must be owned by root (chown root:root %s)", path, st.Uid, path)
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxEnvFileSize+1))
+	defer clear(b)
 	if err != nil {
 		return "", err
 	}
@@ -86,6 +95,9 @@ func parseEnvValue(b []byte, key string) (string, bool) {
 			v = v[1 : len(v)-1]
 		}
 		val, found = v, true
+	}
+	if sc.Err() != nil {
+		return "", false
 	}
 	return val, found && val != ""
 }

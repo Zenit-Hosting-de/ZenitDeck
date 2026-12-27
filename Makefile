@@ -414,7 +414,7 @@ docker-check: ## Validate the Dockerfiles (BuildKit build checks, no build).
 
 docker-cluster-agent: ## Build the cluster agent container image (deploy by digest).
 	$(DOCKER) build -f $(CLUSTER_AGENT_DOCKERFILE) \
-		--build-arg VERSION=$(VERSION) \
+		--build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) \
 		--label org.opencontainers.image.revision=$(COMMIT) \
 		-t $(CLUSTER_AGENT_IMAGE):$(VERSION) .
 

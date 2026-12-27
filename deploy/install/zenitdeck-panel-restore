@@ -93,7 +93,7 @@ for c in pg_restore psql sha256sum; do
 	command -v "$c" >/dev/null 2>&1 || die "$c not found"
 done
 [ -f "$dir/panel.dump" ] && [ -f "$dir/SHA256SUMS" ] || die "$dir is not a zenitdeck-panel-backup directory"
-(cd "$dir" && sha256sum --check --strict --quiet SHA256SUMS) || die "backup checksums do not match"
+(cd -- "$dir" && sha256sum --check --strict --quiet SHA256SUMS) || die "backup checksums do not match"
 
 if systemctl is-active --quiet zenitdeck-panel 2>/dev/null; then
 	[ "$stop" -eq 1 ] || die "zenitdeck-panel is running; stop it first or pass --stop"
@@ -131,6 +131,17 @@ fi
 
 list=$(mktemp)
 restoring=0
+# shellcheck disable=SC2329 # also invoked by the EXIT trap
+post() {
+	local rc=$?
+	rm -f -- "$list" || true
+	if [ "$restoring" -eq 1 ]; then
+		restoring=0
+		qa "SELECT timescaledb_post_restore()" >/dev/null || true
+	fi
+	return "$rc"
+}
+trap post EXIT
 if [ "$have_ts" != none ]; then
 	[ -n "$admin_url" ] || die "TimescaleDB restore needs ZENITDECK_RESTORE_ADMIN_URL (superuser connection to the target database, see --help)"
 	[ "$(qa "SELECT current_database()")" = "$(q "SELECT current_database()")" ] ||
@@ -138,14 +149,6 @@ if [ "$have_ts" != none ]; then
 	qa "SELECT timescaledb_pre_restore()" >/dev/null
 	restoring=1
 fi
-# shellcheck disable=SC2329 # also invoked by the EXIT trap
-post() {
-	rm -f -- "$list"
-	if [ "$restoring" -eq 1 ]; then
-		qa "SELECT timescaledb_post_restore()" >/dev/null || true
-	fi
-}
-trap post EXIT
 
 # Extensions are created by a superuser beforehand (checked above); their entries
 # (CREATE EXTENSION, COMMENT ON EXTENSION) are left out.
@@ -165,6 +168,5 @@ fi
 pgrun "$restore_pw" pg_restore --no-password --exit-on-error --use-list="$list" "${restore_args[@]}" "$dir/panel.dump" ||
 	die "pg_restore failed; drop and recreate the database before retrying"
 post
-restoring=0
 printf 'database restored from %s\n' "$dir"
 printf 'next: zenitdeck-panelctl migrate && zenitdeck-panelctl audit verify && zenitdeck-panelctl check && systemctl start zenitdeck-panel\n'

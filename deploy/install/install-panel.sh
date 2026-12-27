@@ -276,8 +276,14 @@ if [ "$caddy" -eq 1 ]; then
 fi
 
 work=$(mktemp -d /tmp/zenitdeck-install.XXXXXXXX)
+import_dir=""
 # shellcheck disable=SC2329 # invoked by the EXIT trap
-cleanup() { rm -rf -- "$work"; }
+cleanup() {
+	local rc=$?
+	[ -z "$import_dir" ] || rm -rf -- "$import_dir" || true
+	rm -rf -- "$work" || true
+	return "$rc"
+}
 trap cleanup EXIT
 
 # ------------------------------------------------------------------ release lookup
@@ -290,7 +296,7 @@ gh_api() { # gh_api PATH OUT -> prints the HTTP status
 	local args=("${curl_https[@]}" -o "$2" -w '%{http_code}' -H 'Accept: application/vnd.github+json'
 		-H 'X-GitHub-Api-Version: 2022-11-28')
 	[ -n "$token" ] && args+=(-H "@$work/auth.hdr")
-	"${args[@]}" "$GITHUB_API/repos/$repo$1" || true
+	(umask 077 && "${args[@]}" "$GITHUB_API/repos/$repo$1") || true
 }
 resolve_release() {
 	local path=/releases/latest code
@@ -325,10 +331,13 @@ resolve_release() {
 	version=$tag
 	# Asset list "<id> <name>" in document order: each asset object starts with its API
 	# url (.../releases/assets/<id>) followed by its name.
-	grep -oE '"(url|name)"[[:space:]]*:[[:space:]]*"[^"]*"' "$work/release.json" |
-		awk '{ v = $0; sub(/^"[a-z]+"[[:space:]]*:[[:space:]]*"/, "", v); sub(/"$/, "", v) }
-			/^"url"/ { id = ""; if (v ~ /\/releases\/assets\/[0-9]+$/) { id = v; sub(/.*\//, "", id) } next }
-			/^"name"/ && id != "" { print id, v; id = "" }' >"$work/assets.lst"
+	(
+		umask 077
+		grep -oE '"(url|name)"[[:space:]]*:[[:space:]]*"[^"]*"' "$work/release.json" |
+			awk '{ v = $0; sub(/^"[a-z]+"[[:space:]]*:[[:space:]]*"/, "", v); sub(/"$/, "", v) }
+				/^"url"/ { id = ""; if (v ~ /\/releases\/assets\/[0-9]+$/) { id = v; sub(/.*\//, "", id) } next }
+				/^"name"/ && id != "" { print id, v; id = "" }' >"$work/assets.lst"
+	)
 }
 if [ -n "$from_dir" ]; then
 	if [ -z "$version" ]; then
@@ -352,17 +361,17 @@ fetch() { # fetch NAME [optional]
 			return 0
 		fi
 	elif [ -n "$base_url" ]; then
-		"${curl_https[@]}" -f -o "$work/$name" "$base_url/$name" 2>/dev/null && return 0
+		(umask 077 && "${curl_https[@]}" -f -o "$work/$name" "$base_url/$name") 2>/dev/null && return 0
 	else
 		id=$(awk -v n="$name" '$2 == n { print $1; exit }' "$work/assets.lst")
 		if [ -n "$id" ]; then
 			if [ -n "$token" ]; then
 				# Private repositories: API asset endpoint; curl drops the Authorization
 				# header on the redirect to the storage host.
-				"${curl_https[@]}" -f -o "$work/$name" -H "@$work/auth.hdr" -H 'Accept: application/octet-stream' \
-					"$GITHUB_API/repos/$repo/releases/assets/$id" && return 0
+				(umask 077 && "${curl_https[@]}" -f -o "$work/$name" -H "@$work/auth.hdr" -H 'Accept: application/octet-stream' \
+					"$GITHUB_API/repos/$repo/releases/assets/$id") && return 0
 			else
-				"${curl_https[@]}" -f -o "$work/$name" "https://github.com/$repo/releases/download/$version/$name" && return 0
+				(umask 077 && "${curl_https[@]}" -f -o "$work/$name" "https://github.com/$repo/releases/download/$version/$name") && return 0
 			fi
 		fi
 	fi
@@ -438,9 +447,9 @@ if ! openssl pkeyutl -verify -pubin -inkey "$work/release.pub" -rawin \
 	die "signature of SHA256SUMS is invalid"
 fi
 # Check only the entries we use; each name must be listed exactly once.
-: >"$work/sums"
+(umask 077 && : >"$work/sums")
 for f in "${checked[@]}"; do
-	awk -v a="$f" '{ n = $2; sub(/^\*/, "", n) } n == a { print $1 "  " n }' "$work/SHA256SUMS" >"$work/sum1"
+	(umask 077 && awk -v a="$f" '{ n = $2; sub(/^\*/, "", n) } n == a { print $1 "  " n }' "$work/SHA256SUMS" >"$work/sum1")
 	[ "$(wc -l <"$work/sum1")" -eq 1 ] || die "SHA256SUMS does not list $f exactly once"
 	cat "$work/sum1" >>"$work/sums"
 done
@@ -476,12 +485,12 @@ check_key() { # check_key FILE FPR: FILE must contain exactly the primary key FP
 		install -d -m 0700 "$gnupg_home"
 	fi
 	local primaries
-	primaries=$(GNUPGHOME=$gnupg_home gpg --batch --with-colons --show-keys "$1" 2>/dev/null |
+	primaries=$(GNUPGHOME="$gnupg_home" gpg --batch --with-colons --show-keys "$1" 2>/dev/null |
 		awk -F: '$1 == "pub" { want = 1; next } $1 == "fpr" && want { print $10; want = 0 }')
 	[ "$primaries" = "$2" ] || die "signing key from $3 has fingerprint '${primaries//$'\n'/ }', expected $2; not installing it"
 }
 fetch_key() { # fetch_key URL FPR NAME -> verified key file in $work/NAME.asc
-	"${curl_https[@]}" -f -o "$work/$3.asc" "$1" || die "could not download signing key $1"
+	(umask 077 && "${curl_https[@]}" -f -o "$work/$3.asc" "$1") || die "could not download signing key $1"
 	check_key "$work/$3.asc" "$2" "$1"
 }
 apt_source_exists() { # an apt source for this host is already configured (other than ours)
@@ -494,9 +503,9 @@ apt_add_repo() { # apt_add_repo NAME KEY_URL FPR "deb-line-without-signed-by" HO
 		return 0
 	fi
 	fetch_key "$2" "$3" "$name"
-	GNUPGHOME=$gnupg_home gpg --batch --yes --dearmor -o "$work/$name.gpg" "$work/$name.asc"
+	(umask 077 && GNUPGHOME="$gnupg_home" gpg --batch --yes --dearmor -o "$work/$name.gpg" "$work/$name.asc")
 	install_file 0644 "$work/$name.gpg" "$keyring"
-	printf 'deb [signed-by=%s] %s\n' "$keyring" "$4" >"$work/$name.list"
+	(umask 077 && printf 'deb [signed-by=%s] %s\n' "$keyring" "$4" >"$work/$name.list")
 	install_file 0644 "$work/$name.list" "$list"
 }
 dnf_add_repo() { # dnf_add_repo NAME KEY_URL FPR REPO_BODY (without gpgkey)
@@ -505,7 +514,7 @@ dnf_add_repo() { # dnf_add_repo NAME KEY_URL FPR REPO_BODY (without gpgkey)
 	install -d -m 0755 /etc/pki/rpm-gpg
 	install_file 0644 "$work/$name.asc" "$keyfile"
 	rpm --import "$keyfile"
-	printf '%s\ngpgkey=file://%s\n' "$4" "$keyfile" >"$work/$name.repo"
+	(umask 077 && printf '%s\ngpgkey=file://%s\n' "$4" "$keyfile" >"$work/$name.repo")
 	install_file 0644 "$work/$name.repo" "$repofile"
 }
 os_release() { # os_release VAR
@@ -655,20 +664,23 @@ repo_gpgcheck=1"
 
 set_migration_env() { # write ZENITDECK_MIGRATION_DATABASE_URL into migrate.env (root only)
 	local f=$CONF_DIR/migrate.env
-	# Written straight to $f.new with umask 077: no copy of the owner's password in
-	# $work (which the panel user may traverse during the release import).
+	# Written straight to $f.new with umask 077 inside the subshell (so the redirect
+	# itself creates mode 0600): no copy of the owner's password in $work and no
+	# world-readable window before chmod.
 	rm -f -- "$f.new"
 	(
 		umask 077
-		printf '# ZenitDeck schema owner, written by install-panel.sh. Mode 0600 root:root.\n'
-		printf '# Only "zenitdeck-panelctl migrate|check" (read as root, the panel binary then\n'
-		printf '# switches to the panel user) and the backup read it; the panel service runs with\n'
-		printf '# ZENITDECK_DATABASE_URL (panel.env), a role with DML privileges only.\n'
-		printf 'ZENITDECK_MIGRATION_DATABASE_URL=%s\n' "$mig_url"
-	) >"$f.new"
-	chown root:root "$f.new"
-	chmod 0600 "$f.new"
-	mv -f -- "$f.new" "$f"
+		{
+			printf '# ZenitDeck schema owner, written by install-panel.sh. Mode 0600 root:root.\n'
+			printf '# Only "zenitdeck-panelctl migrate|check" (read as root, the panel binary then\n'
+			printf '# switches to the panel user) and the backup read it; the panel service runs with\n'
+			printf '# ZENITDECK_DATABASE_URL (panel.env), a role with DML privileges only.\n'
+			printf 'ZENITDECK_MIGRATION_DATABASE_URL=%s\n' "$mig_url"
+		} >"$f.new"
+	) && chown root:root "$f.new" && chmod 0600 "$f.new" && mv -f -- "$f.new" "$f" || {
+		rm -f -- "$f.new"
+		return 1
+	}
 	say "migration role URL written to $f"
 }
 set_env_url() { # write ZENITDECK_DATABASE_URL into an existing panel.env that lacks it
@@ -676,12 +688,14 @@ set_env_url() { # write ZENITDECK_DATABASE_URL into an existing panel.env that l
 	rm -f -- "$f.new"
 	(
 		umask 077
-		grep -v '^ZENITDECK_DATABASE_URL=' "$f" || true
-		printf 'ZENITDECK_DATABASE_URL=%s\n' "$db_url"
-	) >"$f.new"
-	chown root:"$SVC_USER" "$f.new"
-	chmod 0640 "$f.new"
-	mv -f -- "$f.new" "$f"
+		{
+			grep -v '^ZENITDECK_DATABASE_URL=' "$f" || true
+			printf 'ZENITDECK_DATABASE_URL=%s\n' "$db_url"
+		} >"$f.new"
+	) && chown root:"$SVC_USER" "$f.new" && chmod 0640 "$f.new" && mv -f -- "$f.new" "$f" || {
+		rm -f -- "$f.new"
+		return 1
+	}
 	say "database URL written to $f"
 }
 
@@ -721,11 +735,13 @@ repo_gpgcheck=0"
 	caddy_default_or_ours || die "/etc/caddy/Caddyfile was changed by someone else; add the site from docs/INSTALL.md 5.1 yourself and use --behind-proxy"
 	local site=$public_host
 	[ "$public_port" = 443 ] || site=$public_host:$public_port
-	{
-		printf '# Managed by zenitdeck install-panel.sh (--caddy); rewritten on updates.\n'
-		printf '# Remove this line to manage the file yourself.\n'
-		[ -z "$acme_email" ] || printf '{\n\temail %s\n}\n\n' "$acme_email"
-		cat <<EOF
+	(
+		umask 077
+		{
+			printf '# Managed by zenitdeck install-panel.sh (--caddy); rewritten on updates.\n'
+			printf '# Remove this line to manage the file yourself.\n'
+			[ -z "$acme_email" ] || printf '{\n\temail %s\n}\n\n' "$acme_email"
+			cat <<EOF
 $site {
 	request_body {
 		max_size 16MB
@@ -741,7 +757,8 @@ $site {
 	}
 }
 EOF
-	} >"$work/Caddyfile"
+		} >"$work/Caddyfile"
+	)
 	caddy validate --adapter caddyfile --config "$work/Caddyfile" >/dev/null 2>&1 ||
 		die "the generated Caddyfile is invalid: $(caddy validate --adapter caddyfile --config "$work/Caddyfile" 2>&1 | tail -n 1)"
 	install -d -m 0755 /etc/caddy
@@ -786,7 +803,7 @@ create_admin() { # create_admin CMD...: runs CMD --username U --role admin
 	printf '\nCreating administrator %s. Add the TOTP secret shown below to an authenticator\napp right away (TOTP is mandatory, it is shown only once).\n' "$u"
 	for tries in 1 2 3; do
 		if [ -n "${ZENITDECK_ADMIN_PASSWORD:-}" ]; then
-			ZENITDECK_ADMIN_PASSWORD=$ZENITDECK_ADMIN_PASSWORD "$@" --username "$u" --role admin && return 0
+			ZENITDECK_ADMIN_PASSWORD="$ZENITDECK_ADMIN_PASSWORD" "$@" --username "$u" --role admin && return 0
 			return 1
 		fi
 		"$@" --username "$u" --role admin </dev/tty >/dev/tty 2>&1 && return 0
@@ -1028,16 +1045,16 @@ write_pin "$CONF_DIR"
 
 if [ "$have_agents" -eq 1 ]; then
 	say "importing the signed agent release"
-	# Only a dedicated subdirectory is opened to the panel user; $work itself gets
-	# search permission only (0710), so the user cannot list it and reads nothing but
-	# the release tarball (auth.hdr and the like stay private).
-	install -d -m 0750 -o root -g "$SVC_USER" "$work/import"
-	install -m 0640 -o root -g "$SVC_USER" "$work/$agents_asset" "$work/import/$agents_asset"
-	chgrp "$SVC_USER" "$work"
-	chmod 0710 "$work"
+	# Copy only the release tarball into a dedicated directory for the panel user,
+	# keeping $work itself 0700 root:root (auth.hdr and other files stay unreachable).
+	import_dir=$(mktemp -d /tmp/zenitdeck-import.XXXXXXXX)
+	chown root:"$SVC_USER" "$import_dir"
+	chmod 0750 "$import_dir"
+	install -m 0640 -o root -g "$SVC_USER" "$work/$agents_asset" "$import_dir/$agents_asset"
 	runuser -u "$SVC_USER" -- "$BIN" --config "$CONF_DIR/panel.json" releases import \
-		--fingerprint "$fingerprint" "$work/import/$agents_asset"
-	chmod 0700 "$work"
+		--fingerprint "$fingerprint" "$import_dir/$agents_asset"
+	rm -rf -- "$import_dir"
+	import_dir=""
 else
 	warn "$agents_asset not available: import it later with zenitdeck-panelctl releases import (install.sh answers 503 until then)"
 fi
@@ -1075,7 +1092,7 @@ if [ "$healthy" -eq 0 ]; then
 	die "the panel did not become healthy within 60 s (journalctl -u zenitdeck-panel)"
 fi
 say "panel is healthy"
-"$SBIN/zenitdeck-panelctl" check >"$work/check.log" 2>&1 || {
+(umask 077 && "$SBIN/zenitdeck-panelctl" check >"$work/check.log" 2>&1) || {
 	cat "$work/check.log" >&2
 	warn "the preflight reported problems (see above)"
 }

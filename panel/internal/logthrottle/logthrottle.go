@@ -5,6 +5,7 @@
 package logthrottle
 
 import (
+	"math"
 	"sync"
 	"time"
 )
@@ -47,8 +48,16 @@ func (w *Window) Allow(now time.Time, weight int64) (ok bool, suppressed int, su
 		w.start, w.used = now, 0
 	}
 	if w.used >= w.budget {
-		w.suppressed++
-		w.weight += weight
+		if w.suppressed < math.MaxInt {
+			w.suppressed++
+		}
+		if weight > 0 {
+			if w.weight > math.MaxInt64-weight {
+				w.weight = math.MaxInt64
+			} else {
+				w.weight += weight
+			}
+		}
 		return false, 0, 0
 	}
 	w.used++
@@ -64,7 +73,7 @@ func (w *Window) Allow(now time.Time, weight int64) (ok bool, suppressed int, su
 func (w *Window) Due(now time.Time, force bool) (ok bool, suppressed int, suppressedWeight int64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.suppressed == 0 || (!force && now.Sub(w.start) < w.interval) {
+	if w.suppressed == 0 || (!force && !now.Before(w.start) && now.Sub(w.start) < w.interval) {
 		return false, 0, 0
 	}
 	suppressed, suppressedWeight = w.suppressed, w.weight

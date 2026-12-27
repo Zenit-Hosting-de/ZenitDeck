@@ -30,7 +30,10 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
+
+const auditWriteTimeout = 5 * time.Second
 
 // Hook is called around maintenance windows (MaintenanceHook of the
 // milestone description). Enter runs before the window is stored; an error
@@ -153,7 +156,12 @@ func New(store Store, al Auditor, cfg Config, log *slog.Logger) (*Service, error
 }
 
 // AddHook registers a hook (before the service is used).
-func (s *Service) AddHook(h Hook) { s.hooks = append(s.hooks, h) }
+func (s *Service) AddHook(h Hook) {
+	if h == nil {
+		return
+	}
+	s.hooks = append(s.hooks, h)
+}
 
 // ValidateReason checks and cleans a reason.
 func (s *Service) ValidateReason(reason string) (string, error) {
@@ -173,22 +181,33 @@ func (s *Service) ValidateReason(reason string) (string, error) {
 func (s *Service) entry(a Actor, action string, id uuid.UUID) audit.Entry {
 	return audit.Entry{
 		ActorUserID: uuid.NullUUID{UUID: a.UserID, Valid: a.UserID != uuid.Nil},
-		Actor:       a.Name, IP: a.IP, Action: action, TargetKind: "server", TargetID: id.String(),
-		Details: map[string]any{}, Result: audit.ResultOK,
+		Actor:       textutil.Clean(a.Name, audit.MaxFieldLen),
+		IP:          textutil.Clean(a.IP, audit.MaxFieldLen),
+		Action:      textutil.Clean(action, audit.MaxFieldLen),
+		TargetKind:  "server",
+		TargetID:    id.String(),
+		Details:     map[string]any{},
+		Result:      audit.ResultOK,
 	}
 }
 
 func (s *Service) write(ctx context.Context, e audit.Entry, err error) {
 	if err != nil {
-		e.Result, e.Error = audit.ResultError, truncate(err.Error(), 500)
+		e.Result, e.Error = audit.ResultError, textutil.Clean(err.Error(), 500)
 		if errors.Is(err, ErrInvalid) {
 			e.Result = audit.ResultDenied
 		}
 	}
-	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	e.Actor = textutil.Clean(e.Actor, audit.MaxFieldLen)
+	e.IP = textutil.Clean(e.IP, audit.MaxFieldLen)
+	e.Action = textutil.Clean(e.Action, audit.MaxFieldLen)
+	e.TargetKind = textutil.Clean(e.TargetKind, audit.MaxFieldLen)
+	e.TargetID = textutil.Clean(e.TargetID, audit.MaxFieldLen)
+	e.Details = textutil.CleanMap(e.Details, audit.MaxDetailValueLen)
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWriteTimeout)
 	defer cancel()
 	if aerr := s.audit.Write(actx, e); aerr != nil {
-		s.log.Error("audit maintenance change", "action", e.Action, "err", aerr)
+		s.log.Error("audit maintenance change failed", "action", e.Action, "target_id", e.TargetID, "actor", e.Actor, "result", e.Result, "err", aerr)
 	}
 }
 
@@ -196,9 +215,16 @@ func (s *Service) write(ctx context.Context, e audit.Entry, err error) {
 // first (only when the server was not in maintenance yet); a hook error
 // aborts. Extending an active window does not run hooks again.
 func (s *Service) Set(ctx context.Context, a Actor, serverID uuid.UUID, until time.Time, reason string) (w Window, err error) {
+	a.Name = textutil.Clean(a.Name, audit.MaxFieldLen)
 	e := s.entry(a, "server.maintenance.set", serverID)
 	e.Details["until"] = until.UTC().Format(time.RFC3339)
-	defer func() { s.write(ctx, e, err) }()
+	defer func() {
+		if r := recover(); r != nil {
+			s.write(ctx, e, fmt.Errorf("panic: %s", textutil.Clean(fmt.Sprint(r), 500)))
+			panic(r)
+		}
+		s.write(ctx, e, err)
+	}()
 
 	reason, err = s.ValidateReason(reason)
 	if err != nil {
@@ -230,6 +256,10 @@ func (s *Service) Set(ctx context.Context, a Actor, serverID uuid.UUID, until ti
 	entered := false
 	if !active {
 		for i, h := range s.hooks {
+			if cerr := ctx.Err(); cerr != nil {
+				s.rollbackEnterHooks(ctx, i-1, serverID, "after canceled context")
+				return Window{}, cerr
+			}
 			if herr := s.callHook(ctx, h.Enter, serverID); herr != nil {
 				// Undo the hooks that already entered (e.g. uncordon).
 				s.rollbackEnterHooks(ctx, i-1, serverID, "after failed enter")
@@ -262,7 +292,7 @@ func (s *Service) rollbackEnterHooks(ctx context.Context, lastIdx int, serverID 
 	rctx := context.WithoutCancel(ctx)
 	for j := lastIdx; j >= 0; j-- {
 		if xerr := s.callHook(rctx, s.hooks[j].Exit, serverID); xerr != nil {
-			s.log.Error("maintenance exit hook "+reason, "server_id", serverID, "err", xerr)
+			s.log.Error("maintenance exit hook "+reason, "server_id", serverID, "hook_index", j, "err", xerr)
 		}
 	}
 }
@@ -274,6 +304,9 @@ func (s *Service) serverLock(id uuid.UUID) chan struct{} {
 }
 
 func (s *Service) lockServer(ctx context.Context, id uuid.UUID) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	ch := s.serverLock(id)
 	select {
 	case ch <- struct{}{}:
@@ -297,7 +330,13 @@ func (s *Service) tryLockServer(id uuid.UUID) (func(), bool) {
 // (in reverse order) if a window was active.
 func (s *Service) Clear(ctx context.Context, a Actor, serverID uuid.UUID) (err error) {
 	e := s.entry(a, "server.maintenance.clear", serverID)
-	defer func() { s.write(ctx, e, err) }()
+	defer func() {
+		if r := recover(); r != nil {
+			s.write(ctx, e, fmt.Errorf("panic: %s", textutil.Clean(fmt.Sprint(r), 500)))
+			panic(r)
+		}
+		s.write(ctx, e, err)
+	}()
 	unlock, err := s.lockServer(ctx, serverID)
 	if err != nil {
 		return err
@@ -327,6 +366,20 @@ func (s *Service) clear(ctx context.Context, serverID uuid.UUID, hadWindow bool,
 	}
 	var hookErrs []error
 	for i := len(s.hooks) - 1; i >= 0; i-- {
+		if cerr := ctx.Err(); cerr != nil {
+			s.log.Warn("maintenance exit hook skipped: context canceled", "server_id", serverID, "hook_index", i, "err", cerr)
+			alreadyReported := false
+			for _, herr := range hookErrs {
+				if errors.Is(herr, cerr) {
+					alreadyReported = true
+					break
+				}
+			}
+			if !alreadyReported {
+				hookErrs = append(hookErrs, cerr)
+			}
+			break
+		}
 		if err := s.callHook(ctx, s.hooks[i].Exit, serverID); err != nil {
 			hookErrs = append(hookErrs, err)
 		}
@@ -337,9 +390,19 @@ func (s *Service) clear(ctx context.Context, serverID uuid.UUID, hadWindow bool,
 	return nil
 }
 
-func (s *Service) callHook(ctx context.Context, f func(context.Context, uuid.UUID) error, id uuid.UUID) error {
+func (s *Service) callHook(ctx context.Context, f func(context.Context, uuid.UUID) error, id uuid.UUID) (err error) {
+	if f == nil {
+		return nil
+	}
 	hctx, cancel := context.WithTimeout(ctx, s.cfg.HookTimeout.Duration)
 	defer cancel()
+	defer func() {
+		if r := recover(); r != nil {
+			msg := textutil.Clean(fmt.Sprint(r), 500)
+			s.log.Error("maintenance hook panicked", "server_id", id, "panic", msg)
+			err = fmt.Errorf("hook panic: %s", msg)
+		}
+	}()
 	return f(hctx, id)
 }
 
@@ -381,34 +444,43 @@ func (s *Service) ExpireOnce(ctx context.Context) (int, error) {
 		if ctx.Err() != nil {
 			return n, ctx.Err()
 		}
-		unlock, ok := s.tryLockServer(r.ID)
-		if !ok {
-			continue // Set or Clear is currently running for this server; retry next tick.
+		if s.expireServer(ctx, r.ID) {
+			n++
 		}
-		func() {
-			defer unlock()
-			cur, err := s.store.GetServerMaintenance(ctx, r.ID)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return
-			}
-			if err != nil {
-				s.log.Warn("re-check expired maintenance window", "server_id", r.ID, "err", err)
-				return
-			}
-			if cur.MaintenanceUntil == nil || cur.MaintenanceUntil.After(s.now()) {
-				return // cleared or extended since ListExpiredMaintenance
-			}
-			e := s.entry(Actor{Name: "system"}, "server.maintenance.expire", r.ID)
-			e.Details["name"] = cur.Name
-			e.Details["until"] = deref(cur.MaintenanceUntil).UTC().Format(time.RFC3339)
-			cerr := s.clear(ctx, r.ID, true, e.Details)
-			s.write(ctx, e, cerr)
-			if cerr == nil || errors.Is(cerr, ErrHook) {
-				n++
-			}
-		}()
 	}
 	return n, nil
+}
+
+func (s *Service) expireServer(ctx context.Context, id uuid.UUID) (expired bool) {
+	unlock, ok := s.tryLockServer(id)
+	if !ok {
+		return false // Set or Clear is currently running for this server; retry next tick.
+	}
+	defer unlock()
+	cur, err := s.store.GetServerMaintenance(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false
+	}
+	if err != nil {
+		s.log.Warn("re-check expired maintenance window", "server_id", id, "err", err)
+		return false
+	}
+	if cur.MaintenanceUntil == nil || cur.MaintenanceUntil.After(s.now()) {
+		return false // cleared or extended since ListExpiredMaintenance
+	}
+	e := s.entry(Actor{Name: "system"}, "server.maintenance.expire", id)
+	e.Details["name"] = cur.Name
+	e.Details["until"] = deref(cur.MaintenanceUntil).UTC().Format(time.RFC3339)
+	var cerr error
+	defer func() {
+		if r := recover(); r != nil {
+			s.write(ctx, e, fmt.Errorf("panic: %s", textutil.Clean(fmt.Sprint(r), 500)))
+			panic(r)
+		}
+		s.write(ctx, e, cerr)
+	}()
+	cerr = s.clear(ctx, id, true, e.Details)
+	return cerr == nil || errors.Is(cerr, ErrHook)
 }
 
 // Run clears expired windows every ExpiryInterval until ctx ends.
@@ -432,11 +504,4 @@ func deref(t *time.Time) time.Time {
 		return time.Time{}
 	}
 	return *t
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

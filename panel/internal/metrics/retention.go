@@ -203,8 +203,14 @@ func Cleanup(ctx context.Context, db sqlc.DBTX, cfg Config, now time.Time) (int6
 // RunCleanup runs Cleanup immediately and then every cfg.CleanupInterval until
 // ctx is done. Call it only in ModePlain.
 func RunCleanup(ctx context.Context, db sqlc.DBTX, cfg Config, log *slog.Logger) {
+	if ctx.Err() != nil || cfg.CleanupInterval.Duration <= 0 {
+		return
+	}
 	run := func() {
 		n, err := Cleanup(ctx, db, cfg, time.Now())
+		if log == nil {
+			return
+		}
 		switch {
 		case err != nil && ctx.Err() == nil:
 			log.Warn("metrics cleanup failed", "err", err)

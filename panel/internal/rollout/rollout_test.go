@@ -1,21 +1,29 @@
 package rollout
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/drift"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/updates"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
@@ -364,10 +372,11 @@ func TestExecutorRestartUnit(t *testing.T) {
 }
 
 type fakeJobs struct {
-	mu       sync.Mutex
-	states   []jobs.State // returned by successive Get calls
-	calls    int
-	canceled []uuid.UUID
+	mu        sync.Mutex
+	states    []jobs.State // returned by successive Get calls
+	calls     int
+	canceled  []uuid.UUID
+	cancelErr error
 }
 
 func (f *fakeJobs) Get(_ context.Context, id uuid.UUID) (jobs.Record, error) {
@@ -389,7 +398,7 @@ func (f *fakeJobs) Cancel(_ context.Context, id uuid.UUID, _ string) (jobs.Recor
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.canceled = append(f.canceled, id)
-	return jobs.Record{}, nil
+	return jobs.Record{}, f.cancelErr
 }
 
 func TestExecutorDelegate(t *testing.T) {
@@ -651,4 +660,265 @@ func TestCheckStored(t *testing.T) {
 
 func restartAction() Action {
 	return Action{Type: ActionRestartUnit, RestartUnit: &RestartUnit{Unit: "a.service"}}
+}
+
+func TestTruncateAndCleanNameSanitization(t *testing.T) {
+	in := "ok\x00\xff" + strings.Repeat("é", 20)
+	got := truncate(in, 15)
+	if !textutil.IsClean(got) || !utf8.ValidString(got) || len(got) > 15 {
+		t.Fatalf("truncate produced dirty/oversized output: len=%d %q", len(got), got)
+	}
+	if err := ValidateUnit("bad\x00\xff.service"); err == nil || !textutil.IsClean(err.Error()) {
+		t.Fatalf("ValidateUnit error not clean: %v", err)
+	}
+	if _, err := cleanName("valid-name-äöü", 50); err != nil {
+		t.Fatalf("valid UTF-8 name rejected: %v", err)
+	}
+	for _, bad := range []string{"bad\x00name", "bad\xffname", "bad\nname"} {
+		if _, err := cleanName(bad, 50); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("cleanName(%q) = %v, want ErrInvalid", bad, err)
+		}
+	}
+}
+
+func TestBuildPlanSanitizesServerNames(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	later := now.Add(time.Hour)
+	act := restartAction()
+	p := BuildPlan([]Candidate{{ServerID: uuid.New(), Name: "web\x00\xff", MaintenanceUntil: &later}},
+		Strategy{BatchSize: 1}, true, now, func(Candidate) *Action { return &act })
+	if len(p.Steps) != 1 || !textutil.IsClean(p.Steps[0].ServerName) {
+		t.Fatalf("dirty step name: %+v", p.Steps)
+	}
+	if len(p.Info.Warnings) != 1 || !textutil.IsClean(p.Info.Warnings[0]) {
+		t.Fatalf("dirty warning: %+v", p.Info.Warnings)
+	}
+}
+
+type dirtyReconciler struct{}
+
+func (dirtyReconciler) ReconcileItem(_ context.Context, _, _ uuid.UUID, it drift.Item, _, _ string) (drift.ReconcileResult, error) {
+	return drift.ReconcileResult{Name: it.Name + "\x00\xff", Changed: true, Summary: "ok\x00\xff", Error: "err\x00\xff"}, nil
+}
+
+func TestExecutorSanitizesAndHandlesCancelErrors(t *testing.T) {
+	t.Run("restartUnit cleans agent output", func(t *testing.T) {
+		x := &DefaultExecutor{Agents: &fakeAgent{connected: true, state: "active\x00\xff"}, Cfg: DefaultConfig()}
+		out, err := x.Execute(context.Background(), StepRun{ServerID: uuid.New(), Action: restartAction()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !textutil.IsClean(string(out)) {
+			t.Fatalf("dirty restart result: %q", out)
+		}
+		xErr := &DefaultExecutor{Agents: &fakeAgent{connected: true, errMsg: "fail\x00\xff" + strings.Repeat("é", 300)}, Cfg: DefaultConfig()}
+		_, err = xErr.Execute(context.Background(), StepRun{ServerID: uuid.New(), Action: restartAction()})
+		if err == nil || !textutil.IsClean(err.Error()) {
+			t.Fatalf("dirty agent error: %v", err)
+		}
+	})
+
+	t.Run("delegate nil log and cancel failure on step timeout", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.ChildPollInterval.Duration = time.Millisecond
+		fj := &fakeJobs{states: []jobs.State{jobs.StateRunning}, cancelErr: errors.New("cancel db down\x00\xff")}
+		x := &DefaultExecutor{Jobs: fj, Cfg: cfg}
+		ctx, cancel := context.WithTimeoutCause(context.Background(), 20*time.Millisecond, ErrStepTimeout)
+		defer cancel()
+		_, err := x.Execute(ctx, StepRun{
+			ServerID:    uuid.New(),
+			ServerName:  "web\x00\xff",
+			RequestedBy: "alice\x00\xff",
+			Action:      Action{Type: ActionReboot, Reboot: &Reboot{}},
+			ChildJobID:  uuid.NullUUID{UUID: uuid.New(), Valid: true},
+		})
+		if !errors.Is(err, ErrStepTimeout) || !strings.Contains(err.Error(), "cancel job") || !textutil.IsClean(err.Error()) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("delegate logs cancel failure on abort", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.ChildPollInterval.Duration = time.Millisecond
+		fj := &fakeJobs{states: []jobs.State{jobs.StateRunning}, cancelErr: errors.New("cancel failed")}
+		x := &DefaultExecutor{Jobs: fj, Cfg: cfg}
+		var mu sync.Mutex
+		var logged []string
+		ctx, cancel := context.WithCancelCause(context.Background())
+		go func() { time.Sleep(20 * time.Millisecond); cancel(jobs.ErrCanceled) }()
+		_, err := x.Execute(ctx, StepRun{
+			ServerID:   uuid.New(),
+			ServerName: "web1",
+			Action:     Action{Type: ActionReboot, Reboot: &Reboot{}},
+			ChildJobID: uuid.NullUUID{UUID: uuid.New(), Valid: true},
+			Log: func(s string) {
+				mu.Lock()
+				logged = append(logged, s)
+				mu.Unlock()
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		mu.Lock()
+		joined := strings.Join(logged, "\n")
+		mu.Unlock()
+		if !strings.Contains(joined, "cancel failed") {
+			t.Fatalf("expected cancel failure log, got %q", joined)
+		}
+	})
+
+	t.Run("reconcile cleans result and handles nil log", func(t *testing.T) {
+		x := &DefaultExecutor{Drift: dirtyReconciler{}, Cfg: DefaultConfig()}
+		out, err := x.Execute(context.Background(), StepRun{
+			ServerID: uuid.New(),
+			Action:   Action{Type: ActionReconcile, Reconcile: &Reconcile{ClusterID: uuid.New(), Items: []drift.Item{{ID: uuid.New(), Name: "item"}}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var res reconcileResult
+		if err := json.Unmarshal(out, &res); err != nil || len(res.Items) != 1 {
+			t.Fatalf("out = %s, err = %v", out, err)
+		}
+		it := res.Items[0]
+		if !textutil.IsClean(it.Name) || !textutil.IsClean(it.Summary) || !textutil.IsClean(it.Error) {
+			t.Fatalf("dirty reconcile item: %+v", it)
+		}
+	})
+}
+
+func TestHealthProberSanitizesAndRespectsCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &GatewayProber{
+		Agents:        &fakeAgent{connected: true, state: "active\x00\xff"},
+		ActionTimeout: time.Second,
+		MetricsMaxAge: time.Minute,
+	}
+	obs := p.Observe(ctx, uuid.New(), HealthCheck{RequireOnline: true, UnitsActive: []string{"a.service"}})
+	if !textutil.IsClean(obs.UnitStates["a.service"]) {
+		t.Fatalf("dirty unit state: %q", obs.UnitStates["a.service"])
+	}
+	cancel()
+	obs = p.Observe(ctx, uuid.New(), HealthCheck{RequireOnline: true, UnitsActive: []string{"a.service"}})
+	if obs.UnitErrors["a.service"] != "check canceled" {
+		t.Fatalf("expected check canceled, got %+v", obs.UnitErrors)
+	}
+	res := checkBatch(ctx, &seqProber{calls: map[uuid.UUID]int{}}, HealthCheck{RequireOnline: true, WaitSeconds: 5},
+		[]uuid.UUID{uuid.New()}, 10*time.Millisecond, time.Now)
+	if len(res) != 0 {
+		t.Fatalf("expected empty batch result on canceled ctx, got %+v", res)
+	}
+}
+
+type fakeAuditRecorder struct {
+	mu      sync.Mutex
+	entries []audit.Entry
+	err     error
+	onWrite func(context.Context, audit.Entry)
+}
+
+func (f *fakeAuditRecorder) Write(ctx context.Context, e audit.Entry) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.onWrite != nil {
+		f.onWrite(ctx, e)
+	}
+	f.entries = append(f.entries, e)
+	return f.err
+}
+
+func (f *fakeAuditRecorder) WriteTx(_ context.Context, _ pgx.Tx, e audit.Entry) error {
+	return f.Write(context.Background(), e)
+}
+
+type fakeJobQueue struct {
+	mu       sync.Mutex
+	canceled []struct {
+		id uuid.UUID
+		by string
+	}
+	ctxErr error
+}
+
+func (f *fakeJobQueue) Enqueue(context.Context, sqlc.DBTX, string, any, jobs.EnqueueOptions) (jobs.Record, error) {
+	return jobs.Record{}, errors.New("unused")
+}
+
+func (f *fakeJobQueue) Get(context.Context, uuid.UUID) (jobs.Record, error) {
+	return jobs.Record{}, errors.New("unused")
+}
+
+func (f *fakeJobQueue) Cancel(ctx context.Context, id uuid.UUID, by string) (jobs.Record, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ctxErr = ctx.Err()
+	f.canceled = append(f.canceled, struct {
+		id uuid.UUID
+		by string
+	}{id: id, by: by})
+	return jobs.Record{}, nil
+}
+
+func TestManagerAuditHelpersAndShutdown(t *testing.T) {
+	var logs bytes.Buffer
+	var gotCtxErr error
+	var hasDeadline bool
+	al := &fakeAuditRecorder{
+		err: errors.New("audit down"),
+		onWrite: func(ctx context.Context, _ audit.Entry) {
+			gotCtxErr = ctx.Err()
+			_, hasDeadline = ctx.Deadline()
+		},
+	}
+	jq := &fakeJobQueue{}
+	m := &Manager{
+		Deps: Deps{Audit: al, Jobs: jq, Log: slog.New(slog.NewTextHandler(&logs, nil))},
+		cfg:  DefaultConfig(),
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	e := Actor{Name: "ali\x00ce\xff", IP: "10.0.0.1\x00\xff"}.entry("rollout.start\x00\xff", uuid.Nil)
+	e.Details["action"] = string(ActionType("bad\x00\xff"))
+	m.auditFail(ctx, e, fmt.Errorf("%w: oops\x00\xff", ErrInvalid))
+	if gotCtxErr != nil || !hasDeadline {
+		t.Fatalf("auditFail ctx err=%v hasDeadline=%v", gotCtxErr, hasDeadline)
+	}
+	al.mu.Lock()
+	got := al.entries[0]
+	al.mu.Unlock()
+	if got.Result != audit.ResultDenied || !textutil.IsClean(got.Actor) || !textutil.IsClean(got.IP) ||
+		!textutil.IsClean(got.Action) || !textutil.IsClean(got.Error) || !textutil.IsClean(got.Details["action"].(string)) {
+		t.Fatalf("dirty/wrong audit entry: %+v", got)
+	}
+	if !strings.Contains(logs.String(), "audit failed request") || !strings.Contains(logs.String(), "audit down") || !strings.Contains(logs.String(), "result=denied") {
+		t.Fatalf("unexpected audit error log: %s", logs.String())
+	}
+
+	se := m.systemEntry("rollout.finish", Rollout{ID: uuid.New(), Name: "n\x00\xff", Kind: "k\x00\xff", CreatedBy: "u\x00\xff"}, errors.New("e\x00\xff"))
+	if !textutil.IsClean(se.Error) || !textutil.IsClean(se.Details["name"].(string)) ||
+		!textutil.IsClean(se.Details["kind"].(string)) || !textutil.IsClean(se.Details["requested_by"].(string)) {
+		t.Fatalf("dirty systemEntry: %+v", se)
+	}
+
+	jid := uuid.New()
+	m.cancelJobs(ctx, uuid.New(), []uuid.UUID{jid}, "bob\x00\xff")
+	if jq.ctxErr != nil || len(jq.canceled) != 1 || jq.canceled[0].by != "bob"+textutil.Replacement || !textutil.IsClean(jq.canceled[0].by) {
+		t.Fatalf("cancelJobs unexpected state: ctxErr=%v canceled=%+v", jq.ctxErr, jq.canceled)
+	}
+
+	// Run must exit immediately on canceled context without touching Pool/DB.
+	m.cfg.Retention.Duration = 0
+	m.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Run(ctx)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Manager.Run did not exit immediately on canceled context")
+	}
 }

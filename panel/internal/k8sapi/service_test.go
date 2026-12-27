@@ -185,6 +185,14 @@ func TestValidationBeforeDatabase(t *testing.T) {
 			_, err := s.SetRoleBinding(ctx, connect.NewRequest(&apiv1.SetK8SRoleBindingRequest{ClusterId: cid, SubjectKind: "role", Subject: "admin", ClusterRole: "a/b"}))
 			return err
 		}, connect.CodeInvalidArgument, ActionBindingSet},
+		{"binding requires admin", withPrincipal(auth.RoleOperator, 0), func(s *Service, ctx context.Context) error {
+			_, err := s.SetRoleBinding(ctx, connect.NewRequest(&apiv1.SetK8SRoleBindingRequest{ClusterId: cid, SubjectKind: "role", Subject: "admin", ClusterRole: "edit"}))
+			return err
+		}, connect.CodePermissionDenied, ActionBindingSet},
+		{"binding non-dangerous api token", auth.WithAPIToken(withPrincipal(auth.RoleAdmin, 0), auth.APITokenInfo{ID: uuid.New(), Dangerous: false}), func(s *Service, ctx context.Context) error {
+			_, err := s.SetRoleBinding(ctx, connect.NewRequest(&apiv1.SetK8SRoleBindingRequest{ClusterId: cid, SubjectKind: "role", Subject: "admin", ClusterRole: "edit"}))
+			return err
+		}, connect.CodePermissionDenied, ActionBindingSet},
 		{"binding without fresh MFA", withPrincipal(auth.RoleAdmin, time.Hour), func(s *Service, ctx context.Context) error {
 			_, err := s.SetRoleBinding(ctx, connect.NewRequest(&apiv1.SetK8SRoleBindingRequest{ClusterId: cid, SubjectKind: "role", Subject: "admin", ClusterRole: "edit"}))
 			return err

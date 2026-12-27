@@ -146,7 +146,11 @@ func ceilDiv(a, b time.Duration) time.Duration {
 	if b <= 0 {
 		return a
 	}
-	return (a + b - 1) / b
+	q, r := a/b, a%b
+	if r > 0 {
+		return q + 1
+	}
+	return q
 }
 
 // roundUp rounds d up to a multiple of unit.

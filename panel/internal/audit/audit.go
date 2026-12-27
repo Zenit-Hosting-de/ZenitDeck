@@ -205,22 +205,86 @@ func Hash(prev []byte, e Entry, details []byte) []byte {
 	return h.Sum(nil)
 }
 
-// Verify walks the whole chain and returns the id of the first broken entry, or 0.
+const (
+	verifyBatchSize     = 1000
+	listAuditChainBatch = `SELECT id, ts, actor_user_id, actor, ip, action, target_kind, target_id, details, result, error, prev_hash, hash FROM audit_log WHERE id > $1 ORDER BY id ASC LIMIT $2`
+)
+
+type auditBatchFetcher func(ctx context.Context, afterID int64, limit int) ([]sqlc.AuditLog, error)
+
+// Verify walks the whole chain in bounded keyset batches and returns the id of
+// the first broken entry, or 0.
 func (l *Logger) Verify(ctx context.Context) (int64, error) {
-	rows, err := sqlc.New(l.pool).ListAuditChain(ctx)
+	return verifyChain(ctx, verifyBatchSize, l.fetchAuditChainBatch)
+}
+
+func (l *Logger) fetchAuditChainBatch(ctx context.Context, afterID int64, limit int) ([]sqlc.AuditLog, error) {
+	rows, err := l.pool.Query(ctx, listAuditChainBatch, afterID, limit)
 	if err != nil {
-		return 0, err
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []sqlc.AuditLog
+	for rows.Next() {
+		var r sqlc.AuditLog
+		if err := rows.Scan(
+			&r.ID,
+			&r.Ts,
+			&r.ActorUserID,
+			&r.Actor,
+			&r.Ip,
+			&r.Action,
+			&r.TargetKind,
+			&r.TargetID,
+			&r.Details,
+			&r.Result,
+			&r.Error,
+			&r.PrevHash,
+			&r.Hash,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func verifyChain(ctx context.Context, batchSize int, fetch auditBatchFetcher) (int64, error) {
+	if batchSize <= 0 {
+		batchSize = verifyBatchSize
 	}
 	prev := genesis
-	for _, r := range rows {
-		e := Entry{Time: r.Ts, ActorUserID: r.ActorUserID, Actor: r.Actor, IP: r.Ip, Action: r.Action,
-			TargetKind: r.TargetKind, TargetID: r.TargetID, Result: r.Result, Error: r.Error}
-		if !bytes.Equal(r.PrevHash, prev) || !bytes.Equal(Hash(prev, e, r.Details), r.Hash) {
-			return r.ID, nil
+	var afterID int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return 0, err
 		}
-		prev = r.Hash
+		batch, err := fetch(ctx, afterID, batchSize)
+		if err != nil {
+			return 0, err
+		}
+		if len(batch) == 0 {
+			return 0, nil
+		}
+		for _, r := range batch {
+			e := Entry{
+				Time: r.Ts, ActorUserID: r.ActorUserID, Actor: r.Actor, IP: r.Ip, Action: r.Action,
+				TargetKind: r.TargetKind, TargetID: r.TargetID, Result: r.Result, Error: r.Error,
+			}
+			if !bytes.Equal(r.PrevHash, prev) || !bytes.Equal(Hash(prev, e, r.Details), r.Hash) {
+				return r.ID, nil
+			}
+			prev = r.Hash
+			afterID = r.ID
+		}
+		if len(batch) < batchSize {
+			return 0, nil
+		}
 	}
-	return 0, nil
 }
 
 // sanitize makes every string of e storable (valid UTF-8, no NUL) and bounds

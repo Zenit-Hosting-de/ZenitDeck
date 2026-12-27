@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -135,8 +136,12 @@ func (c Config) Validate() error {
 	if c.IngestRowsPerMinute < 1 {
 		errs = append(errs, errors.New("metrics.ingest_rows_per_minute must be positive"))
 	}
-	if full := c.MaxSamplesPerBatch * (1 + c.MaxDisks + c.MaxInterfaces); c.IngestBurstRows < full {
-		errs = append(errs, fmt.Errorf("metrics.ingest_burst_rows must hold one full batch (max_samples_per_batch * (1 + max_disks + max_interfaces) = %d)", full))
+	if c.MaxSamplesPerBatch >= 1 && c.MaxSamplesPerBatch <= 100000 &&
+		c.MaxDisks >= 1 && c.MaxDisks <= 4096 &&
+		c.MaxInterfaces >= 1 && c.MaxInterfaces <= 4096 {
+		if full := c.MaxSamplesPerBatch * (1 + c.MaxDisks + c.MaxInterfaces); c.IngestBurstRows < full {
+			errs = append(errs, fmt.Errorf("metrics.ingest_burst_rows must hold one full batch (max_samples_per_batch * (1 + max_disks + max_interfaces) = %d)", full))
+		}
 	}
 	if c.MinSampleSpacing.Duration < 0 || c.MinSampleSpacing.Duration > time.Hour {
 		errs = append(errs, errors.New("metrics.min_sample_spacing must be between 0 and 1h"))
@@ -189,7 +194,7 @@ func ParseDuration(s string) (time.Duration, error) {
 		d := time.Duration(days) * day
 		if rest := s[i+1:]; rest != "" {
 			r, err := time.ParseDuration(rest)
-			if err != nil || r < 0 {
+			if err != nil || r < 0 || r > math.MaxInt64-d {
 				return 0, fmt.Errorf("invalid duration %q", s)
 			}
 			d += r

@@ -39,6 +39,7 @@ type fakeAgent struct {
 	servers []uuid.UUID
 	snaps   []string
 	failRun error
+	onRun   func()
 	testOK  bool
 }
 
@@ -50,6 +51,9 @@ func (f *fakeAgent) Do(_ context.Context, c Call, a *agentv1.BackupAction) (*age
 	res := &agentv1.ActionResult{Status: agentv1.ResultStatus_RESULT_STATUS_OK}
 	switch op := a.GetOp().(type) {
 	case *agentv1.BackupAction_Run:
+		if f.onRun != nil {
+			f.onRun()
+		}
 		if f.failRun != nil {
 			return nil, f.failRun
 		}
@@ -348,6 +352,10 @@ func TestIntegrationBackups(t *testing.T) {
 	if e := pub.events[len(pub.events)-1]; e.kind != EventBackupFailed || !strings.Contains(e.message, "s3 unreachable") {
 		t.Fatalf("event = %+v", e)
 	}
+	// Execute above bypassed jobs.Engine, so release the dedupe key before queueing the next run.
+	if _, err := pool.Exec(ctx, `UPDATE jobs SET state = 'failed', finished_at = now() WHERE id = $1`, cruns[0].JobQueueID.UUID); err != nil {
+		t.Fatal(err)
+	}
 	// Canceled run records StatusCanceled and emits no failure alert.
 	eventsBeforeCancel := len(pub.events)
 	cancelRuns, err := svc.RunJob(ctx, cj.ID, admin)
@@ -356,8 +364,11 @@ func TestIntegrationBackups(t *testing.T) {
 	}
 	agent.failRun = context.Canceled
 	cctx, cancel := context.WithCancel(ctx)
-	cancel()
+	agent.onRun = cancel
 	st, err := svc.Execute(cctx, cancelRuns[0].ID, "", nil)
+	agent.onRun = nil
+	agent.failRun = nil
+	cancel()
 	if st != StatusCanceled || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled Execute = %q, %v", st, err)
 	}

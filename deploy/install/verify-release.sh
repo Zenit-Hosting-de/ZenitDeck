@@ -46,7 +46,11 @@ sha256:*) ;;
 *) die "fingerprint must look like sha256:<64 hex>" ;;
 esac
 expected=$(printf '%s' "$expected" | tr 'A-F' 'a-f')
-[ "${#expected}" -eq 71 ] || die "fingerprint must look like sha256:<64 hex>"
+hex=${expected#sha256:}
+[ "${#hex}" -eq 64 ] || die "fingerprint must look like sha256:<64 hex>"
+case "$hex" in
+*[!0-9a-f]*) die "fingerprint must look like sha256:<64 hex>" ;;
+esac
 
 for cmd in openssl sha256sum awk; do
 	command -v "$cmd" >/dev/null 2>&1 || die "required command not found: $cmd"
@@ -84,7 +88,7 @@ for f in "$@"; do
 		status=1
 		continue
 	}
-	got=$(sha256sum "$path" | awk '{ print $1 }')
+	got=$(sha256sum -- "$path" | awk '{ print $1 }')
 	if [ "$got" = "$want" ]; then
 		echo "$name: ok"
 	else

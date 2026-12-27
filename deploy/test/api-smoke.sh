@@ -9,6 +9,7 @@
 #   api-smoke.sh login|enroll-token|servers|cross-origin [JAR]
 #   api-smoke.sh rpc Service/Method JSON [JAR]   any Connect call with the session
 set -euo pipefail
+umask 077
 
 : "${ZD_URL:?}" "${ZD_CACERT:?}"
 cmd=${1:?command}
@@ -17,26 +18,27 @@ if [ "$cmd" = rpc ]; then
 	shift 2
 fi
 jar=${2:-${TMPDIR:-/tmp}/zd-api.jar}
-curl_args=(-sS --fail-with-body --cacert "$ZD_CACERT" -b "$jar" -c "$jar"
+curl_args=(-sS --fail-with-body --proto '=https' --proto-redir '=https' --tlsv1.2 --cacert "$ZD_CACERT" -b "$jar" -c "$jar"
 	-H 'Content-Type: application/json' -H "Origin: $ZD_URL" -H 'Sec-Fetch-Site: same-origin')
 [ -n "${ZD_RESOLVE:-}" ] && curl_args+=(--resolve "$ZD_RESOLVE")
 
 rpc() { # rpc Service/Method JSON
-	curl "${curl_args[@]}" -X POST --data-binary "$2" "$ZD_URL/zenitdeck.api.v1.$1"
+	printf '%s' "$2" | curl "${curl_args[@]}" -X POST --data-binary @- "$ZD_URL/zenitdeck.api.v1.$1"
 }
 totp() {
-	python3 -I -c 'import base64,hmac,hashlib,struct,sys,time
-k=base64.b32decode(sys.argv[1].upper()+"="*(-len(sys.argv[1])%8))
+	ZD_TOTP_ARG="$1" python3 -I -c 'import base64,hmac,hashlib,os,struct,time
+s=os.environ["ZD_TOTP_ARG"]
+k=base64.b32decode(s.upper()+"="*(-len(s)%8))
 m=hmac.new(k,struct.pack(">Q",int(time.time())//30),hashlib.sha1).digest()
 o=m[-1]&15
-print("%06d"%((struct.unpack(">I",m[o:o+4])[0]&0x7fffffff)%1000000))' "$1"
+print("%06d"%((struct.unpack(">I",m[o:o+4])[0]&0x7fffffff)%1000000))'
 }
 
 case "$cmd" in
 login)
 	: "${ZD_USER:?}" "${ZD_PASSWORD:?}" "${ZD_TOTP_SECRET:?}"
 	rm -f -- "$jar"
-	body=$(python3 -I -c 'import json,sys; print(json.dumps({"username":sys.argv[1],"password":sys.argv[2]}))' "$ZD_USER" "$ZD_PASSWORD")
+	body=$(python3 -I -c 'import json,os,sys; print(json.dumps({"username":sys.argv[1],"password":os.environ["ZD_PASSWORD"]}))' "$ZD_USER")
 	echo "Login: $(rpc AuthService/Login "$body")"
 	echo "VerifyTotp: $(rpc AuthService/VerifyTotp "{\"code\":\"$(totp "$ZD_TOTP_SECRET")\"}")"
 	echo "Me: $(rpc AuthService/Me '{}')"
@@ -52,9 +54,10 @@ rpc)
 	;;
 cross-origin)
 	# Must be rejected with 403 (SameOrigin middleware).
-	code=$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ZD_CACERT" ${ZD_RESOLVE:+--resolve "$ZD_RESOLVE"} \
-		-b "$jar" -H 'Content-Type: application/json' -H 'Origin: https://evil.example' \
-		-X POST --data-binary '{}' "$ZD_URL/zenitdeck.api.v1.AuthService/Me")
+	cross_args=(-sS -o /dev/null -w '%{http_code}' --proto '=https' --proto-redir '=https' --tlsv1.2
+		--cacert "$ZD_CACERT" -b "$jar" -H 'Content-Type: application/json' -H 'Origin: https://evil.example')
+	[ -n "${ZD_RESOLVE:-}" ] && cross_args+=(--resolve "$ZD_RESOLVE")
+	code=$(curl "${cross_args[@]}" -X POST --data-binary '{}' "$ZD_URL/zenitdeck.api.v1.AuthService/Me")
 	echo "cross-origin POST: HTTP $code"
 	[ "$code" = 403 ]
 	;;

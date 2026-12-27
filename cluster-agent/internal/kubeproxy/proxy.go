@@ -20,6 +20,7 @@
 package kubeproxy
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -95,11 +96,12 @@ func New(opts Options) (*Proxy, error) {
 	}
 	p := &Proxy{opts: opts, log: opts.Logger}
 	p.rp = &httputil.ReverseProxy{
-		Rewrite:       p.rewrite,
-		Transport:     opts.Transport,
-		FlushInterval: -1, // watch, logs: flush immediately
-		ErrorHandler:  p.errorHandler,
-		ErrorLog:      nil,
+		Rewrite:        p.rewrite,
+		ModifyResponse: p.modifyResponse,
+		Transport:      opts.Transport,
+		FlushInterval:  -1, // watch, logs: flush immediately
+		ErrorHandler:   p.errorHandler,
+		ErrorLog:       nil,
 	}
 	return p, nil
 }
@@ -173,8 +175,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	pr.SetURL(p.opts.Target)
 	pr.Out.Host = ""
-	StripIdentityHeaders(pr.Out.Header)
 	auth := authFrom(pr.In)
+	allowUpgrade := auth != nil && !auth.grant.Background && !p.opts.ReadOnlyMode &&
+		headerHasToken(pr.In.Header, "Connection", "upgrade") && hasNonEmptyHeader(pr.In.Header, "Upgrade")
+	stripHopByHopHeaders(pr.Out.Header, pr.In.Header, allowUpgrade)
+	StripIdentityHeaders(pr.Out.Header)
 	if auth == nil { // cannot happen: ServeHTTP always sets it
 		pr.Out.Header.Set("Authorization", "")
 		return
@@ -188,6 +193,29 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	}
 }
 
+func (p *Proxy) modifyResponse(resp *http.Response) error {
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		return nil
+	}
+	req := resp.Request
+	if req == nil {
+		_ = resp.Body.Close()
+		return errors.New("unexpected protocol upgrade response")
+	}
+	auth := authFrom(req)
+	allowUpgrade := auth != nil && !auth.grant.Background && !p.opts.ReadOnlyMode &&
+		headerHasToken(req.Header, "Connection", "upgrade") && hasNonEmptyHeader(req.Header, "Upgrade")
+	reqUp := req.Header.Get("Upgrade")
+	resUp := resp.Header.Get("Upgrade")
+	if !allowUpgrade || !headerHasToken(resp.Header, "Connection", "upgrade") ||
+		strings.TrimSpace(resUp) == "" || !isPrintableASCII(reqUp) || !isPrintableASCII(resUp) ||
+		!strings.EqualFold(reqUp, resUp) {
+		_ = resp.Body.Close()
+		return errors.New("unexpected protocol upgrade response")
+	}
+	return nil
+}
+
 func (p *Proxy) errorHandler(w http.ResponseWriter, r *http.Request, err error) {
 	if mbe := (*http.MaxBytesError)(nil); errors.As(err, &mbe) {
 		writeStatus(w, http.StatusRequestEntityTooLarge, "RequestEntityTooLarge", "request body too large")
@@ -195,23 +223,122 @@ func (p *Proxy) errorHandler(w http.ResponseWriter, r *http.Request, err error) 
 	}
 	// *url.Error carries the full upstream URL; its query can hold exec
 	// commands or other sensitive arguments, so only the cause is logged.
-	if ue := (*url.Error)(nil); errors.As(err, &ue) {
-		err = ue.Err
+	logErr := unwrapURLError(err)
+	if errors.Is(err, context.Canceled) {
+		p.log.Debug("upstream request canceled", "method", r.Method, "path", r.URL.Path, "err", logErr)
+		writeStatus(w, http.StatusBadGateway, "InternalError", "request canceled")
+		return
 	}
-	p.log.Warn("upstream request failed", "method", r.Method, "path", r.URL.Path, "err", err)
+	if errors.Is(err, context.DeadlineExceeded) {
+		p.log.Warn("upstream request timed out", "method", r.Method, "path", r.URL.Path, "err", logErr)
+		writeStatus(w, http.StatusGatewayTimeout, "Timeout", "timeout waiting for kubernetes API server")
+		return
+	}
+	p.log.Warn("upstream request failed", "method", r.Method, "path", r.URL.Path, "err", logErr)
 	writeStatus(w, http.StatusBadGateway, "ServiceUnavailable", "kubernetes API server unreachable")
 }
 
-// StripIdentityHeaders removes every header that could carry an identity
-// from the client side.
+// StripIdentityHeaders removes every header that could carry an identity or
+// forwarding claim from the client side.
 func StripIdentityHeaders(h http.Header) {
 	for k := range h {
 		lk := strings.ToLower(k)
 		if lk == "authorization" || lk == "proxy-authorization" ||
-			strings.HasPrefix(lk, "impersonate-") || strings.HasPrefix(lk, "x-remote-") {
+			strings.HasPrefix(lk, "impersonate-") || strings.HasPrefix(lk, "x-remote-") ||
+			strings.HasPrefix(lk, "x-forwarded-") || lk == "forwarded" {
 			delete(h, k)
 		}
 	}
+}
+
+// stripHopByHopHeaders removes RFC 7230 Section 6.1 Connection-nominated and
+// standard hop-by-hop headers from out (matching header names and Connection
+// tokens case-insensitively, including non-canonical map keys). When
+// allowUpgrade is true and out carries a non-empty canonical Upgrade header,
+// Upgrade and Connection: Upgrade are preserved.
+func stripHopByHopHeaders(out, in http.Header, allowUpgrade bool) {
+	nominated := map[string]bool{}
+	collect := func(h http.Header) {
+		for k, vals := range h {
+			if !strings.EqualFold(k, "connection") {
+				continue
+			}
+			for _, v := range vals {
+				for _, tok := range strings.Split(v, ",") {
+					if tok = strings.ToLower(strings.TrimSpace(tok)); tok != "" {
+						nominated[tok] = true
+					}
+				}
+			}
+		}
+	}
+	collect(in)
+	collect(out)
+
+	keepUpgrade := allowUpgrade && strings.TrimSpace(out.Get("Upgrade")) != ""
+	for k := range out {
+		lk := strings.ToLower(k)
+		switch {
+		case lk == "connection":
+			delete(out, k)
+		case lk == "upgrade":
+			if !keepUpgrade || k != "Upgrade" {
+				delete(out, k)
+			}
+		case lk == "keep-alive", lk == "proxy-authenticate", lk == "proxy-authorization",
+			lk == "proxy-connection", lk == "trailer", lk == "transfer-encoding":
+			delete(out, k)
+		case lk == "te":
+			if nominated["te"] || !isOnlyTrailers(out[k]) {
+				delete(out, k)
+			}
+		case nominated[lk]:
+			delete(out, k)
+		}
+	}
+	if keepUpgrade {
+		out.Set("Connection", "Upgrade")
+	}
+}
+
+func isOnlyTrailers(vals []string) bool {
+	seen := false
+	for _, v := range vals {
+		for _, tok := range strings.Split(v, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok == "" {
+				continue
+			}
+			if !strings.EqualFold(tok, "trailers") {
+				return false
+			}
+			seen = true
+		}
+	}
+	return seen
+}
+
+func isPrintableASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < ' ' || s[i] > '~' {
+			return false
+		}
+	}
+	return true
+}
+
+func unwrapURLError(err error) error {
+	var ue *url.Error
+	for errors.As(err, &ue) {
+		if ue.Err == nil {
+			break
+		}
+		err = ue.Err
+	}
+	return err
 }
 
 // Subresources that are not plain reads even with GET (they execute
@@ -223,7 +350,7 @@ func IsReadRequest(r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}
-	if r.Header.Get("Upgrade") != "" || headerHasToken(r.Header, "Connection", "upgrade") {
+	if hasHeader(r.Header, "Upgrade") || headerHasToken(r.Header, "Connection", "upgrade") {
 		return false
 	}
 	if !canonicalPath(r.URL) {
@@ -295,8 +422,36 @@ func subresource(path string) string {
 	return ""
 }
 
+func headerValues(h http.Header, name string) []string {
+	var out []string
+	for k, vals := range h {
+		if strings.EqualFold(k, name) {
+			out = append(out, vals...)
+		}
+	}
+	return out
+}
+
+func hasHeader(h http.Header, name string) bool {
+	for _, v := range headerValues(h, name) {
+		if v != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasNonEmptyHeader(h http.Header, name string) bool {
+	for _, v := range headerValues(h, name) {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func headerHasToken(h http.Header, name, token string) bool {
-	for _, v := range h.Values(name) {
+	for _, v := range headerValues(h, name) {
 		for _, t := range strings.Split(v, ",") {
 			if strings.EqualFold(strings.TrimSpace(t), token) {
 				return true

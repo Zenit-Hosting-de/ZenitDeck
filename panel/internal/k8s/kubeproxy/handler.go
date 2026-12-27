@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -12,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -154,7 +157,7 @@ func isUpgradePath(apiPath string) bool {
 }
 
 func isAllowedUpgrade(r *http.Request, apiPath string) bool {
-	return isUpgrade(r) && strings.TrimSpace(r.Header.Get("Upgrade")) != "" && isUpgradePath(apiPath)
+	return headerHasTokenCI(r.Header, "Connection", "upgrade") && hasNonEmptyHeaderCI(r.Header, "Upgrade") && isUpgradePath(apiPath)
 }
 
 // splitPath returns the cluster id and the API path (escaped and unescaped).
@@ -276,7 +279,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ident, err := tunnel.UserIdentity(a.Username, []string{a.Role})
 	if err != nil {
-		deny(http.StatusForbidden, "Forbidden", "user cannot be mapped to Kubernetes: "+err.Error())
+		h.log.Warn("kubeconfig user identity mapping failed", "cluster", clusterID, "user", a.Username, "err", err)
+		deny(http.StatusForbidden, "Forbidden", "user cannot be mapped to Kubernetes")
+		return
+	}
+	if r.ContentLength > h.cfg.ProxyMaxRequestBytes {
+		deny(http.StatusRequestEntityTooLarge, "RequestEntityTooLarge", "request body too large")
 		return
 	}
 	if !h.acquire(a.UserID) {
@@ -296,8 +304,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancelReq()
 	go h.recheck(ctx, cancelReq, tok, a)
 
+	var bodyTracker *maxBytesTracker
 	if r.Body != nil && r.Body != http.NoBody {
-		r.Body = http.MaxBytesReader(w, r.Body, h.cfg.ProxyMaxRequestBytes)
+		bodyTracker = &maxBytesTracker{ReadCloser: http.MaxBytesReader(w, r.Body, h.cfg.ProxyMaxRequestBytes)}
+		r.Body = bodyTracker
 	}
 	var (
 		status int
@@ -315,26 +325,33 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				out.URL.RawPath = apiEsc
 			}
 			out.Host = tunnel.Host(clusterID)
+			stripHopByHopHeaders(out.Header, pr.In.Header, allowedUpgrade)
 			for k := range out.Header {
 				lk := strings.ToLower(k)
-				if lk == "authorization" || lk == "cookie" || strings.HasPrefix(lk, "impersonate-") ||
-					strings.HasPrefix(lk, "x-forwarded-") || strings.HasPrefix(lk, "x-remote-") || lk == "forwarded" {
-					out.Header.Del(k)
+				if lk == "authorization" || lk == "proxy-authorization" || lk == "cookie" ||
+					strings.HasPrefix(lk, "impersonate-") || strings.HasPrefix(lk, "x-forwarded-") ||
+					strings.HasPrefix(lk, "x-remote-") || lk == "forwarded" {
+					delete(out.Header, k)
 				}
-			}
-			if !allowedUpgrade {
-				out.Header.Del("Upgrade")
-				stripUpgradeConnection(out.Header)
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			if err := checkUpgradeResponse(resp, r, allowedUpgrade); err != nil {
+				return err
+			}
 			status = resp.StatusCode
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			// http.Request.Write wraps body read errors in an unexported
+			// requestBodyReadError without Unwrap, hiding *http.MaxBytesError
+			// from errors.As when tunnel.Transport serializes the request.
+			if bodyTracker != nil && bodyTracker.exceeded.Load() {
+				err = &http.MaxBytesError{Limit: h.cfg.ProxyMaxRequestBytes}
+			}
 			perr = err
 			code, reason, msg := errorStatus(err)
-			h.log.Warn("kubeconfig proxy request failed", "cluster", clusterID, "user", a.Username, "status", code, "err", err)
+			h.log.Warn("kubeconfig proxy request failed", "cluster", clusterID, "user", a.Username, "status", code, "err", unwrapURLError(err))
 			status = code
 			writeStatus(w, code, reason, msg)
 		},
@@ -344,6 +361,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Audited once the response status is known (for exec/attach and
 		// port-forward: after the upgrade); streams are not held back.
 		rp.ModifyResponse = func(resp *http.Response) error {
+			if err := checkUpgradeResponse(resp, r, allowedUpgrade); err != nil {
+				return err
+			}
 			status = resp.StatusCode
 			h.auditResult(r.Context(), entry, status, nil)
 			return nil
@@ -361,10 +381,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // auditResult writes the audit record of a non-read request.
 func (h *Handler) auditResult(ctx context.Context, e audit.Entry, status int, err error) {
+	e.Details = maps.Clone(e.Details)
 	e.Details["status"] = status
 	switch {
 	case err != nil:
-		e.Result, e.Error = audit.ResultError, err.Error()
+		_, _, msg := errorStatus(err)
+		e.Result, e.Error = audit.ResultError, msg
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		e.Result, e.Error = audit.ResultDenied, http.StatusText(status)
 	case status >= 400:
@@ -376,6 +398,7 @@ func (h *Handler) auditResult(ctx context.Context, e audit.Entry, status int, er
 }
 
 func (h *Handler) writeAudit(ctx context.Context, e audit.Entry) {
+	e.Details = maps.Clone(e.Details)
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := h.audit.Write(actx, e); err != nil {
@@ -449,24 +472,129 @@ func (h *Handler) releaseAuth(key string) {
 	h.authInFlight[key]--
 }
 
-func stripUpgradeConnection(h http.Header) {
-	vals := h.Values("Connection")
-	if len(vals) == 0 {
-		return
-	}
-	var kept []string
-	for _, v := range vals {
-		for _, tok := range strings.Split(v, ",") {
-			tok = strings.TrimSpace(tok)
-			if tok != "" && !strings.EqualFold(tok, "upgrade") {
-				kept = append(kept, tok)
+// stripHopByHopHeaders removes RFC 7230 Section 6.1 Connection-nominated and
+// standard hop-by-hop headers from out (matching header names and Connection
+// tokens case-insensitively, including non-canonical map keys). When
+// allowUpgrade is true and out carries a non-empty canonical Upgrade header,
+// Upgrade and Connection: Upgrade are preserved.
+func stripHopByHopHeaders(out, in http.Header, allowUpgrade bool) {
+	nominated := map[string]bool{}
+	collect := func(h http.Header) {
+		for k, vals := range h {
+			if !strings.EqualFold(k, "connection") {
+				continue
+			}
+			for _, v := range vals {
+				for _, tok := range strings.Split(v, ",") {
+					if tok = strings.ToLower(strings.TrimSpace(tok)); tok != "" {
+						nominated[tok] = true
+					}
+				}
 			}
 		}
 	}
-	h.Del("Connection")
-	if len(kept) > 0 {
-		h.Set("Connection", strings.Join(kept, ", "))
+	collect(in)
+	collect(out)
+
+	keepUpgrade := allowUpgrade && strings.TrimSpace(out.Get("Upgrade")) != ""
+	for k := range out {
+		lk := strings.ToLower(k)
+		switch {
+		case lk == "connection":
+			delete(out, k)
+		case lk == "upgrade":
+			if !keepUpgrade || k != "Upgrade" {
+				delete(out, k)
+			}
+		case lk == "keep-alive", lk == "proxy-authenticate", lk == "proxy-authorization",
+			lk == "proxy-connection", lk == "trailer", lk == "transfer-encoding":
+			delete(out, k)
+		case lk == "te":
+			if nominated["te"] || !isOnlyTrailers(out[k]) {
+				delete(out, k)
+			}
+		case nominated[lk]:
+			delete(out, k)
+		}
 	}
+	if keepUpgrade {
+		out.Set("Connection", "Upgrade")
+	}
+}
+
+func isOnlyTrailers(vals []string) bool {
+	seen := false
+	for _, v := range vals {
+		for _, tok := range strings.Split(v, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok == "" {
+				continue
+			}
+			if !strings.EqualFold(tok, "trailers") {
+				return false
+			}
+			seen = true
+		}
+	}
+	return seen
+}
+
+func checkUpgradeResponse(resp *http.Response, origReq *http.Request, allowedUpgrade bool) error {
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		return nil
+	}
+	req := resp.Request
+	if req == nil {
+		req = origReq
+	}
+	reqUp := req.Header.Get("Upgrade")
+	resUp := resp.Header.Get("Upgrade")
+	if !allowedUpgrade || !headerHasTokenCI(resp.Header, "Connection", "upgrade") ||
+		strings.TrimSpace(resUp) == "" || !isPrintableASCII(reqUp) || !isPrintableASCII(resUp) ||
+		!strings.EqualFold(reqUp, resUp) {
+		_ = resp.Body.Close()
+		return errors.New("unexpected protocol upgrade response")
+	}
+	return nil
+}
+
+func isPrintableASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < ' ' || s[i] > '~' {
+			return false
+		}
+	}
+	return true
+}
+
+type maxBytesTracker struct {
+	io.ReadCloser
+	exceeded atomic.Bool
+}
+
+func (m *maxBytesTracker) Read(p []byte) (int, error) {
+	n, err := m.ReadCloser.Read(p)
+	var mbe *http.MaxBytesError
+	if errors.As(err, &mbe) {
+		m.exceeded.Store(true)
+	}
+	return n, err
+}
+
+// unwrapURLError strips *url.Error wrappers so logs do not retain full URLs
+// whose query strings may contain sensitive arguments.
+func unwrapURLError(err error) error {
+	var ue *url.Error
+	for errors.As(err, &ue) {
+		if ue.Err == nil {
+			break
+		}
+		err = ue.Err
+	}
+	return err
 }
 
 // errorStatus maps tunnel errors to an HTTP status.
@@ -490,15 +618,38 @@ func errorStatus(err error) (int, string, string) {
 	return http.StatusBadGateway, "InternalError", "cluster unreachable"
 }
 
-func isUpgrade(r *http.Request) bool {
-	for _, v := range r.Header.Values("Connection") {
+func headerValuesCI(h http.Header, name string) []string {
+	var out []string
+	for k, vals := range h {
+		if strings.EqualFold(k, name) {
+			out = append(out, vals...)
+		}
+	}
+	return out
+}
+
+func headerHasTokenCI(h http.Header, name, token string) bool {
+	for _, v := range headerValuesCI(h, name) {
 		for _, t := range strings.Split(v, ",") {
-			if strings.EqualFold(strings.TrimSpace(t), "upgrade") {
+			if strings.EqualFold(strings.TrimSpace(t), token) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func hasNonEmptyHeaderCI(h http.Header, name string) bool {
+	for _, v := range headerValuesCI(h, name) {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func isUpgrade(r *http.Request) bool {
+	return headerHasTokenCI(r.Header, "Connection", "upgrade") || hasNonEmptyHeaderCI(r.Header, "Upgrade")
 }
 
 func truncate(s string, n int) string {
@@ -512,6 +663,7 @@ func truncate(s string, n int) string {
 func writeStatus(w http.ResponseWriter, code int, reason, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if code == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="zenitdeck"`)
 	}

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"regexp"
 	"time"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // Config configures the job engine. It is meant to be embedded into the panel
@@ -122,6 +124,8 @@ func (c Config) Validate() error {
 	}
 	if len(c.InstanceID) > 128 {
 		errs = append(errs, errors.New("jobs.instance_id must be at most 128 characters"))
+	} else if !textutil.IsClean(c.InstanceID) {
+		errs = append(errs, errors.New("jobs.instance_id must be valid UTF-8 without NUL"))
 	}
 	if c.MetricsQueryTimeout.Duration < 100*time.Millisecond || c.MetricsQueryTimeout.Duration > time.Minute {
 		errs = append(errs, errors.New("jobs.metrics_query_timeout must be between 100ms and 1m"))

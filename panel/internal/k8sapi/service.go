@@ -127,6 +127,10 @@ type Deps struct {
 	// OnDeleted, if set, is called after a cluster was deleted and its
 	// agent disconnected, to release per cluster state (informers).
 	OnDeleted func(clusterID uuid.UUID)
+	// OnRBACChanged, if set, is called after SetRoleBinding or
+	// DeleteRoleBinding succeeds (both grant and revoke), to invalidate cached
+	// access decisions for the cluster.
+	OnRBACChanged func(clusterID uuid.UUID)
 }
 
 // Service implements apiv1connect.KubernetesServiceHandler.
@@ -665,10 +669,16 @@ func (s *Service) SetRoleBinding(ctx context.Context, req *connect.Request[apiv1
 	if err := b.Validate(); err != nil {
 		return nil, s.fail(ctx, entry, connect.NewError(connect.CodeInvalidArgument, err))
 	}
-	if !principal(ctx).FreshMFA(s.now(), s.d.FreshMFAWindow) {
+	p := principal(ctx)
+	if p.Role < auth.RoleAdmin {
+		return nil, s.fail(ctx, entry, connect.NewError(connect.CodePermissionDenied, errors.New("setting role bindings requires the admin role")))
+	}
+	if tok, isTok := auth.APITokenFrom(ctx); isTok && !tok.Dangerous {
 		return nil, s.fail(ctx, entry, auth.FreshMFAError())
 	}
-	p := principal(ctx)
+	if !p.FreshMFA(s.now(), s.d.FreshMFAWindow) {
+		return nil, s.fail(ctx, entry, auth.FreshMFAError())
+	}
 	var row sqlc.K8sRoleBinding
 	err = s.inTx(ctx, func(tx pgx.Tx, q *sqlc.Queries) error {
 		cl, err := q.GetK8sCluster(ctx, id)
@@ -715,8 +725,12 @@ func (s *Service) SetRoleBinding(ctx context.Context, req *connect.Request[apiv1
 		return nil, s.fail(ctx, entry, err)
 	}
 	b = rbac.FromRow(row)
+	reconcileErr := s.reconcileAfterChange(ctx, id)
+	if s.d.OnRBACChanged != nil {
+		s.d.OnRBACChanged(id)
+	}
 	return connect.NewResponse(&apiv1.SetK8SRoleBindingResponse{Binding: bindingProto(id, b, row.CreatedBy, row.CreatedAt),
-		ReconcileError: s.reconcileAfterChange(ctx, id)}), nil
+		ReconcileError: reconcileErr}), nil
 }
 
 // DeleteRoleBinding implements KubernetesServiceHandler.
@@ -762,7 +776,11 @@ func (s *Service) DeleteRoleBinding(ctx context.Context, req *connect.Request[ap
 		}
 		return nil, s.fail(ctx, entry, err)
 	}
-	return connect.NewResponse(&apiv1.DeleteK8SRoleBindingResponse{ReconcileError: s.reconcileAfterChange(ctx, row.K8sClusterID)}), nil
+	reconcileErr := s.reconcileAfterChange(ctx, row.K8sClusterID)
+	if s.d.OnRBACChanged != nil {
+		s.d.OnRBACChanged(row.K8sClusterID)
+	}
+	return connect.NewResponse(&apiv1.DeleteK8SRoleBindingResponse{ReconcileError: reconcileErr}), nil
 }
 
 // --- node links --------------------------------------------------------------------

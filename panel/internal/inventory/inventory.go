@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -52,53 +53,82 @@ func Bound(inv *agentv1.Inventory, limit int) (Result, error) {
 	if inv == nil {
 		inv = &agentv1.Inventory{}
 	}
-	// PostgreSQL rejects \u0000 in jsonb: such inventories take the slow
-	// path, which removes NUL characters (textutil.Clean).
-	if b, err := encode(inv); err == nil && StoredSize(b) <= limit && !bytes.Contains(b, []byte(`\u0000`)) {
-		return Result{JSON: b}, nil
+	// Each interface takes at least 3 bytes ("{},") in compact JSON, so more
+	// than limit/3 interfaces can never fit; skip encoding/clamping the excess.
+	limitKeep := 0
+	if limit > 0 {
+		limitKeep = limit / 3
+	}
+	// PostgreSQL rejects \u0000 in jsonb (and protojson rejects invalid UTF-8):
+	// such inventories take the slow path, which runs textutil.Clean.
+	if len(inv.Interfaces) <= limitKeep {
+		if b, err := encode(inv); err == nil && StoredSize(b) <= limit && !bytes.Contains(b, []byte(`\u0000`)) {
+			return Result{JSON: b}, nil
+		}
 	}
 	c, ok := proto.Clone(inv).(*agentv1.Inventory)
 	if !ok {
 		return Result{}, fmt.Errorf("clone inventory: unexpected type %T", c)
 	}
-	res := Result{Truncated: clampFields(c)}
 	all := c.Interfaces
-	encode := func(n int) ([]byte, error) {
+	totalIfaces := len(all)
+	if len(all) > limitKeep {
+		all = all[:limitKeep]
+		c.Interfaces = all
+	}
+	res := Result{Truncated: clampFields(c)}
+	encodeN := func(n int) ([]byte, error) {
 		c.Interfaces = all[:n]
-		c.InterfacesOmitted = inv.GetInterfacesOmitted() + uint32(len(all)-n) // #nosec G115 -- bounded by the interface count
+		c.InterfacesOmitted = addSaturating(inv.GetInterfacesOmitted(), totalIfaces-n)
 		return encode(c)
 	}
-	b, err := encode(len(all))
+	b, err := encodeN(len(all))
 	if err != nil {
 		return Result{}, fmt.Errorf("encode inventory: %w", err)
 	}
 	if StoredSize(b) <= limit {
 		res.JSON = b
+		res.DroppedInterfaces = totalIfaces - len(all)
 		return res, nil
 	}
 	// Largest number of interfaces that fits (the size grows with n).
 	lo, hi := 0, len(all)-1
 	best := -1
 	var bestJSON []byte
+	zeroSize := StoredSize(b)
 	for lo <= hi {
-		mid := (lo + hi) / 2
-		b, err := encode(mid)
+		mid := lo + (hi-lo)/2
+		mb, err := encodeN(mid)
 		if err != nil {
 			return Result{}, fmt.Errorf("encode inventory: %w", err)
 		}
-		if StoredSize(b) <= limit {
-			best, bestJSON = mid, b
+		if mid == 0 {
+			zeroSize = StoredSize(mb)
+		}
+		if StoredSize(mb) <= limit {
+			best, bestJSON = mid, mb
 			lo = mid + 1
 		} else {
 			hi = mid - 1
 		}
 	}
 	if best < 0 {
-		return Result{}, fmt.Errorf("inventory too large (%d bytes JSON without interfaces, limit %d)", StoredSize(b), limit)
+		return Result{}, fmt.Errorf("inventory too large (%d bytes JSON without interfaces, limit %d)", zeroSize, limit)
 	}
 	res.JSON = bestJSON
-	res.DroppedInterfaces = len(all) - best
+	res.DroppedInterfaces = totalIfaces - best
 	return res, nil
+}
+
+func addSaturating(base uint32, delta int) uint32 {
+	if delta <= 0 {
+		return base
+	}
+	d := uint64(delta)
+	if d > math.MaxUint32-uint64(base) {
+		return math.MaxUint32
+	}
+	return base + uint32(d)
 }
 
 // encode returns the compact protojson encoding (protojson adds random
@@ -151,10 +181,13 @@ func clampFields(inv *agentv1.Inventory) bool {
 		clamp(f, maxFieldLen)
 	}
 	for _, ni := range inv.Interfaces {
+		if ni == nil {
+			continue
+		}
 		clamp(&ni.Name, maxIfaceField)
 		clamp(&ni.Mac, maxIfaceField)
 		if len(ni.Addresses) > maxAddresses {
-			inv.AddressesOmitted += uint32(len(ni.Addresses) - maxAddresses) // #nosec G115 -- bounded by the address count
+			inv.AddressesOmitted = addSaturating(inv.AddressesOmitted, len(ni.Addresses)-maxAddresses)
 			ni.Addresses = ni.Addresses[:maxAddresses]
 			changed = true
 		}

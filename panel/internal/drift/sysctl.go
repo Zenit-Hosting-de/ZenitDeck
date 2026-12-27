@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
+
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
 
@@ -132,7 +134,7 @@ func (k Sysctl) ObserveAction(spec json.RawMessage) (Action, func(*agentv1.Actio
 		if v == nil {
 			return nil, errors.New("agent returned no sysctl values")
 		}
-		obs := SysctlObserved{Values: map[string]string{}}
+		obs := SysctlObserved{Values: make(map[string]string, min(len(v.GetValues()), len(s.Values)))}
 		for key, val := range v.GetValues() {
 			nk, err := NormalizeSysctlKey(key)
 			if err != nil {
@@ -173,7 +175,7 @@ func (k Sysctl) Compare(spec, observed json.RawMessage) ([]Diff, error) {
 			diffs = append(diffs, Diff{Path: "values." + key, Expected: want, Actual: got})
 		}
 	}
-	return diffs, nil
+	return sanitizeDiffs(diffs), nil
 }
 
 // ReconcileAction implements Kind. All values of the spec are applied (and
@@ -207,8 +209,5 @@ func sortedKeys[V any](m map[string]V) []string {
 }
 
 func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
+	return textutil.Clean(s, n)
 }

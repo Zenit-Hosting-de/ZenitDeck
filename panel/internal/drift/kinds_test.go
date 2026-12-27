@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -273,5 +274,97 @@ func TestApplies(t *testing.T) {
 		if got := Applies(tt.item, tt.member); got != tt.want {
 			t.Errorf("Applies(%v, %v) = %v", tt.item, tt.member, got)
 		}
+	}
+}
+
+func TestSanitizeAndUTF8Bounds(t *testing.T) {
+	// truncate strips NUL/invalid UTF-8 and cuts on a rune boundary <= n bytes.
+	got := truncate(strings.Repeat("a", 9)+"é\x00\xff", 10)
+	if !utf8.ValidString(got) || strings.ContainsRune(got, 0) || got != strings.Repeat("a", 9) {
+		t.Fatalf("truncate = %q (len %d)", got, len(got))
+	}
+
+	// Sysctl decoder cleans invalid value strings without \u0000.
+	_, sysDec, err := Sysctl{}.ObserveAction(json.RawMessage(`{"values":{"a.b":"1"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs, err := sysDec(&agentv1.ActionResult{Result: &agentv1.ActionResult_SysctlValues{SysctlValues: &agentv1.SysctlValues{
+		Values: map[string]string{"a.b": strings.Repeat("v", 255) + "é\n\x00\xff"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(obs), `\u0000`) || !utf8.Valid(obs) {
+		t.Fatalf("dirty sysctl observed = %s", obs)
+	}
+	if _, err := NormalizeSysctlKey(strings.Repeat("x", 63) + "é\x00\xff"); err == nil || !utf8.ValidString(err.Error()) || strings.ContainsRune(err.Error(), 0) {
+		t.Fatalf("NormalizeSysctlKey err = %v", err)
+	}
+
+	// NTP decoder and Compare sanitize service, timezone, and servers.
+	if _, err := ValidateTimeServer(strings.Repeat("h", 63) + "é\x00\xff"); err == nil || !utf8.ValidString(err.Error()) || strings.ContainsRune(err.Error(), 0) {
+		t.Fatalf("ValidateTimeServer err = %v", err)
+	}
+	obs, err = decodeTimeSync(&agentv1.ActionResult{Result: &agentv1.ActionResult_TimeSyncStatus{TimeSyncStatus: &agentv1.TimeSyncStatus{
+		Service:  strings.Repeat("s", 63) + "é\x00\xff",
+		Timezone: strings.Repeat("z", 63) + "é\x00\xff",
+		Servers:  []string{strings.Repeat("n", 63) + "é\x00\xff"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(obs), `\u0000`) || !utf8.Valid(obs) {
+		t.Fatalf("dirty ntp observed = %s", obs)
+	}
+	diffs, err := NTP{}.Compare(json.RawMessage(`{"servers":["a.de"]}`), json.RawMessage(`{"service":"chrony","servers":["bad\u0000srv"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(diffs) != 1 || strings.ContainsRune(diffs[0].Actual, 0) || !utf8.ValidString(diffs[0].Actual) {
+		t.Fatalf("dirty ntp diffs = %+v", diffs)
+	}
+	ntpAct, err := NTP{}.ReconcileAction(json.RawMessage(`{"servers":["a.de\u0000"]}`), json.RawMessage(`{"service":"chrony"}`), testLimits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsRune(ntpAct.Summary, 0) || !utf8.ValidString(ntpAct.Summary) {
+		t.Fatalf("dirty ntp summary = %q", ntpAct.Summary)
+	}
+
+	// Packages decoder, Compare, and ReconcileAction Check bound and clean strings.
+	_, pkgDec, err := Packages{}.ObserveAction(json.RawMessage(`{"installed":["vim"],"absent":["telnet"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs, err = pkgDec(&agentv1.ActionResult{Result: &agentv1.ActionResult_PackageStates{PackageStates: &agentv1.PackageStates{
+		Manager:           strings.Repeat("m", 31) + "é\x00\xff",
+		InstalledVersions: map[string]string{"telnet": strings.Repeat("1", 127) + "é\x00\xff"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(obs), `\u0000`) || !utf8.Valid(obs) {
+		t.Fatalf("dirty pkg observed = %s", obs)
+	}
+	act, err := Packages{}.ReconcileAction(json.RawMessage(`{"installed":["vim"]}`), json.RawMessage(`{"versions":{"vim":""}}`), testLimits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manyFailed := make([]string, 5000)
+	for i := range manyFailed {
+		manyFailed[i] = "pkg\x00\xff"
+	}
+	if err := act.Check(&agentv1.ActionResult{Result: &agentv1.ActionResult_UpgradeReport{UpgradeReport: &agentv1.UpgradeReport{Failed: manyFailed}}}); err == nil || len(err.Error()) > 560 || !utf8.ValidString(err.Error()) || strings.ContainsRune(err.Error(), 0) {
+		t.Fatalf("huge Failed check err = %v", err)
+	}
+	if err := act.Check(&agentv1.ActionResult{Result: &agentv1.ActionResult_UpgradeReport{UpgradeReport: &agentv1.UpgradeReport{Failed: []string{"\x00"}}}}); err == nil || err.Error() != "packages not in the desired state" {
+		t.Fatalf("NUL-only Failed check err = %v", err)
+	}
+	if err := act.Check(&agentv1.ActionResult{Result: &agentv1.ActionResult_UpgradeReport{UpgradeReport: &agentv1.UpgradeReport{Error: "\x00\xff"}}}); err == nil || err.Error() != "package reconcile failed" {
+		t.Fatalf("NUL-only Error check err = %v", err)
+	}
+	if err := act.Check(&agentv1.ActionResult{Result: &agentv1.ActionResult_UpgradeReport{UpgradeReport: &agentv1.UpgradeReport{Error: strings.Repeat("e", 499) + "é\x00\xff"}}}); err == nil || len(err.Error()) != 499 || !utf8.ValidString(err.Error()) {
+		t.Fatalf("dirty boundary Error check err = %v", err)
 	}
 }

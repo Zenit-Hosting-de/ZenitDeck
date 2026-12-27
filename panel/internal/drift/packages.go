@@ -149,10 +149,10 @@ func (k Packages) Compare(spec, observed json.RawMessage) ([]Diff, error) {
 	}
 	for _, n := range s.Absent {
 		if v := obs.Versions[n]; v != "" {
-			diffs = append(diffs, Diff{Path: "absent." + n, Expected: "absent", Actual: "installed " + v})
+			diffs = append(diffs, Diff{Path: "absent." + n, Expected: "absent", Actual: "installed " + truncate(v, 128)})
 		}
 	}
-	return diffs, nil
+	return sanitizeDiffs(diffs), nil
 }
 
 // ReconcileAction implements Kind.
@@ -182,13 +182,13 @@ func (k Packages) ReconcileAction(spec, observed json.RawMessage, lim Limits) (A
 	timeout := uint32(lim.PackagesTimeout.Seconds())
 	parts := []string{}
 	if len(install) > 0 {
-		parts = append(parts, "install "+strings.Join(install, " "))
+		parts = append(parts, "install "+joinCleanBounded(install, " ", maxSummaryLen))
 	}
 	if len(remove) > 0 {
-		parts = append(parts, "remove "+strings.Join(remove, " "))
+		parts = append(parts, "remove "+joinCleanBounded(remove, " ", maxSummaryLen))
 	}
 	return Action{
-		Summary: strings.Join(parts, "; "),
+		Summary: cleanMsg(strings.Join(parts, "; "), maxSummaryLen),
 		Long:    true,
 		Set: func(e *agentv1.ActionEnvelope) {
 			e.Action = &agentv1.ActionEnvelope_PackageState{PackageState: &agentv1.PackageStateAction{
@@ -202,11 +202,17 @@ func (k Packages) ReconcileAction(spec, observed json.RawMessage, lim Limits) (A
 			if rep == nil {
 				return nil
 			}
-			if len(rep.GetFailed()) > 0 {
-				return fmt.Errorf("packages not in the desired state: %s", truncate(strings.Join(rep.GetFailed(), " "), 500))
+			if failed := rep.GetFailed(); len(failed) > 0 {
+				if joined := joinCleanBounded(failed, " ", 500); joined != "" {
+					return fmt.Errorf("packages not in the desired state: %s", joined)
+				}
+				return errors.New("packages not in the desired state")
 			}
-			if rep.GetError() != "" {
-				return errors.New(truncate(rep.GetError(), 500))
+			if msg := rep.GetError(); msg != "" {
+				if cleaned := cleanMsg(msg, 500); cleaned != "" {
+					return errors.New(cleaned)
+				}
+				return errors.New("package reconcile failed")
 			}
 			return nil
 		},
