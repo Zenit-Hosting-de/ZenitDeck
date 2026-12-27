@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, resource, signal } from '@angular/core';
 import { ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZEmptyState, ZSkeleton } from 'zenit-ui';
 import { ServerApi } from '../../core/api/server-api';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
@@ -34,6 +34,7 @@ export interface JoinNodesResult extends PlanWithReport {
  */
 @Component({
   selector: 'app-k8s-join-nodes-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     PreflightResults,
     ServerPicker,

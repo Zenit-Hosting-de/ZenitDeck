@@ -1,4 +1,4 @@
-import { Component, input, model } from '@angular/core';
+import { ChangeDetectionStrategy, Component, input, model } from '@angular/core';
 import {
   ZAlert,
   ZBadge,
@@ -21,6 +21,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-compose-env-editor',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZAlert, ZBadge, ZButton, ZCheckbox, ZIcon, ZInput, ZTable, ZTableContainer],
   template: `
     <div class="z-stack">

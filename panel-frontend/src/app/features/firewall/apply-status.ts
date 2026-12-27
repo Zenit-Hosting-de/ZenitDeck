@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -43,6 +44,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-firewall-apply-status',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [JobProgress, ZAlert, ZBadge, ZButton, ZIcon, ZPanel, ZPanelActions, ZSpecList],
   template: `
     <div class="z-stack">

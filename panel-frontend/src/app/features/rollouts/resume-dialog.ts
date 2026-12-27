@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { ZButton, ZCheckbox, ZDialogActions, ZDialogLayout } from 'zenit-ui';
 import { TEXTE } from '../../i18n/texte';
 
@@ -21,6 +21,7 @@ export interface ResumeChoice {
  */
 @Component({
   selector: 'app-resume-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZButton, ZCheckbox, ZDialogActions, ZDialogLayout],
   template: `
     <z-dialog [title]="T.titel(data.name)">

@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, linkedSignal, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, linkedSignal, resource, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -71,6 +71,7 @@ export function installKey(input: InstallInput): string {
  */
 @Component({
   selector: 'app-helm-install-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     HelmApplyOptionsForm,
     HelmPlanView,

@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject, input, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, resource, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -83,6 +83,7 @@ export function toRolloutRows(rollouts: readonly Rollout[], locale: string): Rol
  */
 @Component({
   selector: 'app-rollout-list',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     RouterLink,
     ZAlert,

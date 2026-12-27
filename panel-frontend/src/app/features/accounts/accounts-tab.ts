@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -61,6 +62,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-accounts-tab',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     AuthorizedKeysPanel,
     FormField,

@@ -1,4 +1,4 @@
-import { Component, computed, input, model } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, model } from '@angular/core';
 import { ZBadge, ZCheckbox, ZSelect, ZTable, ZTableContainer } from 'zenit-ui';
 import {
   NODE_ROLES,
@@ -21,6 +21,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-k8s-server-picker',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZBadge, ZCheckbox, ZSelect, ZTable, ZTableContainer],
   template: `
     <z-table-container [ariaLabel]="T.serverTabelle">

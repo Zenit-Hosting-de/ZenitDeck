@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, model, output, resource, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, model, output, resource, untracked } from '@angular/core';
 import { ZField, ZSelect } from 'zenit-ui';
 import { ClustersApi } from './clusters-api';
 import { TEXTE } from '../../i18n/texte';
@@ -22,6 +22,7 @@ export function filterByMembers<T extends { readonly id: string }>(
  */
 @Component({
   selector: 'app-cluster-filter',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZField, ZSelect],
   template: `
     <z-field

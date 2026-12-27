@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, resource, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { ZAlert, ZBadge, ZButton, ZDialog, ZIcon, ZPanel, ZSkeleton, ZToast } from 'zenit-ui';
 import { Session } from '../../core/auth/session';
@@ -23,6 +23,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-maintenance-toggle',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZAlert, ZBadge, ZButton, ZIcon, ZPanel, ZSkeleton],
   template: `
     <z-panel [title]="T.titel" headingLevel="2" [busy]="windows.isLoading() || busy()">

@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   computed,
   effect,
@@ -52,6 +53,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-stack-editor',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     DeploymentsTable,
     EnvEditor,

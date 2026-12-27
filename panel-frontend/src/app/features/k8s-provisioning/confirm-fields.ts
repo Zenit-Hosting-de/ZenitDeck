@@ -1,4 +1,4 @@
-import { Component, computed, input, model, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, model, signal } from '@angular/core';
 import { ZField, ZInput } from 'zenit-ui';
 import { TEXTE } from '../../i18n/texte';
 
@@ -51,6 +51,7 @@ let nextId = 0;
  */
 @Component({
   selector: 'app-k8s-confirm-fields',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZField, ZInput],
   template: `
     <z-field

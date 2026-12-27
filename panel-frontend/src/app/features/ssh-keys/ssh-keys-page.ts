@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
@@ -45,6 +45,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-ssh-keys-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     JobProgress,
     ZAlert,

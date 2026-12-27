@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, effect, inject, resource, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, resource, signal, untracked } from '@angular/core';
 import {
   ZAlert,
   ZButton,
@@ -43,6 +43,7 @@ export interface UpgradeData {
  */
 @Component({
   selector: 'app-k8s-upgrade-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ZAlert,
     ZButton,

@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import {
   ZAlert,
   ZBadge,
@@ -40,6 +40,7 @@ export interface DeployDialogData {
  */
 @Component({
   selector: 'app-deploy-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ZAlert,
     ZBadge,

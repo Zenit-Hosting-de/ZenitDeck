@@ -1,4 +1,4 @@
-import { Component, inject, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, input } from '@angular/core';
 import { FormField, type FieldTree } from '@angular/forms/signals';
 import { ZCheckbox, ZField, ZInput } from 'zenit-ui';
 import { fieldError } from '../../shared/forms';
@@ -20,6 +20,7 @@ let nextFormId = 0;
  */
 @Component({
   selector: 'app-rollout-strategy-form',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [FormField, ZCheckbox, ZField, ZInput],
   template: `
     <fieldset class="z-stack">

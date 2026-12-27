@@ -1,6 +1,7 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { TestBed } from '@angular/core/testing';
 import { Code, ConnectError } from '@connectrpc/connect';
+import { AuthRedirect } from '../../core/auth/auth-redirect';
 import { Session } from '../../core/auth/session';
 import { StepUp } from '../../shared/step-up/step-up';
 import { PlanConfirmDialog, type PlanConfirmData } from './plan-confirm-dialog';
@@ -15,6 +16,7 @@ interface Options {
 
 async function setup(options: Options = {}) {
   const ref = { close: vi.fn() };
+  const redirect = { sessionExpired: vi.fn() };
   const confirm = vi.fn(async () => {
     if (options.confirmError) {
       throw options.confirmError;
@@ -46,6 +48,7 @@ async function setup(options: Options = {}) {
       { provide: DialogRef, useValue: ref },
       { provide: DIALOG_DATA, useValue: data },
       { provide: Session, useValue: session },
+      { provide: AuthRedirect, useValue: redirect },
       { provide: StepUp, useValue: { run: <T>(fn: () => Promise<T>) => fn() } },
     ],
   });
@@ -56,7 +59,7 @@ async function setup(options: Options = {}) {
     find<HTMLButtonElement>(el, '[data-testid="plan-confirm"]').click();
     await settle(fixture);
   };
-  return { fixture, el, ref, confirm, session, submit };
+  return { fixture, el, ref, redirect, confirm, session, submit };
 }
 
 describe('PlanConfirmDialog', () => {
@@ -94,7 +97,7 @@ describe('PlanConfirmDialog', () => {
   });
 
   it('keeps the dialog open when the TOTP code is rejected', async () => {
-    const { el, fixture, ref, confirm, submit } = await setup({
+    const { el, fixture, ref, redirect, confirm, submit } = await setup({
       destructive: true,
       totpError: new ConnectError('invalid code', Code.Unauthenticated),
     });
@@ -105,7 +108,29 @@ describe('PlanConfirmDialog', () => {
     await submit();
     expect(confirm).not.toHaveBeenCalled();
     expect(ref.close).not.toHaveBeenCalled();
+    expect(redirect.sessionExpired).not.toHaveBeenCalled();
     expect(el.textContent).toContain('Der Einmalcode ist falsch');
+  });
+
+  it.each([
+    'not authenticated',
+    'second factor required',
+    'session expired',
+    '',
+  ])('closes and redirects to login when the session expired (%s)', async (message) => {
+    const { el, fixture, ref, redirect, confirm, submit } = await setup({
+      destructive: true,
+      totpError: new ConnectError(message, Code.Unauthenticated),
+    });
+    const [name, code] = [...el.querySelectorAll('input')];
+    typeInto(name, 'prod');
+    typeInto(code, '111111');
+    await settle(fixture);
+    await submit();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(ref.close).toHaveBeenCalledWith();
+    expect(redirect.sessionExpired).toHaveBeenCalledTimes(1);
+    expect(el.textContent).not.toContain('Der Einmalcode ist falsch');
   });
 
   it('shows a panel error and stays open', async () => {

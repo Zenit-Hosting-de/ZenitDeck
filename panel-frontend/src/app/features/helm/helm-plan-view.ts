@@ -1,4 +1,4 @@
-import { Component, computed, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { ZAlert, ZBadge, ZDisclosure } from 'zenit-ui';
 import type { HelmPlan } from '../../../gen/zenitdeck/api/v1/helm_pb';
 import { PhCodeEditor } from '../../placeholders/code-editor/code-editor';
@@ -13,6 +13,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-helm-plan-view',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [PhCodeEditor, PhDiffView, ZAlert, ZBadge, ZDisclosure],
   template: `
     <div class="z-stack" data-testid="helm-plan">

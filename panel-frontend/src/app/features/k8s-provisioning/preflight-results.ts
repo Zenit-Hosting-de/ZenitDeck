@@ -1,4 +1,4 @@
-import { Component, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, input } from '@angular/core';
 import { ZAlert, ZBadge, ZTable, ZTableContainer } from 'zenit-ui';
 import type { CheckOutcome, PreflightView } from './plan-model';
 import { TEXTE } from '../../i18n/texte';
@@ -11,6 +11,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-k8s-preflight-results',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZAlert, ZBadge, ZTable, ZTableContainer],
   template: `
     <div class="z-stack" data-testid="preflight-results">

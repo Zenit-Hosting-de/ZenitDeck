@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   computed,
   effect,
@@ -44,6 +45,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-job-progress',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [PhLogViewer, ZAlert, ZBadge, ZButton, ZIcon, ZPanel, ZPanelActions, ZSpecList],
   template: `
     <z-panel

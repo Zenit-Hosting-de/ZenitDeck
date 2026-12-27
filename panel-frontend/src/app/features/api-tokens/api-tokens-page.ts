@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
@@ -36,6 +36,7 @@ import { toTokenRows, type TokenRow } from './token-model';
  */
 @Component({
   selector: 'app-api-tokens-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ZAlert,
     ZAlertAction,

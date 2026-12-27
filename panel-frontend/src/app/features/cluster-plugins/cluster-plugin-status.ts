@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject, input, resource } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, resource } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -41,6 +41,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-cluster-plugin-status',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CephPluginStatus,
     KeepalivedPluginStatus,

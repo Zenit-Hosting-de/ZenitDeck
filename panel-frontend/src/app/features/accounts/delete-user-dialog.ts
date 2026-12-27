@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { FormField, form, submit, validate } from '@angular/forms/signals';
 import {
   ZAlert,
@@ -33,6 +33,7 @@ export interface DeleteUserChoice {
  */
 @Component({
   selector: 'app-delete-user-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [FormField, ZAlert, ZButton, ZCheckbox, ZDialogActions, ZDialogLayout, ZField, ZInput],
   template: `
     <z-dialog [title]="L.titel(data.name)">

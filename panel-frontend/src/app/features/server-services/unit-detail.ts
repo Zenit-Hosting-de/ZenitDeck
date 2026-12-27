@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, input, output, resource, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output, resource, untracked } from '@angular/core';
 import { ZAlert, ZAlertAction, ZButton, ZIcon, ZPanel, ZPanelActions, ZSkeleton, ZSpecList } from 'zenit-ui';
 import type { Unit } from '../../../gen/zenitdeck/agent/v1/services_pb';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
@@ -15,6 +15,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-unit-detail',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [JournalView, ZAlert, ZAlertAction, ZButton, ZIcon, ZPanel, ZPanelActions, ZSkeleton, ZSpecList],
   template: `
     <div class="z-stack" data-testid="unit-detail">

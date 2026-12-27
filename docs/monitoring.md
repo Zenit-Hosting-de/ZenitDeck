@@ -32,7 +32,8 @@ getrennt vom öffentlichen HTTPS-Listener:
   beschränkt werden.
 - Der Handler bricht nach 10 s ab. Gauges, die beim Scrape aus der Datenbank
   gelesen werden (`zenitdeck_jobs_queued`, `zenitdeck_rollouts_active`,
-  `zenitdeck_servers_security_updates_pending`, `zenitdeck_backup_jobs_overdue`),
+  `zenitdeck_servers_security_updates_pending`, `zenitdeck_servers_registered`,
+  `zenitdeck_k8s_clusters_registered`, `zenitdeck_backup_jobs_overdue`),
   sind durch `jobs.metrics_query_timeout` (Standard 2 s) begrenzt. Scheitert
   die Abfrage, fehlt die Serie im Scrape (Alarm `ZenitDeckScrapeQueriesFailing`).
 
@@ -84,8 +85,8 @@ Standard-Collectoren `go_*` und `process_*`.
 | Bereich | Metriken |
 |---|---|
 | Build | `build_info` |
-| Agents | `agents_connected`, `agent_tcp_connections`, `agent_connections_total{result}`, `agent_connections_rejected_total{reason}`, `agent_disconnects_total{reason}`, `agent_heartbeat_timeouts_total`, `agent_cert_renewals_total{result}`, `agent_messages_dropped_total{kind}`, `agent_db_errors_total{op}`, `actions_total{kind,result}`, `enroll_registrations_total{result}` |
-| Cluster-Agents | `cluster_agents_connected`, `cluster_agent_connections_rejected_total`, `cluster_agent_messages_dropped_total{kind}`, `k8s_tunnels_total`, `k8s_tunnels_open` |
+| Agents | `agents_connected`, `servers_registered`, `agent_tcp_connections`, `agent_connections_total{result}`, `agent_connections_rejected_total{reason}`, `agent_disconnects_total{reason}`, `agent_heartbeat_timeouts_total`, `agent_cert_renewals_total{result}`, `agent_messages_dropped_total{kind}`, `agent_db_errors_total{op}`, `actions_total{kind,result}`, `enroll_registrations_total{result}` |
+| Cluster-Agents | `cluster_agents_connected`, `k8s_clusters_registered`, `cluster_agent_connections_rejected_total`, `cluster_agent_messages_dropped_total{kind}`, `k8s_tunnels_total`, `k8s_tunnels_open` |
 | Metrik-Ingestion | `metrics_samples_total`, `metric_samples_rejected_total`, `metrics_batches_total{result}`, `metrics_batches_rejected_total`, `metrics_ingest_duration_seconds`, `metrics_watch_subscribers`, `metrics_watch_dropped_total` |
 | API | `rpc_requests_total{procedure,code}`, `rpc_duration_seconds`, `api_token_authentications_total{result}`, `audit_write_failures_total` |
 | Jobs | `jobs_finished_total{kind,result}`, `job_duration_seconds`, `jobs_running`, `jobs_queued{kind}`, `jobs_lease_expired_total` |
@@ -120,10 +121,17 @@ Zertifikat läuft in Tagen ab).
 | Rate-Limits | `ZenitDeckAPIRateLimitSpike`, `ZenitDeckLoginRateLimited` (möglicher Brute-Force auf Login/TOTP), `ZenitDeckAPITokenRateLimited`, `ZenitDeckAPITokenInvalidSpike`, `ZenitDeckEnrollAbuse`, `ZenitDeckMetricsIngestRateLimited`, `ZenitDeckAgentMessagesDropped`, `ZenitDeckClusterAgentMessagesDropped` |
 | Alarmierung | `ZenitDeckAlertEvaluationStale` (critical), `ZenitDeckAlertNotificationsFailing` |
 
-Hinweis zum Offline-Anteil: Das Panel exportiert keine Gesamtzahl registrierter
-Server. `ZenitDeckAgentsOfflineRatio` misst deshalb den Rückgang gegenüber dem
-Höchststand verbundener Agents der letzten 6 Stunden (erst ab 5 Agents). Für
-den Bestand an Servern bleibt die Serverliste des Panels maßgeblich.
+Hinweis zum Offline-Anteil: Das Panel liest die Gesamtzahl registrierter Server
+(`zenitdeck_servers_registered`) und Kubernetes-Cluster
+(`zenitdeck_k8s_clusters_registered`) beim Scrape direkt aus der Datenbank.
+Da jede Panel-Instanz denselben Bestand meldet, aggregieren die Regeln über
+`max(...)` und vergleichen dagegen die Summe der verbundenen Agents (`sum(...)`).
+`ZenitDeckAgentsOfflineRatio` schlägt ab 5 registrierten Servern bei über 20 %
+Offline-Anteil an, `ZenitDeckAllAgentsOffline` sobald mindestens ein Server
+registriert und kein Agent verbunden ist, und `ZenitDeckClusterAgentsOffline`
+sobald weniger Cluster-Agents verbunden als Cluster registriert sind. Scheitert
+die Datenbankabfrage beim Scrape, fehlt die Serie statt `0` zu melden (kein
+Fehlalarm auf fehlender Bestandszahl).
 
 Die Regeln ergänzen die panel-internen Alarme (Alarmregeln im Panel, z. B. für
 Server-Metriken); sie überwachen das Panel selbst.

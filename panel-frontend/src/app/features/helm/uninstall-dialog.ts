@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import {
   ZAlert,
   ZButton,
@@ -26,6 +26,7 @@ export type UninstallDialogResult = string | undefined;
  */
 @Component({
   selector: 'app-helm-uninstall-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZAlert, ZButton, ZCheckbox, ZDialogActions, ZDialogLayout, ZField, ZInput],
   template: `
     <z-dialog [title]="T.titel(data.name)">

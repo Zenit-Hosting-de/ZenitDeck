@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -87,6 +88,7 @@ export function toAgentResultRows(
  */
 @Component({
   selector: 'app-agent-update-results',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [JobProgress, ZBadge, ZButton, ZIcon, ZPanel, ZPanelActions, ZTable, ZTableContainer],
   template: `
     <z-panel

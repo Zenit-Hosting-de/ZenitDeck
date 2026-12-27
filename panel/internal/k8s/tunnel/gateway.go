@@ -193,10 +193,18 @@ type Gateway struct {
 	// the control streams of its agent (see agentSession).
 	sessions map[uuid.UUID]*agentSession
 	closing  bool
-	// statusLocks holds one *sync.Mutex per cluster id (see statusLock).
-	statusLocks sync.Map
+	// statusLocksMu guards statusLocks; it is never held while locking an
+	// entry's mutex.
+	statusLocksMu sync.Mutex
+	// statusLocks holds ref-counted per-cluster mutexes (see lockStatus).
+	statusLocks map[uuid.UUID]*statusLockEntry
 
 	warns *logthrottle.Window
+}
+
+type statusLockEntry struct {
+	mu   sync.Mutex
+	refs int
 }
 
 // New returns a gateway. sink and renewer may be nil.
@@ -209,7 +217,8 @@ func New(store Store, signer Signer, sink StatusSink, renewer Renewer, log *slog
 		closeGrace: defaultStreamCloseGrace, identBurst: defaultIdentifyBurst,
 		identRefill: defaultIdentifyRefillInterval, identCooldown: defaultIdentifyErrorCooldown,
 		m: newMetrics(), byClust: map[uuid.UUID]*agentConn{}, byAgent: map[uuid.UUID]*agentConn{},
-		sessions: map[uuid.UUID]*agentSession{}, warns: logthrottle.New(time.Minute, 10)}
+		sessions: map[uuid.UUID]*agentSession{}, statusLocks: map[uuid.UUID]*statusLockEntry{},
+		warns: logthrottle.New(time.Minute, 10)}
 }
 
 // Collectors returns the Prometheus collectors of the gateway
@@ -743,9 +752,8 @@ func (g *Gateway) register(c *agentConn) bool {
 // online write against the offline write of a predecessor whose stream is
 // still ending (see unregister).
 func (g *Gateway) connect(ctx context.Context, c *agentConn, hello *clusteragentv1.Hello) bool {
-	lock := g.statusLock(c.info.ClusterID)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := g.lockStatus(c.info.ClusterID)
+	defer unlock()
 	if !g.register(c) {
 		return false
 	}
@@ -757,11 +765,29 @@ func (g *Gateway) connect(ctx context.Context, c *agentConn, hello *clusteragent
 	return true
 }
 
-// statusLock returns the lock that serializes the connect and disconnect
-// status writes of one cluster.
-func (g *Gateway) statusLock(clusterID uuid.UUID) *sync.Mutex {
-	l, _ := g.statusLocks.LoadOrStore(clusterID, &sync.Mutex{})
-	return l.(*sync.Mutex)
+// lockStatus acquires the lock that serializes the connect and disconnect
+// status writes of one cluster and returns an unlock function that removes the
+// entry once no caller holds or waits on it.
+func (g *Gateway) lockStatus(clusterID uuid.UUID) func() {
+	g.statusLocksMu.Lock()
+	e := g.statusLocks[clusterID]
+	if e == nil {
+		e = &statusLockEntry{}
+		g.statusLocks[clusterID] = e
+	}
+	e.refs++
+	g.statusLocksMu.Unlock()
+
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		g.statusLocksMu.Lock()
+		e.refs--
+		if e.refs == 0 {
+			delete(g.statusLocks, clusterID)
+		}
+		g.statusLocksMu.Unlock()
+	}
 }
 
 func (g *Gateway) unregister(c *agentConn, log *slog.Logger) {
@@ -771,9 +797,8 @@ func (g *Gateway) unregister(c *agentConn, log *slog.Logger) {
 	// Held until the offline write is done: a reconnecting agent registers
 	// and writes "online" only afterwards, or it registered first and this
 	// connection is no longer current.
-	lock := g.statusLock(c.info.ClusterID)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := g.lockStatus(c.info.ClusterID)
+	defer unlock()
 	g.mu.Lock()
 	current := g.byClust[c.info.ClusterID] == c
 	if current {

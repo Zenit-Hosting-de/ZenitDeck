@@ -6,6 +6,7 @@ import {
   type ApplyFirewallRequest,
 } from '../../../gen/zenitdeck/api/v1/firewall_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
+import { AuthRedirect } from '../../core/auth/auth-redirect';
 import { Session } from '../../core/auth/session';
 import { StepUp } from '../../shared/step-up/step-up';
 import { ApplyDialog, type ApplyDialogData } from './apply-dialog';
@@ -24,6 +25,7 @@ interface Options {
 async function setup(options: Options = {}) {
   const requests: ApplyFirewallRequest[] = [];
   const ref = { close: vi.fn() };
+  const redirect = { sessionExpired: vi.fn() };
   const session = {
     verifyTotp: vi.fn(async () => {
       if (options.totpError) {
@@ -57,6 +59,7 @@ async function setup(options: Options = {}) {
       { provide: DIALOG_DATA, useValue: data },
       { provide: CONNECT_TRANSPORT, useValue: transport },
       { provide: Session, useValue: session },
+      { provide: AuthRedirect, useValue: redirect },
       { provide: StepUp, useValue: { run: <T>(fn: () => Promise<T>) => fn() } },
     ],
   });
@@ -67,7 +70,7 @@ async function setup(options: Options = {}) {
     find<HTMLFormElement>(el, 'form').dispatchEvent(new Event('submit'));
     await settle(fixture, 8);
   };
-  return { fixture, el, ref, session, requests, submit };
+  return { fixture, el, ref, redirect, session, requests, submit };
 }
 
 describe('ApplyDialog', () => {
@@ -124,7 +127,7 @@ describe('ApplyDialog', () => {
   });
 
   it('keeps the dialog open when the TOTP code is rejected', async () => {
-    const { fixture, el, ref, requests, submit } = await setup({
+    const { fixture, el, ref, redirect, requests, submit } = await setup({
       warnings: true,
       totpError: new ConnectError('invalid credentials', Code.Unauthenticated),
     });
@@ -134,7 +137,28 @@ describe('ApplyDialog', () => {
     await submit();
     expect(requests).toHaveLength(0);
     expect(ref.close).not.toHaveBeenCalled();
+    expect(redirect.sessionExpired).not.toHaveBeenCalled();
     expect(el.textContent).toContain(D.totpFalsch);
+  });
+
+  it.each([
+    'not authenticated',
+    'second factor required',
+    'session expired',
+    '',
+  ])('closes and redirects to login when the session expired (%s)', async (message) => {
+    const { fixture, el, ref, redirect, requests, submit } = await setup({
+      warnings: true,
+      totpError: new ConnectError(message, Code.Unauthenticated),
+    });
+    typeInto(find(el, '#fw-apply-name'), 'web-01');
+    typeInto(find(el, '#fw-apply-totp'), '000000');
+    await settle(fixture);
+    await submit();
+    expect(requests).toHaveLength(0);
+    expect(ref.close).toHaveBeenCalledWith();
+    expect(redirect.sessionExpired).toHaveBeenCalledTimes(1);
+    expect(el.textContent).not.toContain(D.totpFalsch);
   });
 
   it('shows a refused apply in the dialog', async () => {

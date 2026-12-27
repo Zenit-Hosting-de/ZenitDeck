@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { applyEach, form, required, submit, validate } from '@angular/forms/signals';
 import { ZAlert, ZBadge, ZButton, ZDialogActions, ZDialogLayout, ZToast } from 'zenit-ui';
 import type { K8sNodeItem } from '../../../gen/zenitdeck/api/v1/k8snodes_pb';
@@ -36,6 +36,7 @@ export type LabelsDialogResult = K8sNodeItem | undefined;
  */
 @Component({
   selector: 'app-k8s-labels-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [LabelEditor, ZAlert, ZBadge, ZButton, ZDialogActions, ZDialogLayout],
   template: `
     <z-dialog [title]="T.titel(data.nodeName)">

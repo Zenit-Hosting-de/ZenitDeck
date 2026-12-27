@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { FormField, form, schema, submit, validate } from '@angular/forms/signals';
 import { ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput } from 'zenit-ui';
 import type { FirewallTemplate } from '../../../gen/zenitdeck/api/v1/firewall_pb';
@@ -68,6 +68,7 @@ export function templateSchema(limits: FirewallLimits) {
  */
 @Component({
   selector: 'app-firewall-template-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormField,
     RulesetEditor,

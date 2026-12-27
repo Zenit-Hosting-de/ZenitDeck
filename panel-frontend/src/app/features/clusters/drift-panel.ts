@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   computed,
   effect,
@@ -50,6 +51,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-drift-panel',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     RouterLink,
     ZAlert,

@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject, input, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, resource, signal } from '@angular/core';
 import { FormField, debounce, form, maxLength } from '@angular/forms/signals';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -79,6 +79,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-updates-tab',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     AgentPanel,
     FormField,

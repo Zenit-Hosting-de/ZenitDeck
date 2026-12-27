@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, linkedSignal, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, linkedSignal, resource, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -72,6 +72,7 @@ export function chartFacts(c: GetHelmChartResponse): ZSpecItem[] {
  */
 @Component({
   selector: 'app-helm-chart-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     PhCodeEditor,
     RouterLink,

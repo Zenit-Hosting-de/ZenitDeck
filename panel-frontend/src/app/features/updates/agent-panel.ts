@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, output, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, output, resource, signal } from '@angular/core';
 import { ZBadge, ZButton, ZIcon, ZPanel, ZPanelActions, ZTooltip } from 'zenit-ui';
 import type { Server } from '../../../gen/zenitdeck/api/v1/server_pb';
 import { JobState } from '../../../gen/zenitdeck/api/v1/updates_pb';
@@ -17,6 +17,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-agent-panel',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [JobProgress, ZBadge, ZButton, ZIcon, ZPanel, ZPanelActions, ZTooltip],
   template: `
     <z-panel [title]="A.panel" headingLevel="3" data-testid="agent-panel">

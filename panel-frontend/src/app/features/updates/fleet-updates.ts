@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -79,6 +80,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-fleet-updates',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     AgentUpdateResults,
     FormField,

@@ -1,5 +1,5 @@
 import { DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { FormField, form, submit, validate } from '@angular/forms/signals';
 import {
   ZAlert,
@@ -56,6 +56,7 @@ export function toCreateTokenParams(model: CreateTokenModel, now: Date): CreateT
  */
 @Component({
   selector: 'app-create-token-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormField,
     PhCodeBlock,

@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZSelect } from 'zenit-ui';
 import type { ProvRun } from '../../../gen/zenitdeck/api/v1/provisioning_pb';
 import { ProvisioningApi } from './provisioning-api';
@@ -22,6 +22,7 @@ export const SNAPSHOT_STORAGES = ['local', 's3'] as const;
  */
 @Component({
   selector: 'app-k8s-create-snapshot-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZSelect],
   template: `
     <z-dialog [title]="S.erstellenTitel(data.clusterName)">

@@ -143,18 +143,18 @@ func (h *AuthHandler) VerifyTotp(ctx context.Context, req *connect.Request[apiv1
 		Details: map[string]any{"refresh": pending.MFA},
 	}
 	p, err := h.svc.VerifyTOTP(ctx, auth.TokenFrom(ctx), req.Msg.GetCode())
-	if errors.Is(err, auth.ErrInvalidCredentials) || errors.Is(err, auth.ErrUnauthenticated) {
-		entry.Result, entry.Error = audit.ResultDenied, "invalid code"
-		if aerr := h.audit.Write(ctx, entry); aerr != nil {
-			h.log.Error("audit failed second factor", "err", aerr)
-		}
-		return nil, connect.NewError(connect.CodeUnauthenticated, auth.ErrInvalidCredentials)
-	}
 	if err != nil {
-		h.log.Error("second factor verification failed", "err", err)
-		entry.Result, entry.Error = audit.ResultError, "internal error"
-		_ = h.audit.Write(ctx, entry)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("verification failed"))
+		result, reason, cerr := verifyTOTPError(err)
+		entry.Result, entry.Error = result, reason
+		if result == audit.ResultDenied {
+			if aerr := h.audit.Write(ctx, entry); aerr != nil {
+				h.log.Error("audit failed second factor", "err", aerr)
+			}
+		} else {
+			h.log.Error("second factor verification failed", "err", err)
+			_ = h.audit.Write(ctx, entry)
+		}
+		return nil, cerr
 	}
 	if err := h.audit.Write(ctx, entry); err != nil {
 		_ = h.svc.Logout(ctx, auth.TokenFrom(ctx))
@@ -169,6 +169,17 @@ func (h *AuthHandler) VerifyTotp(ctx context.Context, req *connect.Request[apiv1
 		resp.Header().Add("Set-Cookie", auth.SessionCookieHeader(auth.TokenFrom(ctx), int(h.opts.SessionMaxAge/time.Second)))
 	}
 	return resp, nil
+}
+
+func verifyTOTPError(err error) (auditResult, auditReason string, connectErr *connect.Error) {
+	switch {
+	case errors.Is(err, auth.ErrUnauthenticated):
+		return audit.ResultDenied, "not authenticated", connect.NewError(connect.CodeUnauthenticated, auth.ErrUnauthenticated)
+	case errors.Is(err, auth.ErrInvalidCredentials):
+		return audit.ResultDenied, "invalid code", connect.NewError(connect.CodeUnauthenticated, auth.ErrInvalidCredentials)
+	default:
+		return audit.ResultError, "internal error", connect.NewError(connect.CodeInternal, errors.New("verification failed"))
+	}
 }
 
 // Logout ends the session and clears the cookie.

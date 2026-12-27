@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -44,6 +45,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-helm-releases-tab',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     HelmReleaseDetail,
     RouterLink,

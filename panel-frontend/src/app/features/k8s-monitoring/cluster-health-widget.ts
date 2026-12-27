@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject, input, resource } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, resource } from '@angular/core';
 import { ZBadge, ZSkeleton } from 'zenit-ui';
 import { K8sHealthState } from '../../../gen/zenitdeck/api/v1/k8smonitoring_pb';
 import { K8sMonitoringApi } from './k8s-monitoring-api';
@@ -19,6 +19,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-k8s-cluster-health',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZBadge, ZSkeleton],
   host: { class: 'z-cluster' },
   template: `

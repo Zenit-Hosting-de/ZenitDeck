@@ -1,5 +1,6 @@
 import { CdkMenuTrigger } from '@angular/cdk/menu';
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -78,6 +79,7 @@ const DESTRUCTIVE: ReadonlySet<UnitOp> = new Set<UnitOp>(['stop', 'disable']);
  */
 @Component({
   selector: 'app-services-tab',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CdkMenuTrigger,
     FormField,

@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -67,6 +68,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-k8s-monitoring-tab',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormField,
     PhTimeseriesChart,

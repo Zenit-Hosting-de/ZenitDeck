@@ -1,5 +1,5 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, input, model, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, input, model, signal } from '@angular/core';
 import { ZCheckbox, ZField, ZInput, ZSelect } from 'zenit-ui';
 import type { SchemaErrors, SchemaField, SchemaValues } from './config-schema';
 import { TEXTE } from '../../i18n/texte';
@@ -17,6 +17,7 @@ let nextFormId = 0;
  */
 @Component({
   selector: 'app-k8s-schema-form',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [NgTemplateOutlet, ZCheckbox, ZField, ZInput, ZSelect],
   template: `
     <div class="z-stack" data-testid="schema-form">

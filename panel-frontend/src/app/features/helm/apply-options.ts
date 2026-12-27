@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, model } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, model } from '@angular/core';
 import { ZCheckbox, ZField, ZInput } from 'zenit-ui';
 import type { ApplyOptions } from './helm-api';
 import { HELM_SETTINGS, type HelmApplySettings } from './helm-settings';
@@ -36,6 +36,7 @@ export function toApplyOptions(m: ApplyOptionsModel, max: number): ApplyOptions 
 /** Options of install, upgrade and rollback: wait, atomic, timeout. */
 @Component({
   selector: 'app-helm-apply-options',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZCheckbox, ZField, ZInput],
   template: `
     <fieldset class="z-stack">

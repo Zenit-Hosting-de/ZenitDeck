@@ -2,6 +2,7 @@ import {
   buildConfig,
   defaultValues,
   isInactive,
+  isSafePattern,
   listItems,
   parseConfigSchema,
   validateValues,
@@ -196,5 +197,55 @@ describe('config schema', () => {
   it('splits list values on lines and commas', () => {
     expect(listItems(' a, b\n\nc ')).toEqual(['a', 'b', 'c']);
     expect(listItems(true)).toEqual([]);
+  });
+
+  it.each([
+    '(a+)+$',
+    '(a*)*',
+    '(a+)*',
+    '(?:a+){2,}',
+    '((a+)b)+',
+    '(a+?)+',
+    '(a|aa)+',
+    '([a-zA-Z]+)*$',
+    '(.*a){20}',
+    '(a)\\1+',
+    '(?<a>x)\\k<a>',
+    'a)|(?:b',
+    '(unclosed',
+    '[unclosed',
+    'a'.repeat(257),
+    '(?<unclosed',
+  ])('rejects hostile or malformed schema pattern %s without compiling', (pattern) => {
+    expect(isSafePattern(pattern)).toBe(false);
+    const fields = parseConfigSchema(
+      JSON.stringify({
+        type: 'object',
+        properties: {
+          s: { type: 'string', pattern },
+          l: { type: 'array', items: { type: 'string', pattern } },
+        },
+      }),
+    );
+    expect(find(fields, 's')?.pattern).toBeUndefined();
+    expect(find(fields, 'l')?.pattern).toBeUndefined();
+    expect(validateValues(fields, { s: 'a'.repeat(50) + '!', l: 'a'.repeat(50) + '!' })).toEqual({});
+  });
+
+  it.each([
+    '^[A-Za-z0-9][A-Za-z0-9-]{0,14}$',
+    '^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){31}$',
+    '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$',
+    '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$',
+    '\\\\1',
+  ])('accepts safe schema pattern %s', (pattern) => {
+    expect(isSafePattern(pattern)).toBe(true);
+    const fields = parseConfigSchema(
+      JSON.stringify({
+        type: 'object',
+        properties: { s: { type: 'string', pattern } },
+      }),
+    );
+    expect(find(fields, 's')?.pattern).toBeInstanceOf(RegExp);
   });
 });

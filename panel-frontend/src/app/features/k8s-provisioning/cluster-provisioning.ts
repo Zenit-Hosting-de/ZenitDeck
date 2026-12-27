@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   computed,
   effect,
@@ -74,6 +75,7 @@ const PROVISIONED_DISTRIBUTIONS = new Set(['k3s', 'rke2']);
  */
 @Component({
   selector: 'app-k8s-cluster-provisioning',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     RunProgress,
     SnapshotsPanel,

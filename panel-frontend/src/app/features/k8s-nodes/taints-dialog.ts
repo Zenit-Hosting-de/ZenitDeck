@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { FormField, applyEach, form, submit, validate } from '@angular/forms/signals';
 import {
   ZAlert,
@@ -47,6 +47,7 @@ let nextId = 0;
  */
 @Component({
   selector: 'app-k8s-taints-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormField,
     ZAlert,

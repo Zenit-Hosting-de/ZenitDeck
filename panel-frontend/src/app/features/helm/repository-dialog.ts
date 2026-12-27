@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import {
   ZAlert,
   ZButton,
@@ -39,6 +39,7 @@ export type RepositoryDialogResult = HelmRepository | undefined;
  */
 @Component({
   selector: 'app-helm-repository-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ZAlert,
     ZButton,

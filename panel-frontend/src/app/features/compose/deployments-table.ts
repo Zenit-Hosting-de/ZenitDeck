@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, output } from '@angular/core';
 import { ZBadge, ZButton, ZIcon, ZTable, ZTableContainer, ZTooltip } from 'zenit-ui';
 import type { ComposeDeployment } from '../../../gen/zenitdeck/api/v1/containers_pb';
 import { formatDateTime, toDate } from '../../core/format';
@@ -28,6 +28,7 @@ interface DeploymentRow {
  */
 @Component({
   selector: 'app-compose-deployments',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZBadge, ZButton, ZIcon, ZTable, ZTableContainer, ZTooltip],
   template: `
     @if (rows().length === 0) {

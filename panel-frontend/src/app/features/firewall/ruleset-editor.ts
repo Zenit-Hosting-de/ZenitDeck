@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, model } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, model } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
   ZBadge,
@@ -40,6 +40,7 @@ let nextEditorId = 0;
  */
 @Component({
   selector: 'app-firewall-ruleset-editor',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ZBadge,
     ZButton,

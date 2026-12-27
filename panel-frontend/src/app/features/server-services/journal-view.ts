@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { FormField, debounce, form, maxLength } from '@angular/forms/signals';
 import {
   ZAlert,
@@ -54,6 +54,7 @@ export function followStatusView(
  */
 @Component({
   selector: 'app-journal-view',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormField,
     PhLogViewer,

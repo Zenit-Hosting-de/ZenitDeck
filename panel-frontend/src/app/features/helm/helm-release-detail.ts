@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, output, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, output, resource, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
@@ -72,6 +72,7 @@ export function releaseFacts(r: GetHelmReleaseResponse, locale: string): ZSpecIt
  */
 @Component({
   selector: 'app-helm-release-detail',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     HelmUpgradePanel,
     PhCodeEditor,

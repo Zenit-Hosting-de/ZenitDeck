@@ -546,3 +546,102 @@ func TestGatewayTunnelDBAmplification(t *testing.T) {
 		t.Fatalf("DB calls after serial removal = %d, want 4", cc)
 	}
 }
+
+func TestStatusLocksCleanup(t *testing.T) {
+	statusLockCount := func(g *Gateway) int {
+		g.statusLocksMu.Lock()
+		defer g.statusLocksMu.Unlock()
+		return len(g.statusLocks)
+	}
+
+	g := New(nil, nil, nil, nil, quiet(), Options{OpenTimeout: time.Second, ReconnectGrace: time.Minute})
+
+	// 1) Distinct clusters can hold their status locks simultaneously
+	// (statusLocksMu is not held across entry locks).
+	c1, c2 := uuid.New(), uuid.New()
+	u1 := g.lockStatus(c1)
+	u2 := g.lockStatus(c2)
+	if got := statusLockCount(g); got != 2 {
+		t.Fatalf("active statusLocks = %d, want 2", got)
+	}
+	u1()
+	u2()
+	if got := statusLockCount(g); got != 0 {
+		t.Fatalf("statusLocks after unlock = %d, want 0", got)
+	}
+
+	// 2) Concurrent connect/unregister churn across many clusters shrinks
+	// statusLocks back to empty with no per-cluster mutual exclusion violation.
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		clusterID := uuid.New()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				conn := connectAs(t, g, uuid.New(), clusterID, uuid.NewString())
+				g.unregister(conn, quiet())
+			}
+		}()
+	}
+	wg.Wait()
+	if got := statusLockCount(g); got != 0 {
+		t.Fatalf("statusLocks after cluster churn = %d, want 0", got)
+	}
+
+	// 3) Same-cluster contention keeps the entry alive until the last waiter
+	// releases it, then removes it.
+	shared := uuid.New()
+	var (
+		inLock   atomic.Int32
+		overlap  atomic.Bool
+		acquired = make(chan struct{})
+		release  = make(chan struct{})
+	)
+	first := g.lockStatus(shared)
+	inLock.Add(1)
+	waiterDone := make(chan struct{})
+	go func() {
+		defer close(waiterDone)
+		second := g.lockStatus(shared)
+		if inLock.Add(1) > 1 {
+			overlap.Store(true)
+		}
+		close(acquired)
+		<-release
+		inLock.Add(-1)
+		second()
+	}()
+	// Wait until the waiter has registered its ref before releasing first.
+	deadline := time.Now().Add(time.Second)
+	for {
+		g.statusLocksMu.Lock()
+		e := g.statusLocks[shared]
+		refs := 0
+		if e != nil {
+			refs = e.refs
+		}
+		g.statusLocksMu.Unlock()
+		if refs == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("waiter did not increment status lock refcount")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	inLock.Add(-1)
+	first()
+	if got := statusLockCount(g); got != 1 {
+		t.Fatalf("statusLocks while waiter holds/waits = %d, want 1", got)
+	}
+	<-acquired
+	close(release)
+	<-waiterDone
+	if overlap.Load() {
+		t.Fatal("status lock failed to serialize same-cluster callers")
+	}
+	if got := statusLockCount(g); got != 0 {
+		t.Fatalf("statusLocks after waiter unlocked = %d, want 0", got)
+	}
+}

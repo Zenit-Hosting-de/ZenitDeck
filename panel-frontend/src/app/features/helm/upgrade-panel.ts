@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   computed,
   inject,
@@ -36,6 +37,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-helm-upgrade-panel',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     HelmApplyOptionsForm,
     HelmPlanView,
