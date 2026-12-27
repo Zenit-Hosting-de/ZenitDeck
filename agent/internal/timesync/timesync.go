@@ -823,9 +823,9 @@ func parseFiniteDecimal(s string) (float64, bool) {
 }
 
 func truncateForErr(s string) string {
-	const max = 256
-	if len(s) > max {
-		return s[:max] + "..."
+	const maxLen = 256
+	if len(s) > maxLen {
+		return s[:maxLen] + "..."
 	}
 	return s
 }

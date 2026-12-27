@@ -728,7 +728,7 @@ func TestGeneratedSecretValidation(t *testing.T) {
 		if _, err := tpl.Resolve(nil, nil, nil); err == nil || !strings.Contains(err.Error(), "at least 12") {
 			t.Fatalf("Resolve error = %v", err)
 		}
-		re, _ := regexp.Compile(`^[0-9]+$`)
+		re := regexp.MustCompile(`^[0-9]+$`)
 		tpl2 := &Template{
 			Settings: []Setting{{Key: "pw", Type: TypeSecret, Generate: true, MinLength: 12, MaxLength: 64, Pattern: `^[0-9]+$`, re: re}},
 		}

@@ -214,9 +214,9 @@ func TestRenewalCSRUsesClockAndMonotonicCooldown(t *testing.T) {
 	}
 	c, err := New(Options{
 		Config: cfg, Material: material, Store: &memStore{}, Verifier: verifier, Authorizer: auth, Clock: clk,
-		Health: health.New(fake.NewClientset(), time.Second, nil),
+		Health:  health.New(fake.NewClientset(), time.Second, nil),
 		Deliver: func(context.Context, net.Conn) error { return nil },
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)

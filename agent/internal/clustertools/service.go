@@ -183,12 +183,12 @@ func isSecretEnvKey(k string) bool {
 		strings.Contains(u, "KEY")
 }
 
-func boundBytes(b []byte, max int) ([]byte, bool) {
-	if max < 0 {
-		max = 0
+func boundBytes(b []byte, limit int) ([]byte, bool) {
+	if limit < 0 {
+		limit = 0
 	}
-	if len(b) > max {
-		return b[:max], true
+	if len(b) > limit {
+		return b[:limit], true
 	}
 	return b, false
 }

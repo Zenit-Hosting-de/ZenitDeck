@@ -690,7 +690,7 @@ func (t *fakeUpdateTx) CopyFrom(context.Context, pgx.Identifier, []string, pgx.C
 	return 0, nil
 }
 func (t *fakeUpdateTx) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults { return nil }
-func (t *fakeUpdateTx) LargeObjects() pgx.LargeObjects                        { return pgx.LargeObjects{} }
+func (t *fakeUpdateTx) LargeObjects() pgx.LargeObjects                         { return pgx.LargeObjects{} }
 func (t *fakeUpdateTx) Prepare(context.Context, string, string) (*pgconn.StatementDescription, error) {
 	return nil, nil
 }

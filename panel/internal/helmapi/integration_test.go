@@ -316,8 +316,8 @@ func TestIntegrationHelm(t *testing.T) {
 		t.Fatalf("release %v", get.Msg)
 	}
 	for name, denyCtx := range map[string]context.Context{
-		"readonly": roCtx,
-		"operator": opCtx,
+		"readonly":            roCtx,
+		"operator":            opCtx,
 		"non-dangerous token": auth.WithAPIToken(adminCtx, auth.APITokenInfo{ID: uuid.New(), Dangerous: false}),
 	} {
 		if _, err := svc.GetRelease(denyCtx, connect.NewRequest(&apiv1.GetHelmReleaseRequest{ClusterId: full, Namespace: "apps", Name: "web", IncludeValues: true})); code(err) != connect.CodePermissionDenied {

@@ -220,7 +220,7 @@ func NewHTTPClient(panelURL, fingerprint string, systemRoots *x509.CertPool) (*h
 			if baseScheme == "https" && reqScheme != "https" {
 				return fmt.Errorf("refusing redirect from https to %s", reqScheme)
 			}
-			if reqScheme != "https" && !(baseScheme == "http" && origScheme == "http" && reqScheme == "http") {
+			if reqScheme != "https" && (baseScheme != "http" || origScheme != "http" || reqScheme != "http") {
 				return fmt.Errorf("refusing redirect to non-https scheme %q", reqScheme)
 			}
 			if !sameOrigin(u, req.URL) || !sameOrigin(origURL, req.URL) || !sameOrigin(prevURL, req.URL) {

@@ -178,8 +178,8 @@ func (r fakeUserRow) Scan(dest ...any) error {
 
 type fakeUserDB struct {
 	sqlc.DBTX
-	byID   map[uuid.UUID]sqlc.User
-	byName map[string]sqlc.User
+	byID    map[uuid.UUID]sqlc.User
+	byName  map[string]sqlc.User
 	lastSQL string
 }
 

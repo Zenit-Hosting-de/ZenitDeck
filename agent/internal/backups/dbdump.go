@@ -661,10 +661,11 @@ func (f *sqlFilterReader) processPG() error {
 				if f.inPGSetConfigArg0() {
 					return errors.New("SQL restore rejected: dynamic set_config first argument is not allowed")
 				}
-				if f.pgSetState == 1 {
+				switch f.pgSetState {
+				case 1:
 					f.pgStdStringsOK = false
 					f.pgSetState = 0
-				} else if f.pgSetState == 3 || f.pgSetState == 4 {
+				case 3, 4:
 					return errors.New("SQL restore rejected: invalid standard_conforming_strings value")
 				}
 				f.pgInUIdent = f.pgPrevUAmp
@@ -1275,7 +1276,7 @@ func matchDollarTag(avail []byte) (int, bool) {
 		if avail[i] == '$' {
 			return i + 1, false
 		}
-		if !isPGIdentStart(avail[i]) && !(avail[i] >= '0' && avail[i] <= '9') {
+		if !isPGIdentStart(avail[i]) && (avail[i] < '0' || avail[i] > '9') {
 			return 0, false
 		}
 	}

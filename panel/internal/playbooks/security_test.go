@@ -27,7 +27,7 @@ type failingAuditor struct {
 	writeTxErr error
 }
 
-func (f failingAuditor) Write(context.Context, audit.Entry) error         { return f.writeErr }
+func (f failingAuditor) Write(context.Context, audit.Entry) error           { return f.writeErr }
 func (f failingAuditor) WriteTx(context.Context, pgx.Tx, audit.Entry) error { return f.writeTxErr }
 
 func TestDefinitionRejectsNULAndInvalidUTF8(t *testing.T) {

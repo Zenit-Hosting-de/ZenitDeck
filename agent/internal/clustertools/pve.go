@@ -327,4 +327,3 @@ func CheckDelNode(st *agentv1.PveClusterStatus, node string) error {
 	}
 	return fmt.Errorf("node %q is not a member of the cluster", node)
 }
-

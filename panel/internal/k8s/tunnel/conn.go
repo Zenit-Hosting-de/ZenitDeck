@@ -21,6 +21,11 @@ type frameStream interface {
 	Recv() (*clusteragentv1.TunnelFrame, error)
 }
 
+type writeReq struct {
+	frame *clusteragentv1.TunnelFrame
+	errCh chan error
+}
+
 // Conn is one open Kubernetes tunnel as a net.Conn: writes become TunnelData
 // frames to the cluster agent, reads return the TunnelData the agent sends.
 // The bytes are raw HTTP/1.1 (one request and its response; after "101
@@ -29,11 +34,6 @@ type frameStream interface {
 //
 // Read deadlines are supported; a write deadline is checked before each frame
 // (a Send blocked by gRPC flow control is ended by Close).
-type writeReq struct {
-	frame *clusteragentv1.TunnelFrame
-	errCh chan error
-}
-
 type Conn struct {
 	stream   frameStream
 	streamID string

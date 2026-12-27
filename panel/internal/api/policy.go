@@ -117,8 +117,8 @@ func Policy() map[string]auth.Access {
 		// Canceling privileged, destructive, or unknown job kinds also requires
 		// admin + a fresh second factor (and a dangerous API token); checked by
 		// UpdateService.CancelJob.
-		apiv1connect.UpdateServiceCancelJobProcedure:      {MinRole: auth.RoleOperator},
-		apiv1connect.UpdateServiceWatchJobProcedure:       {MinRole: auth.RoleReadonly},
+		apiv1connect.UpdateServiceCancelJobProcedure: {MinRole: auth.RoleOperator},
+		apiv1connect.UpdateServiceWatchJobProcedure:  {MinRole: auth.RoleReadonly},
 		// Agent self-update; a downgrade also needs a fresh second factor
 		// (checked by the handler).
 		apiv1connect.UpdateServiceUpdateAgentsProcedure: {MinRole: auth.RoleOperator},

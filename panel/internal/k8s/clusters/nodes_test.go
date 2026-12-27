@@ -1,6 +1,7 @@
 package clusters
 
 import (
+	"errors"
 	"net/netip"
 	"strings"
 	"testing"
@@ -204,10 +205,10 @@ func TestEdgeCasesAndSanitization(t *testing.T) {
 	if _, err := svc.listNodes(t.Context(), uuid.New()); err == nil {
 		t.Fatal("nil NodeLister must error")
 	}
-	if _, err := svc.ConfirmLink(t.Context(), nil, LinkRequest{NodeName: "BAD/NAME"}); err != ErrInvalidNode {
+	if _, err := svc.ConfirmLink(t.Context(), nil, LinkRequest{NodeName: "BAD/NAME"}); !errors.Is(err, ErrInvalidNode) {
 		t.Fatalf("invalid node err = %v", err)
 	}
-	if _, err := svc.ConfirmLink(t.Context(), nil, LinkRequest{NodeName: "node-1", Role: "admin"}); err != ErrInvalidRole {
+	if _, err := svc.ConfirmLink(t.Context(), nil, LinkRequest{NodeName: "node-1", Role: "admin"}); !errors.Is(err, ErrInvalidRole) {
 		t.Fatalf("invalid role err = %v", err)
 	}
 }

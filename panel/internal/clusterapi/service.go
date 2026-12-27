@@ -216,8 +216,8 @@ func freshMFACtx(ctx context.Context, p auth.Principal, now time.Time, window ti
 	return p.FreshMFA(now, window)
 }
 
-func requireRole(ctx context.Context, min auth.Role, msg string) error {
-	if principal(ctx).Role < min {
+func requireRole(ctx context.Context, minRole auth.Role, msg string) error {
+	if principal(ctx).Role < minRole {
 		return connect.NewError(connect.CodePermissionDenied, errors.New(msg))
 	}
 	return nil

@@ -438,20 +438,25 @@ func (a *fakeAgent) check(open *clusteragentv1.TunnelOpen) (*clusteragentv1.Tunn
 
 // frameReader turns received TunnelData frames into a byte stream.
 type frameReader struct {
-	stream clusteragentv1.ClusterAgentGatewayService_TunnelClient
-	buf    []byte
+	stream   clusteragentv1.ClusterAgentGatewayService_TunnelClient
+	buf      []byte
+	recvDone bool
 }
 
 func (r *frameReader) Read(p []byte) (int, error) {
 	for len(r.buf) == 0 {
 		f, err := r.stream.Recv()
 		if err != nil {
+			r.recvDone = true
 			return 0, io.EOF
 		}
 		switch {
 		case f.GetData() != nil:
 			r.buf = f.GetData().GetData()
-		case f.GetHalfClose() != nil, f.GetClose() != nil:
+		case f.GetClose() != nil:
+			r.recvDone = true
+			return 0, io.EOF
+		case f.GetHalfClose() != nil:
 			return 0, io.EOF
 		}
 	}
@@ -481,7 +486,8 @@ func (a *fakeAgent) serveTunnel(ctx context.Context, h *clusteragentv1.TunnelHea
 		_ = send(&clusteragentv1.TunnelFrame{Frame: &clusteragentv1.TunnelFrame_Close{Close: &clusteragentv1.TunnelClose{Error: msg}}})
 		_ = st.CloseSend()
 	}
-	in := bufio.NewReader(&frameReader{stream: st})
+	fr := &frameReader{stream: st}
+	in := bufio.NewReader(fr)
 	req, err := http.ReadRequest(in)
 	if err != nil {
 		closeWith("read request: " + err.Error())
@@ -522,7 +528,9 @@ func (a *fakeAgent) serveTunnel(ctx context.Context, h *clusteragentv1.TunnelHea
 	}
 	// After the request, copy raw bytes in both directions (covers the
 	// response and an upgraded stream).
+	copyDone := make(chan struct{})
 	go func() {
+		defer close(copyDone)
 		_, _ = io.Copy(up, in)
 		if cw, ok := up.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
@@ -538,6 +546,16 @@ func (a *fakeAgent) serveTunnel(ctx context.Context, h *clusteragentv1.TunnelHea
 		}
 		if err != nil {
 			closeWith("")
+			// Wait briefly for the server to finish reading the buffered
+			// response frames before defer cancel() sends RST_STREAM CANCEL.
+			drainTimer := time.AfterFunc(2*time.Second, cancel)
+			defer drainTimer.Stop()
+			<-copyDone
+			for !fr.recvDone {
+				if _, rerr := st.Recv(); rerr != nil {
+					break
+				}
+			}
 			return
 		}
 	}

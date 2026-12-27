@@ -132,12 +132,14 @@ func ufwRuleCommands(rs *agentv1.FirewallRuleset) ([][]string, error) {
 
 func ufwSpecKey(spec []string) string {
 	out := make([]string, len(spec))
+	prev := ""
 	for i, tok := range spec {
-		if i > 0 && (spec[i-1] == "from" || spec[i-1] == "to") && tok != "any" {
+		if (prev == "from" || prev == "to") && tok != "any" {
 			out[i] = canonAddr(tok)
 		} else {
 			out[i] = tok
 		}
+		prev = tok
 	}
 	return strings.Join(out, " ")
 }

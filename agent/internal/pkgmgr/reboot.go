@@ -261,15 +261,16 @@ func (r *Rebooter) Schedule(ctx context.Context, delay time.Duration, message st
 const minSystemctlMessageVersion = 250
 
 func parseSystemdMajor(out string) (int, bool) {
-	for _, l := range lines(out) {
-		f := strings.Fields(l)
-		if len(f) >= 2 && f[0] == "systemd" {
-			v, err := strconv.Atoi(f[1])
-			if err == nil && v > 0 {
-				return v, true
-			}
+	ls := lines(out)
+	if len(ls) == 0 {
+		return 0, false
+	}
+	f := strings.Fields(ls[0])
+	if len(f) >= 2 && f[0] == "systemd" {
+		v, err := strconv.Atoi(f[1])
+		if err == nil && v > 0 {
+			return v, true
 		}
-		break
 	}
 	return 0, false
 }

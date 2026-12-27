@@ -565,7 +565,9 @@ func TestSecretResultNeverPersistedToOutbox(t *testing.T) {
 				t.Fatal(err)
 			}
 			conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Action{Action: sa}}
-			conn.expect(t, "ack", func(m *agentv1.AgentMessage) bool { return m.GetActionAck().GetStatus() == agentv1.AckStatus_ACK_STATUS_ACCEPTED })
+			conn.expect(t, "ack", func(m *agentv1.AgentMessage) bool {
+				return m.GetActionAck().GetStatus() == agentv1.AckStatus_ACK_STATUS_ACCEPTED
+			})
 			<-sh.started
 
 			close(conn.done)

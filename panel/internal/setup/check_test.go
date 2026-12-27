@@ -269,7 +269,7 @@ func TestEmbeddedSchemaVersion(t *testing.T) {
 type staticErrRow struct{ err error }
 
 func (r staticErrRow) QueryRow(context.Context, string, ...any) pgx.Row {
-	return errScanRow{err: r.err}
+	return errScanRow(r)
 }
 
 type errScanRow struct{ err error }

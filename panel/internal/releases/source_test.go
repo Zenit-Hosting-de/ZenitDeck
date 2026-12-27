@@ -76,7 +76,7 @@ func TestCheckRedirect(t *testing.T) {
 		if err := checkRedirect(mustReq("https://example.com/5", nil), via5); err != nil {
 			t.Fatalf("5th redirect rejected: %v", err)
 		}
-		via6 := append(via5, mustReq("https://example.com/5", nil))
+		via6 := append(append([]*http.Request(nil), via5...), mustReq("https://example.com/5", nil))
 		if err := checkRedirect(mustReq("https://example.com/6", nil), via6); err == nil || !strings.Contains(err.Error(), "too many redirects") {
 			t.Fatalf("6th redirect err = %v, want too many redirects", err)
 		}
@@ -113,8 +113,10 @@ func TestCheckRedirect(t *testing.T) {
 					t.Errorf("sensitive header %s leaked: %q", k, v)
 				}
 			}
-			if _, ok := req.Header["authorization"]; ok {
-				t.Errorf("non-canonical authorization header leaked")
+			for k := range req.Header {
+				if k == "authorization" {
+					t.Errorf("non-canonical authorization header leaked")
+				}
 			}
 			if req.Header.Get("Accept") != "application/octet-stream" || req.Header.Get("User-Agent") != "test" {
 				t.Errorf("benign headers lost: %+v", req.Header)

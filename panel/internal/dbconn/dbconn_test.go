@@ -438,7 +438,7 @@ func TestScrubErrorURLAndKVForms(t *testing.T) {
 	// Short bare password (<4 chars) should not corrupt unrelated text.
 	sc := secretsFromURL("postgres://alice:ab@db/zd")
 	err := errors.New("database unreachable")
-	if got := scrubError(err, sc); got != err {
+	if got := scrubError(err, sc); !errors.Is(got, err) {
 		t.Fatalf("short bare secret unexpectedly altered clean error: %v", got)
 	}
 }

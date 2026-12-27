@@ -169,4 +169,3 @@ func TestServeClosesListenersOnMissingListener(t *testing.T) {
 		t.Fatal("telemetryLn still open")
 	}
 }
-

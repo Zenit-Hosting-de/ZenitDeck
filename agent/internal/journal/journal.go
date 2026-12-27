@@ -307,18 +307,18 @@ type lineReader struct {
 
 func newLineReader(r io.Reader) *lineReader { return newLineReaderWithMax(r, maxLineBytes) }
 
-func newLineReaderWithMax(r io.Reader, max int) *lineReader {
-	if max <= 0 {
-		max = maxLineBytes
+func newLineReaderWithMax(r io.Reader, limit int) *lineReader {
+	if limit <= 0 {
+		limit = maxLineBytes
 	}
 	bufSize := 64 << 10
-	if max < bufSize {
-		bufSize = max
+	if limit < bufSize {
+		bufSize = limit
 	}
 	if bufSize < 16 {
 		bufSize = 16
 	}
-	return &lineReader{r: bufio.NewReaderSize(r, bufSize), max: max}
+	return &lineReader{r: bufio.NewReaderSize(r, bufSize), max: limit}
 }
 
 func (l *lineReader) next() ([]byte, error) {

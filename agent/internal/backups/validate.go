@@ -518,15 +518,6 @@ func matchesGlobOrParent(cp, pat string) bool {
 	}
 }
 
-// resolveUnder resolves symlinks of p (the deepest existing ancestor for
-// paths that do not exist yet) and checks that the result is still below one
-// of roots and not in DefaultDeniedPaths, so a symlink cannot redirect a
-// source or restore target.
-func resolveUnder(p string, roots []string) (string, error) {
-	full, _, err := resolveUnderEx(p, roots, DefaultDeniedPaths, false)
-	return full, err
-}
-
 func resolveUnderDenied(p string, roots, denied []string) (string, error) {
 	full, _, err := resolveUnderEx(p, roots, denied, false)
 	return full, err

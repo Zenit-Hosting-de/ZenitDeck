@@ -360,7 +360,13 @@ users:
 		},
 		{
 			name: "user exec null",
-			kc:   validInline[:strings.Index(validInline, "contexts:")] + "    exec: null\n",
+			kc: func() string {
+				head, _, ok := strings.Cut(validInline, "contexts:")
+				if !ok {
+					t.Fatal("validInline missing contexts:")
+				}
+				return head + "    exec: null\n"
+			}(),
 		},
 		{
 			name: "user EXEC uppercase",

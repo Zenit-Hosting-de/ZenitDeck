@@ -227,10 +227,10 @@ func TestWSHandler(t *testing.T) {
 }
 
 type downgradeAuth struct {
-	authRole   auth.Role
-	revalRole  atomic.Int32
-	userID     uuid.UUID
-	username   string
+	authRole  auth.Role
+	revalRole atomic.Int32
+	userID    uuid.UUID
+	username  string
 }
 
 func (a *downgradeAuth) Authenticate(_ context.Context, token string) (auth.Principal, error) {
@@ -296,7 +296,7 @@ func TestWSHandlerSecurity(t *testing.T) {
 		srv := httptest.NewServer(mux)
 		defer srv.Close()
 		h, err := NewWSHandler(WSOptions{Config: cfg, PublicURL: srv.URL, Tickets: tickets,
-			Auth: fakeAuth{p: auth.Principal{UserID: user, Username: "alice", Role: auth.RoleOperator, MFA: true}},
+			Auth:   fakeAuth{p: auth.Principal{UserID: user, Username: "alice", Role: auth.RoleOperator, MFA: true}},
 			Opener: op, Audit: al, Log: quietLog()})
 		if err != nil {
 			t.Fatal(err)
@@ -331,7 +331,7 @@ func TestWSHandlerSecurity(t *testing.T) {
 		srv := httptest.NewServer(mux)
 		defer srv.Close()
 		h, err := NewWSHandler(WSOptions{Config: cfg, PublicURL: srv.URL, Tickets: tickets,
-			Auth: fakeAuth{p: auth.Principal{UserID: user, Username: "alice", Role: auth.RoleOperator, MFA: true}},
+			Auth:   fakeAuth{p: auth.Principal{UserID: user, Username: "alice", Role: auth.RoleOperator, MFA: true}},
 			Opener: op, Audit: &memAudit{}, Log: quietLog(), MaxActive: 1})
 		if err != nil {
 			t.Fatal(err)
@@ -378,7 +378,7 @@ func TestWSHandlerSecurity(t *testing.T) {
 		srv := httptest.NewServer(mux)
 		defer srv.Close()
 		h, err := NewWSHandler(WSOptions{Config: cfg, PublicURL: srv.URL, Tickets: tickets,
-			Auth: fakeAuth{p: auth.Principal{UserID: user, Username: "alice", Role: auth.RoleOperator, MFA: true}},
+			Auth:   fakeAuth{p: auth.Principal{UserID: user, Username: "alice", Role: auth.RoleOperator, MFA: true}},
 			Opener: op, Audit: &memAudit{}, Log: quietLog(), MaxActive: 10})
 		if err != nil {
 			t.Fatal(err)
@@ -445,7 +445,7 @@ func TestWSHandlerSecurity(t *testing.T) {
 		srv := httptest.NewServer(mux)
 		defer srv.Close()
 		h, err := NewWSHandler(WSOptions{Config: cfg, PublicURL: srv.URL, Tickets: tickets,
-			Auth: fakeAuth{p: auth.Principal{UserID: user, Username: "al\x00ice", Role: auth.RoleOperator, MFA: true}},
+			Auth:   fakeAuth{p: auth.Principal{UserID: user, Username: "al\x00ice", Role: auth.RoleOperator, MFA: true}},
 			Opener: op, Audit: al, Log: quietLog()})
 		if err != nil {
 			t.Fatal(err)

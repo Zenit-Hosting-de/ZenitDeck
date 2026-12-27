@@ -694,4 +694,3 @@ func TestCloseAgentConcurrentWithHandleStream(t *testing.T) {
 		waitCounts(t, h.b, 0, 0)
 	}
 }
-

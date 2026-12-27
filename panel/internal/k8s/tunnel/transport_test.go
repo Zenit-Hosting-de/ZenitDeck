@@ -128,7 +128,13 @@ func TestTransportStripsNonCanonicalSensitiveHeaders(t *testing.T) {
 		t.Errorf("wire request dropped benign header:\n%s", wire)
 	}
 	// Original request must not be mutated.
-	if got := req.Header["impersonate-user"]; len(got) != 1 || got[0] != "system:admin" {
+	var got []string
+	for k, v := range req.Header {
+		if k == "impersonate-user" {
+			got = v
+		}
+	}
+	if len(got) != 1 || got[0] != "system:admin" {
 		t.Errorf("caller request header mutated: %v", got)
 	}
 }

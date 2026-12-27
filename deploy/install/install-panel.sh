@@ -668,7 +668,7 @@ set_migration_env() { # write ZENITDECK_MIGRATION_DATABASE_URL into migrate.env 
 	# itself creates mode 0600): no copy of the owner's password in $work and no
 	# world-readable window before chmod.
 	rm -f -- "$f.new"
-	(
+	if ! (
 		umask 077
 		{
 			printf '# ZenitDeck schema owner, written by install-panel.sh. Mode 0600 root:root.\n'
@@ -677,16 +677,16 @@ set_migration_env() { # write ZENITDECK_MIGRATION_DATABASE_URL into migrate.env 
 			printf '# ZENITDECK_DATABASE_URL (panel.env), a role with DML privileges only.\n'
 			printf 'ZENITDECK_MIGRATION_DATABASE_URL=%s\n' "$mig_url"
 		} >"$f.new"
-	) && chown root:root "$f.new" && chmod 0600 "$f.new" && mv -f -- "$f.new" "$f" || {
+	) || ! chown root:root "$f.new" || ! chmod 0600 "$f.new" || ! mv -f -- "$f.new" "$f"; then
 		rm -f -- "$f.new"
 		return 1
-	}
+	fi
 	say "migration role URL written to $f"
 }
 set_env_url() { # write ZENITDECK_DATABASE_URL into an existing panel.env that lacks it
 	local f=$CONF_DIR/panel.env
 	rm -f -- "$f.new"
-	(
+	if ! (
 		umask 077
 		{
 			rc=0
@@ -694,10 +694,10 @@ set_env_url() { # write ZENITDECK_DATABASE_URL into an existing panel.env that l
 			[ "$rc" -le 1 ] || return 1
 			printf 'ZENITDECK_DATABASE_URL=%s\n' "$db_url"
 		} >"$f.new"
-	) && chown root:"$SVC_USER" "$f.new" && chmod 0640 "$f.new" && mv -f -- "$f.new" "$f" || {
+	) || ! chown root:"$SVC_USER" "$f.new" || ! chmod 0640 "$f.new" || ! mv -f -- "$f.new" "$f"; then
 		rm -f -- "$f.new"
 		return 1
-	}
+	fi
 	say "database URL written to $f"
 }
 

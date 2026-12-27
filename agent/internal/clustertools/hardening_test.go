@@ -153,9 +153,9 @@ func TestKeepalivedRenderSecretRedaction(t *testing.T) {
 	})
 
 	tests := []struct {
-		name     string
-		runner   funcRunner
-		wantCtx  error
+		name    string
+		runner  funcRunner
+		wantCtx error
 	}{
 		{
 			name: "test exit nonzero stderr",
@@ -652,7 +652,7 @@ func TestKeepalivedRollbackOnFailureAndCanceledCtx(t *testing.T) {
 }
 
 func TestConcurrentMutationsSerialized(t *testing.T) {
-	track := func() (enter func(), leave func(), max func() int32) {
+	track := func() (enter func(), leave func(), peakVal func() int32) {
 		var cur, peak atomic.Int32
 		return func() {
 				n := cur.Add(1)
@@ -665,9 +665,7 @@ func TestConcurrentMutationsSerialized(t *testing.T) {
 				time.Sleep(15 * time.Millisecond)
 			}, func() {
 				cur.Add(-1)
-			}, func() int32 {
-				return peak.Load()
-			}
+			}, peak.Load
 	}
 
 	t.Run("keepalived render", func(t *testing.T) {
