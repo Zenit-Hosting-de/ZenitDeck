@@ -25,6 +25,10 @@ describe('ServerApi', () => {
           record('delete', { id: req.id, confirmName: req.confirmName });
           return {};
         },
+        revokeAgentCertificates: (req) => {
+          record('revokeCerts', { id: req.id, confirmName: req.confirmName });
+          return { revoked: 2 };
+        },
         pingServer: () => ({ roundTripMs: 42 }),
         createEnrollToken: (req) => {
           record('enroll', { name: req.name, labels: req.labels, ttl: req.ttlSeconds });
@@ -53,6 +57,13 @@ describe('ServerApi', () => {
     expect(await api.ping('srv-9')).toBe(42);
     await api.deleteServer('srv-9', 'web-01');
     expect(calls['delete']).toEqual([{ id: 'srv-9', confirmName: 'web-01' }]);
+  });
+
+  it('revokes agent certificates and returns the revoked count', async () => {
+    const api = TestBed.inject(ServerApi);
+    expect(await api.revokeAgentCertificates('srv-9', 'web-01')).toBe(2);
+    expect(calls['revokeCerts']).toEqual([{ id: 'srv-9', confirmName: 'web-01' }]);
+    expect(api.enrollTokensChanged()).toBe(0);
   });
 
   it('creates enrollment tokens', async () => {

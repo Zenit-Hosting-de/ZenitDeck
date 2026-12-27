@@ -41,6 +41,7 @@ import {
 import type { Unit } from '../../../gen/zenitdeck/agent/v1/services_pb';
 import { ServerApi } from '../../core/api/server-api';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { capabilityState, mayRequest } from '../../shared/capabilities/capability-state';
 import { fieldError } from '../../shared/forms';
 import { ServicesApi } from './services-api';
@@ -211,10 +212,9 @@ export class ServicesTab {
   });
 
   constructor() {
-    if (this.settings.unitListRefreshMs > 0) {
-      const timer = setInterval(() => this.refresh(), this.settings.unitListRefreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    onVisibleInterval(this.settings.unitListRefreshMs, () => this.refresh(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   /** Reloads the list unless a load is already running. */

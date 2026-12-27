@@ -1,5 +1,15 @@
-import { ChangeDetectionStrategy, Component, inject, input, signal } from '@angular/core';
-import { form, FormField, pattern, required, submit } from '@angular/forms/signals';
+import {
+  afterNextRender,
+  ChangeDetectionStrategy,
+  Component,
+  type ElementRef,
+  inject,
+  Injector,
+  input,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { form, FormField, pattern, required, submit, validate } from '@angular/forms/signals';
 import { Router } from '@angular/router';
 import { Code } from '@connectrpc/connect';
 import { ZAlert, ZButton, ZField, ZInput, ZPageHeader, ZPanel } from 'zenit-ui';
@@ -27,6 +37,11 @@ export type LoginStep = 'credentials' | 'totp';
 export class Login {
   private readonly session = inject(Session);
   private readonly router = inject(Router);
+  private readonly injector = inject(Injector);
+
+  private readonly usernameInput = viewChild<ElementRef<HTMLInputElement>>('usernameInput');
+  private readonly passwordInput = viewChild<ElementRef<HTMLInputElement>>('passwordInput');
+  private readonly totpInput = viewChild<ElementRef<HTMLInputElement>>('totpInput');
 
   /** Address to return to after login, from the query string. */
   readonly redirect = input<string | undefined>(undefined);
@@ -45,6 +60,11 @@ export class Login {
   protected readonly credentials = signal({ username: '', password: '' });
   protected readonly credentialsForm = form(this.credentials, (p) => {
     required(p.username, { message: this.T.benutzernameFehlt });
+    validate(p.username, ({ value }) =>
+      value() !== '' && value().trim() === ''
+        ? { kind: 'required', message: this.T.benutzernameFehlt }
+        : undefined,
+    );
     required(p.password, { message: this.T.passwortFehlt });
   });
 
@@ -57,42 +77,55 @@ export class Login {
   /** Sends username and password. */
   protected submitCredentials(event: Event): void {
     event.preventDefault();
-    void submit(this.credentialsForm, async () => {
-      await this.run(async () => {
-        const { username, password } = this.credentials();
-        const res = await this.session.login(username.trim(), password);
-        if (res.mfaRequired) {
-          this.step.set('totp');
-          return;
-        }
-        // The panel always demands TOTP; without the step the session must already be complete.
-        if (await this.session.check()) {
-          await this.finish();
-        } else {
-          this.error.set(this.T.keinZweiterFaktor);
-        }
-      }, this.T.falscheDaten);
+    void submit(this.credentialsForm, {
+      action: async () => {
+        await this.run(async () => {
+          const { username, password } = this.credentials();
+          const res = await this.session.login(username.trim(), password);
+          if (res.mfaRequired) {
+            this.step.set('totp');
+            this.focusAfterRender(() => this.totpInput());
+            return;
+          }
+          // The panel always demands TOTP; without the step the session must already be complete.
+          if (await this.session.check()) {
+            await this.finish();
+          } else {
+            this.error.set(this.T.keinZweiterFaktor);
+          }
+        }, this.T.falscheDaten);
+      },
+      onInvalid: () => {
+        this.focusAfterRender(() =>
+          this.credentialsForm.username().invalid() ? this.usernameInput() : this.passwordInput(),
+        );
+      },
     });
   }
 
   /** Sends the TOTP code and completes the login. */
   protected submitTotp(event: Event): void {
     event.preventDefault();
-    void submit(this.totpForm, async () => {
-      await this.run(
-        async () => {
-          await this.session.verifyTotp(this.totp().code);
-          await this.finish();
-        },
-        this.T.falscherCode,
-        (err) => {
-          if (isSessionExpired(err)) {
-            this.back();
-            return this.APP.sitzungAbgelaufen;
-          }
-          return undefined;
-        },
-      );
+    void submit(this.totpForm, {
+      action: async () => {
+        await this.run(
+          async () => {
+            await this.session.verifyTotp(this.totp().code);
+            await this.finish();
+          },
+          this.T.falscherCode,
+          (err) => {
+            if (isSessionExpired(err)) {
+              this.back();
+              return this.APP.sitzungAbgelaufen;
+            }
+            return undefined;
+          },
+        );
+      },
+      onInvalid: () => {
+        this.focusAfterRender(() => this.totpInput());
+      },
     });
   }
 
@@ -102,6 +135,11 @@ export class Login {
     this.error.set('');
     this.credentialsForm.password().reset('');
     this.totpForm().reset({ code: '' });
+    this.focusAfterRender(() => this.usernameInput());
+  }
+
+  private focusAfterRender(target: () => ElementRef<HTMLInputElement> | undefined): void {
+    afterNextRender(() => target()?.nativeElement.focus(), { injector: this.injector });
   }
 
   private async run(

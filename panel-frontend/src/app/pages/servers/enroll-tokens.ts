@@ -30,6 +30,7 @@ import { ServerApi } from '../../core/api/server-api';
 import { Session } from '../../core/auth/session';
 import { formatDateTime, formatRelative, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { TEXTE } from '../../i18n/texte';
 import { formatLabel, labelsToRows } from '../../shared/label-editor/labels';
 
@@ -166,8 +167,9 @@ export class EnrollTokens {
   });
 
   constructor() {
-    const timer = setInterval(() => this.refresh(), this.settings.enrollTokensRefreshMs);
-    inject(DestroyRef).onDestroy(() => clearInterval(timer));
+    onVisibleInterval(this.settings.enrollTokensRefreshMs, () => this.refresh(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   /** Reloads the list unless a load is already running. */

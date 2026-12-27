@@ -1,5 +1,14 @@
 import { DialogRef } from '@angular/cdk/dialog';
-import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
+import {
+  afterNextRender,
+  ChangeDetectionStrategy,
+  Component,
+  type ElementRef,
+  inject,
+  Injector,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { FormField, form, pattern, required, submit, validate } from '@angular/forms/signals';
 import { Code } from '@connectrpc/connect';
 import { ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput } from 'zenit-ui';
@@ -32,15 +41,19 @@ export interface StepUpModel {
       <form id="step-up-form" class="z-stack" novalidate (submit)="verify($event)">
         <p class="body-sm">{{ T.text }}</p>
         @if (error()) {
-          <z-alert status="danger" icon="error">{{ error() }}</z-alert>
+          <z-alert status="danger" icon="error" role="alert">{{ error() }}</z-alert>
         }
         <z-field [label]="T.feld" for="step-up-code" [hint]="T.hinweis" [error]="codeError()">
           <input
+            #codeInput
             zInput
             mono
             id="step-up-code"
+            type="text"
             inputmode="numeric"
             autocomplete="one-time-code"
+            autocapitalize="none"
+            autocorrect="off"
             spellcheck="false"
             [formField]="codeForm.code"
           />
@@ -59,7 +72,9 @@ export class StepUpDialog {
   private readonly ref = inject<DialogRef<boolean>>(DialogRef);
   private readonly session = inject(Session);
   private readonly redirect = inject(AuthRedirect);
+  private readonly injector = inject(Injector);
   private readonly codePattern = new RegExp(inject(APP_SETTINGS).totpPattern);
+  private readonly codeInput = viewChild<ElementRef<HTMLInputElement>>('codeInput');
 
   protected readonly T = TEXTE.stepUp;
   protected readonly busy = signal(false);
@@ -87,29 +102,37 @@ export class StepUpDialog {
 
   protected verify(event: Event): void {
     event.preventDefault();
-    void submit(this.codeForm, async () => {
-      const code = this.model().code.trim();
-      this.busy.set(true);
-      this.error.set('');
-      this.rejectedCode.set(undefined);
-      try {
-        await this.session.verifyTotp(code);
-        this.ref.close(true);
-      } catch (err) {
-        if (isSessionExpired(err)) {
-          this.ref.close(false);
-          this.redirect.sessionExpired();
-          return;
+    void submit(this.codeForm, {
+      action: async () => {
+        const code = this.model().code.trim();
+        this.busy.set(true);
+        this.error.set('');
+        this.rejectedCode.set(undefined);
+        try {
+          await this.session.verifyTotp(code);
+          this.ref.close(true);
+        } catch (err) {
+          if (isSessionExpired(err)) {
+            this.ref.close(false);
+            this.redirect.sessionExpired();
+            return;
+          }
+          const status = errorCode(err);
+          if (status === Code.Unauthenticated || status === Code.InvalidArgument) {
+            this.rejectedCode.set(this.model().code);
+            this.focusCode();
+          } else {
+            this.error.set(errorMessage(err));
+          }
+        } finally {
+          this.busy.set(false);
         }
-        const status = errorCode(err);
-        if (status === Code.Unauthenticated || status === Code.InvalidArgument) {
-          this.rejectedCode.set(this.model().code);
-        } else {
-          this.error.set(errorMessage(err));
-        }
-      } finally {
-        this.busy.set(false);
-      }
+      },
+      onInvalid: () => this.focusCode(),
     });
+  }
+
+  private focusCode(): void {
+    afterNextRender(() => this.codeInput()?.nativeElement.focus(), { injector: this.injector });
   }
 }

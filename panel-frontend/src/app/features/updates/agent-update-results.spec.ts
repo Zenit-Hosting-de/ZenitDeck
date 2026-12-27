@@ -53,17 +53,21 @@ describe('toAgentResultRows', () => {
   });
 });
 
-async function setup(res: UpdateAgentsResponse) {
+async function setup(res: UpdateAgentsResponse, statusPollMs = 0) {
   const states = new Map<string, JobState>();
+  let getJobCalls = 0;
   const transport = createRouterTransport((router) =>
     router.service(UpdateService, {
-      getJob: (req) => ({
-        job: testJob({
-          id: req.jobId,
-          kind: 'updates.agent',
-          state: states.get(req.jobId) ?? JobState.RUNNING,
-        }),
-      }),
+      getJob: (req) => {
+        getJobCalls++;
+        return {
+          job: testJob({
+            id: req.jobId,
+            kind: 'updates.agent',
+            state: states.get(req.jobId) ?? JobState.RUNNING,
+          }),
+        };
+      },
       async *watchJob(req) {
         yield testEvent(1, { jobId: req.jobId, kind: JobEventKind.LOG, message: 'restarting' });
       },
@@ -78,7 +82,7 @@ async function setup(res: UpdateAgentsResponse) {
         provide: UPDATES_SETTINGS,
         useValue: {
           ...DEFAULT_UPDATES_SETTINGS,
-          agentUpdate: { ...DEFAULT_UPDATES_SETTINGS.agentUpdate, statusPollMs: 0 },
+          agentUpdate: { ...DEFAULT_UPDATES_SETTINGS.agentUpdate, statusPollMs },
           jobs: { ...DEFAULT_UPDATES_SETTINGS.jobs, watchBackoffInitialMs: 60_000 },
         },
       },
@@ -89,7 +93,13 @@ async function setup(res: UpdateAgentsResponse) {
   await settle(fixture);
   const finished = vi.fn();
   fixture.componentInstance.finished.subscribe(finished);
-  return { fixture, el: fixture.nativeElement as HTMLElement, states, finished };
+  return {
+    fixture,
+    el: fixture.nativeElement as HTMLElement,
+    states,
+    finished,
+    getJobCalls: () => getJobCalls,
+  };
 }
 
 async function settle(fixture: ComponentFixture<unknown>): Promise<void> {
@@ -141,5 +151,49 @@ describe('AgentUpdateResults', () => {
     expect(rows).toHaveLength(3);
     expect(rows[0].textContent).toContain(Z.laeuft);
     expect(rows[1].textContent).toContain(Z.laeuft);
+  });
+
+  it('pauses status polling while hidden and polls immediately when visible', async () => {
+    let visibilityState: DocumentVisibilityState = 'visible';
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { fixture, getJobCalls } = await setup(response(['j1', 'j2']), 1000);
+      expect(getJobCalls()).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle(fixture);
+      expect(getJobCalls()).toBe(4);
+
+      visibilityState = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(5000);
+      await settle(fixture);
+      expect(getJobCalls()).toBe(4);
+
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle(fixture);
+      expect(getJobCalls()).toBe(6);
+
+      fixture.destroy();
+      await vi.advanceTimersByTimeAsync(2000);
+      visibilityState = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(getJobCalls()).toBe(6);
+    } finally {
+      vi.useRealTimers();
+      if (descriptor) {
+        Object.defineProperty(document, 'visibilityState', descriptor);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+    }
   });
 });

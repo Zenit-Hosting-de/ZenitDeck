@@ -5,6 +5,7 @@ import { formatCpuTime, unitDetailItems } from './unit-detail-view';
 describe('formatCpuTime', () => {
   it.each([
     { nsec: 1_500_000_000n, want: '1,5 s' },
+    { nsec: 1_234_000_000n, want: '1,23 s' },
     { nsec: 12_340_000_000n, want: '12,3 s' },
     { nsec: 123_000_000_000n, want: '2 min 3 s' },
     { nsec: 7_380_000_000_000n, want: '2 h 3 min' },

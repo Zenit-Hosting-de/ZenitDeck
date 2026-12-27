@@ -30,6 +30,7 @@ import {
 } from 'zenit-ui';
 import { Session } from '../../core/auth/session';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { PhUsageMeter } from '../../placeholders/usage-meter/usage-meter';
 import { K8sNodeDetail } from './k8s-node-detail';
 import { K8sNodesApi } from './k8s-nodes-api';
@@ -147,22 +148,16 @@ export class K8sNodesTab {
   });
 
   constructor() {
-    const ms = this.settings.listRefreshMs;
-    const timer =
-      ms > 0
-        ? setInterval(() => {
-            if (!this.nodes.isLoading() && !this.selected()) {
-              this.nodes.reload();
-            }
-          }, ms)
-        : undefined;
+    const stopRefresh = onVisibleInterval(this.settings.listRefreshMs, () => {
+      if (!this.nodes.isLoading() && !this.selected()) {
+        this.nodes.reload();
+      }
+    });
     inject(DestroyRef).onDestroy(() => {
       this.destroyed = true;
       this.nodesSeq++;
       this.actionSeq++;
-      if (timer !== undefined) {
-        clearInterval(timer);
-      }
+      stopRefresh();
     });
   }
 

@@ -22,6 +22,7 @@ import {
 } from 'zenit-ui';
 import type { LogicalCluster } from '../../../gen/zenitdeck/api/v1/clusters_pb';
 import { Session } from '../../core/auth/session';
+import { onVisibleInterval } from '../../core/visibility';
 import { apiError } from '../rollouts/api-errors';
 import { ClusterDialog, type ClusterDialogData } from './cluster-dialog';
 import {
@@ -108,10 +109,9 @@ export class ClusterList {
       const list = this.clusters.value().clusters;
       untracked(() => void this.loadHealth(list));
     });
-    if (this.settings.listRefreshMs > 0) {
-      const timer = setInterval(() => this.reload(), this.settings.listRefreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    onVisibleInterval(this.settings.listRefreshMs, () => this.reload(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   protected reload(): void {

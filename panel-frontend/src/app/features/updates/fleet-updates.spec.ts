@@ -42,7 +42,9 @@ const SERVERS = [
   }),
 ];
 
-async function setup(options: { role?: Role; failRefresh?: string[] } = {}) {
+async function setup(
+  options: { role?: Role; failRefresh?: string[]; fleetRefreshMs?: number } = {},
+) {
   const calls: Record<string, unknown>[] = [];
   const toast = { success: vi.fn(), error: vi.fn() };
   const dialog = {
@@ -70,7 +72,10 @@ async function setup(options: { role?: Role; failRefresh?: string[] } = {}) {
       { provide: CONNECT_TRANSPORT, useValue: transport },
       { provide: ZToast, useValue: toast },
       { provide: ZDialog, useValue: dialog },
-      { provide: UPDATES_SETTINGS, useValue: { ...DEFAULT_UPDATES_SETTINGS, fleetRefreshMs: 0 } },
+      {
+        provide: UPDATES_SETTINGS,
+        useValue: { ...DEFAULT_UPDATES_SETTINGS, fleetRefreshMs: options.fleetRefreshMs ?? 0 },
+      },
     ],
   });
   TestBed.inject(SessionStore).set(
@@ -186,5 +191,50 @@ describe('FleetUpdates', () => {
     const { el } = await setup({ role: Role.READONLY });
     expect(el.querySelector('z-checkbox')).toBeNull();
     expect(el.querySelector('z-page-header button')).toBeNull();
+  });
+
+  it('pauses fleet polling while hidden and refreshes immediately when visible', async () => {
+    let visibilityState: DocumentVisibilityState = 'visible';
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { fixture, calls } = await setup({ fleetRefreshMs: 1000 });
+      const listCalls = () => calls.filter((c) => 'labels' in c).length;
+      expect(listCalls()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle(fixture);
+      expect(listCalls()).toBe(2);
+
+      visibilityState = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(5000);
+      await settle(fixture);
+      expect(listCalls()).toBe(2);
+
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle(fixture);
+      expect(listCalls()).toBe(3);
+
+      fixture.destroy();
+      await vi.advanceTimersByTimeAsync(2000);
+      visibilityState = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(listCalls()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+      if (descriptor) {
+        Object.defineProperty(document, 'visibilityState', descriptor);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+    }
   });
 });

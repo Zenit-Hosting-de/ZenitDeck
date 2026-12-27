@@ -8,7 +8,7 @@ import { TEXTE } from '../../i18n/texte';
 /**
  * Area "Backups" (`/backups`): page header and the tab bar of the sub-pages
  * (jobs, storage targets, run history); the active sub-page is rendered in
- * the router outlet (child routes in `backups.routes.ts`).
+ * the router outlet (child routes in `app.routes.ts`).
  */
 @Component({
   selector: 'app-backups-page',

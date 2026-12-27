@@ -12,6 +12,7 @@ import {
 import {
   formatDateTime,
   formatLoad,
+  formatNumber,
   formatPercent,
   formatRate,
   formatRelative,
@@ -215,7 +216,7 @@ export function formatMetricValue(value: number, metric: AlertMetric, locale: st
   if (metric === AlertMetric.NET_RX || metric === AlertMetric.NET_TX) {
     return formatRate(value, locale);
   }
-  return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value);
+  return formatNumber(value, locale);
 }
 
 /** The value of an alert, formatted after the metric of its rule; "–" without metric. */

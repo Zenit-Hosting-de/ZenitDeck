@@ -46,6 +46,7 @@ import { Role } from '../../../gen/zenitdeck/api/v1/auth_pb';
 import type { Container, ContainerRuntimeInfo } from '../../../gen/zenitdeck/api/v1/containers_pb';
 import { ServerApi } from '../../core/api/server-api';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { capabilityState, mayRequest } from '../../shared/capabilities/capability-state';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { ContainerDetail } from './container-detail';
@@ -263,8 +264,7 @@ export class ContainersTab {
   constructor() {
     const destroyRef = inject(DestroyRef);
     if (this.settings.listRefreshMs > 0) {
-      const timer = setInterval(() => this.refresh(), this.settings.listRefreshMs);
-      destroyRef.onDestroy(() => clearInterval(timer));
+      onVisibleInterval(this.settings.listRefreshMs, () => this.refresh(), { destroyRef });
     }
     destroyRef.onDestroy(() => {
       this.routeEpoch++;

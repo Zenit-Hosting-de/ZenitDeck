@@ -20,8 +20,9 @@ import { TEXTE } from '../../i18n/texte';
 
 const J = TEXTE.backups.jobs;
 
-async function setup(stepUpImpl?: <R>(action: () => Promise<R>) => Promise<R>) {
+async function setup(stepUpImpl?: <R>(action: () => Promise<R>) => Promise<R>, listRefreshMs = 0) {
   const deletes: DeleteBackupJobRequest[] = [];
+  let listCalls = 0;
   const job = create(BackupJobSchema, {
     id: 'job-1',
     name: 'web-nightly',
@@ -30,7 +31,10 @@ async function setup(stepUpImpl?: <R>(action: () => Promise<R>) => Promise<R>) {
   });
   const transport = createRouterTransport((router) =>
     router.service(BackupService, {
-      listJobs: () => ({ jobs: [job] }),
+      listJobs: () => {
+        listCalls++;
+        return { jobs: [job] };
+      },
       listTargets: () => ({ targets: [] }),
       deleteJob: (req) => {
         deletes.push(req);
@@ -50,13 +54,13 @@ async function setup(stepUpImpl?: <R>(action: () => Promise<R>) => Promise<R>) {
       { provide: ZDialog, useValue: dialog },
       { provide: ZToast, useValue: toast },
       { provide: StepUp, useValue: stepUp },
-      { provide: BACKUPS_SETTINGS, useValue: { ...DEFAULT_BACKUPS_SETTINGS, listRefreshMs: 0 } },
+      { provide: BACKUPS_SETTINGS, useValue: { ...DEFAULT_BACKUPS_SETTINGS, listRefreshMs } },
     ],
   });
   TestBed.inject(SessionStore).set(create(UserSchema, { username: 'ada', role: Role.ADMIN }));
   const fixture = TestBed.createComponent(JobsPage);
   await settle(fixture, 6);
-  return { fixture, job, deletes, dialog, toast, stepUp };
+  return { fixture, job, deletes, dialog, toast, stepUp, listCalls: () => listCalls };
 }
 
 describe('JobsPage', () => {
@@ -95,5 +99,46 @@ describe('JobsPage', () => {
     await fixture.componentInstance.remove(job);
     await settle(fixture);
     expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('pauses polling while hidden, refreshes on visible, and stops on destroy', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    let state: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { fixture, listCalls } = await setup(undefined, 5000);
+      expect(listCalls()).toBe(1);
+
+      vi.advanceTimersByTime(5000);
+      await settle(fixture);
+      expect(listCalls()).toBe(2);
+
+      state = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(10_000);
+      await settle(fixture);
+      expect(listCalls()).toBe(2);
+
+      state = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle(fixture);
+      expect(listCalls()).toBe(3);
+
+      fixture.destroy();
+      vi.advanceTimersByTime(10_000);
+      state = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      state = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(listCalls()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+      if (descriptor) {
+        Object.defineProperty(document, 'visibilityState', descriptor);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+    }
   });
 });

@@ -11,7 +11,7 @@ import { TEXTE } from '../../i18n/texte';
 
 const T = TEXTE.rollouts;
 
-async function setup(clusterId = '') {
+async function setup(clusterId = '', listRefreshMs = 0) {
   const requests: { clusterId: string; statuses: number[]; pageToken: string }[] = [];
   const transport = createRouterTransport((router) =>
     router.service(RolloutService, {
@@ -41,7 +41,7 @@ async function setup(clusterId = '') {
     providers: [
       provideRouter([]),
       { provide: CONNECT_TRANSPORT, useValue: transport },
-      { provide: ROLLOUTS_SETTINGS, useValue: { ...DEFAULT_ROLLOUTS_SETTINGS, listRefreshMs: 0 } },
+      { provide: ROLLOUTS_SETTINGS, useValue: { ...DEFAULT_ROLLOUTS_SETTINGS, listRefreshMs } },
     ],
   });
   const fixture = TestBed.createComponent(RolloutList);
@@ -98,5 +98,46 @@ describe('RolloutList', () => {
     button(el, T.filterZuruecksetzen).click();
     await settle(fixture);
     expect(names(el).length).toBe(2);
+  });
+
+  it('pauses polling while hidden, refreshes on visible, and stops on destroy', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    let state: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { fixture, requests } = await setup('', 5000);
+      expect(requests).toHaveLength(1);
+
+      vi.advanceTimersByTime(5000);
+      await settle(fixture);
+      expect(requests).toHaveLength(2);
+
+      state = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(10_000);
+      await settle(fixture);
+      expect(requests).toHaveLength(2);
+
+      state = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle(fixture);
+      expect(requests).toHaveLength(3);
+
+      fixture.destroy();
+      vi.advanceTimersByTime(10_000);
+      state = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      state = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(requests).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+      if (descriptor) {
+        Object.defineProperty(document, 'visibilityState', descriptor);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+    }
   });
 });

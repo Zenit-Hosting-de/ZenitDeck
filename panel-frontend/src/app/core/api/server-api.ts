@@ -61,6 +61,15 @@ export class ServerApi {
     await this.client.deleteServer({ id, confirmName });
   }
 
+  /**
+   * Revokes every certificate of the server's agent and returns how many were
+   * revoked. `confirmName` must equal the server name; the panel checks it.
+   */
+  async revokeAgentCertificates(id: string, confirmName: string): Promise<number> {
+    const res = await this.client.revokeAgentCertificates({ id, confirmName });
+    return res.revoked;
+  }
+
   /** Sends a ping action to the agent and returns the round trip in milliseconds. */
   async ping(id: string): Promise<number> {
     const res = await this.client.pingServer({ id });

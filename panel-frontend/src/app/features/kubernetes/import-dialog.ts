@@ -32,6 +32,7 @@ import {
 } from '../../../gen/zenitdeck/api/v1/kubernetes_pb';
 import { formatDateTime, formatRelative, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { PhCodeBlock } from '../../placeholders/code-block/code-block';
 import { fieldError } from '../../shared/forms';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
@@ -124,7 +125,7 @@ export class ImportDialog {
   private readonly now = signal(new Date());
   private readonly tick = signal(0);
   private readonly closed = signal(false);
-  private timer: ReturnType<typeof setInterval> | undefined;
+  private stopPoll: (() => void) | undefined;
   private destroyed = false;
 
   private readonly expiresAt = computed(() => toDate(this.created()?.expiresAt));
@@ -229,25 +230,27 @@ export class ImportDialog {
     if (this.destroyed) {
       return;
     }
-    this.timer = setInterval(() => {
-      if (this.destroyed) {
-        this.stopPolling();
-        return;
-      }
-      this.now.set(new Date());
-      if (this.state() !== 'waiting') {
-        this.stopPolling();
-        return;
-      }
-      this.tick.update((n) => n + 1);
-    }, this.settings.importPollMs);
+    this.stopPoll = onVisibleInterval(
+      this.settings.importPollMs,
+      () => {
+        if (this.destroyed) {
+          this.stopPolling();
+          return;
+        }
+        this.now.set(new Date());
+        if (this.state() !== 'waiting') {
+          this.stopPolling();
+          return;
+        }
+        this.tick.update((n) => n + 1);
+      },
+      { refreshOnVisible: true },
+    );
   }
 
   private stopPolling(): void {
-    if (this.timer !== undefined) {
-      clearInterval(this.timer);
-      this.timer = undefined;
-    }
+    this.stopPoll?.();
+    this.stopPoll = undefined;
   }
 
   private terminate(): void {

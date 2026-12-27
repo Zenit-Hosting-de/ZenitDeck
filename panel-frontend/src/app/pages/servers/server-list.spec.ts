@@ -23,6 +23,7 @@ interface Setup {
   role?: Role;
   servers?: Server[];
   listError?: ConnectError;
+  serverListRefreshMs?: number;
 }
 
 async function setup(options: Setup = {}) {
@@ -82,7 +83,7 @@ async function setup(options: Setup = {}) {
         provide: APP_SETTINGS,
         useValue: {
           ...DEFAULT_APP_SETTINGS,
-          serverListRefreshMs: 60_000,
+          serverListRefreshMs: options.serverListRefreshMs ?? 60_000,
           enrollTokensRefreshMs: 60_000,
         },
       },
@@ -114,7 +115,28 @@ const button = (el: HTMLElement, text: string) =>
   );
 
 describe('ServerList', () => {
-  afterEach(() => TestBed.resetTestingModule());
+  let visibilityState: DocumentVisibilityState;
+  let visibilityDescriptor: PropertyDescriptor | undefined;
+
+  function setVisibility(state: DocumentVisibilityState): void {
+    visibilityState = state;
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+
+  beforeEach(() => {
+    visibilityState = 'visible';
+    visibilityDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    if (visibilityDescriptor) {
+      Object.defineProperty(document, 'visibilityState', visibilityDescriptor);
+    } else {
+      delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+    }
+    TestBed.resetTestingModule();
+  });
 
   it('lists servers with online count, links, status badges, and labels', async () => {
     const { fixture, el } = await setup();
@@ -190,5 +212,40 @@ describe('ServerList', () => {
     await settle(fixture);
     expect(el.querySelectorAll('tbody tr')).toHaveLength(2);
     fixture.destroy();
+  });
+
+  it('pauses polling while hidden and refreshes immediately when visible again', async () => {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const { fixture, listCalls } = await setup({ serverListRefreshMs: 1000 });
+    const initialCalls = listCalls.length;
+    expect(initialCalls).toBeGreaterThanOrEqual(1);
+
+    vi.advanceTimersByTime(1000);
+    await settle(fixture);
+    expect(listCalls.length).toBe(initialCalls + 1);
+
+    setVisibility('hidden');
+    vi.advanceTimersByTime(5000);
+    await settle(fixture);
+    expect(listCalls.length).toBe(initialCalls + 1);
+
+    setVisibility('visible');
+    await settle(fixture);
+    expect(listCalls.length).toBe(initialCalls + 2);
+
+    vi.advanceTimersByTime(1000);
+    await settle(fixture);
+    expect(listCalls.length).toBe(initialCalls + 3);
+
+    fixture.destroy();
+    setVisibility('hidden');
+    setVisibility('visible');
+    vi.advanceTimersByTime(2000);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(listCalls.length).toBe(initialCalls + 3);
   });
 });

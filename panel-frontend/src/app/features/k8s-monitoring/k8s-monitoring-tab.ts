@@ -34,6 +34,7 @@ import { K8sMetricScope } from '../../../gen/zenitdeck/api/v1/k8smonitoring_pb';
 import { errorMessage } from '../../core/api/errors';
 import { formatTime, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { PhTimeseriesChart } from '../../placeholders/timeseries-chart/timeseries-chart';
 import { injectHealthWatch } from './health-watch';
 import { K8sMonitoringApi } from './k8s-monitoring-api';
@@ -236,15 +237,15 @@ export class K8sMonitoringTab {
       const id = this.clusterId();
       untracked(() => this.watch.start(id));
     });
-    const ms = this.settings.historyRefreshMs;
-    if (ms > 0) {
-      const timer = setInterval(() => {
+    onVisibleInterval(
+      this.settings.historyRefreshMs,
+      () => {
         if (!this.history.isLoading()) {
           this.historyTick.update((n) => n + 1);
         }
-      }, ms);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+      },
+      { destroyRef: inject(DestroyRef) },
+    );
   }
 
   protected restart(): void {

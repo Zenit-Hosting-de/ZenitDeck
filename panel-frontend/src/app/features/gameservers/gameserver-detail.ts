@@ -35,6 +35,7 @@ import { JobState } from '../../../gen/zenitdeck/api/v1/updates_pb';
 import { Session } from '../../core/auth/session';
 import { formatDateTime, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { JobProgress } from '../updates/job-progress';
 import { DeleteGameserverDialog, type DeleteGameserverChoice } from './delete-dialog';
@@ -413,12 +414,15 @@ export class GameserverDetail {
   constructor() {
     const destroyRef = inject(DestroyRef);
     if (this.settings.detailRefreshMs > 0) {
-      const timer = setInterval(() => {
-        if (!this.instance.isLoading() && !this.saving()) {
-          this.instance.reload();
-        }
-      }, this.settings.detailRefreshMs);
-      destroyRef.onDestroy(() => clearInterval(timer));
+      onVisibleInterval(
+        this.settings.detailRefreshMs,
+        () => {
+          if (!this.instance.isLoading() && !this.saving()) {
+            this.instance.reload();
+          }
+        },
+        { destroyRef },
+      );
     }
     destroyRef.onDestroy(() => {
       this.routeEpoch++;

@@ -25,6 +25,7 @@ import {
 import { FirewallApplyState, type FirewallApply } from '../../../gen/zenitdeck/api/v1/firewall_pb';
 import { formatDateTime, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { StepUp } from '../../shared/step-up/step-up';
 import { JobProgress } from '../updates/job-progress';
 import { FirewallApi } from './firewall-api';
@@ -227,10 +228,10 @@ export class ApplyStatus {
       const id = this.applyId();
       untracked(() => this.start(id));
     });
-    const tick = setInterval(() => this.now.set(new Date()), 1000);
+    const stopTick = onVisibleInterval(1000, () => this.now.set(new Date()));
     inject(DestroyRef).onDestroy(() => {
       this.destroyed = true;
-      clearInterval(tick);
+      stopTick();
       this.stop();
     });
   }

@@ -30,6 +30,7 @@ import type { Playbook, PlaybookRun } from '../../../gen/zenitdeck/api/v1/playbo
 import { Session } from '../../core/auth/session';
 import { formatDateTime, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { apiError, apiErrorText } from '../rollouts/api-errors';
 import { kindText, runStatusView } from './playbook-model';
 import { PlaybooksApi } from './playbooks-api';
@@ -289,11 +290,9 @@ export class PlaybooksPage {
   protected readonly deleting = signal('');
 
   constructor() {
-    const ms = this.settings.runsRefreshMs;
-    if (ms > 0) {
-      const timer = setInterval(() => this.runs.reload(), ms);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    onVisibleInterval(this.settings.runsRefreshMs, () => this.runs.reload(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   protected async remove(p: Playbook): Promise<void> {

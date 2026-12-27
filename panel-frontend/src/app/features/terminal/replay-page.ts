@@ -24,7 +24,7 @@ import {
   ZSkeleton,
   type ZSegmentOption,
 } from 'zenit-ui';
-import { formatBytes, formatDateTime } from '../../core/format';
+import { formatBytes, formatDateTime, formatNumber } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { PhTerminal } from '../../placeholders/terminal/terminal';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
@@ -169,7 +169,7 @@ export class TerminalReplayPage {
     .slice(0, 4)
     .map((f) => ({
       value: String(f),
-      label: TEXTE.terminal.wiedergabe.tempo(new Intl.NumberFormat(this.locale).format(f)),
+      label: TEXTE.terminal.wiedergabe.tempo(formatNumber(f, this.locale)),
     }));
 
   protected readonly loading = signal(false);

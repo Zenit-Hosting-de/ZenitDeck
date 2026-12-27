@@ -48,4 +48,28 @@ describe('PhDiffView', () => {
     expect(el.querySelector('[role="region"]')).toBeNull();
     expect(el.textContent).toContain('Nichts da');
   });
+
+  it('classifies ++ and -- lines without three markers as added and removed and preserves empty lines', () => {
+    const el = render({ text: '++two\n--two\n\n context', label: 'Diff' });
+    const spans = [...el.querySelectorAll<HTMLElement>('[data-kind]')];
+    expect(spans.map((s) => s.getAttribute('data-kind'))).toEqual([
+      'added',
+      'removed',
+      'context',
+      'context',
+    ]);
+    expect(spans[2].textContent).toBe(' ');
+  });
+
+  it('renders 5000 lines with a focusable region and no focusable elements inside lines', () => {
+    const text = Array.from({ length: 5000 }, (_, i) => `+line ${i}`).join('\n');
+    const el = render({ text, label: 'Großer Diff' });
+    const region = el.querySelector('[role="region"]');
+    expect(region?.getAttribute('tabindex')).toBe('0');
+    expect(el.querySelectorAll('.ph-diff__line')).toHaveLength(5000);
+    const interactive = el.querySelectorAll(
+      '.ph-diff__line :is(a, button, input, select, textarea, [tabindex])',
+    );
+    expect(interactive).toHaveLength(0);
+  });
 });

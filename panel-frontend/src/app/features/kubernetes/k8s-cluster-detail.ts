@@ -36,6 +36,7 @@ import { K8sAgentMode, K8sClusterStatus } from '../../../gen/zenitdeck/api/v1/ku
 import { Session } from '../../core/auth/session';
 import { formatDateTime, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { VeleroTab } from '../backups/velero-tab';
 import { HelmReleasesTab } from '../helm/helm-releases-tab';
@@ -279,21 +280,16 @@ export class K8sClusterDetail {
   });
 
   constructor() {
-    const timer =
-      this.settings.detailRefreshMs > 0
-        ? setInterval(() => {
-            if (!this.cluster.isLoading()) {
-              this.cluster.reload();
-            }
-          }, this.settings.detailRefreshMs)
-        : undefined;
+    const stopRefresh = onVisibleInterval(this.settings.detailRefreshMs, () => {
+      if (!this.cluster.isLoading()) {
+        this.cluster.reload();
+      }
+    });
     inject(DestroyRef).onDestroy(() => {
       this.destroyed = true;
       this.clusterSeq++;
       this.actionSeq++;
-      if (timer !== undefined) {
-        clearInterval(timer);
-      }
+      stopRefresh();
     });
   }
 

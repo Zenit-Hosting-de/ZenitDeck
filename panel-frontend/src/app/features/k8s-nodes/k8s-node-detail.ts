@@ -36,6 +36,7 @@ import type { K8sNodeItem } from '../../../gen/zenitdeck/api/v1/k8snodes_pb';
 import { Session } from '../../core/auth/session';
 import { formatDateTime, formatNumber, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { K8sNodesApi } from './k8s-nodes-api';
 import { K8S_NODES_SETTINGS } from './k8s-nodes-settings';
 import { LabelsDialog, type LabelsDialogData, type LabelsDialogResult } from './labels-dialog';
@@ -225,15 +226,15 @@ export class K8sNodeDetail {
   });
 
   constructor() {
-    const ms = this.settings.detailRefreshMs;
-    if (ms > 0) {
-      const timer = setInterval(() => {
+    onVisibleInterval(
+      this.settings.detailRefreshMs,
+      () => {
         if (!this.data.isLoading() && !this.busy()) {
           this.data.reload();
         }
-      }, ms);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+      },
+      { destroyRef: inject(DestroyRef) },
+    );
   }
 
   protected reload(): void {

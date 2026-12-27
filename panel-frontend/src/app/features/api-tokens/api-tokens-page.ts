@@ -21,6 +21,7 @@ import {
 } from 'zenit-ui';
 import { Session } from '../../core/auth/session';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { TEXTE } from '../../i18n/texte';
 import { apiErrorText } from '../rollouts/api-errors';
 import { ApiTokensApi } from './api-tokens-api';
@@ -223,10 +224,9 @@ export class ApiTokensPage {
   });
 
   constructor() {
-    if (this.settings.refreshMs > 0) {
-      const timer = setInterval(() => this.reload(), this.settings.refreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    onVisibleInterval(this.settings.refreshMs, () => this.reload(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   protected reload(): void {

@@ -22,6 +22,7 @@ import {
   type ZBadgeStatus,
   type ZComboOption,
 } from 'zenit-ui';
+import { onVisibleInterval } from '../../core/visibility';
 import { PhTerminal, type TerminalSize } from '../../placeholders/terminal/terminal';
 import { StepUpCanceledError } from '../../shared/step-up/step-up';
 import { formatClock } from './asciicast';
@@ -198,7 +199,7 @@ export class TerminalPanel {
   protected readonly sessionId = computed(() => this.connection()?.sessionId() ?? '');
 
   private readonly endedAt = signal(0);
-  private ticker: ReturnType<typeof setInterval> | undefined;
+  private ticker: (() => void) | undefined;
   private connectAbort: AbortController | undefined;
   private attempt = 0;
   private destroyed = false;
@@ -315,11 +316,11 @@ export class TerminalPanel {
   private startTicker(): void {
     this.stopTicker();
     this.now.set(Date.now());
-    this.ticker = setInterval(() => this.now.set(Date.now()), this.settings.durationTickMs);
+    this.ticker = onVisibleInterval(this.settings.durationTickMs, () => this.now.set(Date.now()));
   }
 
   private stopTicker(): void {
-    clearInterval(this.ticker);
+    this.ticker?.();
     this.ticker = undefined;
   }
 }

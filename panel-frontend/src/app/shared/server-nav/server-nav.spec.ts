@@ -56,5 +56,39 @@ describe('ServerNav', () => {
     expect(anchors).toHaveLength(links);
     const current = anchors.filter((a) => a.getAttribute('aria-current') === 'page');
     expect(current.map((a) => a.textContent?.trim())).toEqual([TEXTE.serverNavigation[active]]);
+    const inactive = anchors.filter((a) => a.textContent?.trim() !== TEXTE.serverNavigation[active]);
+    expect(inactive.every((a) => !a.hasAttribute('aria-current'))).toBe(true);
+    expect(anchors.map((a) => a.getAttribute('href'))).toEqual(
+      serverTabs('srv-1', role !== Role.READONLY).map((tab) => tab.link.join('/')),
+    );
+  });
+
+  it('updates active marker and terminal tab reactively when inputs or role change', () => {
+    TestBed.configureTestingModule({ providers: [provideRouter([])] });
+    const store = TestBed.inject(SessionStore);
+    store.set(testUser(Role.READONLY));
+    const fixture = TestBed.createComponent(ServerNav);
+    fixture.componentRef.setInput('serverId', 'srv-1');
+    fixture.componentRef.setInput('active', 'terminal');
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+
+    // Terminal is hidden for READONLY so no link carries aria-current.
+    expect(el.querySelectorAll('a')).toHaveLength(6);
+    expect(el.querySelector('a[aria-current="page"]')).toBeNull();
+
+    // Promoting to OPERATOR exposes Terminal and marks it active.
+    store.set(testUser(Role.OPERATOR));
+    fixture.detectChanges();
+    expect(el.querySelectorAll('a')).toHaveLength(7);
+    expect(el.querySelector('a[aria-current="page"]')?.textContent?.trim()).toBe(
+      TEXTE.serverNavigation.terminal,
+    );
+
+    // Switching active section moves aria-current="page".
+    fixture.componentRef.setInput('active', 'firewall');
+    fixture.detectChanges();
+    const current = [...el.querySelectorAll('a[aria-current="page"]')];
+    expect(current.map((a) => a.textContent?.trim())).toEqual([TEXTE.serverNavigation.firewall]);
   });
 });

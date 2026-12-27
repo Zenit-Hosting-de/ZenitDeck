@@ -21,6 +21,7 @@ import {
 import type { Rollout, RolloutStatus } from '../../../gen/zenitdeck/api/v1/clusters_pb';
 import { formatDateTime, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { apiError } from './api-errors';
 import {
   ACTIVE_STATUSES,
@@ -169,10 +170,9 @@ export class RolloutList {
   });
 
   constructor() {
-    if (this.settings.listRefreshMs > 0) {
-      const timer = setInterval(() => this.reload(), this.settings.listRefreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    onVisibleInterval(this.settings.listRefreshMs, () => this.reload(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   protected reload(): void {

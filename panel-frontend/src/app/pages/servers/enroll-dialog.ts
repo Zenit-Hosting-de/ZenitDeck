@@ -31,6 +31,7 @@ import { ServerApi } from '../../core/api/server-api';
 import { formatDateTime, formatRelative, toDate } from '../../core/format';
 import { statusView } from '../../core/server-status';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { TEXTE } from '../../i18n/texte';
 import { PhCodeBlock } from '../../placeholders/code-block/code-block';
 import { fieldError } from '../../shared/forms';
@@ -164,7 +165,7 @@ export class EnrollDialog {
   private readonly now = signal(new Date());
   /** Counter of the poll timer; every step loads the server list again. */
   private readonly tick = signal(0);
-  private timer: ReturnType<typeof setInterval> | undefined;
+  private stopTimer: (() => void) | undefined;
   private destroyed = false;
   /** Server ids that existed when the token was created; `undefined` until a list was loaded. */
   private known: ReadonlySet<string> | undefined;
@@ -295,28 +296,30 @@ export class EnrollDialog {
 
   private startPolling(): void {
     this.stopPolling();
-    if (this.destroyed) {
+    if (this.destroyed || this.expired()) {
       return;
     }
-    this.timer = setInterval(() => {
-      if (this.destroyed || this.expired()) {
-        this.stopPolling();
-        return;
-      }
-      this.now.set(new Date());
-      if (this.expired()) {
-        this.stopPolling();
-        return;
-      }
-      this.tick.update((n) => n + 1);
-    }, this.settings.enrollRegistrationPollMs);
+    this.stopTimer = onVisibleInterval(
+      this.settings.enrollRegistrationPollMs,
+      () => {
+        if (this.destroyed || this.expired()) {
+          this.stopPolling();
+          return;
+        }
+        this.now.set(new Date());
+        if (this.expired()) {
+          this.stopPolling();
+          return;
+        }
+        this.tick.update((n) => n + 1);
+      },
+      { refreshOnVisible: true },
+    );
   }
 
   private stopPolling(): void {
-    if (this.timer !== undefined) {
-      clearInterval(this.timer);
-      this.timer = undefined;
-    }
+    this.stopTimer?.();
+    this.stopTimer = undefined;
   }
 
   protected copied(): void {

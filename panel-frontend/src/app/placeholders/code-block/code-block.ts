@@ -1,4 +1,4 @@
-import { Component, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, input, output, signal } from '@angular/core';
 import { ZButton, ZField, ZIcon, ZInput } from 'zenit-ui';
 
 let nextCodeBlockId = 0;
@@ -15,6 +15,7 @@ let nextCodeBlockId = 0;
  */
 @Component({
   selector: 'app-ph-code-block',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZButton, ZField, ZIcon, ZInput],
   template: `
     <div class="z-stack ph-code-block">

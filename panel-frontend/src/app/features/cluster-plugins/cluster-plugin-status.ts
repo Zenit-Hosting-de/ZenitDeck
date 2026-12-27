@@ -19,6 +19,7 @@ import { errorMessage } from '../../core/api/errors';
 import { formatDateTime, toDate } from '../../core/format';
 import { Session } from '../../core/auth/session';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { CephPluginStatus } from './ceph-status';
 import { ClusterPluginsApi } from './cluster-plugins-api';
 import { CLUSTER_PLUGINS_SETTINGS, DEFAULT_CLUSTER_PLUGINS_SETTINGS } from './cluster-plugins-settings';
@@ -217,14 +218,15 @@ export class ClusterPluginStatus {
   });
 
   constructor() {
-    if (this.settings.refreshMs > 0) {
-      const timer = setInterval(() => {
+    onVisibleInterval(
+      this.settings.refreshMs,
+      () => {
         if (!this.plugin.isLoading()) {
           this.plugin.reload();
         }
-      }, this.settings.refreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+      },
+      { destroyRef: inject(DestroyRef) },
+    );
   }
 
   protected message(err: unknown): string {

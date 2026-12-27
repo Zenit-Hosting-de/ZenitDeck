@@ -32,48 +32,135 @@ async function setup(options: SetupOptions = {}) {
   if (options.grund !== undefined) {
     fixture.componentRef.setInput('grund', options.grund);
   }
-  await fixture.whenStable();
   const el = fixture.nativeElement as HTMLElement;
+  document.body.append(el);
+  await fixture.whenStable();
+  const settle = async () => {
+    await fixture.whenStable();
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    await fixture.whenStable();
+  };
   const setInput = async (selector: string, value: string) => {
     const input = el.querySelector<HTMLInputElement>(selector)!;
     input.value = value;
     input.dispatchEvent(new Event('input'));
-    await fixture.whenStable();
+    await settle();
   };
   const submitForm = async () => {
     el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await fixture.whenStable();
-    await Promise.resolve();
-    await fixture.whenStable();
+    await settle();
   };
   const goToTotp = async (username = ' ada ', password = 'secret') => {
     await setInput('#login-username', username);
     await setInput('#login-password', password);
     await submitForm();
   };
-  return { fixture, el, session, navigateByUrl, setInput, submitForm, goToTotp };
+  return { fixture, el, session, navigateByUrl, setInput, submitForm, goToTotp, settle };
 }
 
 describe('Login', () => {
-  it('shows the expired-session banner when grund=abgelaufen', async () => {
-    const { el } = await setup({ grund: REASON_EXPIRED });
-    expect(el.textContent).toContain(TEXTE.app.sitzungAbgelaufen);
+  afterEach(() => {
+    document.body.innerHTML = '';
+    TestBed.resetTestingModule();
   });
 
-  it('validates empty credentials without calling the panel', async () => {
+  it('labels credentials inputs with proper autocomplete and leaves aria-invalid unset initially', async () => {
+    const { el } = await setup();
+    const username = el.querySelector<HTMLInputElement>('#login-username')!;
+    const password = el.querySelector<HTMLInputElement>('#login-password')!;
+    expect(el.querySelector(`label[for="${username.id}"]`)?.textContent).toContain(TEXTE.login.benutzername);
+    expect(el.querySelector(`label[for="${password.id}"]`)?.textContent).toContain(TEXTE.login.passwort);
+    expect(username.getAttribute('autocomplete')).toBe('username');
+    expect(username.getAttribute('autocapitalize')).toBe('none');
+    expect(username.getAttribute('autocorrect')).toBe('off');
+    expect(username.getAttribute('spellcheck')).toBe('false');
+    expect(username.hasAttribute('aria-invalid')).toBe(false);
+    expect(password.getAttribute('type')).toBe('password');
+    expect(password.getAttribute('autocomplete')).toBe('current-password');
+    expect(password.hasAttribute('aria-invalid')).toBe(false);
+  });
+
+  it('shows the expired-session banner with role="status" only on the credentials step', async () => {
+    const { el, goToTotp } = await setup({ grund: REASON_EXPIRED });
+    const notice = el.querySelector('z-alert');
+    expect(notice?.getAttribute('role')).toBe('status');
+    expect(notice?.textContent).toContain(TEXTE.app.sitzungAbgelaufen);
+
+    await goToTotp('ada', 'secret');
+    expect(el.querySelector('#login-totp')).not.toBeNull();
+    expect(el.querySelector('z-alert')).toBeNull();
+  });
+
+  it('validates empty credentials, wires aria-invalid/aria-describedby, and focuses username', async () => {
     const { el, session, submitForm } = await setup();
     await submitForm();
     expect(session.login).not.toHaveBeenCalled();
-    expect(el.textContent).toContain(TEXTE.login.benutzernameFehlt);
-    expect(el.textContent).toContain(TEXTE.login.passwortFehlt);
+    const username = el.querySelector<HTMLInputElement>('#login-username')!;
+    const password = el.querySelector<HTMLInputElement>('#login-password')!;
+    expect(username.getAttribute('aria-invalid')).toBe('true');
+    expect(password.getAttribute('aria-invalid')).toBe('true');
+    expect(el.querySelector(`#${username.getAttribute('aria-describedby')}`)?.textContent).toContain(
+      TEXTE.login.benutzernameFehlt,
+    );
+    expect(el.querySelector(`#${password.getAttribute('aria-describedby')}`)?.textContent).toContain(
+      TEXTE.login.passwortFehlt,
+    );
+    expect(document.activeElement).toBe(username);
   });
 
-  it('trims the username and advances to the TOTP step', async () => {
+  it('rejects a whitespace-only username and focuses the password when only password is empty', async () => {
+    const { el, session, setInput, submitForm } = await setup();
+    await setInput('#login-username', '   ');
+    await setInput('#login-password', 'secret');
+    await submitForm();
+    expect(session.login).not.toHaveBeenCalled();
+    expect(el.textContent).toContain(TEXTE.login.benutzernameFehlt);
+    expect(document.activeElement).toBe(el.querySelector('#login-username'));
+
+    await setInput('#login-username', 'ada');
+    await setInput('#login-password', '');
+    await submitForm();
+    expect(session.login).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(el.querySelector('#login-password'));
+  });
+
+  it('trims the username, advances to TOTP with proper attributes, and focuses the code input', async () => {
     const { el, session, goToTotp } = await setup();
     await goToTotp('  ada  ', 'hunter2');
     expect(session.login).toHaveBeenCalledWith('ada', 'hunter2');
-    expect(el.querySelector('#login-totp')).not.toBeNull();
+    const totp = el.querySelector<HTMLInputElement>('#login-totp')!;
+    expect(el.querySelector(`label[for="${totp.id}"]`)?.textContent).toContain(TEXTE.login.totpCode);
+    expect(totp.getAttribute('type')).toBe('text');
+    expect(totp.getAttribute('inputmode')).toBe('numeric');
+    expect(totp.getAttribute('autocomplete')).toBe('one-time-code');
+    expect(totp.getAttribute('autocapitalize')).toBe('none');
+    expect(totp.getAttribute('autocorrect')).toBe('off');
+    expect(totp.getAttribute('spellcheck')).toBe('false');
+    expect(totp.hasAttribute('aria-invalid')).toBe(false);
+    expect(document.activeElement).toBe(totp);
     expect(el.textContent).toContain(TEXTE.login.totpTitel);
+  });
+
+  it('announces credential errors with role="alert" and ignores duplicate submits while busy', async () => {
+    let rejectLogin!: (err: unknown) => void;
+    const { el, session, setInput, settle } = await setup({
+      login: () => new Promise((_, reject) => (rejectLogin = reject)),
+    });
+    await setInput('#login-username', 'ada');
+    await setInput('#login-password', 'wrong');
+    const formEl = el.querySelector('form')!;
+    formEl.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+    formEl.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+    expect(session.login).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('button[type="submit"]')?.getAttribute('aria-busy')).toBe('true');
+
+    rejectLogin(new ConnectError('invalid credentials', Code.Unauthenticated));
+    await settle();
+    const alert = el.querySelector('z-alert');
+    expect(alert?.getAttribute('role')).toBe('alert');
+    expect(alert?.textContent).toContain(TEXTE.login.falscheDaten);
   });
 
   it('checks the session and redirects when no MFA step is required', async () => {
@@ -110,16 +197,21 @@ describe('Login', () => {
     expect(navigateByUrl).toHaveBeenCalledWith(want);
   });
 
-  it('rejects malformed TOTP codes without calling verifyTotp', async () => {
+  it('rejects malformed TOTP codes without calling verifyTotp and focuses the code input', async () => {
     const { el, session, goToTotp, setInput, submitForm } = await setup();
     await goToTotp();
     await setInput('#login-totp', '12ab');
     await submitForm();
     expect(session.verifyTotp).not.toHaveBeenCalled();
-    expect(el.textContent).toContain(TEXTE.login.totpFormat);
+    const totp = el.querySelector<HTMLInputElement>('#login-totp')!;
+    expect(totp.getAttribute('aria-invalid')).toBe('true');
+    expect(el.querySelector(`#${totp.getAttribute('aria-describedby')}`)?.textContent).toContain(
+      TEXTE.login.totpFormat,
+    );
+    expect(document.activeElement).toBe(totp);
   });
 
-  it('shows wrong-code error and stays on the TOTP step for invalid credentials', async () => {
+  it('shows wrong-code error as role="alert" and stays on the TOTP step for invalid credentials', async () => {
     const { el, goToTotp, setInput, submitForm } = await setup({
       verifyTotp: async () => {
         throw new ConnectError('invalid credentials', Code.Unauthenticated);
@@ -129,10 +221,12 @@ describe('Login', () => {
     await setInput('#login-totp', '654321');
     await submitForm();
     expect(el.querySelector('#login-totp')).not.toBeNull();
-    expect(el.textContent).toContain(TEXTE.login.falscherCode);
+    const alert = el.querySelector('z-alert');
+    expect(alert?.getAttribute('role')).toBe('alert');
+    expect(alert?.textContent).toContain(TEXTE.login.falscherCode);
   });
 
-  it('returns to credentials step when the pending MFA session expires', async () => {
+  it('returns to credentials step, focuses username, and announces expiry when pending MFA expires', async () => {
     const { el, goToTotp, setInput, submitForm } = await setup({
       verifyTotp: async () => {
         throw new ConnectError('not authenticated', Code.Unauthenticated);
@@ -141,22 +235,26 @@ describe('Login', () => {
     await goToTotp('ada', 'secret');
     await setInput('#login-totp', '654321');
     await submitForm();
-    expect(el.querySelector('#login-username')).not.toBeNull();
+    const username = el.querySelector<HTMLInputElement>('#login-username')!;
     expect(el.querySelector<HTMLInputElement>('#login-password')!.value).toBe('');
-    expect(el.textContent).toContain(TEXTE.app.sitzungAbgelaufen);
+    expect(document.activeElement).toBe(username);
+    const alert = el.querySelector('z-alert');
+    expect(alert?.getAttribute('role')).toBe('alert');
+    expect(alert?.textContent).toContain(TEXTE.app.sitzungAbgelaufen);
   });
 
-  it('clears password and TOTP when going back to credentials', async () => {
-    const { fixture, el, goToTotp, setInput } = await setup();
+  it('clears password and TOTP and focuses username when going back to credentials', async () => {
+    const { el, goToTotp, setInput, settle } = await setup();
     await goToTotp('ada', 'secret');
     await setInput('#login-totp', '123456');
     const backBtn = [...el.querySelectorAll('button')].find((b) =>
       b.textContent?.includes(TEXTE.login.zurueck),
     )!;
     backBtn.click();
-    await fixture.whenStable();
-    expect(el.querySelector('#login-username')).not.toBeNull();
+    await settle();
+    const username = el.querySelector<HTMLInputElement>('#login-username')!;
     expect(el.querySelector<HTMLInputElement>('#login-password')!.value).toBe('');
+    expect(document.activeElement).toBe(username);
   });
 });
 
@@ -181,6 +279,16 @@ describe('loginErrorText', () => {
       name: 'rate limited',
       err: new ConnectError('slow down', Code.ResourceExhausted),
       want: TEXTE.login.zuVieleVersuche,
+    },
+    {
+      name: 'unavailable service',
+      err: new ConnectError('down', Code.Unavailable),
+      want: TEXTE.fehler.nichtVerfuegbar,
+    },
+    {
+      name: 'permission denied',
+      err: new ConnectError('denied', Code.PermissionDenied),
+      want: TEXTE.fehler.keineBerechtigung,
     },
     {
       name: 'network error',

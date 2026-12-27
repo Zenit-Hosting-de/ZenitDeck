@@ -36,6 +36,7 @@ import type {
 import { Session } from '../../core/auth/session';
 import { formatDateTime, formatNumber, formatPercent, formatRelative, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { CLUSTER_PLUGINS_SETTINGS, ClusterPluginStatus, isPluginClusterType } from '../cluster-plugins';
 import { apiError, apiErrorText } from '../rollouts/api-errors';
@@ -260,10 +261,9 @@ export class ClusterDetail {
   });
 
   constructor() {
-    if (this.settings.detailRefreshMs > 0) {
-      const timer = setInterval(() => this.refreshHealth(), this.settings.detailRefreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    onVisibleInterval(this.settings.detailRefreshMs, () => this.refreshHealth(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   protected maintenanceTitle(row: MemberRow): string {

@@ -14,7 +14,7 @@ import {
 } from '@angular/core';
 import { FormField, form, submit } from '@angular/forms/signals';
 import { Router, RouterLink } from '@angular/router';
-import { Code, createClient } from '@connectrpc/connect';
+import { Code } from '@connectrpc/connect';
 import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
@@ -39,9 +39,8 @@ import {
 } from 'zenit-ui';
 import { errorCode, errorDetail, errorMessage } from '../../core/api/errors';
 import { MetricsApi } from '../../core/api/metrics-api';
-import { ServerService, type Server } from '../../../gen/zenitdeck/api/v1/server_pb';
+import { type Server } from '../../../gen/zenitdeck/api/v1/server_pb';
 import { ServerApi } from '../../core/api/server-api';
-import { CONNECT_TRANSPORT } from '../../core/api/transport';
 import { Session } from '../../core/auth/session';
 import { formatBytes, formatMilliseconds, formatPercent } from '../../core/format';
 import { injectLiveFeed } from '../../core/metrics/live-metrics';
@@ -49,6 +48,7 @@ import { liveStatusView } from '../../core/metrics/live-status';
 import { toSampleView } from '../../core/metrics/sample-view';
 import { statusView } from '../../core/server-status';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { TEXTE } from '../../i18n/texte';
 import { MaintenanceToggle } from '../../features/clusters/maintenance-toggle';
 import { PhTimeseriesChart } from '../../placeholders/timeseries-chart/timeseries-chart';
@@ -118,7 +118,6 @@ import {
 })
 export class ServerDetail {
   private readonly api = inject(ServerApi);
-  private readonly serverClient = createClient(ServerService, inject(CONNECT_TRANSPORT));
   private readonly metricsApi = inject(MetricsApi);
   private readonly dialog = inject(ZDialog);
   private readonly toast = inject(ZToast);
@@ -303,21 +302,28 @@ export class ServerDetail {
         this.feed.start([id]);
       });
     });
-    const timer = setInterval(() => {
-      if (!this.history.isLoading()) {
-        this.history.reload();
-      }
-    }, this.metricSettings.historyRefreshMs);
+    const destroyRef = inject(DestroyRef);
+    onVisibleInterval(
+      this.metricSettings.historyRefreshMs,
+      () => {
+        if (!this.history.isLoading()) {
+          this.history.reload();
+        }
+      },
+      { destroyRef },
+    );
     // The online/offline state and metric staleness change while the page is open.
-    const stateTimer = setInterval(() => {
-      this.now.set(new Date());
-      void this.refreshState();
-    }, this.settings.serverListRefreshMs);
-    inject(DestroyRef).onDestroy(() => {
+    onVisibleInterval(
+      this.settings.serverListRefreshMs,
+      () => {
+        this.now.set(new Date());
+        void this.refreshState();
+      },
+      { destroyRef },
+    );
+    destroyRef.onDestroy(() => {
       this.destroyed = true;
       this.idGen++;
-      clearInterval(timer);
-      clearInterval(stateTimer);
     });
   }
 
@@ -432,16 +438,14 @@ export class ServerDetail {
     }
     this.revokingCerts.set(true);
     try {
-      const res = await this.stepUp.run(() =>
-        this.serverClient.revokeAgentCertificates({ id, confirmName: name }),
-      );
+      const revoked = await this.stepUp.run(() => this.api.revokeAgentCertificates(id, name));
       if (this.destroyed || gen !== this.idGen || id !== this.id()) {
         return;
       }
-      this.certRevoked.set(res.revoked);
+      this.certRevoked.set(revoked);
       this.refreshed.set(undefined);
       this.server.reload();
-      this.toast.success(TEXTE.agentZustand.widerrufenErfolg(res.revoked));
+      this.toast.success(TEXTE.agentZustand.widerrufenErfolg(revoked));
     } catch (err) {
       if (
         !(err instanceof StepUpCanceledError) &&

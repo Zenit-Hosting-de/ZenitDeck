@@ -45,6 +45,7 @@ import type { Labels } from '../../core/api/server-api';
 import { Session } from '../../core/auth/session';
 import { formatNumber } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { fieldError } from '../../shared/forms';
 import { parseLabelFilter, sameLabels } from '../../shared/label-editor/labels';
 import { rolloutName } from '../rollouts/rollout-view';
@@ -218,10 +219,9 @@ export class FleetUpdates {
   });
 
   constructor() {
-    if (this.settings.fleetRefreshMs > 0) {
-      const timer = setInterval(() => this.reload(), this.settings.fleetRefreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    onVisibleInterval(this.settings.fleetRefreshMs, () => this.reload(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   protected reload(): void {

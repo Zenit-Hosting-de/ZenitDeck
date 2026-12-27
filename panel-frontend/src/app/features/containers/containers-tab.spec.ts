@@ -45,6 +45,7 @@ interface Setup {
   listHandler?: (serverId: string) => Promise<{ containers: Container[] }> | { containers: Container[] };
   waitForInitial?: boolean;
   actionError?: ConnectError;
+  listRefreshMs?: number;
 }
 
 async function setup(o: Setup = {}) {
@@ -120,7 +121,7 @@ async function setup(o: Setup = {}) {
       { provide: ZDialog, useValue: dialog },
       {
         provide: CONTAINERS_SETTINGS,
-        useValue: { ...DEFAULT_CONTAINERS_SETTINGS, listRefreshMs: 0 },
+        useValue: { ...DEFAULT_CONTAINERS_SETTINGS, listRefreshMs: o.listRefreshMs ?? 0 },
       },
     ],
   });
@@ -168,6 +169,28 @@ describe('roleFromName', () => {
 });
 
 describe('ContainersTab', () => {
+  let visibilityState: DocumentVisibilityState;
+  let visibilityDescriptor: PropertyDescriptor | undefined;
+
+  function setVisibility(state: DocumentVisibilityState): void {
+    visibilityState = state;
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+
+  beforeEach(() => {
+    visibilityState = 'visible';
+    visibilityDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    if (visibilityDescriptor) {
+      Object.defineProperty(document, 'visibilityState', visibilityDescriptor);
+    } else {
+      delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+    }
+  });
+
   const runtimeCases: { name: string; setup: Setup; lists: boolean; text: string }[] = [
     { name: 'docker found', setup: {}, lists: true, text: 'Docker' },
     { name: 'capability on', setup: { capability: true }, lists: true, text: 'Docker' },
@@ -382,5 +405,41 @@ describe('ContainersTab', () => {
     expect(el.textContent).not.toContain('stale-srv1-app');
     expect(calls.some((c) => 'remove' in c)).toBe(false);
     fixture.destroy();
+  });
+
+  it('pauses polling while hidden and refreshes immediately when visible again', async () => {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const { fixture, calls } = await setup({ listRefreshMs: 1000 });
+    const listCount = () => calls.filter((c) => 'list' in c).length;
+    const initial = listCount();
+    expect(initial).toBeGreaterThanOrEqual(1);
+
+    vi.advanceTimersByTime(1000);
+    await settle(fixture);
+    expect(listCount()).toBe(initial + 1);
+
+    setVisibility('hidden');
+    vi.advanceTimersByTime(5000);
+    await settle(fixture);
+    expect(listCount()).toBe(initial + 1);
+
+    setVisibility('visible');
+    await settle(fixture);
+    expect(listCount()).toBe(initial + 2);
+
+    vi.advanceTimersByTime(1000);
+    await settle(fixture);
+    expect(listCount()).toBe(initial + 3);
+
+    fixture.destroy();
+    setVisibility('hidden');
+    setVisibility('visible');
+    vi.advanceTimersByTime(2000);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(listCount()).toBe(initial + 3);
   });
 });

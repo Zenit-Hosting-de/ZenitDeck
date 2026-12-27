@@ -18,6 +18,7 @@ const T = TEXTE.helm;
 interface Options {
   role?: Role;
   readonly?: boolean;
+  releasesRefreshMs?: number;
 }
 
 async function setup(opts: Options = {}) {
@@ -80,7 +81,10 @@ async function setup(opts: Options = {}) {
         },
       },
       { provide: ZToast, useValue: { success: vi.fn(), error: vi.fn(), info: vi.fn() } },
-      { provide: HELM_SETTINGS, useValue: { ...DEFAULT_HELM_SETTINGS, releasesRefreshMs: 0 } },
+      {
+        provide: HELM_SETTINGS,
+        useValue: { ...DEFAULT_HELM_SETTINGS, releasesRefreshMs: opts.releasesRefreshMs ?? 0 },
+      },
     ],
   });
   TestBed.inject(SessionStore).set(
@@ -135,5 +139,54 @@ describe('HelmReleasesTab', () => {
     expect(calls).toContain('get:default/web:false');
     expect(el.querySelector('app-helm-release-detail')).not.toBeNull();
     expect(el.querySelector('[data-testid="helm-release-row"]')).toBeNull();
+  });
+
+  it('pauses polling while hidden, refreshes on visible, skips when detail is open, and stops on destroy', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    let state: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { el, fixture, calls } = await setup({ releasesRefreshMs: 5000 });
+      const listCount = () => calls.filter((c) => c.startsWith('list:')).length;
+      expect(listCount()).toBe(1);
+
+      vi.advanceTimersByTime(5000);
+      await settle(fixture);
+      expect(listCount()).toBe(2);
+
+      state = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(10_000);
+      await settle(fixture);
+      expect(listCount()).toBe(2);
+
+      state = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle(fixture);
+      expect(listCount()).toBe(3);
+
+      // Opening a release detail suppresses background list refreshes.
+      el.querySelector<HTMLButtonElement>(`[aria-label="${T.releases.oeffnen('web')}"]`)!.click();
+      await settle(fixture, 6);
+      vi.advanceTimersByTime(10_000);
+      await settle(fixture);
+      expect(listCount()).toBe(3);
+
+      fixture.destroy();
+      state = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      state = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(10_000);
+      expect(listCount()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+      if (descriptor) {
+        Object.defineProperty(document, 'visibilityState', descriptor);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+    }
   });
 });

@@ -35,6 +35,7 @@ interface Options {
   fail?: ConnectError;
   /** What the opened dialog closes with. */
   dialogResult?: unknown;
+  refreshMs?: number;
 }
 
 async function setup(options: Options = {}) {
@@ -59,7 +60,10 @@ async function setup(options: Options = {}) {
       { provide: CONNECT_TRANSPORT, useValue: transport },
       { provide: ZDialog, useValue: dialog },
       { provide: ZToast, useValue: toast },
-      { provide: CLUSTER_PLUGINS_SETTINGS, useValue: { ...DEFAULT_CLUSTER_PLUGINS_SETTINGS, refreshMs: 0 } },
+      {
+        provide: CLUSTER_PLUGINS_SETTINGS,
+        useValue: { ...DEFAULT_CLUSTER_PLUGINS_SETTINGS, refreshMs: options.refreshMs ?? 0 },
+      },
     ],
   });
   TestBed.inject(SessionStore).set(create(UserSchema, { username: 'ada', role: options.role ?? Role.OPERATOR }));
@@ -258,5 +262,46 @@ describe('ClusterPluginStatus', () => {
       expect(el.querySelector('[data-testid="plan-join"]')).toBeNull();
       expect(el.querySelector('[data-testid="plan-remove"]')).toBeNull();
     });
+  });
+
+  it('pauses polling while hidden, refreshes on visible, and stops on destroy', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    let state: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { fixture, loads } = await setup({ refreshMs: 5000 });
+      expect(loads()).toBe(1);
+
+      vi.advanceTimersByTime(5000);
+      await settle(fixture);
+      expect(loads()).toBe(2);
+
+      state = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(10_000);
+      await settle(fixture);
+      expect(loads()).toBe(2);
+
+      state = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle(fixture);
+      expect(loads()).toBe(3);
+
+      fixture.destroy();
+      vi.advanceTimersByTime(10_000);
+      state = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      state = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(loads()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+      if (descriptor) {
+        Object.defineProperty(document, 'visibilityState', descriptor);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+    }
   });
 });

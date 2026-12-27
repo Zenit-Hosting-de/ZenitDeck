@@ -1,4 +1,4 @@
-import { Component, computed, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 
 /** Kind of one line of a unified diff. */
 export type DiffLineKind = 'added' | 'removed' | 'hunk' | 'header' | 'context';
@@ -51,6 +51,7 @@ export function diffLines(text: string, mode: 'diff' | 'plain' = 'diff'): DiffLi
  */
 @Component({
   selector: 'app-ph-diff-view',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (lines().length === 0) {
       <p class="body-sm z-subtle ph-diff__empty">{{ emptyText() }}</p>
@@ -89,6 +90,8 @@ export function diffLines(text: string, mode: 'diff' | 'plain' = 'diff'): DiffLi
       padding-inline: var(--space-3);
       white-space: pre-wrap;
       overflow-wrap: anywhere;
+      content-visibility: auto;
+      contain-intrinsic-size: auto none auto 1.25rem;
     }
     .ph-diff__line--added {
       background: var(--success-subtle);

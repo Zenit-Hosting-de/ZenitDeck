@@ -24,6 +24,7 @@ import {
 import { ServerApi } from '../../core/api/server-api';
 import { SessionStore } from '../../core/auth/session-store';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { accountsError } from '../accounts/accounts-errors';
 import { accountPermissions } from '../accounts/accounts-permissions';
@@ -122,10 +123,9 @@ export class SshKeysPage {
   });
 
   constructor() {
-    if (this.settings.refreshMs > 0) {
-      const timer = setInterval(() => this.reload(), this.settings.refreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    onVisibleInterval(this.settings.refreshMs, () => this.reload(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   protected reload(): void {

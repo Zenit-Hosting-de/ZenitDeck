@@ -28,6 +28,7 @@ import type { BackupJob, BackupRun } from '../../../gen/zenitdeck/api/v1/backups
 import { Session } from '../../core/auth/session';
 import { formatRelative, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { BackupsApi } from './backups-api';
 import { backupsError } from './backups-errors';
 import { isActive, runStatusView, scheduleText, scopeText } from './backups-model';
@@ -244,15 +245,15 @@ export class JobsPage {
   });
 
   constructor() {
-    const ms = this.settings.listRefreshMs;
-    if (ms > 0) {
-      const timer = setInterval(() => {
+    onVisibleInterval(
+      this.settings.listRefreshMs,
+      () => {
         if (!this.jobs.isLoading()) {
           this.jobs.reload();
         }
-      }, ms);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+      },
+      { destroyRef: inject(DestroyRef) },
+    );
   }
 
   protected errorText(err: unknown): string {

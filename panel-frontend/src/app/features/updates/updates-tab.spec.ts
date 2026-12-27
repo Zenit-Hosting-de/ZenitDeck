@@ -39,6 +39,9 @@ interface Setup {
   confirm?: boolean;
   /** Capability "packages" the agent announced; undefined: never connected. */
   packages?: boolean;
+  tabRefreshMs?: number;
+  activeJobPollMs?: number;
+  jobState?: JobState;
 }
 
 async function setup(options: Setup = {}) {
@@ -84,7 +87,13 @@ async function setup(options: Setup = {}) {
       listJobs: (req) => {
         calls.push({ jobs: req.serverId, size: req.pageSize });
         return {
-          jobs: [testJob({ id: 'job-old', kind: 'updates.install', state: JobState.SUCCEEDED })],
+          jobs: [
+            testJob({
+              id: 'job-old',
+              kind: 'updates.install',
+              state: options.jobState ?? JobState.SUCCEEDED,
+            }),
+          ],
         };
       },
       getJob: (req) => ({ job: testJob({ id: req.jobId, kind: 'updates.refresh' }) }),
@@ -129,8 +138,11 @@ async function setup(options: Setup = {}) {
         provide: UPDATES_SETTINGS,
         useValue: {
           ...DEFAULT_UPDATES_SETTINGS,
-          tabRefreshMs: 0,
-          jobs: { ...DEFAULT_UPDATES_SETTINGS.jobs, activeJobPollMs: 0 },
+          tabRefreshMs: options.tabRefreshMs ?? 0,
+          jobs: {
+            ...DEFAULT_UPDATES_SETTINGS.jobs,
+            activeJobPollMs: options.activeJobPollMs ?? 0,
+          },
         },
       },
     ],
@@ -342,5 +354,67 @@ describe('UpdatesTab', () => {
     const { fixture, calls } = await setup({ confirm: false });
     await (fixture.componentInstance as UpdatesTab).reboot();
     expect(calls.some((c) => 'reboot' in c)).toBe(false);
+  });
+
+  it('pauses both polling timers while hidden and resumes immediately when visible', async () => {
+    let visibilityState: DocumentVisibilityState = 'visible';
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { fixture, calls } = await setup({
+        tabRefreshMs: 2500,
+        activeJobPollMs: 1000,
+        jobState: JobState.RUNNING,
+      });
+      const listCalls = () => calls.filter((c) => 'list' in c).length;
+      const jobCalls = () => calls.filter((c) => 'jobs' in c).length;
+      expect(listCalls()).toBe(1);
+      expect(jobCalls()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle(fixture);
+      expect(listCalls()).toBe(1);
+      expect(jobCalls()).toBe(2);
+
+      // Fires active job poll at 2000ms and tab refresh (both list and jobs) at 2500ms.
+      await vi.advanceTimersByTimeAsync(1500);
+      await settle(fixture);
+      expect(listCalls()).toBe(2);
+      expect(jobCalls()).toBe(4);
+
+      visibilityState = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(5000);
+      await settle(fixture);
+      expect(listCalls()).toBe(2);
+      expect(jobCalls()).toBe(4);
+
+      // Becoming visible triggers reload() once without a duplicate activeJobPollMs jobs reload.
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle(fixture);
+      expect(listCalls()).toBe(3);
+      expect(jobCalls()).toBe(5);
+
+      fixture.destroy();
+      await vi.advanceTimersByTimeAsync(5000);
+      visibilityState = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(listCalls()).toBe(3);
+      expect(jobCalls()).toBe(5);
+    } finally {
+      vi.useRealTimers();
+      if (descriptor) {
+        Object.defineProperty(document, 'visibilityState', descriptor);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+    }
   });
 });

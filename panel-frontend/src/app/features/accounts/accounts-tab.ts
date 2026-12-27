@@ -38,6 +38,7 @@ import {
 import type { ServerGroup } from '../../../gen/zenitdeck/api/v1/accounts_pb';
 import { Role } from '../../../gen/zenitdeck/api/v1/auth_pb';
 import { ServerApi } from '../../core/api/server-api';
+import { onVisibleInterval } from '../../core/visibility';
 import { fieldError } from '../../shared/forms';
 import { StepUp } from '../../shared/step-up/step-up';
 import { AccountsApi } from './accounts-api';
@@ -169,10 +170,9 @@ export class AccountsTab {
   });
 
   constructor() {
-    if (this.settings.tabRefreshMs > 0) {
-      const timer = setInterval(() => this.reload(), this.settings.tabRefreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    onVisibleInterval(this.settings.tabRefreshMs, () => this.reload(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   protected reload(): void {

@@ -33,6 +33,7 @@ import type { K8sTableColumn } from '../../../gen/zenitdeck/api/v1/k8sresources_
 import { formatRelative } from '../../core/format';
 import { abortableSleep } from '../../core/metrics/live-feed';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { explorerError } from './explorer-errors';
 import { K8sExplorerApi } from './k8s-explorer-api';
 import { K8S_EXPLORER_SETTINGS } from './k8s-explorer-settings';
@@ -407,9 +408,9 @@ export class ResourceList {
       this.selector();
       untracked(() => this.table.start());
     });
-    const ticker = setInterval(() => this.now.set(new Date()), 30_000);
+    const stopTicker = onVisibleInterval(30_000, () => this.now.set(new Date()));
     inject(DestroyRef).onDestroy(() => {
-      clearInterval(ticker);
+      stopTicker();
       this.table.stop();
     });
   }

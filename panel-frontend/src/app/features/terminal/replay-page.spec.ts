@@ -4,15 +4,27 @@ import { StepUp } from '../../shared/step-up/step-up';
 import { TerminalReplayPage } from './replay-page';
 import { RecordingTooLargeError, TerminalApi } from './terminal-api';
 import { TEST_CAST } from './testing';
+import { DEFAULT_TERMINAL_SETTINGS, TERMINAL_SETTINGS } from './terminal-settings';
 import { TEXTE } from '../../i18n/texte';
 
-async function render(getRecording: () => Promise<Uint8Array<ArrayBuffer>>) {
+async function render(
+  getRecording: () => Promise<Uint8Array<ArrayBuffer>>,
+  replaySpeeds?: readonly number[],
+) {
   const mfa = { run: vi.fn((fn: () => Promise<unknown>) => fn()) };
   TestBed.configureTestingModule({
     providers: [
       provideRouter([]),
       { provide: TerminalApi, useValue: { getRecording: vi.fn(getRecording) } },
       { provide: StepUp, useValue: mfa },
+      ...(replaySpeeds
+        ? [
+            {
+              provide: TERMINAL_SETTINGS,
+              useValue: { ...DEFAULT_TERMINAL_SETTINGS, replaySpeeds },
+            },
+          ]
+        : []),
     ],
   });
   const fixture = TestBed.createComponent(TerminalReplayPage);
@@ -115,5 +127,21 @@ describe('TerminalReplayPage', () => {
   ])('shows $name', async ({ load, want }) => {
     const { text } = await render(load);
     expect(text('replay-error')).toContain(want);
+  });
+
+  it('formats speed options using the cached locale number formatter', async () => {
+    const { el } = await render(() => Promise.resolve(new TextEncoder().encode(TEST_CAST)));
+    const labels = [...el.querySelectorAll('z-segment button')].map((b) => b.textContent?.trim());
+    expect(labels).toEqual(['1×', '2×', '4×', '8×']);
+
+    TestBed.resetTestingModule();
+    const fractional = await render(
+      () => Promise.resolve(new TextEncoder().encode(TEST_CAST)),
+      [0.5, 1, 1.25, 2],
+    );
+    const fractionalLabels = [...fractional.el.querySelectorAll('z-segment button')].map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(fractionalLabels).toEqual(['0,5×', '1×', '1,25×', '2×']);
   });
 });

@@ -216,6 +216,65 @@ describe('TerminalPanel', () => {
     second.fixture.destroy();
     expect(capturedSignal?.aborted).toBe(true);
   });
+
+  it('pauses the duration ticker while hidden, updates on visible, and stops on disconnect', async () => {
+    let visibilityState: DocumentVisibilityState = 'visible';
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(new Date('2026-12-27T12:00:00Z'));
+    try {
+      const { el, sockets, button, settle } = setup();
+      const duration = () =>
+        el.querySelector('[data-testid="terminal-duration"]')?.textContent ?? '';
+
+      button('Verbinden')!.click();
+      await settle();
+      sockets[0].open();
+      sockets[0].serverText({ type: 'ready', session_id: 'sess-1' });
+      await settle();
+      expect(duration()).toContain('Dauer 0:00');
+
+      await vi.advanceTimersByTimeAsync(2000);
+      await settle();
+      expect(duration()).toContain('Dauer 0:02');
+
+      visibilityState = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(5000);
+      await settle();
+      expect(duration()).toContain('Dauer 0:02');
+
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle();
+      expect(duration()).toContain('Dauer 0:07');
+
+      const removeSpy = vi.spyOn(document, 'removeEventListener');
+      button('Trennen')!.click();
+      await settle();
+      expect(removeSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+
+      await vi.advanceTimersByTimeAsync(3000);
+      visibilityState = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle();
+      expect(duration()).toContain('Dauer 0:07');
+    } finally {
+      vi.useRealTimers();
+      if (descriptor) {
+        Object.defineProperty(document, 'visibilityState', descriptor);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+      vi.restoreAllMocks();
+    }
+  });
 });
 
 describe('endMessage', () => {

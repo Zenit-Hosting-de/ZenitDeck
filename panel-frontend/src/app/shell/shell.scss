@@ -1,3 +1,45 @@
 .shell__main {
   padding-block: var(--space-6) var(--space-8);
 }
+
+.shell__brand {
+  flex-shrink: 0;
+}
+
+/* Non-color current-page indicator alongside zenit-ui's accent-subtle tint,
+   matching .z-tab[aria-current="page"]. */
+.shell__link[aria-current='page'] {
+  box-shadow: inset 0 -2px 0 var(--accent-text);
+}
+
+@media (forced-colors: active) {
+  .shell__link {
+    border-block-end: 2px solid transparent;
+  }
+
+  .shell__link[aria-current='page'] {
+    box-shadow: none;
+    border-block-end-color: Highlight;
+  }
+}
+
+@media (min-width: 900px) {
+  .shell__user {
+    white-space: nowrap;
+  }
+
+  :host ::ng-deep .z-header__nav {
+    overscroll-behavior-x: contain;
+    scroll-padding-inline: var(--space-2);
+  }
+}
+
+@media (max-width: 899px) {
+  /* Keeps all navigation links reachable on short or landscape mobile viewports. */
+  :host ::ng-deep .z-header--open .z-header__nav {
+    max-block-size: calc(100vh - var(--header) - var(--space-4));
+    max-block-size: calc(100dvh - var(--header) - var(--space-4));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
