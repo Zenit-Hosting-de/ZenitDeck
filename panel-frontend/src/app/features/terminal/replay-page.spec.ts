@@ -59,6 +59,48 @@ describe('TerminalReplayPage', () => {
     }
   });
 
+  it('downloads the recording programmatically with delayed URL revocation', async () => {
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-cast');
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    try {
+      const { el } = await render(() => Promise.resolve(new TextEncoder().encode(TEST_CAST)));
+      expect(el.querySelector('a[href^="blob:"], a[href^="unsafe:"]')).toBeNull();
+      expect(createSpy).not.toHaveBeenCalled();
+
+      let captured: { href: string; download: string; rel: string } | undefined;
+      clickSpy.mockImplementation(function (this: HTMLAnchorElement) {
+        captured = { href: this.href, download: this.download, rel: this.rel };
+      });
+
+      const btn = el.querySelector<HTMLButtonElement>('[data-testid="replay-download"]');
+      expect(btn).not.toBeNull();
+      btn!.click();
+
+      expect(createSpy).toHaveBeenCalledTimes(1);
+      const createdBlob = createSpy.mock.calls[0][0] as Blob;
+      expect(createdBlob.type).toBe('application/x-asciicast');
+      expect(captured).toEqual({
+        href: 'blob:mock-cast',
+        download: 'terminal-sess-1.cast',
+        rel: 'noopener',
+      });
+      expect(document.body.querySelector('a[download="terminal-sess-1.cast"]')).toBeNull();
+      expect(revokeSpy).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(59_999);
+      expect(revokeSpy).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(revokeSpy).toHaveBeenCalledWith('blob:mock-cast');
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
   it.each([
     {
       name: 'invalid format',

@@ -25,6 +25,7 @@ import { backupsError } from './backups-errors';
 import { isActive, runStatusView, scheduleText, scopeText } from './backups-model';
 import { BACKUPS_SETTINGS } from './backups-settings';
 import { JobEditorDialog, type JobEditorData } from './job-editor-dialog';
+import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { TEXTE } from '../../i18n/texte';
 
 /**
@@ -193,6 +194,7 @@ import { TEXTE } from '../../i18n/texte';
 export class JobsPage {
   private readonly api = inject(BackupsApi);
   private readonly dialog = inject(ZDialog);
+  private readonly stepUp = inject(StepUp);
   private readonly toast = inject(ZToast);
   private readonly settings = inject(BACKUPS_SETTINGS);
   private readonly locale = inject(APP_SETTINGS).locale;
@@ -296,11 +298,13 @@ export class JobsPage {
       return;
     }
     try {
-      await this.api.deleteJob(job.id, job.name);
+      await this.stepUp.run(() => this.api.deleteJob(job.id, job.name));
       this.toast.success(this.J.geloescht(job.name));
       this.jobs.reload();
     } catch (err) {
-      this.showError(err);
+      if (!(err instanceof StepUpCanceledError)) {
+        this.showError(err);
+      }
     }
   }
 }

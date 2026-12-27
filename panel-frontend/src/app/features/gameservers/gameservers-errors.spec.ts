@@ -1,5 +1,6 @@
 import { Code, ConnectError } from '@connectrpc/connect';
 import { describe, expect, it } from 'vitest';
+import { StepUpCanceledError } from '../../shared/step-up/step-up';
 import { gameserversError, gameserversErrorText } from './gameservers-errors';
 import { TEXTE } from '../../i18n/texte';
 
@@ -49,6 +50,25 @@ describe('gameserversError', () => {
       expect(v.detail).toBe(c.message);
     });
   }
+
+  it('maps fresh MFA PermissionDenied to freshMfa instead of forbidden', () => {
+    const err = new ConnectError(
+      'fresh second factor required: delete gameserver',
+      Code.PermissionDenied,
+    );
+    const v = gameserversError(err);
+    expect(v.kind).toBe('freshMfa');
+    expect(v.message).not.toBe(F.keineBerechtigung);
+    expect(v.message).toContain('zweiten Faktor');
+    expect(v.detail).toBe('fresh second factor required: delete gameserver');
+  });
+
+  it('maps StepUpCanceledError to mfaCanceled without raw detail', () => {
+    const v = gameserversError(new StepUpCanceledError());
+    expect(v.kind).toBe('mfaCanceled');
+    expect(v.message).toContain('abgebrochen');
+    expect(v.detail).toBe('');
+  });
 
   it('joins message and detail', () => {
     expect(gameserversErrorText(new ConnectError('port 25565 in use', Code.AlreadyExists))).toBe(

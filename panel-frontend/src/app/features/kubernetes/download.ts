@@ -10,5 +10,5 @@ export function downloadText(fileName: string, text: string, type = 'application
   a.download = fileName;
   a.rel = 'noopener';
   a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

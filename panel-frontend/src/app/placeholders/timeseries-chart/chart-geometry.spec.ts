@@ -63,4 +63,13 @@ describe('chart geometry', () => {
     expect(seriesStats([])).toBeUndefined();
     expect(seriesStats([pt(0, 1), pt(1, 5), pt(2, 3)])).toEqual({ last: 3, mean: 3, max: 5 });
   });
+
+  it('handles large series without stack overflow', () => {
+    const points: ChartPoint[] = Array.from({ length: 200_000 }, (_, i) => ({
+      time: new Date(T0 + (i / 200_000) * 600_000),
+      value: i % 100,
+    }));
+    expect(seriesStats(points)).toEqual({ last: 99, mean: 49.5, max: 99 });
+    expect(seriesPath(points, RANGE, 100, BOX).startsWith('M0,100 ')).toBe(true);
+  });
 });

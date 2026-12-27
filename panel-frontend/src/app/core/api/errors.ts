@@ -73,3 +73,23 @@ export function isFreshMfaRequired(err: unknown): boolean {
     FRESH_MFA_MARKERS.some((marker) => errorDetail(err).toLowerCase().includes(marker))
   );
 }
+
+/**
+ * Panel messages indicating a missing, expired, or unverified session rather
+ * than wrong credentials or a wrong TOTP code (`auth.ErrUnauthenticated`,
+ * `auth.ErrMFARequired`).
+ */
+const SESSION_EXPIRED_MARKERS = ['not authenticated', 'second factor required', 'session expired'];
+
+/**
+ * True if an `Unauthenticated` error means the session itself is gone or
+ * expired rather than that the user entered wrong credentials or a wrong TOTP
+ * code (`auth.ErrInvalidCredentials`).
+ */
+export function isSessionExpired(err: unknown): boolean {
+  if (isNetworkError(err) || errorCode(err) !== Code.Unauthenticated) {
+    return false;
+  }
+  const detail = errorDetail(err).toLowerCase();
+  return detail === '' || SESSION_EXPIRED_MARKERS.some((marker) => detail.includes(marker));
+}

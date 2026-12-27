@@ -2,7 +2,7 @@ import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { create } from '@bufbuild/protobuf';
 import { timestampFromDate } from '@bufbuild/protobuf/wkt';
-import { createRouterTransport } from '@connectrpc/connect';
+import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { SSHKeyLibraryService } from '../../../gen/zenitdeck/api/v1/accounts_pb';
@@ -15,6 +15,7 @@ import { ServerSchema, ServerService } from '../../../gen/zenitdeck/api/v1/serve
 import { JobEventKind, JobState, UpdateService } from '../../../gen/zenitdeck/api/v1/updates_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
 import { SessionStore } from '../../core/auth/session-store';
+import { StepUpDialog } from '../../shared/step-up/step-up-dialog';
 import { testEvent, testJob } from '../updates/testing';
 import { AssignDialog, type AssignDialogData } from './assign-dialog';
 import { fromTargetMessage, type AssignParams, type CreateKeyParams } from './ssh-keys-api';
@@ -25,16 +26,30 @@ import { TEXTE } from '../../i18n/texte';
 
 const T = TEXTE.sshKeys;
 
+const FRESH = new ConnectError(
+  'fresh second factor required: verify your TOTP code again',
+  Code.PermissionDenied,
+);
+
 interface Setup {
   role?: Role;
   keyParams?: CreateKeyParams;
   assignParams?: AssignParams;
   confirm?: boolean;
   autoSync?: boolean;
+  stepUp?: boolean;
+  createErrors?: ConnectError[];
+  deleteErrors?: ConnectError[];
+  assignErrors?: ConnectError[];
+  unassignErrors?: ConnectError[];
 }
 
 async function setup(options: Setup = {}) {
   const calls: Record<string, unknown>[] = [];
+  const createErrors = [...(options.createErrors ?? [])];
+  const deleteErrors = [...(options.deleteErrors ?? [])];
+  const assignErrors = [...(options.assignErrors ?? [])];
+  const unassignErrors = [...(options.unassignErrors ?? [])];
   const toast = { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() };
   const dialog = {
     confirm: vi.fn(() => of(options.confirm ?? true)),
@@ -45,6 +60,9 @@ async function setup(options: Setup = {}) {
       }
       if (component === AssignDialog) {
         return { closed: of(options.assignParams) };
+      }
+      if (component === StepUpDialog) {
+        return { closed: of(options.stepUp) };
       }
       return { closed: of(undefined) };
     }),
@@ -83,10 +101,18 @@ async function setup(options: Setup = {}) {
       },
       createKey: (req) => {
         calls.push({ createKey: req.name, owner: req.ownerUserId });
+        const err = createErrors.shift();
+        if (err) {
+          throw err;
+        }
         return { key: testKey({ name: req.name }) };
       },
       deleteKey: (req) => {
         calls.push({ deleteKey: req.id });
+        const err = deleteErrors.shift();
+        if (err) {
+          throw err;
+        }
         return { jobIds: ['job-d'] };
       },
       assignKey: (req) => {
@@ -95,6 +121,10 @@ async function setup(options: Setup = {}) {
           target: fromTargetMessage(req.target),
           user: req.unixUser,
         });
+        const err = assignErrors.shift();
+        if (err) {
+          throw err;
+        }
         return { jobId: options.autoSync === false ? '' : 'job-a' };
       },
       unassignKey: (req) => {
@@ -103,6 +133,10 @@ async function setup(options: Setup = {}) {
           target: fromTargetMessage(req.target),
           user: req.unixUser,
         });
+        const err = unassignErrors.shift();
+        if (err) {
+          throw err;
+        }
         return { jobId: 'job-u' };
       },
       sync: (req) => {
@@ -275,5 +309,54 @@ describe('SshKeysPage', () => {
     byLabel(el, T.aktionLoeschen('ada-laptop'))!.click();
     await settle(fixture);
     expect(calls.some((c) => 'deleteKey' in c)).toBe(false);
+  });
+
+  it.each([
+    {
+      name: 'createKey',
+      setupOpts: {
+        keyParams: { name: 'bob', ownerUserId: 'u1', publicKey: 'ssh-ed25519 X', comment: '' },
+        createErrors: [FRESH],
+      },
+      trigger: (el: HTMLElement) => el.querySelector<HTMLButtonElement>('[data-testid="action-add-key"]')!.click(),
+      callKey: 'createKey',
+    },
+    {
+      name: 'deleteKey',
+      setupOpts: { deleteErrors: [FRESH] },
+      trigger: (el: HTMLElement) => byLabel(el, T.aktionLoeschen('ada-laptop'))!.click(),
+      callKey: 'deleteKey',
+    },
+    {
+      name: 'assignKey',
+      setupOpts: {
+        assignParams: { keyId: 'key-2', target: { kind: 'server' as const, id: 'srv-1' }, unixUser: 'deploy' },
+        assignErrors: [FRESH],
+      },
+      trigger: (el: HTMLElement) => byLabel(el, T.aktionZuweisen('ci-runner'))!.click(),
+      callKey: 'assign',
+    },
+    {
+      name: 'unassignKey',
+      setupOpts: { unassignErrors: [FRESH] },
+      trigger: (el: HTMLElement) => byLabel(el, T.aktionEntfernen('ada-laptop', 'web-01'))!.click(),
+      callKey: 'unassign',
+    },
+  ])('$name prompts Step-Up and suppresses red error toast on cancel', async ({ setupOpts, trigger, callKey }) => {
+    const retried = await setup({ ...setupOpts, stepUp: true });
+    trigger(retried.el);
+    await settle(retried.fixture);
+    expect(retried.dialog.open).toHaveBeenCalledWith(StepUpDialog);
+    expect(retried.calls.filter((c) => callKey in c)).toHaveLength(2);
+    expect(retried.toast.error).not.toHaveBeenCalled();
+
+    TestBed.resetTestingModule();
+
+    const canceled = await setup({ ...setupOpts, stepUp: false });
+    trigger(canceled.el);
+    await settle(canceled.fixture);
+    expect(canceled.dialog.open).toHaveBeenCalledWith(StepUpDialog);
+    expect(canceled.calls.filter((c) => callKey in c)).toHaveLength(1);
+    expect(canceled.toast.error).not.toHaveBeenCalled();
   });
 });

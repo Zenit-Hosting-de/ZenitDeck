@@ -16,6 +16,7 @@ import {
   ZPanelActions,
 } from 'zenit-ui';
 import { Session } from '../../core/auth/session';
+import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { apiError, apiErrorText } from '../rollouts/api-errors';
 import { BindingDialog, type BindingDialogData } from './binding-dialog';
 import { toBindingGroups, type BindingRow } from './k8s-view';
@@ -175,6 +176,7 @@ export class RbacPanel {
 
   private readonly api = inject(KubernetesApi);
   private readonly dialog = inject(ZDialog);
+  private readonly stepUp = inject(StepUp);
   private readonly toast = inject(ZToast);
   protected readonly isAdmin = inject(Session).isAdmin;
 
@@ -225,7 +227,7 @@ export class RbacPanel {
       return;
     }
     try {
-      const reconcileError = await this.api.deleteRoleBinding(row.id);
+      const reconcileError = await this.stepUp.run(() => this.api.deleteRoleBinding(row.id));
       if (reconcileError) {
         this.toast.warning(this.T.abgleichFehler(reconcileError));
       } else {
@@ -233,7 +235,9 @@ export class RbacPanel {
       }
       this.bindings.reload();
     } catch (err) {
-      this.toast.error(apiErrorText(err), { title: this.T.entfernenFehler });
+      if (!(err instanceof StepUpCanceledError)) {
+        this.toast.error(apiErrorText(err), { title: this.T.entfernenFehler });
+      }
     }
   }
 }

@@ -1,12 +1,13 @@
 import { TestBed } from '@angular/core/testing';
 import { create } from '@bufbuild/protobuf';
-import { createRouterTransport } from '@connectrpc/connect';
+import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { Role, UserSchema } from '../../../gen/zenitdeck/api/v1/auth_pb';
 import { KubernetesService } from '../../../gen/zenitdeck/api/v1/kubernetes_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
 import { SessionStore } from '../../core/auth/session-store';
+import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { buttonByText, label, settle } from '../clusters/spec-helpers';
 import { BindingDialog } from './binding-dialog';
 import { RbacPanel } from './rbac-panel';
@@ -49,11 +50,13 @@ async function setup(role: Role, managed = true) {
   );
   const dialog = { confirm: vi.fn(() => of(true)), open: vi.fn(() => ({ closed: of(true) })) };
   const toast = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
+  const stepUp = { run: vi.fn(<R>(action: () => Promise<R>) => action()) };
   TestBed.configureTestingModule({
     providers: [
       { provide: CONNECT_TRANSPORT, useValue: transport },
       { provide: ZDialog, useValue: dialog },
       { provide: ZToast, useValue: toast },
+      { provide: StepUp, useValue: stepUp },
     ],
   });
   TestBed.inject(SessionStore).set(create(UserSchema, { username: 'ada', role }));
@@ -61,7 +64,7 @@ async function setup(role: Role, managed = true) {
   fixture.componentRef.setInput('clusterId', 'k1');
   await settle(fixture, 6);
   const el = fixture.nativeElement as HTMLElement;
-  return { fixture, el, deleted, dialog, toast };
+  return { fixture, el, deleted, dialog, toast, stepUp };
 }
 
 const text = (el: Element | null) => el?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
@@ -114,5 +117,28 @@ describe('RbacPanel', () => {
     const { el } = await setup(Role.ADMIN, false);
     expect(el.querySelector('[data-testid="rbac-readonly"]')).not.toBeNull();
     expect([...el.querySelectorAll('button')].map(label)).not.toContain(T.hinzufuegen);
+  });
+
+  it('runs deleteRoleBinding through StepUp and suppresses toast on cancel', async () => {
+    const { el, fixture, deleted, toast, stepUp } = await setup(Role.ADMIN);
+    stepUp.run.mockRejectedValueOnce(new StepUpCanceledError());
+    el.querySelector<HTMLButtonElement>(
+      `[aria-label="${T.entfernenLabel('Benutzer bob', 'edit')}"]`,
+    )!.click();
+    await settle(fixture, 6);
+    expect(stepUp.run).toHaveBeenCalledTimes(1);
+    expect(deleted).toEqual([]);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(el.querySelectorAll('[data-testid="binding-row"]')).toHaveLength(4);
+  });
+
+  it('shows an error toast when deleteRoleBinding fails', async () => {
+    const { el, fixture, toast, stepUp } = await setup(Role.ADMIN);
+    stepUp.run.mockRejectedValueOnce(new ConnectError('nope', Code.PermissionDenied));
+    el.querySelector<HTMLButtonElement>(
+      `[aria-label="${T.entfernenLabel('Benutzer bob', 'edit')}"]`,
+    )!.click();
+    await settle(fixture, 6);
+    expect(toast.error).toHaveBeenCalledTimes(1);
   });
 });

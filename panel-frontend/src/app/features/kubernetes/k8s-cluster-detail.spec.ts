@@ -6,7 +6,12 @@ import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { Role, UserSchema } from '../../../gen/zenitdeck/api/v1/auth_pb';
-import { K8sClusterStatus, KubernetesService } from '../../../gen/zenitdeck/api/v1/kubernetes_pb';
+import {
+  GetK8sClusterResponseSchema,
+  K8sClusterStatus,
+  KubernetesService,
+  type GetK8sClusterResponse,
+} from '../../../gen/zenitdeck/api/v1/kubernetes_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
 import { K8sExplorerTab } from '../k8s-explorer/k8s-explorer-tab';
 import { SessionStore } from '../../core/auth/session-store';
@@ -15,6 +20,7 @@ import { label, settle } from '../clusters/spec-helpers';
 import { CleanupDialog } from './cleanup-dialog';
 import { K8sClusterDetail } from './k8s-cluster-detail';
 import { KubeconfigDialog } from './kubeconfig-dialog';
+import { KubernetesApi } from './kubernetes-api';
 import { DEFAULT_KUBERNETES_SETTINGS, KUBERNETES_SETTINGS } from './kubernetes-settings';
 import { testK8sCluster, testMembership } from './testing';
 import { TEXTE } from '../../i18n/texte';
@@ -239,5 +245,62 @@ describe('K8sClusterDetail', () => {
     expect(calls.filter((c) => c.startsWith('delete'))).toHaveLength(deletes);
     expect(toast.error).toHaveBeenCalledTimes(errors);
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('ignores stale getCluster responses after route id changes', async () => {
+    const { el, fixture } = await setup(Role.READONLY);
+    let resolveFirst!: (v: GetK8sClusterResponse) => void;
+    let resolveSecond!: (v: GetK8sClusterResponse) => void;
+    const first = new Promise<GetK8sClusterResponse>((r) => (resolveFirst = r));
+    const second = new Promise<GetK8sClusterResponse>((r) => (resolveSecond = r));
+    const api = TestBed.inject(KubernetesApi);
+    vi.spyOn(api, 'getCluster').mockImplementation((id) => (id === 'k2' ? first : second));
+
+    fixture.componentRef.setInput('id', 'k2');
+    fixture.detectChanges();
+    fixture.componentRef.setInput('id', 'k3');
+    fixture.detectChanges();
+
+    resolveSecond(
+      create(GetK8sClusterResponseSchema, {
+        cluster: testK8sCluster({ id: 'k3', name: 'cluster-three' }),
+      }),
+    );
+    await settle(fixture, 6);
+
+    resolveFirst(
+      create(GetK8sClusterResponseSchema, {
+        cluster: testK8sCluster({ id: 'k2', name: 'stale-cluster-two' }),
+      }),
+    );
+    await settle(fixture, 6);
+
+    expect(text(el.querySelector('h1'))).toBe('cluster-three');
+    expect(text(el)).not.toContain('stale-cluster-two');
+  });
+
+  it('ignores stale link completion after route id changes', async () => {
+    const { fixture, toast } = await setup(Role.OPERATOR);
+    let resolveLink!: (v: undefined) => void;
+    const api = TestBed.inject(KubernetesApi);
+    vi.spyOn(api, 'confirmNodeLink').mockReturnValue(new Promise((r) => (resolveLink = r)));
+
+    const linking = (
+      fixture.componentInstance as unknown as {
+        link(row: {
+          nodeName: string;
+          suggestion: { serverId: string; serverName: string; role: string };
+        }): Promise<void>;
+      }
+    ).link({
+      nodeName: 'node-02',
+      suggestion: { serverId: 'srv-2', serverName: 'web-02', role: 'worker' },
+    });
+    fixture.componentRef.setInput('id', 'k2');
+    await settle(fixture, 4);
+    resolveLink(undefined);
+    await linking;
+
+    expect(toast.success).not.toHaveBeenCalled();
   });
 });

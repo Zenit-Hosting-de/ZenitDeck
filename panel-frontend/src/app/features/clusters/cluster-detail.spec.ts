@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { create } from '@bufbuild/protobuf';
 import { createRouterTransport } from '@connectrpc/connect';
-import { of } from 'rxjs';
+import { of, Subject } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { Role, UserSchema } from '../../../gen/zenitdeck/api/v1/auth_pb';
 import {
@@ -214,5 +214,30 @@ describe('ClusterDetail', () => {
   it('offers deletion to admins only', async () => {
     const { el } = await setup(Role.ADMIN);
     expect(el.querySelector(`[aria-label="${T.weitereAktionen}"]`)).not.toBeNull();
+  });
+
+  it('resets opened tabs and cancels stale member removal when id changes', async () => {
+    const { fixture, el, calls, dialog, toast, openTab } = await setup();
+    await openTab(T.tab.drift);
+    expect(el.querySelector('app-drift-panel')).not.toBeNull();
+
+    const confirm$ = new Subject<boolean>();
+    dialog.confirm.mockReturnValue(confirm$.asObservable());
+
+    const inst = fixture.componentInstance as unknown as {
+      memberRows: () => { serverId: string; name: string }[];
+      removeMember: (row: { serverId: string; name: string }) => Promise<void>;
+    };
+    const removePromise = inst.removeMember(inst.memberRows()[0]);
+    fixture.componentRef.setInput('id', 'c2');
+    await settle(fixture, 6);
+    expect(el.querySelector('app-drift-panel')).toBeNull();
+
+    confirm$.next(true);
+    confirm$.complete();
+    await removePromise;
+    await settle(fixture);
+    expect(calls).toEqual([]);
+    expect(toast.success).not.toHaveBeenCalled();
   });
 });

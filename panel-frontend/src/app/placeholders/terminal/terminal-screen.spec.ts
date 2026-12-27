@@ -58,6 +58,34 @@ describe('TerminalScreen', () => {
     screen.write('x');
     expect(screen.text()).toBe('x');
   });
+
+  it('clamps extreme CSI parameters, repeated moves, malformed params and tabs', () => {
+    const screen = new TerminalScreen();
+    screen.write('\x1b[999999999G');
+    const afterG = screen.snapshot();
+    expect(afterG.lineStart.length).toBeLessThanOrEqual(4096);
+    expect(afterG.lineStart.length).toBe(4095);
+
+    screen.write('\x1b[999999999Cx');
+    expect(screen.snapshot().lineStart.length).toBeLessThanOrEqual(4097);
+
+    screen.reset();
+    for (let i = 0; i < 10; i++) {
+      screen.write('\x1b[4096C');
+    }
+    expect(screen.snapshot().lineStart.length).toBeLessThanOrEqual(4096);
+
+    screen.write('\x1b[999999999D\x1b[999999999P\x1b[999999999K\x1b[999999999J');
+    screen.write('\x1b[999999999;999999999H\x1b[999999999f\x1b[999999999b');
+    screen.write('\x1b[-5C\x1b[?999999999G');
+    expect(screen.snapshot().lineStart.length).toBe(0);
+    screen.write('\x1b[1e99G');
+    expect(screen.text()).toBe('99G');
+
+    screen.reset();
+    screen.write('\t'.repeat(1000));
+    expect(screen.snapshot().lineStart.length).toBe(4096);
+  });
 });
 
 describe('keyToSequence', () => {

@@ -128,16 +128,20 @@ export class ClusterDetail {
   protected readonly pluginTab = TEXTE.clusterPlugins.tab;
   /** True for cluster types with a plugin status view (Proxmox, Ceph, HA). */
   protected readonly isPluginType = (type: string) => isPluginClusterType(type, this.pluginTypes);
-  protected readonly tab = signal('members');
+  protected readonly tab = linkedSignal<string, string>({
+    source: this.id,
+    computation: () => 'members',
+  });
   /**
    * Tabs opened at least once. zenit-ui creates the components of hidden tab
    * panels, so the drift report, the rollout list and the plugin status are only mounted (and
    * load) once their tab was opened; afterwards they stay, so a running drift
    * check keeps its progress across tab changes.
    */
-  protected readonly openedTabs = linkedSignal<string, ReadonlySet<string>>({
-    source: this.tab,
-    computation: (tab, previous) => new Set([...(previous?.value ?? []), tab]),
+  protected readonly openedTabs = linkedSignal<{ id: string; tab: string }, ReadonlySet<string>>({
+    source: () => ({ id: this.id(), tab: this.tab() }),
+    computation: ({ id, tab }, previous) =>
+      previous?.source.id === id ? new Set([...previous.value, tab]) : new Set([tab]),
   });
   protected readonly kind = kindLabel;
   private readonly now = signal(new Date());
@@ -284,10 +288,11 @@ export class ClusterDetail {
     if (!cluster) {
       return;
     }
+    const clusterId = cluster.id;
     const ref = this.dialog.open<LogicalCluster, ClusterDialogData>(ClusterDialog, {
       data: { cluster, types: [] },
     });
-    if (await firstValueFrom(ref.closed, { defaultValue: undefined })) {
+    if ((await firstValueFrom(ref.closed, { defaultValue: undefined })) && clusterId === this.id()) {
       this.toast.success(TEXTE.cluster.dialog.gespeichert);
       this.cluster.reload();
     }
@@ -298,6 +303,7 @@ export class ClusterDetail {
     if (!cluster) {
       return;
     }
+    const clusterId = cluster.id;
     const confirmed = await firstValueFrom(
       this.dialog.confirm({
         title: TEXTE.cluster.loeschenTitel(cluster.name),
@@ -309,26 +315,29 @@ export class ClusterDetail {
       }),
       { defaultValue: false },
     );
-    if (!confirmed) {
+    if (!confirmed || clusterId !== this.id()) {
       return;
     }
     try {
-      await this.stepUp.run(() => this.api.deleteCluster(cluster.id, cluster.name));
+      await this.stepUp.run(() => this.api.deleteCluster(clusterId, cluster.name));
       this.toast.success(TEXTE.cluster.geloescht(cluster.name));
-      void this.router.navigate(['/clusters']);
+      if (clusterId === this.id()) {
+        void this.router.navigate(['/clusters']);
+      }
     } catch (err) {
-      if (!(err instanceof StepUpCanceledError)) {
+      if (!(err instanceof StepUpCanceledError) && clusterId === this.id()) {
         this.toast.error(apiErrorText(err), { title: TEXTE.cluster.loeschenFehlerTitel });
       }
     }
   }
 
   protected async addMembers(): Promise<void> {
+    const clusterId = this.id();
     const ref = this.dialog.open<number, AddMembersDialogData>(AddMembersDialog, {
-      data: { clusterId: this.id(), memberIds: this.members().map((m) => m.serverId) },
+      data: { clusterId, memberIds: this.members().map((m) => m.serverId) },
     });
     const added = await firstValueFrom(ref.closed, { defaultValue: undefined });
-    if (added) {
+    if (added && clusterId === this.id()) {
       this.toast.success(TEXTE.cluster.hinzufuegenDialog.hinzugefuegt(added));
       this.cluster.reload();
       this.health.reload();
@@ -341,33 +350,36 @@ export class ClusterDetail {
     if (!cluster) {
       return;
     }
+    const clusterId = cluster.id;
     const members = [...this.members()].sort((a, b) => a.serverName.localeCompare(b.serverName));
     const roles = [...new Set(members.flatMap((m) => m.roles))].sort((a, b) => a.localeCompare(b));
     const ref = this.dialog.open<Rollout, StartRolloutDialogData>(StartRolloutDialog, {
       data: {
-        cluster: { id: cluster.id, name: cluster.name, roles },
+        cluster: { id: clusterId, name: cluster.name, roles },
         servers: members.map((m) => ({ id: m.serverId, name: m.serverName || m.serverId })),
         canReboot: this.isAdmin(),
       },
     });
     const rollout = await firstValueFrom(ref.closed, { defaultValue: undefined });
-    if (rollout) {
+    if (rollout && clusterId === this.id()) {
       this.toast.success(TEXTE.rollouts.start.gestartet(rolloutName(rollout)));
       void this.router.navigate(['/rollouts', rollout.id]);
     }
   }
 
   protected async editRoles(row: MemberRow): Promise<void> {
+    const clusterId = this.id();
     const ref = this.dialog.open<unknown, RolesDialogData>(RolesDialog, {
-      data: { clusterId: this.id(), serverId: row.serverId, serverName: row.name, roles: row.roles },
+      data: { clusterId, serverId: row.serverId, serverName: row.name, roles: row.roles },
     });
-    if (await firstValueFrom(ref.closed, { defaultValue: undefined })) {
+    if ((await firstValueFrom(ref.closed, { defaultValue: undefined })) && clusterId === this.id()) {
       this.toast.success(TEXTE.cluster.rollenDialog.gespeichert);
       this.cluster.reload();
     }
   }
 
   protected async removeMember(row: MemberRow): Promise<void> {
+    const clusterId = this.id();
     const confirmed = await firstValueFrom(
       this.dialog.confirm({
         title: this.M.entfernenTitel(row.name),
@@ -378,35 +390,42 @@ export class ClusterDetail {
       }),
       { defaultValue: false },
     );
-    if (!confirmed) {
+    if (!confirmed || clusterId !== this.id()) {
       return;
     }
     try {
-      await this.api.removeMembers(this.id(), [row.serverId]);
+      await this.api.removeMembers(clusterId, [row.serverId]);
+      if (clusterId !== this.id()) {
+        return;
+      }
       this.toast.success(this.M.entfernt(row.name));
       this.cluster.reload();
       this.health.reload();
     } catch (err) {
-      this.toast.error(apiErrorText(err), { title: this.M.fehlerTitel });
+      if (clusterId === this.id()) {
+        this.toast.error(apiErrorText(err), { title: this.M.fehlerTitel });
+      }
     }
   }
 
   protected async editItem(item?: ConfigItem): Promise<void> {
+    const clusterId = this.id();
     const ref = this.dialog.open<ConfigItem, ConfigItemDialogData>(ConfigItemDialog, {
       data: {
-        clusterId: this.id(),
+        clusterId,
         item,
         kinds: this.config.hasValue() ? this.config.value().kinds : [],
       },
     });
     const saved = await firstValueFrom(ref.closed, { defaultValue: undefined });
-    if (saved) {
+    if (saved && clusterId === this.id()) {
       this.toast.success(this.K.gespeichert(saved.name));
       this.config.reload();
     }
   }
 
   protected async deleteItem(item: ConfigItem): Promise<void> {
+    const clusterId = this.id();
     const confirmed = await firstValueFrom(
       this.dialog.confirm({
         title: this.K.loeschenTitel(item.name),
@@ -417,15 +436,20 @@ export class ClusterDetail {
       }),
       { defaultValue: false },
     );
-    if (!confirmed) {
+    if (!confirmed || clusterId !== this.id()) {
       return;
     }
     try {
-      await this.api.deleteConfigItem(this.id(), item.id);
+      await this.api.deleteConfigItem(clusterId, item.id);
+      if (clusterId !== this.id()) {
+        return;
+      }
       this.toast.success(this.K.geloescht(item.name));
       this.config.reload();
     } catch (err) {
-      this.toast.error(apiErrorText(err), { title: this.K.fehlerTitel });
+      if (clusterId === this.id()) {
+        this.toast.error(apiErrorText(err), { title: this.K.fehlerTitel });
+      }
     }
   }
 

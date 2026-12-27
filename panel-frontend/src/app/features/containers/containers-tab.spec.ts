@@ -2,22 +2,34 @@ import { create } from '@bufbuild/protobuf';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
-import { of } from 'rxjs';
+import { Subject, of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { Role } from '../../../gen/zenitdeck/api/v1/auth_pb';
 import {
   ContainerRuntimeInfoSchema,
   ContainerService,
+  type Container,
 } from '../../../gen/zenitdeck/api/v1/containers_pb';
 import { CapabilitiesSchema } from '../../../gen/zenitdeck/agent/v1/agent_pb';
 import { ServerService } from '../../../gen/zenitdeck/api/v1/server_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
+import { StepUpDialog } from '../../shared/step-up/step-up-dialog';
 import { testServer } from '../../testing/fixtures';
 import type { ContainerRow } from './container-rows';
 import { CONTAINERS_SETTINGS, DEFAULT_CONTAINERS_SETTINGS } from './containers-settings';
 import { ContainersTab, roleFromName } from './containers-tab';
 import { testContainer } from './testing';
 import { TEXTE } from '../../i18n/texte';
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 interface Setup {
   role?: Role;
@@ -28,6 +40,10 @@ interface Setup {
   confirm?: boolean;
   /** Result of the remove dialog. */
   removal?: { confirmName: string; force: boolean; removeVolumes: boolean } | undefined;
+  stepUpResult?: boolean | undefined;
+  removeHandler?: () => Promise<Record<string, never>> | Record<string, never>;
+  listHandler?: (serverId: string) => Promise<{ containers: Container[] }> | { containers: Container[] };
+  waitForInitial?: boolean;
   actionError?: ConnectError;
 }
 
@@ -36,7 +52,9 @@ async function setup(o: Setup = {}) {
   const toast = { success: vi.fn(), error: vi.fn() };
   const dialog = {
     confirm: vi.fn(() => of(o.confirm ?? true)),
-    open: vi.fn(() => ({ closed: of(o.removal) })),
+    open: vi.fn((component: unknown) =>
+      component === StepUpDialog ? { closed: of(o.stepUpResult) } : { closed: of(o.removal) },
+    ),
   };
   const list = [
     testContainer({ id: 'aaa111aaa111', name: 'web', state: 'running' }),
@@ -70,7 +88,7 @@ async function setup(o: Setup = {}) {
       }),
       listContainers: (req) => {
         calls.push({ list: req.serverId, all: req.all });
-        return { containers: list };
+        return o.listHandler ? o.listHandler(req.serverId) : { containers: list };
       },
       stopContainer: (req) => {
         calls.push({ stop: req.containerId });
@@ -90,7 +108,7 @@ async function setup(o: Setup = {}) {
           force: req.force,
           volumes: req.removeVolumes,
         });
-        return {};
+        return o.removeHandler ? o.removeHandler() : {};
       },
     });
   });
@@ -109,7 +127,11 @@ async function setup(o: Setup = {}) {
   const fixture = TestBed.createComponent(ContainersTab);
   fixture.componentRef.setInput('serverId', 'srv-1');
   fixture.componentRef.setInput('role', o.role ?? Role.ADMIN);
-  await settle(fixture);
+  if (o.waitForInitial === false) {
+    fixture.detectChanges();
+  } else {
+    await settle(fixture);
+  }
   return { fixture, el: fixture.nativeElement as HTMLElement, calls, toast, dialog };
 }
 
@@ -243,5 +265,122 @@ describe('ContainersTab', () => {
       volumes: true,
     });
     expect(rowNames(el)).toEqual(['web']);
+  });
+
+  it('wraps remove in StepUp and retries after verification', async () => {
+    let attempts = 0;
+    const { fixture, calls, dialog, toast, el } = await setup({
+      removal: { confirmName: 'db', force: false, removeVolumes: false },
+      stepUpResult: true,
+      removeHandler: () => {
+        attempts++;
+        if (attempts === 1) {
+          throw new ConnectError('fresh second factor required: remove', Code.PermissionDenied);
+        }
+        return {};
+      },
+    });
+    await fixture.componentInstance.run(row(fixture, 'db'), 'remove');
+    await settle(fixture);
+    expect(dialog.open).toHaveBeenCalledWith(StepUpDialog);
+    expect(calls.filter((c) => 'remove' in c)).toHaveLength(2);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith(TEXTE.container.erfolg.remove('db'));
+    expect(rowNames(el)).toEqual(['web']);
+  });
+
+  it('suppresses red error toast when Step-Up is canceled on remove', async () => {
+    const { fixture, calls, dialog, toast, el } = await setup({
+      removal: { confirmName: 'db', force: false, removeVolumes: false },
+      stepUpResult: undefined,
+      removeHandler: () => {
+        throw new ConnectError('fresh second factor required: remove', Code.PermissionDenied);
+      },
+    });
+    await fixture.componentInstance.run(row(fixture, 'db'), 'remove');
+    await settle(fixture);
+    expect(dialog.open).toHaveBeenCalledWith(StepUpDialog);
+    expect(calls.filter((c) => 'remove' in c)).toHaveLength(1);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(rowNames(el)).toEqual(['db', 'web']);
+  });
+
+  it('ignores stale listContainers responses and clears selection when serverId changes', async () => {
+    const srv1 = deferred<{ containers: Container[] }>();
+    const srv2 = deferred<{ containers: Container[] }>();
+    const { fixture, el, dialog, calls } = await setup({
+      waitForInitial: false,
+      listHandler: (serverId) => (serverId === 'srv-1' ? srv1.promise : srv2.promise),
+    });
+    for (let i = 0; i < 6 && !calls.some((c) => 'list' in c); i++) {
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      fixture.detectChanges();
+    }
+    expect(calls).toContainEqual({ list: 'srv-1', all: true });
+
+    const removeClosed = new Subject<
+      { confirmName: string; force: boolean; removeVolumes: boolean } | undefined
+    >();
+    dialog.open.mockReturnValue({ closed: removeClosed.asObservable() });
+    const pendingRemove = fixture.componentInstance.run(
+      {
+        id: 'old-id',
+        shortId: 'old-id',
+        name: 'old-ctr',
+        image: 'nginx',
+        stateKey: 'running',
+        state: { text: 'Läuft', badge: 'success' },
+        status: '',
+        ports: '',
+        compose: '',
+        created: undefined,
+        createdText: '',
+        createdTitle: '',
+        ops: ['remove'],
+      },
+      'remove',
+    );
+
+    (fixture.componentInstance as unknown as { selected: { set: (v: unknown) => void } }).selected.set({
+      id: 'old-id',
+      shortId: 'old-id',
+      name: 'old-ctr',
+      image: 'nginx',
+      stateKey: 'running',
+      state: { text: 'Läuft', badge: 'success' },
+      status: '',
+      ports: '',
+      compose: '',
+      created: undefined,
+      createdText: '',
+      createdTitle: '',
+      ops: ['remove'],
+    });
+    fixture.componentRef.setInput('serverId', 'srv-2');
+    for (let i = 0; i < 10 && !calls.some((c) => 'list' in c && c['list'] === 'srv-2'); i++) {
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      fixture.detectChanges();
+    }
+    expect(
+      (fixture.componentInstance as unknown as { selected: () => unknown }).selected(),
+    ).toBeUndefined();
+    expect(calls).toContainEqual({ list: 'srv-2', all: true });
+    srv2.resolve({ containers: [testContainer({ id: 's2-1', name: 'srv2-app' })] });
+    await settle(fixture);
+    expect(rowNames(el)).toEqual(['srv2-app']);
+
+    srv1.resolve({ containers: [testContainer({ id: 's1-1', name: 'stale-srv1-app' })] });
+    removeClosed.next({ confirmName: 'old-ctr', force: false, removeVolumes: false });
+    removeClosed.complete();
+    await pendingRemove;
+    await settle(fixture);
+
+    expect(rowNames(el)).toEqual(['srv2-app']);
+    expect(el.textContent).not.toContain('stale-srv1-app');
+    expect(calls.some((c) => 'remove' in c)).toBe(false);
+    fixture.destroy();
   });
 });

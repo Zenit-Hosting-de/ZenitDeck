@@ -184,15 +184,19 @@ export class K8sExplorerApi {
     target: { namespace: string; pod: string; container: string; command: readonly string[] },
     cols: number,
     rows: number,
+    signal?: AbortSignal,
   ): Promise<CreateK8sExecTicketResponse> {
-    return this.client.createExecTicket({
-      clusterId,
-      namespace: target.namespace,
-      pod: target.pod,
-      container: target.container,
-      command: [...target.command],
-      cols,
-      rows,
-    });
+    return this.client.createExecTicket(
+      {
+        clusterId,
+        namespace: target.namespace,
+        pod: target.pod,
+        container: target.container,
+        command: [...target.command],
+        cols,
+        rows,
+      },
+      { signal },
+    );
   }
 }

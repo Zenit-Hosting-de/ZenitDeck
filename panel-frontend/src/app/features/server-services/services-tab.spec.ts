@@ -1,7 +1,7 @@
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
-import { of } from 'rxjs';
+import { of, Subject } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { UnitOperation } from '../../../gen/zenitdeck/agent/v1/services_pb';
 import { create } from '@bufbuild/protobuf';
@@ -279,5 +279,27 @@ describe('ServicesTab', () => {
     const el = fixture.nativeElement as HTMLElement;
     expect(el.textContent).toContain(TEXTE.dienste.ladeFehlerTitel);
     expect(el.textContent).toContain(TEXTE.dienste.fehler.offline);
+  });
+
+  it('resets selected unit detail and ignores stale run after serverId changes', async () => {
+    const { fixture, el, calls, dialog, toast } = await setup();
+    el.querySelector<HTMLButtonElement>(`[aria-label="${TEXTE.dienste.detailsOeffnen('nginx.service')}"]`)?.click();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="unit-detail"]')).not.toBeNull();
+
+    const confirm$ = new Subject<boolean>();
+    dialog.confirm.mockReturnValue(confirm$.asObservable());
+
+    const runPromise = fixture.componentInstance.run(row(fixture, 'nginx.service'), 'stop');
+    fixture.componentRef.setInput('serverId', 'srv-2');
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="unit-detail"]')).toBeNull();
+
+    confirm$.next(true);
+    confirm$.complete();
+    await runPromise;
+    await settle(fixture);
+    expect(calls.some((c) => typeof c === 'object' && c !== null && 'control' in c)).toBe(false);
+    expect(toast.success).not.toHaveBeenCalled();
   });
 });

@@ -135,20 +135,32 @@ export class SecretValues {
   protected readonly revealed = signal<Readonly<Record<string, Revealed>>>({});
   protected readonly busy = signal('');
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private destroyed = false;
 
   constructor() {
     inject(DestroyRef).onDestroy(() => {
+      this.destroyed = true;
       this.timers.forEach((t) => clearTimeout(t));
+      this.timers.clear();
       this.revealed.set({});
     });
   }
 
   async reveal(key: string): Promise<void> {
+    const clusterId = this.clusterId();
+    const namespace = this.namespace();
+    const name = this.name();
     this.busy.set(key);
     try {
-      const res = await this.stepUp.run(() =>
-        this.api.reveal(this.clusterId(), this.namespace(), this.name(), key),
-      );
+      const res = await this.stepUp.run(() => this.api.reveal(clusterId, namespace, name, key));
+      if (
+        this.destroyed ||
+        this.clusterId() !== clusterId ||
+        this.namespace() !== namespace ||
+        this.name() !== name
+      ) {
+        return;
+      }
       const shown: Revealed = res.isUtf8
         ? { value: res.value, binary: false }
         : { value: res.valueBase64, binary: true };
@@ -161,17 +173,22 @@ export class SecretValues {
         );
       }
     } catch (err) {
-      if (!(err instanceof StepUpCanceledError)) {
+      if (!this.destroyed && !(err instanceof StepUpCanceledError)) {
         this.toast.error(explorerErrorText(err), { title: this.T.aufdeckenFehler });
       }
     } finally {
-      this.busy.set('');
+      if (!this.destroyed) {
+        this.busy.set('');
+      }
     }
   }
 
   hide(key: string): void {
     clearTimeout(this.timers.get(key));
     this.timers.delete(key);
+    if (this.destroyed) {
+      return;
+    }
     this.revealed.update((r) => {
       const next = { ...r };
       delete next[key];

@@ -2,7 +2,7 @@ import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { create } from '@bufbuild/protobuf';
 import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
-import { of } from 'rxjs';
+import { of, Subject } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import {
   AccountService,
@@ -35,6 +35,7 @@ interface Setup {
   role?: Role;
   listError?: ConnectError;
   createErrors?: ConnectError[];
+  setKeysErrors?: ConnectError[];
   userResult?: UserDialogResult | null;
   deleteChoice?: DeleteUserChoice;
   totp?: boolean;
@@ -45,6 +46,7 @@ interface Setup {
 async function setup(options: Setup = {}) {
   const calls: Record<string, unknown>[] = [];
   const createErrors = [...(options.createErrors ?? [])];
+  const setKeysErrors = [...(options.setKeysErrors ?? [])];
   const toast = { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() };
   const dialog = {
     confirm: vi.fn(() => of(options.confirm ?? true)),
@@ -132,6 +134,10 @@ async function setup(options: Setup = {}) {
       },
       setAuthorizedKeys: (req) => {
         calls.push({ setKeys: req.user, keyIds: req.keyIds, inline: req.inlineKeys });
+        const err = setKeysErrors.shift();
+        if (err) {
+          throw err;
+        }
         return { desired: [], applied: options.applied ?? true, error: '' };
       },
     });
@@ -367,5 +373,74 @@ describe('AccountsTab authorized keys', () => {
     expect(panel.querySelector('#add-key')).toBeNull();
     expect(panel.querySelector('[data-testid="keys-resync"]')).toBeNull();
     expect(byLabel(panel as HTMLElement, T.schluessel.entfernen('ada-laptop'))).toBeNull();
+  });
+
+  it('asks for a fresh second factor on SetAuthorizedKeys and retries once', async () => {
+    const { fixture, el, calls, dialog, toast } = await setup({
+      role: Role.OPERATOR,
+      setKeysErrors: [FRESH],
+      totp: true,
+    });
+    byLabel(el, T.aktionSchluessel('deploy'))!.click();
+    await settle(fixture);
+    const select = el.querySelector<HTMLSelectElement>('#add-key')!;
+    select.value = 'key-3';
+    select.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    el.querySelector<HTMLButtonElement>('[data-testid="add-key"]')!.click();
+    await settle(fixture);
+    expect(dialog.open).toHaveBeenCalledWith(TotpDialog);
+    expect(calls.filter((c) => 'setKeys' in c)).toHaveLength(2);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith(T.schluessel.gespeichert);
+  });
+
+  it('suppresses error toast and keeps selection when Step-Up is canceled on SetAuthorizedKeys', async () => {
+    const { fixture, el, calls, dialog, toast } = await setup({
+      role: Role.OPERATOR,
+      setKeysErrors: [FRESH],
+      totp: false,
+    });
+    byLabel(el, T.aktionSchluessel('deploy'))!.click();
+    await settle(fixture);
+    const select = el.querySelector<HTMLSelectElement>('#add-key')!;
+    select.value = 'key-3';
+    select.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    el.querySelector<HTMLButtonElement>('[data-testid="add-key"]')!.click();
+    await settle(fixture);
+    expect(dialog.open).toHaveBeenCalledWith(TotpDialog);
+    expect(calls.filter((c) => 'setKeys' in c)).toHaveLength(1);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(el.querySelector<HTMLSelectElement>('#add-key')!.value).toBe('key-3');
+  });
+
+  it('closes authorized keys panel and ignores stale dialogs when serverId changes', async () => {
+    const { fixture, el, calls, dialog } = await setup({ role: Role.ADMIN });
+    byLabel(el, T.aktionSchluessel('deploy'))!.click();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="authorized-keys"]')).not.toBeNull();
+
+    const closeDelete = new Subject<DeleteUserChoice | undefined>();
+    dialog.open.mockImplementation((component: unknown) => {
+      if (component === DeleteUserDialog) {
+        return { closed: closeDelete.asObservable() };
+      }
+      return { closed: of(undefined) };
+    });
+
+    const removePromise = fixture.componentInstance.remove(
+      (fixture.componentInstance as unknown as { rows: () => never[] }).rows()[0],
+    );
+    fixture.componentRef.setInput('serverId', 'srv-2');
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="authorized-keys"]')).toBeNull();
+
+    closeDelete.next({ confirmName: 'ada', removeHome: false });
+    closeDelete.complete();
+    await removePromise;
+    await settle(fixture);
+    expect(calls.some((c) => 'delete' in c)).toBe(false);
   });
 });

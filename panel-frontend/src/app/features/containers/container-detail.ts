@@ -101,7 +101,7 @@ export function detailFacts(d: ContainerDetails, locale: string): ZSpecItem[] {
       </button>
       @if (details.error(); as err) {
         <z-alert status="danger" icon="error" [title]="T.ladeFehler">{{ errorText(err) }}</z-alert>
-      } @else if (details.hasValue() && details.value(); as d) {
+      } @else if (detail(); as d) {
         @if (d.privileged) {
           <z-alert status="warning" icon="gpp_maybe">{{ T.privilegiertWarnung }}</z-alert>
         }
@@ -217,21 +217,42 @@ export class ContainerDetail {
   });
   private readonly seen = new Set<string>();
 
-  protected readonly details = resource({
+  protected readonly details = resource<
+    {
+      readonly serverId: string;
+      readonly containerId: string;
+      readonly data: ContainerDetails | undefined;
+    },
+    { readonly serverId: string; readonly id: string; readonly rev: number }
+  >({
     params: () => ({ serverId: this.serverId(), id: this.containerId(), rev: this.revision() }),
-    loader: ({ params, abortSignal }) => this.api.inspect(params.serverId, params.id, abortSignal),
+    loader: async ({ params, abortSignal }) => ({
+      serverId: params.serverId,
+      containerId: params.id,
+      data: await this.api.inspect(params.serverId, params.id, abortSignal),
+    }),
+  });
+
+  protected readonly detail = computed(() => {
+    if (!this.details.hasValue()) {
+      return undefined;
+    }
+    const loaded = this.details.value();
+    return loaded.serverId === this.serverId() && loaded.containerId === this.containerId()
+      ? loaded.data
+      : undefined;
   });
 
   protected readonly name = computed(() => {
-    const c = this.details.hasValue() ? this.details.value()?.container : undefined;
+    const c = this.detail()?.container;
     return c?.name || this.containerName() || shortId(this.containerId());
   });
   protected readonly running = computed(() => {
-    const c = this.details.hasValue() ? this.details.value()?.container : undefined;
+    const c = this.detail()?.container;
     return c?.state.toLowerCase() === 'running';
   });
   protected readonly facts = computed(() => {
-    const d = this.details.hasValue() ? this.details.value() : undefined;
+    const d = this.detail();
     return d ? detailFacts(d, this.locale) : [];
   });
 

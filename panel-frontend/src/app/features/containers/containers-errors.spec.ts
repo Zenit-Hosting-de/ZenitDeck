@@ -29,4 +29,13 @@ describe('containersError', () => {
       expect(view.message).not.toBe('');
     });
   }
+
+  it('maps fresh MFA PermissionDenied to freshMfa instead of forbidden', () => {
+    const view = containersError(
+      new ConnectError('fresh second factor required: remove container', Code.PermissionDenied),
+    );
+    expect(view.kind).toBe('freshMfa');
+    expect(view.message).not.toBe(TEXTE.container.fehler.keineBerechtigung);
+    expect(view.message).toContain('zweiten Faktor');
+  });
 });

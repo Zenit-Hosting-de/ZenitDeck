@@ -116,6 +116,7 @@ export class TerminalPanel {
   private readonly loginPattern = new RegExp(this.settings.loginUserPattern);
 
   protected readonly T = TEXTE.terminal;
+  protected readonly cancelLabel = 'Abbrechen';
   protected readonly scrollback = this.settings.scrollbackLines;
   protected readonly resizeDebounceMs = this.settings.resizeDebounceMs;
   protected readonly maxSize = this.settings.maxSize;
@@ -196,6 +197,8 @@ export class TerminalPanel {
 
   private readonly endedAt = signal(0);
   private ticker: ReturnType<typeof setInterval> | undefined;
+  private connectAbort: AbortController | undefined;
+  private attempt = 0;
   private destroyed = false;
 
   constructor() {
@@ -220,6 +223,9 @@ export class TerminalPanel {
     });
     inject(DestroyRef).onDestroy(() => {
       this.destroyed = true;
+      this.attempt++;
+      this.connectAbort?.abort();
+      this.connectAbort = undefined;
       this.stopTicker();
       this.connection()?.close();
     });
@@ -230,6 +236,10 @@ export class TerminalPanel {
     if (this.requesting() || this.loginInvalid()) {
       return;
     }
+    this.connectAbort?.abort();
+    const abort = new AbortController();
+    this.connectAbort = abort;
+    const attempt = ++this.attempt;
     this.connection()?.close();
     this.connection.set(undefined);
     this.error.set(undefined);
@@ -249,13 +259,17 @@ export class TerminalPanel {
         cols: size.cols,
         rows: size.rows,
         output: (data) => term.write(data),
+        signal: abort.signal,
       });
-      if (this.destroyed) {
+      if (this.destroyed || this.attempt !== attempt || abort.signal.aborted) {
         conn.close();
         return;
       }
       this.connection.set(conn);
     } catch (err) {
+      if (this.destroyed || this.attempt !== attempt || abort.signal.aborted) {
+        return;
+      }
       if (err instanceof StepUpCanceledError) {
         this.canceled.set(true);
         return;
@@ -266,12 +280,20 @@ export class TerminalPanel {
           : terminalError(err);
       this.error.set(view);
     } finally {
-      this.requesting.set(false);
+      if (this.attempt === attempt) {
+        this.connectAbort = undefined;
+        this.requesting.set(false);
+      }
     }
   }
 
-  /** Ends the session cleanly. */
+  /** Ends the session cleanly or cancels an in-flight connection or handshake. */
   protected disconnect(): void {
+    this.attempt++;
+    this.connectAbort?.abort();
+    this.connectAbort = undefined;
+    this.requesting.set(false);
+    this.stopTicker();
     this.connection()?.close();
   }
 

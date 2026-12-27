@@ -93,4 +93,89 @@ describe('ApplyStatus', () => {
     expect(toast.success).toHaveBeenCalledWith(A.zurueckGestartet);
     fixture.destroy();
   });
+
+  it('does not restart polling or toast when destroyed while rollback is in flight', async () => {
+    let resolveRollback!: (value: { apply: FirewallApply }) => void;
+    let getCalls = 0;
+    const transport = createRouterTransport((router) =>
+      router.service(FirewallService, {
+        getApplyStatus: () => {
+          getCalls++;
+          return { apply: testApply() };
+        },
+        rollbackFirewall: () =>
+          new Promise<{ apply: FirewallApply }>((resolve) => {
+            resolveRollback = resolve;
+          }),
+      }),
+    );
+    const toast = { success: vi.fn(), error: vi.fn() };
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: CONNECT_TRANSPORT, useValue: transport },
+        { provide: ZToast, useValue: toast },
+        { provide: StepUp, useValue: { run: <T>(fn: () => Promise<T>) => fn() } },
+        { provide: FIREWALL_SETTINGS, useValue: { ...DEFAULT_FIREWALL_SETTINGS, statusPollMs: 40 } },
+      ],
+    });
+    const fixture = TestBed.createComponent(ApplyStatus);
+    fixture.componentRef.setInput('applyId', 'apply-1');
+    fixture.componentRef.setInput('serverId', 'srv-1');
+    fixture.componentRef.setInput('canWrite', true);
+    await settle(fixture);
+
+    find<HTMLButtonElement>(fixture.nativeElement as HTMLElement, '[data-testid="apply-rollback"]').click();
+    await settle(fixture, 2);
+    fixture.destroy();
+    const callsAfterDestroy = getCalls;
+
+    resolveRollback({ apply: testApply({ state: FirewallApplyState.ROLLED_BACK }) });
+    await wait(160);
+    expect(getCalls).toBe(callsAfterDestroy);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('ignores a stale rollback completion after applyId changes', async () => {
+    let resolveRollback!: (value: { apply: FirewallApply }) => void;
+    const transport = createRouterTransport((router) =>
+      router.service(FirewallService, {
+        getApplyStatus: (req) => ({
+          apply: testApply({ id: req.applyId, state: FirewallApplyState.APPLIED }),
+        }),
+        rollbackFirewall: () =>
+          new Promise<{ apply: FirewallApply }>((resolve) => {
+            resolveRollback = resolve;
+          }),
+      }),
+    );
+    const toast = { success: vi.fn(), error: vi.fn() };
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: CONNECT_TRANSPORT, useValue: transport },
+        { provide: ZToast, useValue: toast },
+        { provide: StepUp, useValue: { run: <T>(fn: () => Promise<T>) => fn() } },
+        { provide: FIREWALL_SETTINGS, useValue: { ...DEFAULT_FIREWALL_SETTINGS, statusPollMs: 500 } },
+      ],
+    });
+    const fixture = TestBed.createComponent(ApplyStatus);
+    fixture.componentRef.setInput('applyId', 'apply-1');
+    fixture.componentRef.setInput('serverId', 'srv-1');
+    fixture.componentRef.setInput('canWrite', true);
+    await settle(fixture);
+
+    find<HTMLButtonElement>(fixture.nativeElement as HTMLElement, '[data-testid="apply-rollback"]').click();
+    await settle(fixture, 2);
+    fixture.componentRef.setInput('applyId', 'apply-2');
+    await settle(fixture);
+
+    resolveRollback({ apply: testApply({ id: 'apply-1', state: FirewallApplyState.ROLLED_BACK }) });
+    await settle(fixture);
+    expect(find(fixture.nativeElement as HTMLElement, '[data-testid="apply-state"]').textContent).toContain(
+      A.zustand['applied'],
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
 });

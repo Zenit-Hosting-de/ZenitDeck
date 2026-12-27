@@ -217,4 +217,22 @@ describe('TerminalConnection', () => {
       vi.useRealTimers();
     }
   });
+  it('detaches handlers and does not start pings when closed before open', () => {
+    vi.useFakeTimers();
+    try {
+      const { conn, socket } = setup({ pingIntervalMs: 1000 });
+      conn.close();
+      expect(conn.state()).toBe('ended');
+      expect(conn.end()?.reason).toBe('client');
+      expect(socket.onopen).toBeNull();
+      expect(socket.onmessage).toBeNull();
+      expect(socket.onclose).toBeNull();
+      expect(socket.onerror).toBeNull();
+      socket.open();
+      vi.advanceTimersByTime(3000);
+      expect(socket.controls).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

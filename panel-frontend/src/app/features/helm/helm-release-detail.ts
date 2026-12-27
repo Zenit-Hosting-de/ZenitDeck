@@ -22,6 +22,7 @@ import type { GetHelmReleaseResponse } from '../../../gen/zenitdeck/api/v1/helm_
 import { formatDateTime, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { PhCodeEditor } from '../../placeholders/code-editor/code-editor';
+import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { HelmApi, type ReleaseRef } from './helm-api';
 import { helmError, helmErrorText } from './helm-errors';
 import { HelmJobDialog, type HelmJobDialogData } from './helm-job-dialog';
@@ -270,6 +271,7 @@ export class HelmReleaseDetail {
 
   private readonly api = inject(HelmApi);
   private readonly dialog = inject(ZDialog);
+  private readonly stepUp = inject(StepUp);
   private readonly toast = inject(ZToast);
   private readonly locale = inject(APP_SETTINGS).locale;
 
@@ -328,10 +330,12 @@ export class HelmReleaseDetail {
   async showValues(): Promise<void> {
     this.loadingValues.set(true);
     try {
-      const res = await this.api.getRelease(this.ref(), 0, true);
+      const res = await this.stepUp.run(() => this.api.getRelease(this.ref(), 0, true));
       this.values.set(res.valuesYaml);
     } catch (err) {
-      this.toast.error(helmErrorText(err), { title: this.T.werteFehler });
+      if (!(err instanceof StepUpCanceledError)) {
+        this.toast.error(helmErrorText(err), { title: this.T.werteFehler });
+      }
     } finally {
       this.loadingValues.set(false);
     }

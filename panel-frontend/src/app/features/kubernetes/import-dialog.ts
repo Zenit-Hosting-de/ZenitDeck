@@ -1,5 +1,6 @@
 import { DialogRef } from '@angular/cdk/dialog';
 import { Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormField, form, maxLength, pattern, required, submit } from '@angular/forms/signals';
 import { RouterLink } from '@angular/router';
 import {
@@ -113,7 +114,9 @@ export class ImportDialog {
 
   private readonly now = signal(new Date());
   private readonly tick = signal(0);
+  private readonly closed = signal(false);
   private timer: ReturnType<typeof setInterval> | undefined;
+  private destroyed = false;
 
   private readonly expiresAt = computed(() => toDate(this.created()?.expiresAt));
   private readonly expired = computed(() => {
@@ -140,12 +143,18 @@ export class ImportDialog {
   protected readonly poll = resource({
     params: () => {
       const created = this.created();
-      return created?.cluster && this.state() === 'waiting'
+      return !this.closed() && created?.cluster && this.state() === 'waiting'
         ? { id: created.cluster.id, tick: this.tick() }
         : undefined;
     },
     loader: async ({ params, abortSignal }) => {
+      if (this.destroyed || abortSignal.aborted) {
+        return false;
+      }
       const res = await this.api.getCluster(params.id, abortSignal);
+      if (this.destroyed || abortSignal.aborted) {
+        return false;
+      }
       this.cluster.set(res.cluster);
       return true;
     },
@@ -172,7 +181,8 @@ export class ImportDialog {
   });
 
   constructor() {
-    inject(DestroyRef).onDestroy(() => this.stopPolling());
+    inject(DestroyRef).onDestroy(() => this.terminate());
+    this.ref.closed?.pipe(takeUntilDestroyed()).subscribe(() => this.terminate());
   }
 
   protected create(event: Event): void {
@@ -186,23 +196,35 @@ export class ImportDialog {
         const res = await this.stepUp.run(() =>
           this.api.createImport(name.trim(), MODES[mode] ?? K8sAgentMode.FULL),
         );
+        if (this.destroyed) {
+          return;
+        }
         this.now.set(new Date());
         this.cluster.set(res.cluster);
         this.created.set(res);
         this.startPolling();
       } catch (err) {
-        if (!(err instanceof StepUpCanceledError)) {
+        if (!this.destroyed && !(err instanceof StepUpCanceledError)) {
           this.error.set(apiErrorText(err));
         }
       } finally {
-        this.busy.set(false);
+        if (!this.destroyed) {
+          this.busy.set(false);
+        }
       }
     });
   }
 
   private startPolling(): void {
     this.stopPolling();
+    if (this.destroyed) {
+      return;
+    }
     this.timer = setInterval(() => {
+      if (this.destroyed) {
+        this.stopPolling();
+        return;
+      }
       this.now.set(new Date());
       if (this.state() !== 'waiting') {
         this.stopPolling();
@@ -219,6 +241,12 @@ export class ImportDialog {
     }
   }
 
+  private terminate(): void {
+    this.destroyed = true;
+    this.closed.set(true);
+    this.stopPolling();
+  }
+
   protected copied(): void {
     this.toast.success(this.T.kopiert);
   }
@@ -228,7 +256,7 @@ export class ImportDialog {
   }
 
   protected close(): void {
-    this.stopPolling();
+    this.terminate();
     this.ref.close(this.created()?.cluster?.id);
   }
 }

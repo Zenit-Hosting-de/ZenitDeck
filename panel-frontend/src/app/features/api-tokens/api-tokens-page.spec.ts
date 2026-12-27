@@ -10,6 +10,7 @@ import { CONNECT_TRANSPORT } from '../../core/api/transport';
 import { SessionStore } from '../../core/auth/session-store';
 import { TEXTE } from '../../i18n/texte';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
+import { StepUpDialog } from '../../shared/step-up/step-up-dialog';
 import { testUser } from '../../testing/fixtures';
 import { buttonByText, settle, typeInto } from '../clusters/spec-helpers';
 import { API_TOKENS_SETTINGS, DEFAULT_API_TOKENS_SETTINGS } from './api-tokens-settings';
@@ -18,6 +19,10 @@ import { CreateTokenDialog } from './create-token-dialog';
 import { testToken } from './testing';
 
 const T = TEXTE.apiTokens;
+const FRESH_MFA = new ConnectError(
+  'fresh second factor required: verify your TOTP code again',
+  Code.PermissionDenied,
+);
 
 interface Options {
   role?: Role;
@@ -121,30 +126,48 @@ describe('ApiTokensPage', () => {
 });
 
 describe('CreateTokenDialog', () => {
-  async function setupDialog(stepUpRun?: (fn: () => Promise<unknown>) => Promise<unknown>) {
+  interface DialogOptions {
+    role?: Role;
+    stepUpRun?: (fn: () => Promise<unknown>) => Promise<unknown>;
+    useRealStepUp?: boolean;
+    stepUpResult?: boolean | undefined;
+    failFirstCreate?: ConnectError;
+  }
+
+  async function setupDialog(options: DialogOptions = {}) {
     const requests: Record<string, unknown>[] = [];
+    let attempt = 0;
     const transport = createRouterTransport((router) =>
       router.service(APITokenService, {
         createToken: (req) => {
+          attempt++;
           requests.push({ name: req.name, role: req.role, dangerous: req.dangerous });
+          if (attempt === 1 && options.failFirstCreate) {
+            throw options.failFirstCreate;
+          }
           return {
-            token: testToken({ name: req.name, dangerous: req.dangerous }),
+            token: testToken({ name: req.name, role: req.role, dangerous: req.dangerous }),
             secret: 'zdp_secretvalue',
           };
         },
       }),
     );
     const ref = { close: vi.fn() };
-    const stepUp = { run: vi.fn(stepUpRun ?? ((fn: () => Promise<unknown>) => fn())) };
+    const toast = { success: vi.fn(), error: vi.fn() };
+    const dialog = { open: vi.fn(() => ({ closed: of(options.stepUpResult) })) };
+    const stepUpMock = {
+      run: vi.fn(options.stepUpRun ?? ((fn: () => Promise<unknown>) => fn())),
+    };
     TestBed.configureTestingModule({
       providers: [
         { provide: CONNECT_TRANSPORT, useValue: transport },
         { provide: DialogRef, useValue: ref },
-        { provide: StepUp, useValue: stepUp },
-        { provide: ZToast, useValue: { success: vi.fn(), error: vi.fn() } },
+        { provide: ZDialog, useValue: dialog },
+        { provide: ZToast, useValue: toast },
+        ...(options.useRealStepUp ? [] : [{ provide: StepUp, useValue: stepUpMock }]),
       ],
     });
-    TestBed.inject(SessionStore).set(testUser(Role.OPERATOR));
+    TestBed.inject(SessionStore).set(testUser(options.role ?? Role.OPERATOR));
     const fixture = TestBed.createComponent(CreateTokenDialog);
     await settle(fixture);
     const el = fixture.nativeElement as HTMLElement;
@@ -152,7 +175,7 @@ describe('CreateTokenDialog', () => {
       el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
       await settle(fixture, 8);
     };
-    return { fixture, el, ref, stepUp, requests, submit };
+    return { fixture, el, ref, toast, dialog, stepUp: stepUpMock, requests, submit };
   }
 
   it('offers only roles up to the own one', async () => {
@@ -190,15 +213,60 @@ describe('CreateTokenDialog', () => {
     expect(ref.close).toHaveBeenCalledWith(true);
   });
 
-  it('stays on the form when the second factor is canceled', async () => {
-    const { el, ref, requests, submit } = await setupDialog(() =>
-      Promise.reject(new StepUpCanceledError()),
-    );
+  it('stays on the form without error alert or toast when the second factor is canceled', async () => {
+    const { el, ref, toast, requests, submit } = await setupDialog({
+      stepUpRun: () => Promise.reject(new StepUpCanceledError()),
+    });
     typeInto(el.querySelector<HTMLInputElement>('#api-token-name')!, 'deploy');
     await submit();
     expect(requests).toHaveLength(0);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(el.querySelector('z-alert[status="danger"]')).toBeNull();
     expect(el.querySelector('[data-testid="token-secret"]')).toBeNull();
     expect(el.querySelector('form')).not.toBeNull();
+    expect(ref.close).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'admin token', userRole: Role.ADMIN, wantRole: Role.ADMIN, dangerous: false },
+    { name: 'unspecified role token', userRole: Role.UNSPECIFIED, wantRole: Role.UNSPECIFIED, dangerous: false },
+    { name: 'dangerous operator token', userRole: Role.OPERATOR, wantRole: Role.OPERATOR, dangerous: true },
+  ])('retries $name after Step-Up MFA succeeds', async ({ userRole, wantRole, dangerous }) => {
+    const { fixture, el, dialog, toast, requests, submit } = await setupDialog({
+      role: userRole,
+      useRealStepUp: true,
+      stepUpResult: true,
+      failFirstCreate: FRESH_MFA,
+    });
+    typeInto(el.querySelector<HTMLInputElement>('#api-token-name')!, 'admin-cli');
+    if (dangerous) {
+      el.querySelector<HTMLInputElement>('[data-testid="api-token-dangerous"] input')!.click();
+      await settle(fixture);
+    }
+    await submit();
+    expect(dialog.open).toHaveBeenCalledWith(StepUpDialog);
+    expect(requests).toEqual([
+      { name: 'admin-cli', role: wantRole, dangerous },
+      { name: 'admin-cli', role: wantRole, dangerous },
+    ]);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(el.querySelector('[data-testid="token-secret"]')).not.toBeNull();
+  });
+
+  it('suppresses error alert and toast when Step-Up is canceled for an admin token', async () => {
+    const { el, ref, dialog, toast, requests, submit } = await setupDialog({
+      role: Role.ADMIN,
+      useRealStepUp: true,
+      stepUpResult: false,
+      failFirstCreate: FRESH_MFA,
+    });
+    typeInto(el.querySelector<HTMLInputElement>('#api-token-name')!, 'admin-cli');
+    await submit();
+    expect(dialog.open).toHaveBeenCalledWith(StepUpDialog);
+    expect(requests).toHaveLength(1);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(el.querySelector('z-alert[status="danger"]')).toBeNull();
+    expect(el.querySelector('[data-testid="token-secret"]')).toBeNull();
     expect(ref.close).not.toHaveBeenCalled();
   });
 });

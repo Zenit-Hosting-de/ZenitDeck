@@ -49,7 +49,8 @@ export function toCreateTokenParams(model: CreateTokenModel, now: Date): CreateT
 /**
  * Dialog "API-Token anlegen": name, role (at most the user's own), lifetime
  * and the "dangerous" flag (SECURITY.md 4.5: only such tokens pass checks
- * for a fresh second factor; creating one needs a fresh TOTP, which
+ * for a fresh second factor; creating a dangerous token or an admin token —
+ * including an unspecified role for an admin user — needs a fresh TOTP, which
  * {@link StepUp} asks for). After creation it shows the secret once with a
  * copy action. Closes with `true` once a token was created.
  */
@@ -199,7 +200,7 @@ export class CreateTokenDialog {
       this.error.set('');
       try {
         const params = toCreateTokenParams(this.model(), new Date());
-        // A dangerous token needs a fresh second factor (SECURITY.md 4.5).
+        // Dangerous and admin tokens (including unspecified role for admins) need a fresh second factor (SECURITY.md 4.5).
         this.result.set(await this.stepUp.run(() => this.api.create(params)));
       } catch (err) {
         if (!(err instanceof StepUpCanceledError)) {

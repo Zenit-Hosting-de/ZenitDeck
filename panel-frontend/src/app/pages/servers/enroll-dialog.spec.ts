@@ -137,6 +137,46 @@ describe('EnrollDialog registration status', () => {
     });
     await settle(() => expect(region().textContent).toContain(T.registriertTitel('db-02')));
   });
+
+  it('does not start polling if destroyed while token creation is in flight', async () => {
+    let resolveToken!: (value: ReturnType<typeof create<typeof CreateEnrollTokenResponseSchema>>) => void;
+    const tokenPromise = new Promise<ReturnType<typeof create<typeof CreateEnrollTokenResponseSchema>>>(
+      (resolve) => {
+        resolveToken = resolve;
+      },
+    );
+    const api = {
+      listServers: vi.fn(async () => [existing]),
+      createEnrollToken: vi.fn(() => tokenPromise),
+    };
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: ServerApi, useValue: api },
+        { provide: DialogRef, useValue: { close: vi.fn() } },
+        { provide: ZToast, useValue: { success: vi.fn(), error: vi.fn() } },
+        { provide: APP_SETTINGS, useValue: { ...DEFAULT_APP_SETTINGS, enrollRegistrationPollMs: POLL_MS } },
+      ],
+    });
+    const fixture = TestBed.createComponent(EnrollDialog);
+    await fixture.whenStable();
+    (fixture.nativeElement as HTMLElement).querySelector('form')!.dispatchEvent(new Event('submit'));
+    await fixture.whenStable();
+    const callsBeforeDestroy = api.listServers.mock.calls.length;
+
+    fixture.destroy();
+    resolveToken(
+      create(CreateEnrollTokenResponseSchema, {
+        token: 'tok-late',
+        installCommand: 'curl … | sh',
+        expiresAt: timestampFromDate(new Date(Date.now() + 3_600_000)),
+        ...RELEASE,
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5 * POLL_MS));
+    expect(api.listServers.mock.calls.length).toBe(callsBeforeDestroy);
+  });
 });
 
 describe('EnrollDialog verified install', () => {

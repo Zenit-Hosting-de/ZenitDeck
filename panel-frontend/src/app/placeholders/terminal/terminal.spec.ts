@@ -20,15 +20,57 @@ function render(inputs: Record<string, unknown> = {}) {
   return { fixture, el, screen, output, typed, resized, term: fixture.componentInstance };
 }
 
+function stubRaf() {
+  const queue = new Map<number, FrameRequestCallback>();
+  let nextId = 1;
+  const raf = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+    const id = nextId++;
+    queue.set(id, cb);
+    return id;
+  });
+  const caf = vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation((id) => {
+    queue.delete(id);
+  });
+  const flush = () => {
+    const pending = [...queue.values()];
+    queue.clear();
+    for (const cb of pending) {
+      cb(performance.now());
+    }
+  };
+  return { raf, caf, queue, flush };
+}
+
 describe('PhTerminal', () => {
-  it('renders written text and bytes, split UTF-8 included', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('renders written text and bytes, split UTF-8 included, batched in one frame', () => {
+    const frames = stubRaf();
     const { fixture, output, term } = render();
+    frames.raf.mockClear();
+    frames.caf.mockClear();
+    frames.queue.clear();
     term.write('root@web-01:~# ');
     const bytes = new TextEncoder().encode('ü\r\n');
     term.write(bytes.subarray(0, 1));
     term.write(bytes.subarray(1));
+    expect(frames.raf).toHaveBeenCalledTimes(1);
+    fixture.detectChanges();
+    expect(output()).toBe(' ');
+    frames.flush();
     fixture.detectChanges();
     expect(output()).toBe('root@web-01:~# ü\n ');
+  });
+
+  it('falls back to synchronous rendering when requestAnimationFrame is unavailable', () => {
+    vi.stubGlobal('requestAnimationFrame', undefined);
+    const { fixture, output, term } = render();
+    term.write('sync output');
+    fixture.detectChanges();
+    expect(output()).toBe('sync output ');
   });
 
   it('is a named log region with live announcements off', () => {
@@ -80,15 +122,31 @@ describe('PhTerminal', () => {
     expect(typed).toEqual([]);
   });
 
-  it('clear empties the screen; dispose ignores later writes', () => {
+  it('clear empties the screen and cancels pending frame; dispose ignores later writes', () => {
+    const frames = stubRaf();
     const { fixture, output, term } = render();
+    frames.raf.mockClear();
+    frames.caf.mockClear();
+    frames.queue.clear();
     term.write('abc');
+    const firstId = frames.raf.mock.results[0].value as number;
+    expect(frames.queue.has(firstId)).toBe(true);
     term.clear();
+    expect(frames.caf).toHaveBeenCalledTimes(1);
+    expect(frames.caf).toHaveBeenCalledWith(firstId);
+    expect(frames.queue.has(firstId)).toBe(false);
     term.write('x');
+    frames.flush();
     fixture.detectChanges();
     expect(output()).toBe('x ');
+    frames.raf.mockClear();
+    frames.caf.mockClear();
+    term.write('queued');
+    const queuedId = frames.raf.mock.results[0].value as number;
     term.dispose();
+    expect(frames.caf).toHaveBeenCalledWith(queuedId);
     term.write('later');
+    frames.flush();
     fixture.detectChanges();
     expect(output()).toBe(' ');
   });

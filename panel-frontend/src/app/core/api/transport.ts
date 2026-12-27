@@ -6,24 +6,47 @@ import { AuthRedirect } from '../auth/auth-redirect';
 import { isUnauthenticated } from './errors';
 
 /**
- * Interceptor that reports `Unauthenticated` errors of unary calls, so the
- * application can send the user back to the login page when the session
- * expired. Calls of the services in `ignoredServices` (the login flow itself)
- * are passed through unchanged, because there the error is the expected answer.
+ * Interceptor that reports `Unauthenticated` errors of unary and streaming
+ * calls (including errors raised mid-stream), so the application can send the
+ * user back to the login page when the session expired. Calls of the services
+ * in `ignoredServices` (the login flow itself) are passed through unchanged,
+ * because there the error is the expected answer.
  */
 export function unauthenticatedInterceptor(
   onUnauthenticated: () => void,
   ignoredServices: readonly string[],
 ): Interceptor {
   return (next) => async (req) => {
-    try {
-      return await next(req);
-    } catch (err) {
-      if (!ignoredServices.includes(req.service.typeName) && isUnauthenticated(err)) {
+    const ignored = ignoredServices.includes(req.service.typeName);
+    const reportIfUnauthenticated = (err: unknown): void => {
+      if (!ignored && isUnauthenticated(err)) {
         onUnauthenticated();
       }
+    };
+    let res: Awaited<ReturnType<typeof next>>;
+    try {
+      res = await next(req);
+    } catch (err) {
+      reportIfUnauthenticated(err);
       throw err;
     }
+    if (!res.stream || ignored) {
+      return res;
+    }
+    const source = res.message;
+    const message: typeof source = {
+      async *[Symbol.asyncIterator]() {
+        try {
+          for await (const item of source) {
+            yield item;
+          }
+        } catch (err) {
+          reportIfUnauthenticated(err);
+          throw err;
+        }
+      },
+    };
+    return { ...res, message };
   };
 }
 

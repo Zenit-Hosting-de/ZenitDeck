@@ -5,18 +5,33 @@ import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { JobEventKind, JobState, UpdateService } from '../../../gen/zenitdeck/api/v1/updates_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
+import { StepUpDialog } from '../../shared/step-up/step-up-dialog';
 import { JobProgress } from './job-progress';
 import { testEvent, testJob } from './testing';
 import { TEXTE } from '../../i18n/texte';
 
 const A = TEXTE.updates.auftrag;
+const FRESH = new ConnectError(
+  'fresh second factor required: verify your TOTP code again',
+  Code.PermissionDenied,
+);
 
 async function setup(
-  options: { finish?: boolean; cancelError?: ConnectError; canWrite?: boolean } = {},
+  options: {
+    finish?: boolean;
+    cancelError?: ConnectError;
+    cancelErrors?: ConnectError[];
+    stepUp?: boolean;
+    canWrite?: boolean;
+  } = {},
 ) {
   const calls: string[] = [];
+  const cancelErrors = [...(options.cancelErrors ?? (options.cancelError ? [options.cancelError] : []))];
   const toast = { success: vi.fn(), error: vi.fn() };
-  const dialog = { confirm: vi.fn(() => of(true)) };
+  const dialog = {
+    confirm: vi.fn(() => of(true)),
+    open: vi.fn(() => ({ closed: of(options.stepUp) })),
+  };
   const transport = createRouterTransport((router) =>
     router.service(UpdateService, {
       getJob: (req) => ({
@@ -24,8 +39,9 @@ async function setup(
       }),
       cancelJob: (req) => {
         calls.push(`cancel:${req.jobId}`);
-        if (options.cancelError) {
-          throw options.cancelError;
+        const err = cancelErrors.shift();
+        if (err) {
+          throw err;
         }
         return {
           job: testJob({
@@ -140,5 +156,25 @@ describe('JobProgress', () => {
       (b) => b.getAttribute('aria-label') === TEXTE.updates.auftrag.schliessen,
     );
     expect(close).toHaveLength(buttons);
+  });
+
+  it('asks for a fresh second factor when canceling requires Step-Up and retries once', async () => {
+    const { fixture, calls, dialog, toast } = await setup({ cancelErrors: [FRESH], stepUp: true });
+    await settle(fixture);
+    await fixture.componentInstance.cancel();
+    expect(dialog.open).toHaveBeenCalledWith(StepUpDialog);
+    expect(calls.filter((c) => c === 'cancel:job-7')).toHaveLength(2);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith(A.abgebrochen);
+  });
+
+  it('suppresses error toast when Step-Up is canceled during job cancel', async () => {
+    const { fixture, calls, dialog, toast } = await setup({ cancelErrors: [FRESH], stepUp: false });
+    await settle(fixture);
+    await fixture.componentInstance.cancel();
+    expect(dialog.open).toHaveBeenCalledWith(StepUpDialog);
+    expect(calls.filter((c) => c === 'cancel:job-7')).toHaveLength(1);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

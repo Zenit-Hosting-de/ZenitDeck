@@ -147,11 +147,39 @@
     <app-maintenance-toggle [serverId]="v.server.id" [serverName]="v.server.name" />
 
     <z-panel [title]="TZ.panelZertifikat" headingLevel="2">
-      @if (v.certificate.items.length > 0) {
-        <z-spec-list [items]="v.certificate.items" />
-      } @else {
-        <p class="z-muted body-sm">{{ TZ.keinZertifikat }}</p>
+      @if (isAdmin()) {
+        <button
+          zPanelActions
+          zBtn="danger"
+          size="sm"
+          type="button"
+          data-testid="revoke-agent-certs"
+          [loading]="revokingCerts()"
+          (click)="revokeCertificates()"
+        >
+          {{ TZ.widerrufen }}
+        </button>
       }
+      <div class="z-stack">
+        @if (certRevoked() !== undefined) {
+          <z-alert
+            status="warning"
+            icon="warning"
+            [title]="TZ.widerrufenHinweisTitel"
+            data-testid="certs-revoked-alert"
+          >
+            {{ TZ.widerrufenHinweisText(certRevoked()!) }}
+            <a zAlertAction zBtn="secondary" size="sm" routerLink="/servers">{{
+              TZ.zurServeruebersicht
+            }}</a>
+          </z-alert>
+        }
+        @if (v.certificate.items.length > 0) {
+          <z-spec-list [items]="v.certificate.items" />
+        } @else {
+          <p class="z-muted body-sm">{{ TZ.keinZertifikat }}</p>
+        }
+      </div>
     </z-panel>
 
     <z-panel [title]="T.panelLabels" headingLevel="2">

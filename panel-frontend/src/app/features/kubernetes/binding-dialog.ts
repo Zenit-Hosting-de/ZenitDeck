@@ -14,6 +14,7 @@ import {
   type ZOption,
 } from 'zenit-ui';
 import { fieldError } from '../../shared/forms';
+import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { apiErrorText } from '../rollouts/api-errors';
 import { KubernetesApi } from './kubernetes-api';
 import { KUBERNETES_SETTINGS } from './kubernetes-settings';
@@ -136,6 +137,7 @@ export class BindingDialog {
   private readonly data = inject<BindingDialogData>(DIALOG_DATA);
   private readonly ref = inject<DialogRef<boolean>>(DialogRef);
   private readonly api = inject(KubernetesApi);
+  private readonly stepUp = inject(StepUp);
   private readonly toast = inject(ZToast);
   private readonly settings = inject(KUBERNETES_SETTINGS);
 
@@ -190,13 +192,15 @@ export class BindingDialog {
       const m = this.model();
       const subjectKind = m.subjectKind === 'user' ? 'user' : 'role';
       try {
-        const res = await this.api.setRoleBinding({
-          clusterId: this.data.clusterId,
-          namespace: m.namespace.trim(),
-          subjectKind,
-          subject: subjectKind === 'user' ? m.username.trim() : m.role,
-          clusterRole: m.clusterRole.trim(),
-        });
+        const res = await this.stepUp.run(() =>
+          this.api.setRoleBinding({
+            clusterId: this.data.clusterId,
+            namespace: m.namespace.trim(),
+            subjectKind,
+            subject: subjectKind === 'user' ? m.username.trim() : m.role,
+            clusterRole: m.clusterRole.trim(),
+          }),
+        );
         if (res.reconcileError) {
           this.toast.warning(TEXTE.kubernetes.rbac.abgleichFehler(res.reconcileError));
         } else {
@@ -204,7 +208,9 @@ export class BindingDialog {
         }
         this.ref.close(true);
       } catch (err) {
-        this.error.set(apiErrorText(err));
+        if (!(err instanceof StepUpCanceledError)) {
+          this.error.set(apiErrorText(err));
+        }
       } finally {
         this.busy.set(false);
       }

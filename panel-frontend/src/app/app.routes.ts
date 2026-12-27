@@ -22,7 +22,7 @@ import { TEXTE } from './i18n/texte';
 import { NAV_AREAS } from './shell/navigation';
 
 /** Routes of the areas that come in a later phase. */
-const plannedRoutes: Routes = NAV_AREAS.filter((area) => area.planned).map((area) => ({
+const plannedRoutes: Routes = NAV_AREAS.filter((area) => area.planned && area.path !== 'audit').map((area) => ({
   path: area.path,
   title: `${area.label} · ${TEXTE.app.name}`,
   data: { area: area.label },
@@ -55,6 +55,11 @@ export const routes: Routes = [
       ...SERVICES_ROUTES,
       ...UPDATES_ROUTES,
       ...CONTAINERS_ROUTES,
+      {
+        path: 'audit',
+        title: `${TEXTE.audit.titel} · ${TEXTE.app.name}`,
+        loadComponent: () => import('./pages/audit/audit-page').then((m) => m.AuditPage),
+      },
       ...TERMINAL_ROUTES,
       ...CLUSTERS_ROUTES,
       ...ROLLOUTS_ROUTES,

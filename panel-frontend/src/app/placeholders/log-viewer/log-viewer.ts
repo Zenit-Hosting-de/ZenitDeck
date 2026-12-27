@@ -83,7 +83,12 @@ const BOTTOM_SLACK_PX = 4;
       (scroll)="onScroll()"
     >
       @for (line of lines(); track line.key) {
-        <div class="ph-log__line" [class]="'ph-log__line--' + line.status" data-testid="log-line">
+        <div
+          class="ph-log__line"
+          [class]="'ph-log__line--' + line.status"
+          [class.ph-log__line--no-unit]="!showUnit()"
+          data-testid="log-line"
+        >
           <time class="ph-log__time mono-sm z-subtle" [attr.datetime]="line.iso">{{ line.time }}</time>
           <z-badge class="ph-log__prio" [status]="line.status">{{ line.priority }}</z-badge>
           @if (showUnit()) {
@@ -123,6 +128,9 @@ const BOTTOM_SLACK_PX = 4;
       gap: var(--space-2);
       align-items: baseline;
       padding-block: calc(var(--space-1) / 2);
+    }
+    .ph-log__line--no-unit {
+      grid-template-columns: auto auto minmax(0, 1fr);
     }
     .ph-log__msg {
       white-space: pre-wrap;

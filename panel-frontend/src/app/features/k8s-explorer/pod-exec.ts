@@ -110,14 +110,8 @@ import { TEXTE } from '../../i18n/texte';
         </span>
         @if (status() === 'open' || status() === 'connecting') {
           <span><z-icon name="videocam" size="sm" /> {{ T.aufzeichnung }}</span>
-          <button
-            zBtn="secondary"
-            size="sm"
-            type="button"
-            [disabled]="status() !== 'open'"
-            (click)="disconnect()"
-          >
-            <z-icon name="link_off" />{{ T.trennen }}
+          <button zBtn="secondary" size="sm" type="button" (click)="disconnect()">
+            <z-icon name="link_off" />{{ status() === 'connecting' ? TX.abbrechen : T.trennen }}
           </button>
         }
       </div>
@@ -160,6 +154,7 @@ export class PodExec {
   private readonly terminal = viewChild.required(PhTerminal);
 
   protected readonly T = TEXTE.k8sExplorer.terminal;
+  protected readonly TX = TEXTE.k8sExplorer;
   protected readonly commandOptions: readonly ZComboOption[] = this.settings.commandOptions.map(
     (c) => ({ value: c, label: c }),
   );
@@ -209,6 +204,8 @@ export class PodExec {
   });
 
   private destroyed = false;
+  private connectSeq = 0;
+  private connectAbort: AbortController | undefined;
 
   constructor() {
     effect(() => {
@@ -225,6 +222,9 @@ export class PodExec {
     });
     inject(DestroyRef).onDestroy(() => {
       this.destroyed = true;
+      this.connectSeq++;
+      this.connectAbort?.abort();
+      this.connectAbort = undefined;
       this.connection()?.close();
     });
   }
@@ -236,6 +236,10 @@ export class PodExec {
     if (!args || this.requesting()) {
       return;
     }
+    const seq = ++this.connectSeq;
+    this.connectAbort?.abort();
+    const abort = new AbortController();
+    this.connectAbort = abort;
     this.connection()?.close();
     this.connection.set(undefined);
     this.error.set(undefined);
@@ -259,25 +263,36 @@ export class PodExec {
           },
           size.cols,
           size.rows,
+          abort.signal,
         ),
       );
+      if (this.destroyed || seq !== this.connectSeq || abort.signal.aborted) {
+        return;
+      }
       const url = terminalSocketUrl(
         this.location,
         ticket.websocketPath || this.terminalSettings.websocketPath,
         ticket.ticket,
       );
       const conn = new TerminalConnection(this.socketFactory, url, {
-        output: (data) => term.write(data),
+        output: (data) => {
+          if (!this.destroyed && seq === this.connectSeq) {
+            term.write(data);
+          }
+        },
         pingIntervalMs: this.terminalSettings.pingIntervalMs,
         maxSize: this.terminalSettings.maxSize,
       });
       conn.setInitialSize(size.cols, size.rows);
-      if (this.destroyed) {
+      if (this.destroyed || seq !== this.connectSeq || abort.signal.aborted) {
         conn.close();
         return;
       }
       this.connection.set(conn);
     } catch (err) {
+      if (this.destroyed || seq !== this.connectSeq || abort.signal.aborted) {
+        return;
+      }
       if (err instanceof StepUpCanceledError) {
         this.canceled.set(true);
       } else if (err instanceof Error && err.message.startsWith('invalid WebSocket path')) {
@@ -286,11 +301,22 @@ export class PodExec {
         this.error.set(explorerError(err));
       }
     } finally {
-      this.requesting.set(false);
+      if (seq === this.connectSeq) {
+        this.connectAbort = undefined;
+        if (!this.destroyed) {
+          this.requesting.set(false);
+        }
+      }
     }
   }
 
   protected disconnect(): void {
+    this.connectSeq++;
+    this.connectAbort?.abort();
+    this.connectAbort = undefined;
+    if (this.requesting()) {
+      this.requesting.set(false);
+    }
     this.connection()?.close();
   }
 }

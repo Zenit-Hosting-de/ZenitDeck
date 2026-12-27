@@ -3,7 +3,7 @@ import { form, FormField, pattern, required, submit } from '@angular/forms/signa
 import { Router } from '@angular/router';
 import { Code } from '@connectrpc/connect';
 import { ZAlert, ZButton, ZField, ZInput, ZPageHeader, ZPanel } from 'zenit-ui';
-import { errorCode, errorMessage } from '../../core/api/errors';
+import { errorCode, errorMessage, isSessionExpired } from '../../core/api/errors';
 import { REASON_EXPIRED } from '../../core/auth/auth-redirect';
 import { safeRedirect } from '../../core/auth/redirect';
 import { Session } from '../../core/auth/session';
@@ -78,10 +78,20 @@ export class Login {
   protected submitTotp(event: Event): void {
     event.preventDefault();
     void submit(this.totpForm, async () => {
-      await this.run(async () => {
-        await this.session.verifyTotp(this.totp().code);
-        await this.finish();
-      }, this.T.falscherCode);
+      await this.run(
+        async () => {
+          await this.session.verifyTotp(this.totp().code);
+          await this.finish();
+        },
+        this.T.falscherCode,
+        (err) => {
+          if (isSessionExpired(err)) {
+            this.back();
+            return this.APP.sitzungAbgelaufen;
+          }
+          return undefined;
+        },
+      );
     });
   }
 
@@ -93,13 +103,17 @@ export class Login {
     this.totpForm().reset({ code: '' });
   }
 
-  private async run(action: () => Promise<void>, rejectedText: string): Promise<void> {
+  private async run(
+    action: () => Promise<void>,
+    rejectedText: string,
+    onError?: (err: unknown) => string | undefined,
+  ): Promise<void> {
     this.busy.set(true);
     this.error.set('');
     try {
       await action();
     } catch (err) {
-      this.error.set(loginErrorText(err, rejectedText));
+      this.error.set(onError?.(err) ?? loginErrorText(err, rejectedText));
     } finally {
       this.busy.set(false);
     }
@@ -112,6 +126,9 @@ export class Login {
 
 /** Maps a login error to its sentence; `rejectedText` stands for wrong credentials or code. */
 export function loginErrorText(err: unknown, rejectedText: string): string {
+  if (isSessionExpired(err)) {
+    return TEXTE.app.sitzungAbgelaufen;
+  }
   switch (errorCode(err)) {
     case Code.Unauthenticated:
     case Code.InvalidArgument:

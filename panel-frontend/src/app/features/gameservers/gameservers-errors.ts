@@ -1,12 +1,25 @@
 import { Code } from '@connectrpc/connect';
-import { errorCode, errorDetail, errorMessage, isNetworkError } from '../../core/api/errors';
+import {
+  errorCode,
+  errorDetail,
+  errorMessage,
+  isFreshMfaRequired,
+  isNetworkError,
+} from '../../core/api/errors';
+import { StepUpCanceledError } from '../../shared/step-up/step-up';
 import { TEXTE } from '../../i18n/texte';
+
+const FRESH_MFA_MESSAGE =
+  'Für diese Aktion ist eine frische Bestätigung mit dem zweiten Faktor nötig. Versuche es erneut und gib den Einmalcode ein.';
+const STEP_UP_CANCELED_MESSAGE = 'Die Bestätigung mit dem zweiten Faktor wurde abgebrochen.';
 
 /** Why a gameserver call failed, as far as the UI distinguishes it. */
 export type GameserversErrorKind =
   | 'offline'
   | 'rejected'
   | 'forbidden'
+  | 'freshMfa'
+  | 'mfaCanceled'
   | 'invalid'
   | 'notFound'
   | 'conflict'
@@ -30,6 +43,9 @@ export interface GameserversErrorView {
  * port or version conflict, `ResourceExhausted` = limit.
  */
 export function gameserversError(err: unknown): GameserversErrorView {
+  if (err instanceof StepUpCanceledError) {
+    return { kind: 'mfaCanceled', message: STEP_UP_CANCELED_MESSAGE, detail: '' };
+  }
   const detail = errorDetail(err);
   const F = TEXTE.gameserver.fehler;
   if (isNetworkError(err)) {
@@ -45,7 +61,9 @@ export function gameserversError(err: unknown): GameserversErrorView {
     case Code.FailedPrecondition:
       return { kind: 'rejected', message: F.abgelehnt, detail };
     case Code.PermissionDenied:
-      return { kind: 'forbidden', message: F.keineBerechtigung, detail };
+      return isFreshMfaRequired(err)
+        ? { kind: 'freshMfa', message: FRESH_MFA_MESSAGE, detail }
+        : { kind: 'forbidden', message: F.keineBerechtigung, detail };
     case Code.InvalidArgument:
       return { kind: 'invalid', message: F.ungueltig, detail };
     case Code.NotFound:

@@ -1,4 +1,13 @@
-import { Component, DestroyRef, computed, inject, input, resource, signal } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  input,
+  linkedSignal,
+  resource,
+  signal,
+} from '@angular/core';
 import { FormField, debounce, form, maxLength } from '@angular/forms/signals';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -106,10 +115,19 @@ export class AccountsTab {
   });
 
   /** User whose keys are shown below the table. */
-  protected readonly keysUser = signal<string | undefined>(undefined);
+  protected readonly keysUser = linkedSignal<string, string | undefined>({
+    source: this.serverId,
+    computation: () => undefined,
+  });
   /** Name of the user an action is running for. */
-  protected readonly busyUser = signal<string | undefined>(undefined);
-  protected readonly creating = signal(false);
+  protected readonly busyUser = linkedSignal<string, string | undefined>({
+    source: this.serverId,
+    computation: () => undefined,
+  });
+  protected readonly creating = linkedSignal<string, boolean>({
+    source: this.serverId,
+    computation: () => false,
+  });
 
   protected readonly users = resource({
     params: () => ({ serverId: this.serverId(), includeSystem: this.includeSystem() }),
@@ -172,40 +190,60 @@ export class AccountsTab {
 
   /** Opens the create dialog and creates the user. */
   async create(): Promise<void> {
+    const serverId = this.serverId();
     this.creating.set(true);
-    const groups = await this.loadGroups();
+    const groups = await this.loadGroups(serverId);
+    if (serverId !== this.serverId()) {
+      return;
+    }
     this.creating.set(false);
     const result = await this.openUserDialog({
       mode: 'create',
       serverName: this.serverName(),
       groups,
     });
-    if (result?.kind !== 'create') {
+    if (result?.kind !== 'create' || serverId !== this.serverId()) {
       return;
     }
     const params = result.params;
     this.creating.set(true);
     try {
-      await this.stepUp.run(() => this.api.createUser(this.serverId(), params));
+      await this.stepUp.run(() => this.api.createUser(serverId, params));
+      if (serverId !== this.serverId()) {
+        return;
+      }
       this.toast.success(TEXTE.accounts.angelegt(params.name));
       this.users.reload();
     } catch (err) {
-      this.toast.error(accountsError(err).message, { title: TEXTE.accounts.anlegenFehler });
+      if (serverId === this.serverId()) {
+        this.toast.error(accountsError(err).message, { title: TEXTE.accounts.anlegenFehler });
+      }
     } finally {
-      this.creating.set(false);
+      if (serverId === this.serverId()) {
+        this.creating.set(false);
+      }
     }
   }
 
   /** Opens the edit dialog and sends the changes (modify, then sudo). */
   async edit(row: UserRow): Promise<void> {
+    const serverId = this.serverId();
     this.busyUser.set(row.name);
+    let reload = false;
     try {
+      const groups = await this.loadGroups(serverId);
+      if (serverId !== this.serverId()) {
+        return;
+      }
       const result = await this.openUserDialog({
         mode: 'edit',
         serverName: this.serverName(),
         user: row.user,
-        groups: await this.loadGroups(),
+        groups,
       });
+      if (serverId !== this.serverId()) {
+        return;
+      }
       if (result === null) {
         this.toast.info(TEXTE.accounts.keineAenderung);
         return;
@@ -213,53 +251,74 @@ export class AccountsTab {
       if (result?.kind !== 'edit') {
         return;
       }
-      const serverId = this.serverId();
+      reload = true;
       const modify = result.modify;
       if (modify) {
         try {
           await this.stepUp.run(() => this.api.modifyUser(serverId, modify));
         } catch (err) {
-          this.toast.error(accountsError(err).message, { title: TEXTE.accounts.speichernFehler });
+          if (serverId === this.serverId()) {
+            this.toast.error(accountsError(err).message, { title: TEXTE.accounts.speichernFehler });
+          }
           return;
         }
+      }
+      if (serverId !== this.serverId()) {
+        return;
       }
       const sudo = result.sudo;
       if (sudo !== undefined) {
         try {
           await this.stepUp.run(() => this.api.setSudo(serverId, row.name, sudo));
         } catch (err) {
-          this.toast.error(accountsError(err).message, { title: TEXTE.accounts.sudoFehler });
+          if (serverId === this.serverId()) {
+            this.toast.error(accountsError(err).message, { title: TEXTE.accounts.sudoFehler });
+          }
           return;
         }
       }
-      this.toast.success(TEXTE.accounts.gespeichert(row.name));
+      if (serverId === this.serverId()) {
+        this.toast.success(TEXTE.accounts.gespeichert(row.name));
+      }
     } finally {
-      this.busyUser.set(undefined);
-      this.users.reload();
+      if (serverId === this.serverId()) {
+        this.busyUser.set(undefined);
+        if (reload) {
+          this.users.reload();
+        }
+      }
     }
   }
 
   /** Asks for the typed name and deletes the user (fresh second factor). */
   async remove(row: UserRow): Promise<void> {
+    const serverId = this.serverId();
     const ref = this.dialog.open<DeleteUserChoice>(DeleteUserDialog, { data: { name: row.name } });
     const choice = await firstValueFrom(ref.closed, { defaultValue: undefined });
-    if (!choice) {
+    if (!choice || serverId !== this.serverId()) {
       return;
     }
     this.busyUser.set(row.name);
     try {
       await this.stepUp.run(() =>
-        this.api.deleteUser(this.serverId(), row.name, choice.confirmName, choice.removeHome),
+        this.api.deleteUser(serverId, row.name, choice.confirmName, choice.removeHome),
       );
+      if (serverId !== this.serverId()) {
+        return;
+      }
       this.toast.success(TEXTE.accounts.geloescht(row.name));
       if (this.keysUser() === row.name) {
         this.keysUser.set(undefined);
       }
       this.users.reload();
     } catch (err) {
-      this.toast.error(accountsError(err).message, { title: TEXTE.accounts.loeschenFehler });
+      if (serverId === this.serverId()) {
+        this.toast.error(accountsError(err).message, { title: TEXTE.accounts.loeschenFehler });
+      }
     } finally {
-      this.busyUser.set(undefined);
+      if (serverId === this.serverId()) {
+        this.busyUser.set(undefined);
+      }
     }
   }
 
@@ -274,9 +333,9 @@ export class AccountsTab {
   }
 
   /** All groups of the server (system groups included: sudo, docker, adm …); `undefined` on failure. */
-  private async loadGroups(): Promise<ServerGroup[] | undefined> {
+  private async loadGroups(serverId: string): Promise<ServerGroup[] | undefined> {
     try {
-      return await this.api.listGroups(this.serverId(), true);
+      return await this.api.listGroups(serverId, true);
     } catch {
       return undefined;
     }

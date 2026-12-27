@@ -59,9 +59,17 @@ describe('PhLogViewer', () => {
     const { el, fixture } = render({ entries: [], emptyText: 'Nichts da' });
     expect(el.textContent).toContain('Nichts da');
     fixture.componentRef.setInput('entries', [entry(1)]);
+    fixture.detectChanges();
+    const withUnit = el.querySelector('[data-testid="log-line"]')!;
+    expect(withUnit.classList.contains('ph-log__line')).toBe(true);
+    expect(withUnit.classList.contains('ph-log__line--no-unit')).toBe(false);
     fixture.componentRef.setInput('showUnit', false);
     fixture.detectChanges();
     expect(el.querySelector('.ph-log__unit')).toBeNull();
+    const withoutUnit = el.querySelector('[data-testid="log-line"]')!;
+    expect(withoutUnit.classList.contains('ph-log__line')).toBe(true);
+    expect(withoutUnit.classList.contains('ph-log__line--neutral')).toBe(true);
+    expect(withoutUnit.classList.contains('ph-log__line--no-unit')).toBe(true);
   });
 
   it('uses custom priority names', () => {

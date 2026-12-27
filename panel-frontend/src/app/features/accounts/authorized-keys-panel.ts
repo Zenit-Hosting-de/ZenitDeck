@@ -22,6 +22,7 @@ import { formatDateTime, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { ClustersApi } from '../clusters/clusters-api';
 import { SshKeysApi } from '../ssh-keys/ssh-keys-api';
+import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { AccountsApi } from './accounts-api';
 import { accountsError } from './accounts-errors';
 import {
@@ -289,6 +290,7 @@ export class AuthorizedKeysPanel {
   private readonly clustersApi = inject(ClustersApi);
   private readonly dialog = inject(ZDialog);
   private readonly toast = inject(ZToast);
+  private readonly stepUp = inject(StepUp);
   private readonly locale = inject(APP_SETTINGS).locale;
 
   protected readonly T = TEXTE.accounts;
@@ -351,12 +353,16 @@ export class AuthorizedKeysPanel {
     if (!keyId) {
       return;
     }
-    await this.save(withKey(serverLevelKeys(this.managedRows()), keyId));
-    this.selectedKey.set('');
+    const saved = await this.save(withKey(serverLevelKeys(this.managedRows()), keyId));
+    if (saved && this.selectedKey() === keyId) {
+      this.selectedKey.set('');
+    }
   }
 
   /** Removes a server-level key after a confirmation. */
   async remove(row: ManagedKeyRow): Promise<void> {
+    const serverId = this.serverId();
+    const user = this.user();
     const confirmed = await firstValueFrom(
       this.dialog.confirm({
         title: this.K.entfernenTitel(row.name),
@@ -367,7 +373,7 @@ export class AuthorizedKeysPanel {
       }),
       { defaultValue: false },
     );
-    if (confirmed) {
+    if (confirmed && serverId === this.serverId() && user === this.user()) {
       await this.save(withoutKey(serverLevelKeys(this.managedRows()), row));
     }
   }
@@ -377,15 +383,17 @@ export class AuthorizedKeysPanel {
     await this.save(serverLevelKeys(this.managedRows()));
   }
 
-  private async save(next: ServerLevelKeys): Promise<void> {
+  private async save(next: ServerLevelKeys): Promise<boolean> {
+    const serverId = this.serverId();
+    const user = this.user();
     this.saving.set(true);
     try {
-      const res = await this.api.setAuthorizedKeys(
-        this.serverId(),
-        this.user(),
-        next.keyIds,
-        next.inlineKeys,
+      const res = await this.stepUp.run(() =>
+        this.api.setAuthorizedKeys(serverId, user, next.keyIds, next.inlineKeys),
       );
+      if (serverId !== this.serverId() || user !== this.user()) {
+        return false;
+      }
       if (res.applied) {
         this.toast.success(this.K.gespeichert);
       } else {
@@ -395,10 +403,16 @@ export class AuthorizedKeysPanel {
       }
       this.keys.reload();
       this.changed.emit();
+      return true;
     } catch (err) {
-      this.toast.error(accountsError(err).message, { title: this.K.speichernFehler });
+      if (!(err instanceof StepUpCanceledError) && serverId === this.serverId() && user === this.user()) {
+        this.toast.error(accountsError(err).message, { title: this.K.speichernFehler });
+      }
+      return false;
     } finally {
-      this.saving.set(false);
+      if (serverId === this.serverId() && user === this.user()) {
+        this.saving.set(false);
+      }
     }
   }
 }

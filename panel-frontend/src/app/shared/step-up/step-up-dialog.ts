@@ -3,7 +3,8 @@ import { Component, inject, signal } from '@angular/core';
 import { FormField, form, pattern, required, submit, validate } from '@angular/forms/signals';
 import { Code } from '@connectrpc/connect';
 import { ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput } from 'zenit-ui';
-import { errorCode, errorMessage } from '../../core/api/errors';
+import { errorCode, errorMessage, isSessionExpired } from '../../core/api/errors';
+import { AuthRedirect } from '../../core/auth/auth-redirect';
 import { Session } from '../../core/auth/session';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { TEXTE } from '../../i18n/texte';
@@ -19,7 +20,8 @@ export interface StepUpModel {
  * (AuthService.VerifyTotp refreshes the time of the last second factor,
  * SECURITY 4.5/4.6). Closes with `true` once verified; Escape, the backdrop
  * and "Abbrechen" close it without a result. A rejected code is shown at the
- * field and keeps the dialog open; other failures appear as an alert.
+ * field and keeps the dialog open; an expired session closes the dialog and
+ * redirects to login; other failures appear as an alert.
  */
 @Component({
   selector: 'app-step-up-dialog',
@@ -55,6 +57,7 @@ export interface StepUpModel {
 export class StepUpDialog {
   private readonly ref = inject<DialogRef<boolean>>(DialogRef);
   private readonly session = inject(Session);
+  private readonly redirect = inject(AuthRedirect);
   private readonly codePattern = new RegExp(inject(APP_SETTINGS).totpPattern);
 
   protected readonly T = TEXTE.stepUp;
@@ -92,6 +95,11 @@ export class StepUpDialog {
         await this.session.verifyTotp(code);
         this.ref.close(true);
       } catch (err) {
+        if (isSessionExpired(err)) {
+          this.ref.close(false);
+          this.redirect.sessionExpired();
+          return;
+        }
         const status = errorCode(err);
         if (status === Code.Unauthenticated || status === Code.InvalidArgument) {
           this.rejectedCode.set(this.model().code);

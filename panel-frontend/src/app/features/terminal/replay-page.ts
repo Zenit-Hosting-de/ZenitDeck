@@ -1,5 +1,6 @@
 import {
   Component,
+  DOCUMENT,
   DestroyRef,
   computed,
   effect,
@@ -37,6 +38,8 @@ import { RecordingTooLargeError, TerminalApi } from './terminal-api';
 import { terminalError } from './terminal-errors';
 import { TERMINAL_SETTINGS } from './terminal-settings';
 import { TEXTE } from '../../i18n/texte';
+
+const DOWNLOAD_REVOKE_DELAY_MS = 60_000;
 
 /**
  * Replay of a recorded terminal session (`audit/terminal-sessions/:sessionId`,
@@ -95,10 +98,16 @@ import { TEXTE } from '../../i18n/texte';
         [attr.aria-label]="loading() ? W.laedt : null"
       >
         <ng-container zPanelActions>
-          @if (downloadUrl(); as url) {
-            <a zBtn="ghost" size="sm" [href]="url" [attr.download]="fileName()">
+          @if (recordingBlob()) {
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              data-testid="replay-download"
+              (click)="download()"
+            >
               <z-icon name="download" />{{ W.herunterladen }}
-            </a>
+            </button>
           }
         </ng-container>
         <div class="z-stack">
@@ -145,6 +154,7 @@ export class TerminalReplayPage {
   /** Session id from the route. */
   readonly sessionId = input.required<string>();
 
+  private readonly doc = inject(DOCUMENT);
   private readonly api = inject(TerminalApi);
   private readonly stepUp = inject(StepUp);
   private readonly settings = inject(TERMINAL_SETTINGS);
@@ -164,7 +174,7 @@ export class TerminalReplayPage {
   protected readonly error = signal('');
   protected readonly cast = signal<Asciicast | undefined>(undefined);
   protected readonly player = signal<AsciicastPlayer | undefined>(undefined);
-  protected readonly downloadUrl = signal('');
+  protected readonly recordingBlob = signal<Blob | undefined>(undefined);
   protected readonly marker = signal('');
   protected readonly speed = signal(String(this.settings.replaySpeeds[0] ?? 1));
 
@@ -229,9 +239,7 @@ export class TerminalReplayPage {
       }
       const cast = parseAsciicast(new TextDecoder().decode(data));
       this.cast.set(cast);
-      this.downloadUrl.set(
-        URL.createObjectURL(new Blob([data], { type: 'application/x-asciicast' })),
-      );
+      this.recordingBlob.set(new Blob([data], { type: 'application/x-asciicast' }));
       const term = this.terminal();
       const player = new AsciicastPlayer(
         cast,
@@ -280,15 +288,32 @@ export class TerminalReplayPage {
     this.player()?.restart();
   }
 
+  protected download(): void {
+    const blob = this.recordingBlob();
+    if (!blob) {
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    let link: HTMLAnchorElement | undefined;
+    try {
+      link = this.doc.createElement('a');
+      link.href = url;
+      link.download = this.fileName();
+      link.rel = 'noopener';
+      link.style.display = 'none';
+      this.doc.body.appendChild(link);
+      link.click();
+    } finally {
+      link?.remove();
+      setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_REVOKE_DELAY_MS);
+    }
+  }
+
   private cleanup(): void {
     this.controller?.abort();
     this.player()?.dispose();
     this.player.set(undefined);
     this.cast.set(undefined);
-    const url = this.downloadUrl();
-    if (url) {
-      URL.revokeObjectURL(url);
-      this.downloadUrl.set('');
-    }
+    this.recordingBlob.set(undefined);
   }
 }

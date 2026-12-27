@@ -52,8 +52,14 @@ export class ContainerStreamClient {
     params: ExecTicketParams,
     output: (data: Uint8Array) => void,
     maxSize: number,
+    signal?: AbortSignal,
   ): Promise<ContainerStream> {
-    const ticket = await this.stepUp.run(() => this.api.execTicket(serverId, containerId, params));
+    const ticket = await this.stepUp.run(() =>
+      this.api.execTicket(serverId, containerId, params, signal),
+    );
+    if (signal?.aborted) {
+      throw new DOMException('aborted', 'AbortError');
+    }
     const url = terminalSocketUrl(
       this.location,
       ticket.path || this.settings.streams.execPath,

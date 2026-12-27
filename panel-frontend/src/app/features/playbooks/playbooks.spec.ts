@@ -8,11 +8,12 @@ import { Role } from '../../../gen/zenitdeck/api/v1/auth_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
 import { Session } from '../../core/auth/session';
 import { PlaybookEditor } from './playbook-editor';
+import { PlaybooksApi } from './playbooks-api';
 import { PlaybooksPage } from './playbooks-page';
 import { PLAYBOOKS_SETTINGS, DEFAULT_PLAYBOOKS_SETTINGS } from './playbooks-settings';
 import { PlaybookRunDetail, groupSteps } from './run-detail';
 import { PlaybookRunWizard } from './run-wizard';
-import { newCalls, playbooksTransport } from './testing';
+import { TEST_DEFINITION, newCalls, playbooksTransport, testPlaybook } from './testing';
 import { TEXTE } from '../../i18n/texte';
 
 const T = TEXTE.playbooks;
@@ -125,6 +126,39 @@ describe('PlaybookEditor', () => {
     expect(q<HTMLInputElement>(el, 'def-name').value).toBe('demo-kopie');
     expect(el.querySelector('[data-testid="editor-save"]')).not.toBeNull();
   });
+
+  it('ignores a stale playbook response after the route id changes and resets for new', async () => {
+    setup();
+    const api = TestBed.inject(PlaybooksApi);
+    const firstDef = JSON.stringify({ ...JSON.parse(TEST_DEFINITION), name: 'first', title: 'Erstes' });
+    const secondDef = JSON.stringify({ ...JSON.parse(TEST_DEFINITION), name: 'second', title: 'Zweites' });
+    let resolveFirst!: (value: ReturnType<typeof testPlaybook>) => void;
+    vi.spyOn(api, 'getPlaybook').mockImplementation((id) => {
+      if (id === 'pb-1') {
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve(testPlaybook({ id: 'pb-b', name: 'second', title: 'Zweites', definitionJson: secondDef }));
+    });
+
+    const fixture = TestBed.createComponent(PlaybookEditor);
+    fixture.componentRef.setInput('id', 'pb-1');
+    await settle(fixture, 2);
+    fixture.componentRef.setInput('id', 'pb-b');
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(q<HTMLInputElement>(el, 'def-title').value).toBe('Zweites');
+
+    resolveFirst(testPlaybook({ id: 'pb-1', name: 'first', title: 'Erstes', definitionJson: firstDef }));
+    await settle(fixture);
+    expect(q<HTMLInputElement>(el, 'def-title').value).toBe('Zweites');
+
+    fixture.componentRef.setInput('id', '');
+    await settle(fixture);
+    expect(q<HTMLInputElement>(el, 'def-title').value).toBe('');
+    expect(el.querySelector('[data-testid="editor-save"]')).not.toBeNull();
+  });
 });
 
 describe('PlaybookRunWizard', () => {
@@ -204,6 +238,33 @@ describe('PlaybookRunWizard', () => {
     expect(dialog.open).toHaveBeenCalledTimes(1);
     expect(calls.runs.length).toBe(2);
     expect(el.querySelector('[data-testid="progress"]')).not.toBeNull();
+    fixture.destroy();
+  });
+
+  it('ignores a stale load response after the route id changes', async () => {
+    setup(Role.OPERATOR);
+    const api = TestBed.inject(PlaybooksApi);
+    let resolveFirst!: (value: ReturnType<typeof testPlaybook>) => void;
+    vi.spyOn(api, 'getPlaybook').mockImplementation((id) => {
+      if (id === 'pb-1') {
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve(testPlaybook({ id: 'pb-b', title: 'Zweites' }));
+    });
+
+    const fixture = TestBed.createComponent(PlaybookRunWizard);
+    fixture.componentRef.setInput('id', 'pb-1');
+    await settle(fixture, 2);
+    fixture.componentRef.setInput('id', 'pb-b');
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('h1')?.textContent).toContain('Zweites');
+
+    resolveFirst(testPlaybook({ id: 'pb-1', title: 'Erstes' }));
+    await settle(fixture);
+    expect(el.querySelector('h1')?.textContent).toContain('Zweites');
     fixture.destroy();
   });
 });

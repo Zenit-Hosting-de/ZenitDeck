@@ -26,5 +26,5 @@ export const NAV_AREAS: readonly NavArea[] = [
   { path: 'helm', label: TEXTE.navigation.helm, planned: false },
   { path: 'alerts', label: TEXTE.navigation.alarme, planned: false },
   { path: 'api-tokens', label: TEXTE.navigation.apiTokens, planned: false },
-  { path: 'audit', label: TEXTE.navigation.audit, planned: true },
+  { path: 'audit', label: TEXTE.navigation.audit, planned: false },
 ];

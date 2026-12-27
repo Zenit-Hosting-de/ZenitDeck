@@ -22,6 +22,8 @@ export interface OpenParams {
   readonly rows: number;
   /** PTY output. */
   readonly output: (data: Uint8Array) => void;
+  /** Optional signal to cancel the ticket request before opening the socket. */
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -44,9 +46,13 @@ export class TerminalClient {
     const max = this.settings.maxSize;
     const cols = clamp(params.cols, max) || this.settings.defaultCols;
     const rows = clamp(params.rows, max) || this.settings.defaultRows;
-    const ticket = await this.stepUp.run(() =>
-      this.api.createTicket({ serverId: params.serverId, loginUser: params.loginUser, cols, rows }),
-    );
+    const ticket = await this.stepUp.run(() => {
+      const req = { serverId: params.serverId, loginUser: params.loginUser, cols, rows };
+      return params.signal ? this.api.createTicket(req, params.signal) : this.api.createTicket(req);
+    });
+    if (params.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
     const url = terminalSocketUrl(
       this.location,
       ticket.websocketPath || this.settings.websocketPath,

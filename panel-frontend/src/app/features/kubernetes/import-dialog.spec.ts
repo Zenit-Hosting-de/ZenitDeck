@@ -2,6 +2,7 @@ import { DialogRef } from '@angular/cdk/dialog';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
+import { Subject } from 'rxjs';
 import { ZToast } from 'zenit-ui';
 import {
   K8sAgentMode,
@@ -58,7 +59,7 @@ async function setup(opts: { failCreate?: boolean; expiresAt?: string } = {}) {
       },
     }),
   );
-  const ref = { close: vi.fn() };
+  const ref = { close: vi.fn(), closed: new Subject<string | undefined>() };
   const toast = { success: vi.fn(), error: vi.fn() };
   const stepUp = { run: vi.fn(<R>(action: () => Promise<R>) => action()) };
   TestBed.configureTestingModule({
@@ -176,5 +177,41 @@ describe('ImportDialog', () => {
     expect(requests).toEqual([]);
     expect(text(el)).not.toContain(T.fehler);
     expect(el.querySelector('#k8s-import-name')).not.toBeNull();
+  });
+
+  it('stops polling when destroyed or closed externally', async () => {
+    const { el, fixture, submitForm, polls, ref } = await setup();
+    typeInto(el.querySelector<HTMLInputElement>('#k8s-import-name')!, 'edge');
+    await settle(fixture);
+    await submitForm();
+    await new Promise((r) => setTimeout(r, 30));
+    const beforeClose = polls();
+    expect(beforeClose).toBeGreaterThan(0);
+
+    ref.closed.next(undefined);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(polls()).toBe(beforeClose);
+    fixture.destroy();
+  });
+
+  it('does not start polling if createImport resolves after destroy', async () => {
+    const { el, fixture, submitForm, polls, stepUp } = await setup();
+    let resolveCreate!: (v: unknown) => void;
+    stepUp.run.mockReturnValue(new Promise<unknown>((r) => (resolveCreate = r)) as Promise<never>);
+
+    typeInto(el.querySelector<HTMLInputElement>('#k8s-import-name')!, 'edge');
+    await settle(fixture);
+    await submitForm();
+
+    fixture.destroy();
+    resolveCreate({
+      cluster: pending,
+      token: 'zdi_x',
+      expiresAt: ts(new Date(Date.now() + 3_600_000).toISOString()),
+      manifestUrl: 'https://deck.example.org/import/zdi_x.yaml',
+      kubectlCommand: 'kubectl apply -f https://deck.example.org/import/zdi_x.yaml',
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(polls()).toBe(0);
   });
 });

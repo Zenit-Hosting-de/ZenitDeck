@@ -34,6 +34,7 @@ import { JobState } from '../../../gen/zenitdeck/api/v1/updates_pb';
 import { Session } from '../../core/auth/session';
 import { formatDateTime, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { JobProgress } from '../updates/job-progress';
 import { DeleteGameserverDialog, type DeleteGameserverChoice } from './delete-dialog';
 import { GameserverConsole } from './gameserver-console';
@@ -56,6 +57,42 @@ import { GAMESERVERS_SETTINGS } from './gameservers-settings';
 import { SettingsForm } from './settings-form';
 import { UpdateGameDialog, type UpdateGameChoice } from './update-dialog';
 import { TEXTE } from '../../i18n/texte';
+
+interface LoadedInstance {
+  readonly requestId: string;
+  readonly instance: GameserverInstance | undefined;
+}
+
+interface SettingsBaseline {
+  readonly id: string;
+  readonly version: number;
+  readonly values: Record<string, string>;
+}
+
+interface SettingsFormState {
+  readonly id: string;
+  readonly version: number;
+  readonly base: Record<string, string>;
+  readonly values: Record<string, string>;
+  readonly resetKeys: ReadonlySet<string>;
+}
+
+function sameValues(
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const k of keys) {
+    if ((a[k] ?? '') !== (b[k] ?? '')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isFormDirty(state: SettingsFormState): boolean {
+  return state.resetKeys.size > 0 || !sameValues(state.base, state.values);
+}
 
 /**
  * Page of one instance (`/gameservers/:id`, optional `?auftrag=<job id>`):
@@ -87,7 +124,7 @@ import { TEXTE } from '../../i18n/texte';
     <div class="z-stack">
       <z-page-header [title]="inst()?.name ?? T.seitenTitel" [sub]="subtitle()" />
       <div class="z-cluster">
-        <a zBtn="ghost" size="sm" routerLink="/gameserver"
+        <a zBtn="ghost" size="sm" routerLink="/gameservers"
           ><z-icon name="arrow_back" />{{ D.zurueck }}</a
         >
       </div>
@@ -214,7 +251,7 @@ import { TEXTE } from '../../i18n/texte';
                     [errors]="errors()"
                     [storedSecrets]="i.secretKeys"
                     [resetKeys]="resetKeys()"
-                    (valuesChange)="values.set($event)"
+                    (valuesChange)="setValues($event)"
                     (toggleReset)="toggleReset($event)"
                   />
                   <z-checkbox [(checked)]="restartAfter">{{ E.neustart }}</z-checkbox>
@@ -252,6 +289,7 @@ export class GameserverDetail {
 
   private readonly api = inject(GameserversApi);
   private readonly dialog = inject(ZDialog);
+  private readonly stepUp = inject(StepUp);
   private readonly toast = inject(ZToast);
   private readonly router = inject(Router);
   private readonly settings = inject(GAMESERVERS_SETTINGS);
@@ -268,18 +306,27 @@ export class GameserverDetail {
   protected readonly restartAfter = signal(true);
   protected readonly jobId = linkedSignal(() => this.auftrag());
   private deleting = false;
+  private routeEpoch = 0;
+  private lastRouteId: string | undefined;
 
-  protected readonly instance = resource({
+  protected readonly instance = resource<LoadedInstance, string | undefined>({
     params: () => this.id() || undefined,
-    loader: ({ params, abortSignal }) => this.api.getInstance(params, abortSignal),
+    loader: async ({ params, abortSignal }) => ({
+      requestId: params,
+      instance: await this.api.getInstance(params, abortSignal),
+    }),
   });
   private readonly templates = resource({
     loader: ({ abortSignal }) => this.api.listTemplates(abortSignal),
   });
 
-  protected readonly inst = computed(() =>
-    this.instance.hasValue() ? this.instance.value() : undefined,
-  );
+  protected readonly inst = computed(() => {
+    if (!this.instance.hasValue()) {
+      return undefined;
+    }
+    const loaded = this.instance.value();
+    return loaded.requestId === this.id() ? loaded.instance : undefined;
+  });
   protected readonly template = computed(() => {
     const i = this.inst();
     return i && this.templates.hasValue()
@@ -306,17 +353,32 @@ export class GameserverDetail {
     return i ? `${i.templateName || i.templateId} · ${i.serverName || i.serverId}` : '';
   });
 
-  /** Stored values of the instance (secrets empty), reset when it reloads with a new version. */
-  private readonly baseline = computed(() => {
+  /** Stored values of the instance (secrets empty); preserves dirty edits across refreshes. */
+  private readonly baseline = computed<SettingsBaseline | undefined>(() => {
     const i = this.inst();
     const t = this.template();
-    return i && t ? currentValues(t, i) : {};
+    return i && t ? { id: this.id(), version: i.version, values: currentValues(t, i) } : undefined;
   });
-  protected readonly values = linkedSignal(() => this.baseline());
-  protected readonly resetKeys = linkedSignal<Record<string, string>, ReadonlySet<string>>({
+  private readonly formState = linkedSignal<SettingsBaseline | undefined, SettingsFormState>({
     source: () => this.baseline(),
-    computation: () => new Set<string>(),
+    computation: (next, previous) => {
+      if (!next) {
+        return { id: '', version: 0, base: {}, values: {}, resetKeys: new Set<string>() };
+      }
+      if (previous && previous.value.id === next.id && isFormDirty(previous.value)) {
+        return previous.value;
+      }
+      return {
+        id: next.id,
+        version: next.version,
+        base: next.values,
+        values: next.values,
+        resetKeys: new Set<string>(),
+      };
+    },
   });
+  protected readonly values = computed(() => this.formState().values);
+  protected readonly resetKeys = computed(() => this.formState().resetKeys);
   protected readonly errors = computed(() => {
     const t = this.template();
     return t ? validateSettings(t.settings, this.values(), settingLimits(this.settings)) : {};
@@ -347,14 +409,32 @@ export class GameserverDetail {
   });
 
   constructor() {
+    const destroyRef = inject(DestroyRef);
     if (this.settings.detailRefreshMs > 0) {
       const timer = setInterval(() => {
         if (!this.instance.isLoading() && !this.saving()) {
           this.instance.reload();
         }
       }, this.settings.detailRefreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
+      destroyRef.onDestroy(() => clearInterval(timer));
     }
+    destroyRef.onDestroy(() => {
+      this.routeEpoch++;
+    });
+    // Reset per-instance transient state whenever the route parameter changes.
+    effect(() => {
+      const id = this.id();
+      untracked(() => {
+        if (this.lastRouteId !== undefined && this.lastRouteId !== id) {
+          this.routeEpoch++;
+          this.acting.set('');
+          this.saving.set(false);
+          this.deleting = false;
+          this.jobId.set(this.auftrag());
+        }
+        this.lastRouteId = id;
+      });
+    });
     // A job running for the instance (e.g. after a reload of the page) is shown.
     effect(() => {
       const i = this.inst();
@@ -368,9 +448,9 @@ export class GameserverDetail {
     return gameserversError(err).message;
   }
 
-  private apply(i: GameserverInstance | undefined): void {
-    if (i) {
-      this.instance.set(i);
+  private apply(requestId: string, i: GameserverInstance | undefined): void {
+    if (i && this.id() === requestId) {
+      this.instance.set({ requestId, instance: i });
     }
   }
 
@@ -379,9 +459,15 @@ export class GameserverDetail {
     if (!i) {
       return;
     }
+    const routeId = this.id();
+    const epoch = this.routeEpoch;
     this.acting.set(verb);
     try {
-      this.apply(await this.api.control(i.id, verb));
+      const updated = await this.api.control(i.id, verb);
+      if (epoch !== this.routeEpoch || this.id() !== routeId) {
+        return;
+      }
+      this.apply(routeId, updated);
       const msg =
         verb === 'start'
           ? this.D.gestartet
@@ -390,43 +476,71 @@ export class GameserverDetail {
             : this.D.neugestartet;
       this.toast.success(msg(i.name));
     } catch (err) {
+      if (epoch !== this.routeEpoch || this.id() !== routeId) {
+        return;
+      }
       this.toast.error(gameserversErrorText(err), { title: this.D.aktionFehler(i.name) });
     } finally {
-      this.acting.set('');
+      if (epoch === this.routeEpoch) {
+        this.acting.set('');
+      }
     }
   }
 
   async updateGame(i: GameserverInstance): Promise<void> {
+    const routeId = this.id();
+    const epoch = this.routeEpoch;
     const ref = this.dialog.open<UpdateGameChoice>(UpdateGameDialog, {
       data: { name: i.name, steam: (this.template()?.steamAppId ?? 0) > 0 },
     });
     const choice = await firstValueFrom(ref.closed, { defaultValue: undefined });
-    if (!choice) {
+    if (!choice || epoch !== this.routeEpoch || this.id() !== routeId) {
       return;
     }
     try {
-      this.jobId.set(await this.api.updateGame(i.id, choice.gameVersion, choice.validate));
+      const jobId = await this.api.updateGame(i.id, choice.gameVersion, choice.validate);
+      if (epoch !== this.routeEpoch || this.id() !== routeId) {
+        return;
+      }
+      this.jobId.set(jobId);
       this.toast.success(this.T.update.gestartet(i.name));
       this.instance.reload();
     } catch (err) {
+      if (epoch !== this.routeEpoch || this.id() !== routeId) {
+        return;
+      }
       this.toast.error(gameserversErrorText(err), { title: this.T.update.fehler });
     }
   }
 
   async remove(i: GameserverInstance): Promise<void> {
+    const routeId = this.id();
+    const epoch = this.routeEpoch;
     const ref = this.dialog.open<DeleteGameserverChoice>(DeleteGameserverDialog, {
       data: { name: i.name },
     });
     const choice = await firstValueFrom(ref.closed, { defaultValue: undefined });
-    if (!choice) {
+    if (!choice || epoch !== this.routeEpoch || this.id() !== routeId) {
       return;
     }
     try {
-      this.jobId.set(await this.api.remove(i.id, choice.confirmName, choice.removeData));
+      const jobId = await this.stepUp.run(() =>
+        this.api.remove(i.id, choice.confirmName, choice.removeData),
+      );
+      if (epoch !== this.routeEpoch || this.id() !== routeId) {
+        return;
+      }
+      this.jobId.set(jobId);
       this.deleting = true;
       this.toast.success(this.T.loeschen.gestartet(i.name));
       this.instance.reload();
     } catch (err) {
+      if (err instanceof StepUpCanceledError) {
+        return;
+      }
+      if (epoch !== this.routeEpoch || this.id() !== routeId) {
+        return;
+      }
       this.toast.error(gameserversErrorText(err), { title: this.T.loeschen.fehler });
     }
   }
@@ -440,13 +554,17 @@ export class GameserverDetail {
     this.instance.reload();
   }
 
+  protected setValues(values: Record<string, string>): void {
+    this.formState.update((old) => ({ ...old, values }));
+  }
+
   protected toggleReset(key: string): void {
-    this.resetKeys.update((old) => {
-      const next = new Set(old);
+    this.formState.update((old) => {
+      const next = new Set(old.resetKeys);
       if (!next.delete(key)) {
         next.add(key);
       }
-      return next;
+      return { ...old, resetKeys: next };
     });
   }
 
@@ -454,30 +572,50 @@ export class GameserverDetail {
     event.preventDefault();
     const i = this.inst();
     const t = this.template();
-    if (!i || !t || Object.keys(this.errors()).length > 0) {
+    const form = this.formState();
+    const routeId = this.id();
+    if (!i || !t || form.id !== routeId || Object.keys(this.errors()).length > 0) {
       return;
     }
-    const change = settingsChange(t, this.baseline(), this.values(), this.resetKeys());
+    const change = settingsChange(t, form.base, form.values, form.resetKeys);
     if (Object.keys(change.settings).length === 0 && change.resetKeys.length === 0) {
       this.toast.info(this.E.keineAenderung);
       return;
     }
+    const epoch = this.routeEpoch;
     this.saving.set(true);
     try {
-      this.apply(
-        await this.api.update({
-          id: i.id,
-          expectedVersion: i.version,
-          settings: change.settings,
-          resetKeys: change.resetKeys,
-          restart: this.restartAfter(),
-        }),
-      );
+      const saved = await this.api.update({
+        id: i.id,
+        expectedVersion: form.version,
+        settings: change.settings,
+        resetKeys: change.resetKeys,
+        restart: this.restartAfter(),
+      });
+      if (epoch !== this.routeEpoch || this.id() !== routeId) {
+        return;
+      }
+      if (saved) {
+        this.apply(routeId, saved);
+        const nextValues = currentValues(t, saved);
+        this.formState.set({
+          id: routeId,
+          version: saved.version,
+          base: nextValues,
+          values: nextValues,
+          resetKeys: new Set<string>(),
+        });
+      }
       this.toast.success(this.E.gespeichert);
     } catch (err) {
+      if (epoch !== this.routeEpoch || this.id() !== routeId) {
+        return;
+      }
       this.toast.error(gameserversErrorText(err), { title: this.E.fehler });
     } finally {
-      this.saving.set(false);
+      if (epoch === this.routeEpoch) {
+        this.saving.set(false);
+      }
     }
   }
 }

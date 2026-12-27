@@ -228,11 +228,13 @@ export class HelmUpgradePanel {
   async loadValues(): Promise<void> {
     this.loadingValues.set(true);
     try {
-      const res = await this.api.getRelease(this.release(), 0, true);
+      const res = await this.stepUp.run(() => this.api.getRelease(this.release(), 0, true));
       this.values.set(res.valuesYaml);
       this.toast.info(this.T.werteGeladen);
     } catch (err) {
-      this.toast.error(helmErrorText(err), { title: this.TR.werteFehler });
+      if (!(err instanceof StepUpCanceledError)) {
+        this.toast.error(helmErrorText(err), { title: this.TR.werteFehler });
+      }
     } finally {
       this.loadingValues.set(false);
     }

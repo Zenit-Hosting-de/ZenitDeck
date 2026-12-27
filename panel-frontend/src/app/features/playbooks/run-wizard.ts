@@ -417,6 +417,7 @@ export class PlaybookRunWizard {
   protected readonly planned = signal<PlaybookPlan | undefined>(undefined);
   protected readonly confirm = signal('');
   protected readonly started = signal<{ runId: string; rolloutId: string } | undefined>(undefined);
+  private loadGen = 0;
 
   private readonly strategyModel = signal(defaultStrategyModel(this.rolloutSettings.strategy.defaults));
   protected readonly strategyForm = form(this.strategyModel, rolloutStrategySchema(this.rolloutSettings.strategy.limits));
@@ -439,12 +440,29 @@ export class PlaybookRunWizard {
   }
 
   private async load(id: string): Promise<void> {
+    const gen = ++this.loadGen;
+    this.playbook.set(undefined);
+    this.params.set([]);
+    this.values.set({});
+    this.step.set(0);
+    this.touched.set(false);
+    this.busy.set(false);
+    this.planned.set(undefined);
+    this.confirm.set('');
+    this.started.set(undefined);
+    this.error.set(undefined);
+    if (!id) {
+      return;
+    }
     try {
       const [pb, servers, clusters] = await Promise.all([
         this.api.getPlaybook(id),
         this.serverApi.listServers({}),
         this.clustersApi.listClusters(''),
       ]);
+      if (gen !== this.loadGen) {
+        return;
+      }
       this.playbook.set(pb);
       const params = parseDefinition(pb.definitionJson).parameters ?? [];
       this.params.set(params);
@@ -452,6 +470,9 @@ export class PlaybookRunWizard {
       this.servers.set(servers.map((s) => ({ id: s.id, name: s.name })).sort((a, b) => a.name.localeCompare(b.name)));
       this.clusters.set(clusters.clusters.map((c) => ({ id: c.id, name: c.name })));
     } catch (err) {
+      if (gen !== this.loadGen) {
+        return;
+      }
       this.error.set({ title: TEXTE.playbooks.ladeFehlerTitel, view: apiError(err) });
     }
   }
@@ -503,6 +524,7 @@ export class PlaybookRunWizard {
               .split(/[\s,]+/)
               .filter((r) => r !== ''),
           );
+    const gen = this.loadGen;
     this.busy.set(true);
     this.error.set(undefined);
     try {
@@ -512,13 +534,21 @@ export class PlaybookRunWizard {
         target,
         this.includeMaintenance(),
       );
+      if (gen !== this.loadGen) {
+        return;
+      }
       this.planned.set(p);
       this.touched.set(false);
       this.step.set(2);
     } catch (err) {
+      if (gen !== this.loadGen) {
+        return;
+      }
       this.error.set({ title: this.W.planFehlerTitel, view: apiError(err) });
     } finally {
-      this.busy.set(false);
+      if (gen === this.loadGen) {
+        this.busy.set(false);
+      }
     }
   }
 
@@ -531,6 +561,7 @@ export class PlaybookRunWizard {
     if (this.strategyForm().invalid() || (p.destructive && this.confirm() !== p.playbookName)) {
       return;
     }
+    const gen = this.loadGen;
     this.busy.set(true);
     this.error.set(undefined);
     try {
@@ -539,15 +570,20 @@ export class PlaybookRunWizard {
       const res = await this.stepUp.run(() =>
         this.api.runPlaybook(p.id, toRolloutStrategy(this.strategyModel()), this.confirm()),
       );
+      if (gen !== this.loadGen) {
+        return;
+      }
       this.started.set(res);
       this.watch.start(res.rolloutId);
     } catch (err) {
-      if (err instanceof StepUpCanceledError) {
+      if (err instanceof StepUpCanceledError || gen !== this.loadGen) {
         return;
       }
       this.error.set({ title: this.W.startFehlerTitel, view: apiError(err) });
     } finally {
-      this.busy.set(false);
+      if (gen === this.loadGen) {
+        this.busy.set(false);
+      }
     }
   }
 }

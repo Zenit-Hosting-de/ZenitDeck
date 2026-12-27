@@ -5,11 +5,16 @@ import { createRouterTransport } from '@connectrpc/connect';
 import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { Role, UserSchema } from '../../../gen/zenitdeck/api/v1/auth_pb';
-import { K8sNodeService } from '../../../gen/zenitdeck/api/v1/k8snodes_pb';
+import {
+  K8sNodeService,
+  ListK8sNodesResponseSchema,
+  type ListK8sNodesResponse,
+} from '../../../gen/zenitdeck/api/v1/k8snodes_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
 import { SessionStore } from '../../core/auth/session-store';
 import { settle } from '../clusters/spec-helpers';
 import { DrainDialog } from './drain-dialog';
+import { K8sNodesApi } from './k8s-nodes-api';
 import { K8sNodesTab } from './k8s-nodes-tab';
 import { DEFAULT_K8S_NODES_SETTINGS, K8S_NODES_SETTINGS } from './k8s-nodes-settings';
 import { testNode, testPod } from './testing';
@@ -176,5 +181,47 @@ describe('K8sNodesTab', () => {
     [...el.querySelectorAll('button')].find((b) => text(b).includes(T.zurueck))!.click();
     await settle(fixture, 6);
     expect(el.querySelectorAll('[data-testid="k8s-node-item"]')).toHaveLength(2);
+  });
+
+  it('ignores stale listNodes responses and resets inline detail when clusterId changes', async () => {
+    const { el, fixture } = await setup();
+    el.querySelector<HTMLButtonElement>(`[aria-label="${T.detailsLabel('node-01')}"]`)!.click();
+    await settle(fixture, 6);
+    expect(el.querySelector('app-k8s-node-detail')).not.toBeNull();
+
+    let resolveFirst!: (v: ListK8sNodesResponse) => void;
+    let resolveSecond!: (v: ListK8sNodesResponse) => void;
+    const first = new Promise<ListK8sNodesResponse>((r) => (resolveFirst = r));
+    const second = new Promise<ListK8sNodesResponse>((r) => (resolveSecond = r));
+    const api = TestBed.inject(K8sNodesApi);
+    vi.spyOn(api, 'listNodes').mockImplementation((clusterId) =>
+      clusterId === 'k2' ? first : second,
+    );
+
+    fixture.componentRef.setInput('clusterId', 'k2');
+    fixture.detectChanges();
+    expect(el.querySelector('app-k8s-node-detail')).toBeNull();
+
+    fixture.componentRef.setInput('clusterId', 'k3');
+    fixture.detectChanges();
+
+    resolveSecond(
+      create(ListK8sNodesResponseSchema, {
+        nodes: [testNode({ name: 'cluster-3-node' })],
+        metricsAvailable: true,
+      }),
+    );
+    await settle(fixture, 6);
+
+    resolveFirst(
+      create(ListK8sNodesResponseSchema, {
+        nodes: [testNode({ name: 'stale-cluster-2-node' })],
+        metricsAvailable: true,
+      }),
+    );
+    await settle(fixture, 6);
+
+    expect(text(el)).toContain('cluster-3-node');
+    expect(text(el)).not.toContain('stale-cluster-2-node');
   });
 });
