@@ -467,6 +467,52 @@ func (m *Metrics) RegisterSecurityUpdatesPending(timeout time.Duration, fn func(
 			"Servers with at least one pending security update (last refresh), read once per scrape.", nil, nil)})
 }
 
+// RegisterServersRegistered exports zenitdeck_servers_registered: the number
+// of registered servers (all panel instances), read once per scrape with
+// timeout. A failed query exports nothing for that scrape.
+func (m *Metrics) RegisterServersRegistered(timeout time.Duration, fn func(ctx context.Context) (int64, error)) {
+	m.registerCount("servers_registered",
+		"Registered servers (all panel instances), read once per scrape.", timeout, fn)
+}
+
+// RegisterK8sClustersRegistered exports zenitdeck_k8s_clusters_registered:
+// the number of registered Kubernetes clusters (all panel instances), read
+// once per scrape with timeout. A failed query exports nothing for that
+// scrape.
+func (m *Metrics) RegisterK8sClustersRegistered(timeout time.Duration, fn func(ctx context.Context) (int64, error)) {
+	m.registerCount("k8s_clusters_registered",
+		"Registered Kubernetes clusters (all panel instances), read once per scrape.", timeout, fn)
+}
+
+// RegisterRegisteredCounts exports zenitdeck_servers_registered and
+// zenitdeck_k8s_clusters_registered from pool, each read once per scrape with
+// timeout. A failed query exports nothing for that scrape instead of reporting 0.
+func (m *Metrics) RegisterRegisteredCounts(timeout time.Duration, pool *pgxpool.Pool) {
+	if pool == nil {
+		return
+	}
+	queryCount := func(query string) func(context.Context) (int64, error) {
+		return func(ctx context.Context) (int64, error) {
+			var n int64
+			if err := pool.QueryRow(ctx, query).Scan(&n); err != nil {
+				return 0, err
+			}
+			return n, nil
+		}
+	}
+	m.RegisterServersRegistered(timeout, queryCount("SELECT count(*)::bigint FROM servers"))
+	m.RegisterK8sClustersRegistered(timeout, queryCount("SELECT count(*)::bigint FROM k8s_clusters"))
+}
+
+func (m *Metrics) registerCount(name, help string, timeout time.Duration, fn func(ctx context.Context) (int64, error)) {
+	m.registry.MustRegister(&countsCollector{timeout: timeout,
+		fn: func(ctx context.Context) (map[string]int64, error) {
+			n, err := fn(ctx)
+			return map[string]int64{"": n}, err
+		},
+		desc: prometheus.NewDesc(prometheus.BuildFQName(namespace, "", name), help, nil, nil)})
+}
+
 // countsCollector exports a gauge per label value (labels nil: one unlabeled
 // gauge from the "" entry).
 type countsCollector struct {

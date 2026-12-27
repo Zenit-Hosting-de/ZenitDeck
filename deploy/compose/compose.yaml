@@ -1,6 +1,6 @@
 # ZenitDeck panel with TimescaleDB (Docker Compose).
 #
-# Prepare once (as root, generates secrets, panel.json, panel.env and .env):
+# Prepare once (as root, generates secrets, panel.json, panel.env, migrate.env and .env):
 #   ./setup.sh --version v1.4.2 --public-url https://deck.example.org [--behind-proxy | --tls]
 # Then:
 #   docker compose up -d
@@ -41,16 +41,45 @@ services:
       retries: 6
       start_period: 30s
 
+  migrate:
+    image: ${ZENITDECK_IMAGE:-ghcr.io/zenit-hosting-de/zenitdeck-panel}:${ZENITDECK_VERSION:?set ZENITDECK_VERSION in .env (setup.sh)}
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["migrate", "--config", "/etc/zenitdeck/panel.json"]
+    # ZENITDECK_DATABASE_URL from panel.env (identifies the runtime role for GRANTs,
+    # or connects directly on legacy single-role setups) and
+    # ZENITDECK_MIGRATION_DATABASE_URL from migrate.env (schema owner zenitdeck, mode 0600).
+    env_file:
+      - ./panel.env
+      - path: ./migrate.env
+        required: false
+    volumes:
+      - ./panel.json:/etc/zenitdeck/panel.json:ro
+    networks:
+      - internal
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      disable: true
+
   panel:
     image: ${ZENITDECK_IMAGE:-ghcr.io/zenit-hosting-de/zenitdeck-panel}:${ZENITDECK_VERSION:?set ZENITDECK_VERSION in .env (setup.sh)}
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     command: ["serve", "--config", "/etc/zenitdeck/panel.json"]
-    # ZENITDECK_DATABASE_URL (runtime role zenitdeck_app, DML only) and
-    # ZENITDECK_MIGRATION_DATABASE_URL (owner zenitdeck, migrations at start);
-    # they contain the database passwords (mode 0600).
+    # ZENITDECK_DATABASE_URL only (runtime role zenitdeck_app, DML only; mode 0600).
+    # ZENITDECK_MIGRATION_DATABASE_URL stays in migrate.env and is only passed to migrate.
     env_file:
       - ./panel.env
     environment:
@@ -103,7 +132,7 @@ volumes:
   releases:
 
 networks:
-  # The database is only reachable from the panel.
+  # The database is only reachable from migrate and panel.
   internal:
     internal: true
   # Panel egress (mail, chat notifications, Kubernetes API servers) and published ports.

@@ -13,6 +13,7 @@ FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS build
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
+ARG COMMIT=unknown
 # GOWORK=off: the module only needs ./proto (replace directive), not the
 # other workspace modules.
 ENV GOTOOLCHAIN=auto CGO_ENABLED=0 GOWORK=off
@@ -26,7 +27,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     cd cluster-agent \
  && GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
-      -ldflags "-s -w -X github.com/zenit-hosting-de/zenitdeck/cluster-agent/internal/version.Version=${VERSION}" \
+      -ldflags "-s -w -X github.com/zenit-hosting-de/zenitdeck/cluster-agent/internal/version.Version=${VERSION} -X github.com/zenit-hosting-de/zenitdeck/cluster-agent/internal/version.Commit=${COMMIT}" \
       -o /out/zenitdeck-cluster-agent ./cmd/zenitdeck-cluster-agent
 
 # ----------------------------------------------------------------- runtime

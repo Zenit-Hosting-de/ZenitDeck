@@ -171,6 +171,7 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 	a.Telemetry.SetCertificateExpiry(telemetry.CertInternalCA, ca.Certificate().NotAfter)
 	d.Audit.CountFailures(a.Telemetry.AuditWriteFailures)
 	a.Telemetry.RegisterDBPool(d.Pool.Stat)
+	a.Telemetry.RegisterRegisteredCounts(cfg.Jobs.MetricsQueryTimeout.Duration, d.Pool)
 	a.streams = newShutdownSignal()
 	mlog := d.Log.With("component", "metrics")
 	if a.MetricsMode, err = metrics.ApplyRetention(ctx, d.Pool, cfg.Metrics, mlog); err != nil {

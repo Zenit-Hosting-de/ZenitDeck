@@ -26,11 +26,23 @@ fullnameOverride: ""
 existingSecret:
   name: zenitdeck-panel
   databaseUrlKey: database-url
+  # Optional key in existingSecret.name holding ZENITDECK_MIGRATION_DATABASE_URL
+  # (schema owner), passed only to the migrate init container and never to the
+  # runtime panel container.
+  migrationDatabaseUrlKey: ""
   masterKeyKey: master-key
   # true: mount the master key read-only as a file
   # (/run/secrets/zenitdeck/master-key, ZENITDECK_MASTER_KEY_FILE) instead of
   # passing it as the environment variable ZENITDECK_MASTER_KEY.
   masterKeyAsFile: true
+
+# Optional separate Secret holding ZENITDECK_MIGRATION_DATABASE_URL for the
+# migrate init container so the panel container never shares a Secret with the
+# schema owner role. When name is set, it takes precedence over
+# existingSecret.migrationDatabaseUrlKey. Never created by this chart.
+migrationExistingSecret:
+  name: ""
+  databaseUrlKey: migration-database-url
 
 # panel.json content (rendered into a ConfigMap). Must not contain secrets.
 # Field reference: deploy/config/panel.example.json. Unset fields use panel defaults.
@@ -120,12 +132,23 @@ extraEnv: []
 #    value: debug
 extraEnvFrom: []
 
-# "zenitdeck-panel serve" applies migrations itself on every start with the same
-# database role. Enable this to additionally run "zenitdeck-panel migrate" in an
-# init container first, e.g. to see migration output separately in its own log;
-# a separate DDL role does not help because serve migrates anyway.
+# Run "zenitdeck-panel migrate" in an init container before the panel starts.
+# Recommended with separate database roles (docs/INSTALL.md 3.3): set
+# migrationExistingSecret.name (or existingSecret.migrationDatabaseUrlKey) to pass
+# ZENITDECK_MIGRATION_DATABASE_URL (schema owner) exclusively to the migrate init
+# container. It applies pending migrations, updates TimescaleDB policies, and
+# grants DML-only privileges to the runtime role of ZENITDECK_DATABASE_URL; the
+# panel container never receives ZENITDECK_MIGRATION_DATABASE_URL (and when no
+# migrations are pending, serve's startup check makes no DDL changes).
 migrations:
   enabled: false
+  # Resource requests/limits for the migrate init container. Set to {} to omit.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
 
 # Signed agent releases (install.sh, agent binaries) in releases_dir. With
 # import.enabled an init container runs "zenitdeck-panel releases import" before
@@ -144,6 +167,13 @@ releases:
     fingerprint: ""
     # Optional https URL of the tarball (internal mirror); overrides version.
     url: ""
+    # Resource requests/limits for the import-releases init container. Set to {} to omit.
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
 
 # Persistent storage for /var/lib/zenitdeck (imported agent releases).
 # Without persistence an emptyDir is used: releases_dir is empty after every pod
@@ -231,6 +261,14 @@ resources:
     memory: 256Mi
   limits:
     memory: 1Gi
+
+# Scratch emptyDir mounted at /tmp in the panel container (used e.g. by
+# "kubectl exec ... zenitdeck-panel releases import <url>"). Disk-backed by
+# default so release downloads do not count against resources.limits.memory.
+tmp:
+  sizeLimit: 512Mi
+  # Set to "Memory" for a RAM-backed tmpfs (counts against the memory limit).
+  medium: ""
 
 # Liveness is a TCP check (a database outage must not restart the panel).
 livenessProbe:

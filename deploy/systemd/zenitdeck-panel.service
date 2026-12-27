@@ -40,10 +40,10 @@ LimitNOFILE=65536
 # Do not run a node agent on the panel host with these paths: the agent keeps its
 # private key in /var/lib/zenitdeck (mode 0700, root). For that setup set
 # releases_dir to /var/lib/zenitdeck-panel/releases and change StateDirectory and
-# ReadWritePaths below to zenitdeck-panel/releases and /var/lib/zenitdeck-panel.
+# ReadWritePaths below to zenitdeck-panel/releases and /var/lib/zenitdeck-panel/releases.
 StateDirectory=zenitdeck/releases
 StateDirectoryMode=0750
-ReadWritePaths=/var/lib/zenitdeck
+ReadWritePaths=/var/lib/zenitdeck/releases
 UMask=0077
 
 # Binding to ports < 1024 (e.g. http.listen ":443") needs CAP_NET_BIND_SERVICE.

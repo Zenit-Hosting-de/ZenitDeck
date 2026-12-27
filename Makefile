@@ -151,8 +151,8 @@ endif
 check-gen: gen ## Fail if generated code is out of date.
 	@git diff --exit-code -- proto/gen panel/internal/db/sqlc $(FRONTEND_DIR)/src/gen 2>/dev/null \
 		|| { echo "generated code is stale: run 'make gen' and commit"; exit 1; }
-	@test -z "$$(git status --porcelain -- proto/gen panel/internal/db/sqlc)" \
-		|| { git status --porcelain -- proto/gen panel/internal/db/sqlc; echo "untracked generated files"; exit 1; }
+	@test -z "$$(git status --porcelain -- proto/gen panel/internal/db/sqlc $(FRONTEND_DIR)/src/gen)" \
+		|| { git status --porcelain -- proto/gen panel/internal/db/sqlc $(FRONTEND_DIR)/src/gen; echo "untracked generated files"; exit 1; }
 
 ## -------------------------------------------------------------------- lint
 
@@ -184,7 +184,7 @@ lint-helm:
 
 # Shell scripts shipped to operators (install, backup, release) and the rendered
 # agent install.sh (TestInstallScriptLint runs shellcheck on it).
-SHELL_SCRIPTS := $(wildcard deploy/install/* deploy/release/*.sh deploy/compose/setup.sh deploy/test/*.sh)
+SHELL_SCRIPTS := $(wildcard deploy/install/* deploy/release/*.sh deploy/compose/setup.sh deploy/test/*.sh deploy/monitoring/check-metrics.sh)
 SHELLCHECK    ?= shellcheck
 
 lint-shell: ## shellcheck for deploy scripts and the rendered install.sh (skipped without shellcheck).

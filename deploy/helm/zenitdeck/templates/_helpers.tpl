@@ -61,7 +61,7 @@ app.kubernetes.io/component: panel
 {{- last $parts }}
 {{- end }}
 
-{{/* Environment shared by the panel and the migration init container. */}}
+{{/* Runtime environment for the panel container (never includes migration credentials). */}}
 {{- define "zenitdeck.env" -}}
 - name: ZENITDECK_DATABASE_URL
   valueFrom:
@@ -80,6 +80,24 @@ app.kubernetes.io/component: panel
 {{- end }}
 {{- with .Values.extraEnv }}
 {{ toYaml . }}
+{{- end }}
+{{- end }}
+
+{{/* Environment for the migrate init container (adds ZENITDECK_MIGRATION_DATABASE_URL when configured). */}}
+{{- define "zenitdeck.migrateEnv" -}}
+{{- include "zenitdeck.env" . }}
+{{- if and .Values.migrationExistingSecret .Values.migrationExistingSecret.name }}
+{{- "\n" }}- name: ZENITDECK_MIGRATION_DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.migrationExistingSecret.name }}
+      key: {{ .Values.migrationExistingSecret.databaseUrlKey | default "migration-database-url" }}
+{{- else if .Values.existingSecret.migrationDatabaseUrlKey }}
+{{- "\n" }}- name: ZENITDECK_MIGRATION_DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ required "existingSecret.name is required" .Values.existingSecret.name }}
+      key: {{ .Values.existingSecret.migrationDatabaseUrlKey }}
 {{- end }}
 {{- end }}
 

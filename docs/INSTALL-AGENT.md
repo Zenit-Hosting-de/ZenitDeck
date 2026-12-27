@@ -149,8 +149,12 @@ Geprüfte Installation (empfohlen, RELEASES.md „Geprüfte Installation“):
 ```bash
 curl -fsSL -o install.sh https://deck.example.org/install.sh
 bash install.sh --show-key          # muss dem Fingerprint aus Abschnitt 2 entsprechen
-sudo env ZENITDECK_ENROLL_TOKEN=zdt_… bash install.sh --ca sha256:…
+read -rs ZENITDECK_ENROLL_TOKEN && export ZENITDECK_ENROLL_TOKEN
+sudo --preserve-env=ZENITDECK_ENROLL_TOKEN bash install.sh --ca sha256:…
+unset ZENITDECK_ENROLL_TOKEN
 ```
+
+Das Token steht so nur in der Umgebung und nie in einer Befehlszeile (`sudo env VAR=…` zeigt es in `/proc/<pid>/cmdline`, vgl. INSTALL.md 10.3).
 
 Das Script
 

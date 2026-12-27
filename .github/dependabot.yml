@@ -6,7 +6,7 @@ updates:
     schedule:
       interval: weekly
   - package-ecosystem: gomod
-    directories: ["/proto", "/agent", "/panel"]
+    directories: ["/proto", "/agent", "/cluster-agent", "/panel"]
     target-branch: develop
     schedule:
       interval: weekly
@@ -21,6 +21,10 @@ updates:
     groups:
       angular:
         patterns: ["@angular/*", "@angular-devkit/*", "angular-eslint"]
+      connectrpc:
+        patterns: ["@connectrpc/*"]
+      bufbuild:
+        patterns: ["@bufbuild/*"]
     ignore:
       # The Angular compiler supports exactly one TypeScript minor line
       # (@angular/compiler-cli 22.x and @angular/build 22.x: peer typescript

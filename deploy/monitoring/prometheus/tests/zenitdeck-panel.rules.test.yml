@@ -73,9 +73,11 @@ tests:
   - name: agents offline ratio
     interval: 1m
     input_series:
-      # 10 Agents verbunden, dann fallen 5 weg.
+      # 10 Server registriert, anfangs 10 Agents verbunden, dann fallen 5 weg.
       - series: 'zenitdeck_agents_connected{job="zenitdeck-panel", instance="a"}'
         values: '10x30 5x30'
+      - series: 'zenitdeck_servers_registered{job="zenitdeck-panel", instance="a"}'
+        values: '10x60'
     alert_rule_test:
       - eval_time: 30m
         alertname: ZenitDeckAgentsOfflineRatio
@@ -87,9 +89,83 @@ tests:
               severity: warning
             exp_annotations:
               summary: "Mehr als 20 % der Agents sind offline"
-              description: "50% weniger verbundene Agents als zum Höchststand der letzten 6 Stunden."
+              description: "50% der registrierten Server haben keinen verbundenen Agent."
       - eval_time: 50m
         alertname: ZenitDeckAllAgentsOffline
+        exp_alerts: []
+
+  - name: all agents offline stays firing past 6h and resolves on deletion
+    interval: 1m
+    input_series:
+      - series: 'zenitdeck_agents_connected{job="zenitdeck-panel", instance="a"}'
+        values: '10x5 0x450'
+      - series: 'zenitdeck_servers_registered{job="zenitdeck-panel", instance="a"}'
+        values: '10x430 0x30'
+    alert_rule_test:
+      - eval_time: 420m
+        alertname: ZenitDeckAllAgentsOffline
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Kein Agent ist mit dem Panel verbunden"
+              description: "Alle Agents haben die Verbindung verloren (Agent-Listener, Firewall, Serverzertifikat des Agent-Listeners prüfen)."
+      - eval_time: 420m
+        alertname: ZenitDeckAgentsOfflineRatio
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Mehr als 20 % der Agents sind offline"
+              description: "100% der registrierten Server haben keinen verbundenen Agent."
+      - eval_time: 435m
+        alertname: ZenitDeckAllAgentsOffline
+        exp_alerts: []
+      - eval_time: 435m
+        alertname: ZenitDeckAgentsOfflineRatio
+        exp_alerts: []
+
+  - name: agents offline does not fire after intentional server deletion
+    interval: 1m
+    input_series:
+      - series: 'zenitdeck_agents_connected{job="zenitdeck-panel", instance="a"}'
+        values: '5x30 3x30'
+      - series: 'zenitdeck_agents_connected{job="zenitdeck-panel", instance="b"}'
+        values: '5x30 2x30'
+      - series: 'zenitdeck_servers_registered{job="zenitdeck-panel", instance="a"}'
+        values: '10x30 5x30'
+      - series: 'zenitdeck_servers_registered{job="zenitdeck-panel", instance="b"}'
+        values: '10x30 5x30'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: ZenitDeckAgentsOfflineRatio
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: ZenitDeckAllAgentsOffline
+        exp_alerts: []
+
+  - name: cluster agents offline and deletion
+    interval: 1m
+    input_series:
+      - series: 'zenitdeck_cluster_agents_connected{job="zenitdeck-panel", instance="a"}'
+        values: '2x10 1x35'
+      - series: 'zenitdeck_cluster_agents_connected{job="zenitdeck-panel", instance="b"}'
+        values: '1x45'
+      - series: 'zenitdeck_k8s_clusters_registered{job="zenitdeck-panel", instance="a"}'
+        values: '3x30 2x15'
+      - series: 'zenitdeck_k8s_clusters_registered{job="zenitdeck-panel", instance="b"}'
+        values: '3x30 2x15'
+    alert_rule_test:
+      - eval_time: 28m
+        alertname: ZenitDeckClusterAgentsOffline
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Cluster-Agents haben die Verbindung verloren"
+              description: "Weniger Cluster-Agents verbunden als Kubernetes-Cluster registriert (aktuell 2)."
+      - eval_time: 35m
+        alertname: ZenitDeckClusterAgentsOffline
         exp_alerts: []
 
   - name: job failures need volume for the ratio alert

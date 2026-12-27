@@ -179,15 +179,23 @@ die der Agent bzw. das Panel über den Tunnel als ServiceAccount tatsächlich be
   im Modus `full` zusätzlich `zenitdeck:rbac-manager`) und `users` `impersonate`. Keine
   Impersonation von `serviceaccounts`, `uids` oder `userextras` (der Agent setzt nie
   `Impersonate-Uid`/`Impersonate-Extra-*` und entfernt sie aus eingehenden Requests).
-  Abwägung bei `users`: RBAC-`resourceNames` erlauben keine Platzhalter
-  (`zenitdeck:*` aus SECURITY.md 4.4 ist so nicht umsetzbar). Für `users` gibt es zwei Varianten:
-  (a) `impersonate` auf `users` ohne `resourceNames` – der Agent erlaubt nur `zenitdeck:user:*`
-  (Prüfung im Agent), ein kompromittierter Pod mit dem SA-Token könnte aber jeden Benutzer
-  impersonieren; im Modus `full` ändert das nichts (SA ist ohnehin cluster-admin-äquivalent), im
-  Modus `readonly` hebt es die Lesebeschränkung bei Kompromittierung auf. (b) `resourceNames` mit
-  den exakten `zenitdeck:user:<name>` aller ZenitDeck-Benutzer, vom Panel bei Benutzeränderungen
-  nachgeführt (im Modus `readonly` nur durch erneutes Anwenden des Import-YAML möglich).
-  Umgesetzt ist derzeit (a) in beiden Modi; (b) bleibt ein möglicher Härtungsschritt für `readonly`.
+  **Sicherheitshinweis für `readonly` (SECURITY.md 4.4, 5.3):** Kubernetes-RBAC erlaubt keine
+  Platzhalter in `resourceNames` (ein Muster wie `zenitdeck:user:*` ist nicht möglich). Für `users`
+  gibt es daher zwei Varianten:
+  (a) `impersonate` auf `users` ohne `resourceNames` – der Agent selbst lässt nur
+  `zenitdeck:user:*` aus signierten Headern zu und lehnt Schreibzugriffe im Modus `readonly` ab.
+  Ein **kompromittierter `readonly`-Pod** mit Zugriff auf das ServiceAccount-Token umgeht den
+  Agent jedoch und darf gegen den kube-apiserver **jeden beliebigen Benutzer** impersonieren –
+  einschließlich eines an `cluster-admin` gebundenen Benutzers (`groups` bleibt zwar auf
+  `zenitdeck:role:*` beschränkt, `serviceaccounts`/`uids`/`userextras` bleiben gesperrt). Im Modus
+  `full` ändert das nichts (der SA ist über `zenitdeck:rbac-manager` ohnehin cluster-admin-äquivalent);
+  im Modus `readonly` hebt es die Lesebeschränkung bei Pod-Kompromittierung jedoch auf.
+  (b) **Empfehlung für striktes `readonly`:** `resourceNames` auf `users` mit den exakten
+  `zenitdeck:user:<name>`-Namen aller ZenitDeck-Benutzer einschränken (muss bei Benutzeränderungen
+  durch erneutes Anwenden des Import-YAML nachgeführt werden).
+  Der Import-Builder (`panel/internal/k8s/importer`) erzeugt derzeit Variante (a) in beiden Modi;
+  wer ein `readonly`-Cluster gegen eine Kompromittierung des Cluster-Agent-Pods absichern will,
+  sollte die erzeugte ClusterRole vor dem Anwenden gemäß (b) auf explizite `resourceNames` begrenzen.
 - Nur Modus `full`: ClusterRole `zenitdeck-rbac-manager`, gebunden **nicht** an den ServiceAccount,
   sondern an die Gruppe `zenitdeck:rbac-manager`, die nur der Agent auf eine signierte Panel-Anfrage
   hin impersonieren darf (Schreibvorgänge erscheinen so als handelnder Benutzer im Audit-Log):
@@ -254,3 +262,9 @@ docker build -f deploy/docker/cluster-agent.Dockerfile --build-arg VERSION=v0.1.
   Uhr. Kurz nach einem Agent-Start können Header abgelehnt werden, wenn die Panel-Uhr nachgeht
   (`issued before agent start`); das Panel sollte Tunnel-Öffnungen in diesem Fall einmal mit neuem
   Header wiederholen.
+- Im Modus `readonly` schützt die Einschränkung vor einem kompromittierten **Panel**, nicht aber
+  automatisch vor einem kompromittierten **Cluster-Agent-Pod**: Solange `users` `impersonate` ohne
+  `resourceNames` gewährt wird (Abschnitt 4, Variante a), kann ein Angreifer mit dem SA-Token
+  direkt gegen den API-Server jeden Benutzer (einschließlich `cluster-admin`-gebundener Benutzer)
+  impersonieren (SECURITY.md 5.3). Für strikte Trennung `resourceNames` auf explizite
+  `zenitdeck:user:<name>`-Einträge begrenzen.

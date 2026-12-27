@@ -60,7 +60,7 @@ remove /usr/local/bin/zenitdeck-panel /usr/local/bin/zenitdeck-panel.previous \
 	/usr/local/sbin/zenitdeck-panel-install
 
 if [ "$purge" -eq 1 ]; then
-	remove /etc/zenitdeck/panel.json /etc/zenitdeck/panel.env /etc/zenitdeck/master.key /etc/zenitdeck/tls \
+	remove /etc/zenitdeck/panel.json /etc/zenitdeck/panel.env /etc/zenitdeck/migrate.env /etc/zenitdeck/master.key /etc/zenitdeck/tls \
 		/etc/zenitdeck/release-key.fingerprint /etc/zenitdeck/.admin-pending
 	# /etc/zenitdeck and /var/lib/zenitdeck are shared with a node agent on the same
 	# host (agent.json, identity): only remove them when nothing else is left.
