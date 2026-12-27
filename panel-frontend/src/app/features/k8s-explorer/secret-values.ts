@@ -1,4 +1,11 @@
-import { Component, DestroyRef, inject, input, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  inject,
+  input,
+  signal,
+} from '@angular/core';
 import {
   ZAlert,
   ZButton,
@@ -30,6 +37,7 @@ interface Revealed {
  */
 @Component({
   selector: 'app-k8s-secret-values',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZAlert, ZButton, ZEmptyState, ZIcon, ZInput, ZTable, ZTableContainer],
   template: `
     <div class="z-stack">

@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { ZBadge, ZTooltip } from 'zenit-ui';
 import { AlertsLive } from './alerts-live';
@@ -12,6 +12,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-alert-badge',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, ZBadge, ZTooltip],
   template: `
     @if (count() > 0) {

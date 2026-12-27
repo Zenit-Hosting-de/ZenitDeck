@@ -1,4 +1,11 @@
-import { Component, computed, inject, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  resource,
+  signal,
+} from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -43,6 +50,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-gameserver-create',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     RouterLink,
     SettingsForm,

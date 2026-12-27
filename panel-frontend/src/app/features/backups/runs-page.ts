@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -40,6 +41,7 @@ const KINDS: Record<string, BackupRunKind> = {
  */
 @Component({
   selector: 'app-backup-runs-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     RunsTable,
     ZAlert,

@@ -1,4 +1,4 @@
-import { Component } from '@angular/core';
+import { ChangeDetectionStrategy, Component } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { ZAlert, ZButton, ZIcon, ZPageHeader, ZPanel } from 'zenit-ui';
 import { TEXTE } from '../../i18n/texte';
@@ -10,6 +10,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-audit-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, ZAlert, ZButton, ZIcon, ZPageHeader, ZPanel],
   template: `
     <div class="z-stack">

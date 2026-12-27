@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, resource } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, resource } from '@angular/core';
 import {
   ZAlert,
   ZBadge,
@@ -47,6 +47,7 @@ const NETWORK_IMPORTS = [
 /** Volumes of a server, read-only. */
 @Component({
   selector: 'app-container-volumes',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: VOLUME_IMPORTS,
   template: `
     @if (volumes.error(); as err) {
@@ -120,6 +121,7 @@ export class ContainerVolumes {
 /** Networks of a server, read-only. */
 @Component({
   selector: 'app-container-networks',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: NETWORK_IMPORTS,
   template: `
     @if (networks.error(); as err) {

@@ -1,4 +1,12 @@
-import { Component, computed, inject, input, output, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import { ZAlert, ZButton, ZCheckbox, ZIcon, ZToast } from 'zenit-ui';
 import type { K8sApplyResult } from '../../../gen/zenitdeck/api/v1/k8sresources_pb';
 import { formatBytes } from '../../core/format';
@@ -33,6 +41,7 @@ export function resultLines(
  */
 @Component({
   selector: 'app-k8s-yaml-panel',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [PhCodeEditor, PhDiffView, ZAlert, ZButton, ZCheckbox, ZIcon],
   template: `
     <div class="z-stack">

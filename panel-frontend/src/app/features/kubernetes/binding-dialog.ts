@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { FormField, form, pattern, required, submit, validate } from '@angular/forms/signals';
 import {
   ZAlert,
@@ -44,6 +44,7 @@ export interface BindingModel {
  */
 @Component({
   selector: 'app-k8s-binding-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormField,
     ZAlert,

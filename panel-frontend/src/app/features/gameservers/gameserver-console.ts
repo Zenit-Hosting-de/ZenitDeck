@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DOCUMENT,
   DestroyRef,
@@ -55,6 +56,7 @@ export function lineLevel(text: string): ZConsoleLine['level'] {
  */
 @Component({
   selector: 'app-gameserver-console',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZAlert, ZBadge, ZButton, ZConsole, ZIcon, ZPanel, ZPanelActions],
   template: `
     <z-panel [title]="K.titel" headingLevel="3" flush data-testid="gameserver-console">

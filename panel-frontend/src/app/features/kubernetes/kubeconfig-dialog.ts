@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { FormField, form, maxLength, submit } from '@angular/forms/signals';
 import {
   ZAlert,
@@ -45,6 +45,7 @@ export interface KubeconfigModel {
  */
 @Component({
   selector: 'app-k8s-kubeconfig-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormField,
     PhCodeBlock,

@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import {
   ZAlert,
   ZButton,
@@ -27,6 +27,7 @@ export interface VeleroDialogData {
 /** Dialog "Velero-Backup erstellen" (operator). Closes with the backup. */
 @Component({
   selector: 'app-velero-backup-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZAlert, ZButton, ZCheckbox, ZDialogActions, ZDialogLayout, ZField, ZInput],
   template: `
     <z-dialog [title]="V.titel">
@@ -172,6 +173,7 @@ export class VeleroBackupDialog {
  */
 @Component({
   selector: 'app-velero-restore-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput],
   template: `
     <z-dialog [title]="R.titel(backup)">

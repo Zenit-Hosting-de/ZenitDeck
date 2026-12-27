@@ -1,5 +1,6 @@
 import { CdkMenuTrigger } from '@angular/cdk/menu';
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -84,6 +85,7 @@ import {
  */
 @Component({
   selector: 'app-server-detail',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CdkMenuTrigger,
     FormField,

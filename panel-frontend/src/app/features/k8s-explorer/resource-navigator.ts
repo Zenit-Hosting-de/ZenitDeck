@@ -1,4 +1,4 @@
-import { Component, computed, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
 import { ZButton, ZInput, ZInputGroup } from 'zenit-ui';
 import { CUSTOM_CATEGORY, filterCategories, type ResourceCategory } from './resource-types';
 import { TEXTE } from '../../i18n/texte';
@@ -20,6 +20,7 @@ interface NavSection {
  */
 @Component({
   selector: 'app-k8s-resource-nav',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZButton, ZInput, ZInputGroup],
   template: `
     <nav class="z-stack k8s-nav" [attr.aria-label]="T.region">

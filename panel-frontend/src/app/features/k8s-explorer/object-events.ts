@@ -1,4 +1,11 @@
-import { Component, computed, inject, input, resource } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  input,
+  resource,
+} from '@angular/core';
 import {
   ZAlert,
   ZAlertAction,
@@ -49,6 +56,7 @@ export function toEventRows(events: readonly K8sEvent[], locale: string): EventR
 /** Events of one object (ListEvents, newest first). */
 @Component({
   selector: 'app-k8s-object-events',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ZAlert,
     ZAlertAction,

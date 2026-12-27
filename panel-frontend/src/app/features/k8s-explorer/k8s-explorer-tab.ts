@@ -1,4 +1,13 @@
-import { Component, computed, inject, input, linkedSignal, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  input,
+  linkedSignal,
+  resource,
+  signal,
+} from '@angular/core';
 import {
   ZAlert,
   ZAlertAction,
@@ -54,6 +63,7 @@ export function namespaceOptions(names: readonly string[]): ZComboOption[] {
  */
 @Component({
   selector: 'app-k8s-explorer-tab',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ResourceDetail,
     ResourceList,

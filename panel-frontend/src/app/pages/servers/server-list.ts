@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -61,6 +62,7 @@ const SKELETON_DELAY_MS = 300;
  */
 @Component({
   selector: 'app-server-list',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ClusterFilter,
     EnrollTokens,

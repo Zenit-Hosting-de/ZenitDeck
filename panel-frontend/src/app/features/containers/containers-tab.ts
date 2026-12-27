@@ -1,5 +1,6 @@
 import { CdkMenuTrigger } from '@angular/cdk/menu';
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -115,6 +116,7 @@ const OP_ICONS: Readonly<Record<ContainerOp, string>> = {
  */
 @Component({
   selector: 'app-containers-tab',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CdkMenuTrigger,
     ContainerDetail,

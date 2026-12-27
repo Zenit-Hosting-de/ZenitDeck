@@ -1,4 +1,13 @@
-import { Component, computed, inject, input, output, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  input,
+  output,
+  resource,
+  signal,
+} from '@angular/core';
 import {
   ZAlert,
   ZBadge,
@@ -65,6 +74,7 @@ export function detailFacts(d: ContainerDetails, locale: string): ZSpecItem[] {
  */
 @Component({
   selector: 'app-container-detail',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ContainerExec,
     ContainerLogs,

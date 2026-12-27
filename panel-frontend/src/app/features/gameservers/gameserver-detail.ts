@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -102,6 +103,7 @@ function isFormDirty(state: SettingsFormState): boolean {
  */
 @Component({
   selector: 'app-gameserver-detail',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     GameserverConsole,
     JobProgress,

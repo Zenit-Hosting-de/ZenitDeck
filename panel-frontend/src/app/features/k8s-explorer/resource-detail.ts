@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -93,6 +94,7 @@ export function objectFacts(
  */
 @Component({
   selector: 'app-k8s-resource-detail',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ObjectEvents,
     PodExec,

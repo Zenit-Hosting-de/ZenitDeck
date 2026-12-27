@@ -1,4 +1,4 @@
-import { Component, computed, inject, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { ZTab, ZTabs } from 'zenit-ui';
 import { Session } from '../../core/auth/session';
@@ -45,6 +45,7 @@ export function serverTabs(serverId: string, canOperate: boolean): ServerTab[] {
  */
 @Component({
   selector: 'app-server-nav',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, ZTab, ZTabs],
   template: `
     <nav zTabs [attr.aria-label]="T.label">

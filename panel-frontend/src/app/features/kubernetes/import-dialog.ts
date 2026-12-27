@@ -1,5 +1,13 @@
 import { DialogRef } from '@angular/cdk/dialog';
-import { Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  resource,
+  signal,
+} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormField, form, maxLength, pattern, required, submit } from '@angular/forms/signals';
 import { RouterLink } from '@angular/router';
@@ -59,6 +67,7 @@ const MODES: Readonly<Record<string, K8sAgentMode>> = {
  */
 @Component({
   selector: 'app-k8s-import-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormField,
     PhCodeBlock,

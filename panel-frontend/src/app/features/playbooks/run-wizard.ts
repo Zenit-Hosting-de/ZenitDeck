@@ -1,4 +1,13 @@
-import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  signal,
+  untracked,
+} from '@angular/core';
 import { form } from '@angular/forms/signals';
 import { RouterLink } from '@angular/router';
 import {
@@ -58,6 +67,7 @@ type TargetKind = 'servers' | 'cluster';
  */
 @Component({
   selector: 'app-playbook-run-wizard',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     RolloutStrategyForm,
     RouterLink,

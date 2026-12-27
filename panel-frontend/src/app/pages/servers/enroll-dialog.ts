@@ -1,6 +1,14 @@
 import { DialogRef } from '@angular/cdk/dialog';
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  resource,
+  signal,
+} from '@angular/core';
 import { apply, form, FormField, maxLength, submit } from '@angular/forms/signals';
 import { RouterLink } from '@angular/router';
 import {
@@ -92,6 +100,7 @@ export function findRegistered(
  */
 @Component({
   selector: 'app-enroll-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormField,
     LabelEditor,

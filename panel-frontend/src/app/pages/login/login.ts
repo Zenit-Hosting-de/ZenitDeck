@@ -1,4 +1,4 @@
-import { Component, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, input, signal } from '@angular/core';
 import { form, FormField, pattern, required, submit } from '@angular/forms/signals';
 import { Router } from '@angular/router';
 import { Code } from '@connectrpc/connect';
@@ -19,6 +19,7 @@ export type LoginStep = 'credentials' | 'totp';
  */
 @Component({
   selector: 'app-login',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [FormField, ZAlert, ZButton, ZField, ZInput, ZPageHeader, ZPanel],
   templateUrl: './login.html',
   styleUrl: './login.scss',

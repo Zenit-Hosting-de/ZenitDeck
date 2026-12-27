@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { ZButton, ZDialogActions, ZDialogLayout, ZToast } from 'zenit-ui';
 import { PhCodeBlock } from '../../placeholders/code-block/code-block';
 import { TEXTE } from '../../i18n/texte';
@@ -16,6 +16,7 @@ export interface CleanupDialogData {
  */
 @Component({
   selector: 'app-k8s-cleanup-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [PhCodeBlock, ZButton, ZDialogActions, ZDialogLayout],
   template: `
     <z-dialog [title]="T.titel">

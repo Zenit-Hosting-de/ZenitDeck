@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DOCUMENT,
   DestroyRef,
@@ -48,6 +49,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-k8s-pod-exec',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [PhTerminal, ZAlert, ZBadge, ZButton, ZCombobox, ZField, ZIcon, ZSelect],
   template: `
     <div class="z-stack">

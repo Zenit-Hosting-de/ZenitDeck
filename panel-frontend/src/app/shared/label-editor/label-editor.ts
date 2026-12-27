@@ -1,4 +1,4 @@
-import { Component, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, input } from '@angular/core';
 import { FormField, type FieldTree } from '@angular/forms/signals';
 import { ZButton, ZField, ZIcon, ZInput } from 'zenit-ui';
 import { TEXTE } from '../../i18n/texte';
@@ -15,6 +15,7 @@ let nextEditorId = 0;
  */
 @Component({
   selector: 'app-label-editor',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [FormField, ZButton, ZField, ZIcon, ZInput],
   templateUrl: './label-editor.html',
   styleUrl: './label-editor.scss',

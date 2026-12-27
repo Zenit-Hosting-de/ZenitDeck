@@ -1,5 +1,12 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  resource,
+  signal,
+} from '@angular/core';
 import {
   ZAlert,
   ZButton,
@@ -51,6 +58,7 @@ type RetentionKey = keyof RetentionSettings;
  */
 @Component({
   selector: 'app-backup-job-editor',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ZAlert,
     ZButton,

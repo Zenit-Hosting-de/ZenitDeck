@@ -1,5 +1,5 @@
 import { DialogRef } from '@angular/cdk/dialog';
-import { Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { FormField, form, pattern, required, submit, validate } from '@angular/forms/signals';
 import { Code } from '@connectrpc/connect';
 import { ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput } from 'zenit-ui';
@@ -25,6 +25,7 @@ export interface StepUpModel {
  */
 @Component({
   selector: 'app-step-up-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [FormField, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput],
   template: `
     <z-dialog [title]="T.titel">

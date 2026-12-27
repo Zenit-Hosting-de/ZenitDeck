@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, resource } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, resource } from '@angular/core';
 import { ZPageHeader } from 'zenit-ui';
 import { Role } from '../../../gen/zenitdeck/api/v1/auth_pb';
 import { ServerApi } from '../../core/api/server-api';
@@ -14,6 +14,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-containers-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ContainersTab, ServerNav, ZPageHeader],
   template: `
     <div class="z-stack">

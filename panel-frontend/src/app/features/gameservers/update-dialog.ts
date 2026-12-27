@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { ZButton, ZCheckbox, ZDialogActions, ZDialogLayout, ZField, ZInput } from 'zenit-ui';
 import { validateVersion } from './gameservers-model';
 import { GAMESERVERS_SETTINGS } from './gameservers-settings';
@@ -21,6 +21,7 @@ export interface UpdateGameChoice {
 /** Confirmation of a game update with optional target version. */
 @Component({
   selector: 'app-update-game-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZButton, ZCheckbox, ZDialogActions, ZDialogLayout, ZField, ZInput],
   template: `
     <z-dialog [title]="L.titel(data.name)">

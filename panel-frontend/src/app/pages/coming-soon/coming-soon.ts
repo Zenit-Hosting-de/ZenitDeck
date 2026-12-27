@@ -1,4 +1,4 @@
-import { Component, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { ZButton, ZEmptyAction, ZEmptyState, ZPageHeader, ZPanel } from 'zenit-ui';
 import { TEXTE } from '../../i18n/texte';
@@ -10,6 +10,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-coming-soon',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, ZButton, ZEmptyAction, ZEmptyState, ZPageHeader, ZPanel],
   template: `
     <div class="z-stack">

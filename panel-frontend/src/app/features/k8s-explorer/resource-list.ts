@@ -1,5 +1,6 @@
 import { CdkMenuTrigger } from '@angular/cdk/menu';
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -120,6 +121,7 @@ export function modeView(mode: TableMode): { text: string; badge: ZBadgeStatus }
  */
 @Component({
   selector: 'app-k8s-resource-list',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CdkMenuTrigger,
     ZAlert,

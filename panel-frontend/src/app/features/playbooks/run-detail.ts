@@ -1,4 +1,11 @@
-import { Component, computed, inject, input, resource } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  input,
+  resource,
+} from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -51,6 +58,7 @@ export function groupSteps(steps: readonly PlaybookRunStep[]): ServerSteps[] {
  */
 @Component({
   selector: 'app-playbook-run-detail',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     RouterLink,
     ZAlert,

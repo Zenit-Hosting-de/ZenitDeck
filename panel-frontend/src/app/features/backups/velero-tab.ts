@@ -1,4 +1,11 @@
-import { Component, computed, inject, input, resource } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  input,
+  resource,
+} from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
@@ -61,6 +68,7 @@ export function veleroPhaseBadge(phase: string): ZBadgeStatus {
  */
 @Component({
   selector: 'app-velero-tab',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ZAlert,
     ZAlertAction,

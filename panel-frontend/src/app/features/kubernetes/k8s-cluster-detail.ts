@@ -1,5 +1,6 @@
 import { CdkMenuTrigger } from '@angular/cdk/menu';
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -87,6 +88,7 @@ export const NO_NAMESPACE_SEGMENT = '-';
  */
 @Component({
   selector: 'app-k8s-cluster-detail',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CdkMenuTrigger,
     ClusterProvisioning,

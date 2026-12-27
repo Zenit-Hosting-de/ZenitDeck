@@ -1,5 +1,12 @@
 import { CdkMenuTrigger } from '@angular/cdk/menu';
-import { Component, computed, inject, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  resource,
+  signal,
+} from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
@@ -49,6 +56,7 @@ export interface RuleRow {
  */
 @Component({
   selector: 'app-rules-list',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CdkMenuTrigger,
     ZAlert,

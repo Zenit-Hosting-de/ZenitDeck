@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -46,6 +47,7 @@ export type ExecStatus = 'idle' | 'connecting' | 'open' | 'ended' | 'error';
  */
 @Component({
   selector: 'app-container-exec',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [PhTerminal, ZAlert, ZBadge, ZButton, ZCombobox, ZField, ZIcon, ZInput],
   template: `
     <div class="z-stack">

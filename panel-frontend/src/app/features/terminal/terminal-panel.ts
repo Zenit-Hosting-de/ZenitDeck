@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -85,6 +86,7 @@ function regularEnd(end: TerminalEnd): boolean {
  */
 @Component({
   selector: 'app-terminal-panel',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [PhTerminal, ZAlert, ZBadge, ZButton, ZCombobox, ZField, ZIcon, ZPanel, ZPanelActions],
   templateUrl: './terminal-panel.html',
   styles: `

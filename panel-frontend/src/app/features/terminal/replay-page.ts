@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DOCUMENT,
   DestroyRef,
@@ -50,6 +51,7 @@ const DOWNLOAD_REVOKE_DELAY_MS = 60_000;
  */
 @Component({
   selector: 'app-terminal-replay-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     PhTerminal,
     RouterLink,

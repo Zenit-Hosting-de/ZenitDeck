@@ -1,4 +1,12 @@
-import { Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  resource,
+  signal,
+} from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -31,6 +39,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-gameservers-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     JobProgress,
     RouterLink,

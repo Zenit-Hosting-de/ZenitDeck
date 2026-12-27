@@ -1,4 +1,13 @@
-import { Component, DestroyRef, effect, inject, input, signal, untracked } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  effect,
+  inject,
+  input,
+  signal,
+  untracked,
+} from '@angular/core';
 import { ZAlert, ZBadge, ZButton, ZCheckbox, ZField, ZIcon, ZSelect } from 'zenit-ui';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { PhLogViewer, type LogViewerEntry } from '../../placeholders/log-viewer/log-viewer';
@@ -25,6 +34,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-container-logs',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [PhLogViewer, ZAlert, ZBadge, ZButton, ZCheckbox, ZField, ZIcon, ZSelect],
   template: `
     <div class="z-stack">

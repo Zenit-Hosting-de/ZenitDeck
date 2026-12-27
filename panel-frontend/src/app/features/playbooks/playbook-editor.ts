@@ -1,4 +1,13 @@
-import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  signal,
+  untracked,
+} from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -54,6 +63,7 @@ let nextId = 0;
  */
 @Component({
   selector: 'app-playbook-editor',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     PhCodeEditor,
     RouterLink,
