@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,25 +124,33 @@ func (s *Service) patroniDo(ctx context.Context, method, base, path string, body
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
+	var secrets []string
 	if p := s.cfg.Patroni; p.Username != "" {
 		pw, err := os.ReadFile(p.PasswordFile)
 		if err != nil {
 			return 0, nil, fmt.Errorf("read patroni password file: %w", err)
 		}
-		req.SetBasicAuth(p.Username, strings.TrimRight(string(pw), "\r\n"))
+		trimmed := strings.TrimRight(string(pw), "\r\n")
+		if trimmed != "" {
+			secrets = append(secrets, trimmed, base64.StdEncoding.EncodeToString([]byte(p.Username+":"+trimmed)))
+		}
+		req.SetBasicAuth(p.Username, trimmed)
 	}
 	resp, err := s.http.Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("patroni %s %s: %w", method, path, err)
+		return 0, nil, redactErr(fmt.Errorf("patroni %s %s: %w", method, path, err), secrets)
 	}
 	defer resp.Body.Close()
 	limit := int64(s.cfg.Patroni.MaxResponseBytes)
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return 0, nil, fmt.Errorf("patroni %s %s: %w", method, path, err)
+		return 0, nil, redactErr(fmt.Errorf("patroni %s %s: %w", method, path, err), secrets)
 	}
 	if int64(len(data)) > limit {
 		return 0, nil, fmt.Errorf("patroni %s %s: response exceeds %d bytes", method, path, limit)
+	}
+	if len(secrets) > 0 && len(data) > 0 {
+		data = []byte(Redact(string(data), secrets))
 	}
 	return resp.StatusCode, data, nil
 }
@@ -157,7 +166,7 @@ func (s *Service) PatroniStatus(ctx context.Context, restURL string) (*agentv1.P
 		return nil, err
 	}
 	if code != http.StatusOK {
-		return nil, fmt.Errorf("patroni GET /cluster: HTTP %d: %s", code, shortBody(data))
+		return nil, fmt.Errorf("patroni GET /cluster: HTTP %d: %s", code, shortBody([]byte(RedactText(string(data), nil))))
 	}
 	return ParsePatroniCluster(data)
 }
@@ -173,6 +182,11 @@ func member(st *agentv1.PatroniClusterState, name string) *agentv1.PatroniMember
 
 // PatroniSwitchover performs a planned switchover.
 func (s *Service) PatroniSwitchover(ctx context.Context, op *agentv1.PatroniSwitchover) (*agentv1.ClusterToolCommandResult, error) {
+	unlock, err := acquire(ctx, s.patroniMu)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	st, err := s.PatroniStatus(ctx, op.GetRestUrl())
 	if err != nil {
 		return nil, err
@@ -195,6 +209,11 @@ func (s *Service) PatroniSwitchover(ctx context.Context, op *agentv1.PatroniSwit
 
 // PatroniFailover performs a manual failover to a candidate.
 func (s *Service) PatroniFailover(ctx context.Context, op *agentv1.PatroniFailover) (*agentv1.ClusterToolCommandResult, error) {
+	unlock, err := acquire(ctx, s.patroniMu)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	st, err := s.PatroniStatus(ctx, op.GetRestUrl())
 	if err != nil {
 		return nil, err
@@ -218,9 +237,9 @@ func (s *Service) patroniPost(ctx context.Context, restURL, path, opName string,
 		return nil, err
 	}
 	if code != http.StatusOK && code != http.StatusAccepted {
-		return nil, fmt.Errorf("patroni POST %s: HTTP %d: %s", path, code, shortBody(data))
+		return nil, fmt.Errorf("patroni POST %s: HTTP %d: %s", path, code, shortBody([]byte(RedactText(string(data), nil))))
 	}
-	out := string(data)
+	out := RedactText(string(data), nil)
 	trunc := false
 	if len(out) > s.cfg.MaxOutputBytes {
 		out, trunc = out[:s.cfg.MaxOutputBytes], true

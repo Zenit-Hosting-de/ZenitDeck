@@ -49,7 +49,7 @@ type FSStat struct {
 var DefaultFSTypes = []string{"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "vfat", "exfat", "f2fs", "jfs", "reiserfs", "ntfs3", "bcachefs"}
 
 // DefaultNetExclude are the interface patterns excluded by default.
-var DefaultNetExclude = []string{"lo", "veth*", "cni*", "flannel*", "cali*", "docker*", "br-*", "virbr*", "vxlan*", "tunl*", "kube-*", "cilium_*", "lxc*"}
+var DefaultNetExclude = []string{"lo", "veth*", "cni*", "flannel*", "cali*", "docker*", "br-*", "virbr*", "vxlan*", "tunl*", "kube-*", "cilium_*", "lxc*", "tap*", "fwbr*", "fwpr*", "fwln*"}
 
 // DefaultDiskDevices match physical whole disks (no partitions, no device-mapper, no loop).
 var DefaultDiskDevices = []string{`^(sd|vd|xvd|hd)[a-z]+$`, `^nvme[0-9]+n[0-9]+$`, `^mmcblk[0-9]+$`}

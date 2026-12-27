@@ -335,6 +335,11 @@ const (
 	maxLitCaptureLen = 512
 )
 
+type pgSetConfigFrame struct {
+	depth int
+	arg   int
+}
+
 type sqlFilterReader struct {
 	src        io.Reader
 	isPostgres bool
@@ -372,17 +377,22 @@ type sqlFilterReader struct {
 	pgStdStringsOK      bool
 	pgSetState          int
 	pgLastIdent         string
-	pgInSetConfig       bool
-	pgSetConfigDepth    int
-	pgSetConfigArg      int
+	pgSetConfigStack    []pgSetConfigFrame
 	pgLitForSetStd      bool
 	pgLitForSetCfg      bool
 	pgLitBadCfg         bool
 
 	// MySQL/MariaDB state.
-	myLineStart           bool
-	mySawANSIQuotes       bool
-	mySawNoBackslashEsc   bool
+	myLineStart         bool
+	myStmtFirst         bool
+	myStmtIsSet         bool
+	myStmtSawSQLMode    bool
+	myInCondVersion     bool
+	myPrevIdentChar     bool
+	myInLongIdent       bool
+	myLitForSQLMode     bool
+	mySawANSIQuotes     bool
+	mySawNoBackslashEsc bool
 }
 
 func newSQLFilterReader(kind agentv1.BackupDatabaseKind, r io.Reader) *sqlFilterReader {
@@ -398,6 +408,7 @@ func newSQLFilterReader(kind agentv1.BackupDatabaseKind, r io.Reader) *sqlFilter
 	} else {
 		f.state = myNormal
 		f.myLineStart = true
+		f.myStmtFirst = true
 	}
 	return f
 }
@@ -591,7 +602,7 @@ func (f *sqlFilterReader) processPG() error {
 				f.litBuf = f.litBuf[:0]
 				f.litTruncated = false
 				f.pgLitForSetStd = f.pgSetState == 3
-				f.pgLitForSetCfg = f.pgInSetConfig && f.pgSetConfigArg == 0
+				f.pgLitForSetCfg = len(f.pgSetConfigStack) > 0 && f.pgSetConfigStack[len(f.pgSetConfigStack)-1].arg == 0
 				f.pgLitBadCfg = f.pgLitForSetCfg && f.pgPrevAmp
 				f.pgStmtFirst = false
 				f.pgPrevFrom = false
@@ -679,10 +690,8 @@ func (f *sqlFilterReader) processPG() error {
 				f.emit(b)
 			case '(':
 				f.pgParenDepth++
-				if f.pgLastIdent == "set_config" && !f.pgInSetConfig {
-					f.pgInSetConfig = true
-					f.pgSetConfigDepth = f.pgParenDepth
-					f.pgSetConfigArg = 0
+				if f.pgLastIdent == "set_config" {
+					f.pgSetConfigStack = append(f.pgSetConfigStack, pgSetConfigFrame{depth: f.pgParenDepth})
 				}
 				f.pgStmtFirst = false
 				f.pgPrevFrom = false
@@ -691,8 +700,8 @@ func (f *sqlFilterReader) processPG() error {
 				f.pgPrevAmp = false
 				f.emit(b)
 			case ')':
-				if f.pgInSetConfig && f.pgParenDepth == f.pgSetConfigDepth {
-					f.pgInSetConfig = false
+				if n := len(f.pgSetConfigStack); n > 0 && f.pgParenDepth == f.pgSetConfigStack[n-1].depth {
+					f.pgSetConfigStack = f.pgSetConfigStack[:n-1]
 				}
 				if f.pgParenDepth > 0 {
 					f.pgParenDepth--
@@ -704,8 +713,8 @@ func (f *sqlFilterReader) processPG() error {
 				f.pgPrevAmp = false
 				f.emit(b)
 			case ',':
-				if f.pgInSetConfig && f.pgParenDepth == f.pgSetConfigDepth {
-					f.pgSetConfigArg++
+				if n := len(f.pgSetConfigStack); n > 0 && f.pgParenDepth == f.pgSetConfigStack[n-1].depth {
+					f.pgSetConfigStack[n-1].arg++
 				}
 				f.pgStmtFirst = false
 				f.pgPrevFrom = false
@@ -733,7 +742,7 @@ func (f *sqlFilterReader) processPG() error {
 					f.pgPrevFrom = false
 					f.pgCopyFromStdin = false
 					f.pgSetState = 0
-					f.pgInSetConfig = false
+					f.pgSetConfigStack = f.pgSetConfigStack[:0]
 				}
 				f.pgLastIdent = ""
 				f.pgPrevIdentChar = false
@@ -766,7 +775,7 @@ func (f *sqlFilterReader) processPG() error {
 							f.litBuf = f.litBuf[:0]
 							f.litTruncated = false
 							f.pgLitForSetStd = f.pgSetState == 3
-							f.pgLitForSetCfg = f.pgInSetConfig && f.pgSetConfigArg == 0
+							f.pgLitForSetCfg = len(f.pgSetConfigStack) > 0 && f.pgSetConfigStack[len(f.pgSetConfigStack)-1].arg == 0
 							f.pgLitBadCfg = f.pgLitForSetCfg
 							f.pgStmtFirst = false
 							f.pgPrevFrom = false
@@ -1063,7 +1072,7 @@ func (f *sqlFilterReader) resetPGAfterCopy() {
 	f.pgCopyFromStdin = false
 	f.pgParenDepth = 0
 	f.pgSetState = 0
-	f.pgInSetConfig = false
+	f.pgSetConfigStack = f.pgSetConfigStack[:0]
 	f.pgPrevIdentChar = false
 	f.pgPrevAmp = false
 	f.pgLastIdent = ""
@@ -1105,7 +1114,23 @@ func isForbiddenMySQLCommand(word string) bool {
 	}
 }
 
+func (f *sqlFilterReader) onMyWord(word string) {
+	lw := strings.ToLower(word)
+	if f.myStmtFirst {
+		f.myStmtFirst = false
+		f.myStmtIsSet = lw == "set"
+		f.myStmtSawSQLMode = false
+	} else if f.myStmtIsSet && lw == "sql_mode" {
+		f.myStmtSawSQLMode = true
+	}
+}
+
 func (f *sqlFilterReader) noteMySQLLiteralModes() {
+	if f.litTruncated {
+		f.mySawANSIQuotes = true
+		f.mySawNoBackslashEsc = true
+		return
+	}
 	if len(f.litBuf) == 0 {
 		return
 	}
@@ -1124,6 +1149,14 @@ func (f *sqlFilterReader) processMySQL() error {
 		switch f.state {
 		case myNormal:
 			b := avail[0]
+			if f.myInLongIdent {
+				if isMyIdentCont(b) {
+					f.emit(b)
+					continue
+				}
+				f.myInLongIdent = false
+				f.myPrevIdentChar = true
+			}
 			switch b {
 			case '\\':
 				if len(avail) < 2 && !f.eof {
@@ -1138,21 +1171,38 @@ func (f *sqlFilterReader) processMySQL() error {
 				f.trailingBS = 0
 				f.litBuf = f.litBuf[:0]
 				f.litTruncated = false
+				f.myLitForSQLMode = f.myStmtIsSet && f.myStmtSawSQLMode
 				f.myLineStart = false
+				f.myStmtFirst = false
+				f.myInCondVersion = false
+				f.myPrevIdentChar = false
 				f.state = mySingleQuote
 				f.emit(b)
 			case '"':
 				f.escaped = false
 				f.trailingBS = 0
+				f.litBuf = f.litBuf[:0]
+				f.litTruncated = false
+				f.myLitForSQLMode = f.myStmtIsSet && f.myStmtSawSQLMode
 				f.myLineStart = false
+				f.myStmtFirst = false
+				f.myInCondVersion = false
+				f.myPrevIdentChar = false
 				f.state = myDoubleQuote
 				f.emit(b)
 			case '`':
+				f.litBuf = f.litBuf[:0]
+				f.litTruncated = false
 				f.myLineStart = false
+				f.myStmtFirst = false
+				f.myInCondVersion = false
+				f.myPrevIdentChar = false
 				f.state = myBacktick
 				f.emit(b)
 			case '#':
 				f.myLineStart = false
+				f.myInCondVersion = false
+				f.myPrevIdentChar = false
 				f.state = myLineComment
 				f.emit(b)
 			case '-':
@@ -1161,11 +1211,16 @@ func (f *sqlFilterReader) processMySQL() error {
 				}
 				if len(avail) >= 2 && avail[1] == '-' && (len(avail) == 2 || isMySpace(avail[2])) {
 					f.myLineStart = false
+					f.myInCondVersion = false
+					f.myPrevIdentChar = false
 					f.state = myLineComment
 					f.emitN(2)
 					continue
 				}
 				f.myLineStart = false
+				f.myStmtFirst = false
+				f.myInCondVersion = false
+				f.myPrevIdentChar = false
 				f.emit(b)
 			case '/':
 				if len(avail) < 4 && !f.eof {
@@ -1174,43 +1229,66 @@ func (f *sqlFilterReader) processMySQL() error {
 				if len(avail) >= 2 && avail[1] == '*' {
 					if len(avail) >= 3 && avail[2] == '!' {
 						f.myLineStart = false
+						f.myInCondVersion = true
+						f.myPrevIdentChar = false
 						f.emitN(3)
 						continue
 					}
 					if len(avail) >= 4 && avail[2] == 'M' && avail[3] == '!' {
 						f.myLineStart = false
+						f.myInCondVersion = true
+						f.myPrevIdentChar = false
 						f.emitN(4)
 						continue
 					}
+					f.myInCondVersion = false
+					f.myPrevIdentChar = false
 					f.state = myBlockComment
 					f.emitN(2)
 					continue
 				}
 				f.myLineStart = false
+				f.myStmtFirst = false
+				f.myInCondVersion = false
+				f.myPrevIdentChar = false
 				f.emit(b)
-			case ' ', '\t':
+			case ' ', '\t', '\f', '\v':
+				f.myInCondVersion = false
+				f.myPrevIdentChar = false
 				f.emit(b)
 			case '\r', '\n':
 				f.myLineStart = true
+				f.myInCondVersion = false
+				f.myPrevIdentChar = false
 				f.emit(b)
 			case ';':
 				f.myLineStart = true
+				f.myStmtFirst = true
+				f.myStmtIsSet = false
+				f.myStmtSawSQLMode = false
+				f.myInCondVersion = false
+				f.myPrevIdentChar = false
 				f.emit(b)
 			default:
-				if f.myLineStart && isMyIdentStart(b) {
+				if (f.myLineStart || f.myStmtFirst || f.myStmtIsSet) && !f.myPrevIdentChar && isMyIdentStart(b) {
 					n := 1
 					for n < len(avail) && n < maxMyWordLen && isMyIdentCont(avail[n]) {
 						n++
 					}
-					if n == len(avail) && n < maxMyWordLen && !f.eof {
+					if n == len(avail) && !f.eof {
 						return nil
 					}
+					if n == maxMyWordLen && n < len(avail) && isMyIdentCont(avail[n]) {
+						f.myLineStart = false
+						f.myStmtFirst = false
+						f.myInCondVersion = false
+						f.myInLongIdent = true
+						f.emitN(n)
+						continue
+					}
 					word := string(avail[:n])
-					if isForbiddenMySQLCommand(word) {
+					if f.myLineStart && isForbiddenMySQLCommand(word) {
 						if n == len(avail) {
-							if !f.eof {
-								return nil
-							}
 							return fmt.Errorf("SQL restore rejected: mysql client command %q is not allowed", strings.ToLower(word))
 						}
 						next := avail[n]
@@ -1218,11 +1296,23 @@ func (f *sqlFilterReader) processMySQL() error {
 							return fmt.Errorf("SQL restore rejected: mysql client command %q is not allowed", strings.ToLower(word))
 						}
 					}
+					f.onMyWord(word)
 					f.myLineStart = false
+					f.myInCondVersion = false
+					f.myPrevIdentChar = true
 					f.emitN(n)
 					continue
 				}
+				if f.myInCondVersion && b >= '0' && b <= '9' {
+					f.myLineStart = false
+					f.myPrevIdentChar = false
+					f.emit(b)
+					continue
+				}
 				f.myLineStart = false
+				f.myStmtFirst = false
+				f.myInCondVersion = false
+				f.myPrevIdentChar = isMyIdentCont(b)
 				f.emit(b)
 			}
 
@@ -1262,14 +1352,18 @@ func (f *sqlFilterReader) processMySQL() error {
 				} else {
 					f.trailingBS = 0
 				}
-				f.captureLit(b)
+				if f.myLitForSQLMode {
+					f.captureLit(b)
+				}
 				f.emit(b)
 				continue
 			}
 			if b == '\\' {
 				f.trailingBS++
 				f.escaped = !f.mySawNoBackslashEsc
-				f.captureLit(b)
+				if f.myLitForSQLMode && !f.escaped {
+					f.captureLit(b)
+				}
 				f.emit(b)
 				continue
 			}
@@ -1282,17 +1376,24 @@ func (f *sqlFilterReader) processMySQL() error {
 				}
 				if len(avail) >= 2 && avail[1] == '\'' {
 					f.trailingBS = 0
-					f.captureLit('\'')
+					if f.myLitForSQLMode {
+						f.captureLit('\'')
+					}
 					f.emitN(2)
 					continue
 				}
-				f.noteMySQLLiteralModes()
+				if f.myLitForSQLMode {
+					f.noteMySQLLiteralModes()
+					f.myLitForSQLMode = false
+				}
 				f.state = myNormal
 				f.emit(b)
 				continue
 			}
 			f.trailingBS = 0
-			f.captureLit(b)
+			if f.myLitForSQLMode {
+				f.captureLit(b)
+			}
 			f.emit(b)
 
 		case myDoubleQuote:
@@ -1304,12 +1405,18 @@ func (f *sqlFilterReader) processMySQL() error {
 				} else {
 					f.trailingBS = 0
 				}
+				if f.myLitForSQLMode {
+					f.captureLit(b)
+				}
 				f.emit(b)
 				continue
 			}
 			if b == '\\' {
 				f.trailingBS++
 				f.escaped = !f.mySawANSIQuotes && !f.mySawNoBackslashEsc
+				if f.myLitForSQLMode && !f.escaped {
+					f.captureLit(b)
+				}
 				f.emit(b)
 				continue
 			}
@@ -1322,14 +1429,24 @@ func (f *sqlFilterReader) processMySQL() error {
 				}
 				if len(avail) >= 2 && avail[1] == '"' {
 					f.trailingBS = 0
+					if f.myLitForSQLMode {
+						f.captureLit('"')
+					}
 					f.emitN(2)
 					continue
+				}
+				if f.myLitForSQLMode {
+					f.noteMySQLLiteralModes()
+					f.myLitForSQLMode = false
 				}
 				f.state = myNormal
 				f.emit(b)
 				continue
 			}
 			f.trailingBS = 0
+			if f.myLitForSQLMode {
+				f.captureLit(b)
+			}
 			f.emit(b)
 
 		case myBacktick:
@@ -1339,12 +1456,21 @@ func (f *sqlFilterReader) processMySQL() error {
 					return nil
 				}
 				if len(avail) >= 2 && avail[1] == '`' {
+					if f.myStmtIsSet {
+						f.captureLit('`')
+					}
 					f.emitN(2)
 					continue
+				}
+				if f.myStmtIsSet && !f.litTruncated && strings.EqualFold(string(f.litBuf), "sql_mode") {
+					f.myStmtSawSQLMode = true
 				}
 				f.state = myNormal
 				f.emit(b)
 				continue
+			}
+			if f.myStmtIsSet {
+				f.captureLit(b)
 			}
 			f.emit(b)
 		}

@@ -223,6 +223,9 @@ func (r *Rebooter) Schedule(ctx context.Context, delay time.Duration, message st
 		}
 		if res.ExitCode != 0 {
 			if strings.Contains(res.Stderr, "already exists") || strings.Contains(res.Stderr, "already loaded") {
+				if r.Guard != nil && !r.Guard.RebootPending(r.Sys.now()) {
+					r.Guard.SetRebootAt(r.Sys.now())
+				}
 				return time.Time{}, ErrRebootScheduled
 			}
 			return time.Time{}, fmt.Errorf("systemd-run exited with status %d: %s", res.ExitCode, lastLine(res.Stderr))

@@ -94,7 +94,7 @@ func (t *Template) Render(values map[string]string, b Builtins) (*Rendered, erro
 	if cmd == "" {
 		return nil, errors.New("start.command: empty (is gameservers.java_path configured?)")
 	}
-	if !path.IsAbs(cmd) || path.Clean(cmd) != cmd {
+	if !path.IsAbs(cmd) || path.Clean(cmd) != cmd || !printable(cmd) || strings.ContainsAny(cmd, forbiddenChars+" \\") {
 		return nil, fmt.Errorf("start.command: %q is not a clean absolute path", cmd)
 	}
 	r.Command = cmd
@@ -121,6 +121,9 @@ func (t *Template) Render(values map[string]string, b Builtins) (*Rendered, erro
 		r.Env = append(r.Env, EnvVar{Name: k, Value: v})
 	}
 	for _, f := range t.ConfigFiles {
+		if err := ValidateRelPath(f.Path); err != nil {
+			return nil, fmt.Errorf("config file %s: %w", f.Path, err)
+		}
 		c, err := t.expandFile(f.Content, vars, f.Format)
 		if err != nil {
 			return nil, fmt.Errorf("config file %s: %w", f.Path, err)
@@ -132,7 +135,11 @@ func (t *Template) Render(values map[string]string, b Builtins) (*Rendered, erro
 
 func isFlagOnly(a string) bool {
 	m := placeholdRe.FindStringSubmatch(a)
-	return m != nil && m[0] == a && strings.Contains(m[1], "|flag:")
+	if m == nil || m[0] != a {
+		return false
+	}
+	_, filter, hasFilter := strings.Cut(m[1], "|")
+	return hasFilter && strings.HasPrefix(filter, "flag:")
 }
 
 // expandFile renders a multi-line config file: each placeholder value is
@@ -145,7 +152,7 @@ func (t *Template) expand(s string, vars map[string]string, format string) (stri
 	var firstErr error
 	out := placeholdRe.ReplaceAllStringFunc(s, func(m string) string {
 		inner := m[2 : len(m)-2]
-		name, filter, _ := strings.Cut(inner, "|")
+		name, filter, hasFilter := strings.Cut(inner, "|")
 		v, ok := vars[name]
 		if !ok {
 			if firstErr == nil {
@@ -153,7 +160,12 @@ func (t *Template) expand(s string, vars map[string]string, format string) (stri
 			}
 			return ""
 		}
-		v, err := applyFilter(filter, v)
+		var err error
+		if hasFilter && filter == "" {
+			err = errors.New("empty filter")
+		} else {
+			v, err = applyFilter(filter, v)
+		}
 		if err == nil {
 			v, err = escapeValue(format, v)
 		}

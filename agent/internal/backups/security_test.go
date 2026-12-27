@@ -90,6 +90,10 @@ func TestSafeSQLRestoreReaderPostgres(t *testing.T) {
 			"set local standard_conforming_strings quoted on",
 			"SET LOCAL standard_conforming_strings TO 'on';\nSELECT 'a\\';\n",
 		},
+		{
+			"nested harmless set_config",
+			"SELECT set_config('search_path', set_config('client_encoding', 'UTF8', false), false);\n",
+		},
 	}
 	for _, tc := range valid {
 		t.Run("allow/"+tc.name, func(t *testing.T) {
@@ -134,6 +138,8 @@ func TestSafeSQLRestoreReaderPostgres(t *testing.T) {
 		{"disable std strings", "SET standard_conforming_strings = off;\n"},
 		{"disable std strings quoted", "SET standard_conforming_strings = 'off';\n"},
 		{"set_config std strings", "SELECT set_config('standard_conforming_strings', 'off', false);\n"},
+		{"nested set_config std strings", "SELECT set_config('search_path', set_config('standard_conforming_strings', 'off', false), false);\n"},
+		{"nested subquery set_config std strings", "SELECT set_config('search_path', (SELECT set_config('standard_conforming_strings', 'off', false)), false);\n"},
 		{"set_config escaped std strings", "SELECT set_config(E'standard_\\x63onforming_strings', 'off', false);\n"},
 		{"quoted set_config std strings", "SELECT \"set_config\"('standard_conforming_strings', 'off', false);\n"},
 		{"quoted SET std strings invalidates", "SET standard_conforming_strings = on;\nSET \"standard_conforming_strings\" = off;\nSELECT 'a\\';\n"},
@@ -175,6 +181,42 @@ func TestSafeSQLRestoreReaderMySQL(t *testing.T) {
 					"INSERT INTO `system` VALUES ('system id', 'a\\'b\\\\', \"c\\\"d\\\"\" , '\\! notcmd');\n" +
 					"SELECT\n  `tee`\nFROM `system`;\n",
 			},
+			{
+				"insert literal NO_BACKSLASH_ESCAPES does not affect escaping",
+				"INSERT INTO notes VALUES ('NO_BACKSLASH_ESCAPES'); INSERT INTO notes VALUES ('it\\'s fine');",
+			},
+			{
+				"insert literal ANSI_QUOTES does not affect quotes",
+				"INSERT INTO notes VALUES ('ANSI_QUOTES'); SELECT \"col\" FROM t WHERE a = 'it\\'s';",
+			},
+			{
+				"insert literal ANSI_QUOTES leaves double quote escaping intact",
+				"INSERT INTO notes VALUES ('ANSI_QUOTES'); SELECT \"a\\\"b\";",
+			},
+			{
+				"update set and sql_mode column do not activate modes",
+				"UPDATE notes SET body = 'NO_BACKSLASH_ESCAPES', sql_mode = 'ANSI_QUOTES'; SELECT 'it\\'s', \"a\\\"b\";",
+			},
+			{
+				"insert into sql_mode column does not activate modes",
+				"INSERT INTO settings (sql_mode) VALUES ('NO_BACKSLASH_ESCAPES'); SELECT 'it\\'s';",
+			},
+			{
+				"set unrelated user variable does not activate modes",
+				"SET @note = 'NO_BACKSLASH_ESCAPES'; SELECT 'it\\'s';",
+			},
+			{
+				"conditional comment ANSI_QUOTES allows single quote escaping",
+				"/*!50000 SET @@sql_mode='ANSI_QUOTES' */; SELECT 'x\\'';",
+			},
+			{
+				"long insert literal containing mode name",
+				"INSERT INTO notes VALUES ('" + strings.Repeat("a", 600) + "NO_BACKSLASH_ESCAPES'); SELECT 'it\\'s';",
+			},
+			{
+				"long identifier ending with sql_mode in set",
+				"SET a_very_long_var_sql_mode = 'NO_BACKSLASH_ESCAPES'; SELECT 'it\\'s';",
+			},
 		}
 		for _, tc := range valid {
 			t.Run(kind.String()+"/allow/"+tc.name, func(t *testing.T) {
@@ -214,6 +256,18 @@ func TestSafeSQLRestoreReaderMySQL(t *testing.T) {
 			{"conditional comment system newline", "/*!40101\nsystem id\n*/\n"},
 			{"ansi quotes backslash quote", "SET sql_mode='ANSI_QUOTES';\nSELECT \"a\\\";\n"},
 			{"no backslash escapes quote", "SET sql_mode='NO_BACKSLASH_ESCAPES';\nSELECT 'a\\';\n"},
+			{"no backslash escapes insert quote", "SET sql_mode='NO_BACKSLASH_ESCAPES'; INSERT INTO t VALUES ('x\\'');"},
+			{"set session concat no backslash escapes", "SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES'); INSERT INTO t VALUES ('x\\'');"},
+			{"conditional comment ansi quotes double quote", "/*!50000 SET @@sql_mode='ANSI_QUOTES' */; SELECT \"x\\\";"},
+			{"mariadb conditional comment no backslash escapes", "/*M!100100 SET @@sql_mode='NO_BACKSLASH_ESCAPES' */; SELECT 'x\\'';"},
+			{"conditional comment no space before set", "/*!50000SET @@sql_mode='NO_BACKSLASH_ESCAPES' */; SELECT 'x\\'';"},
+			{"double quoted sql_mode value", "SET sql_mode=\"NO_BACKSLASH_ESCAPES\"; SELECT 'x\\'';"},
+			{"backticked sql_mode identifier", "SET `sql_mode`='NO_BACKSLASH_ESCAPES'; SELECT 'x\\'';"},
+			{"escaped chars in sql_mode value", "SET sql_mode='\\N\\O\\_\\B\\A\\C\\K\\S\\L\\A\\S\\H\\_\\E\\S\\C\\A\\P\\E\\S'; SELECT 'x\\'';"},
+			{"truncated sql_mode value fails closed", "SET sql_mode='" + strings.Repeat(" ", 520) + "NO_BACKSLASH_ESCAPES'; SELECT 'x\\'';"},
+			{"set multi assign ansi quotes", "SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='ANSI_QUOTES'; SELECT \"x\\\";"},
+			{"comment before set sql_mode", "/* c */ SET sql_mode='NO_BACKSLASH_ESCAPES'; SELECT 'x\\'';"},
+			{"system on newline inside set", "SET\nsystem id;\n"},
 		}
 		for _, tc := range rejected {
 			t.Run(kind.String()+"/reject/"+tc.name, func(t *testing.T) {

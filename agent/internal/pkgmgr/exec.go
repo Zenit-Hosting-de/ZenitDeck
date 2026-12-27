@@ -306,8 +306,11 @@ func (s SystemdRunRunner) Run(ctx context.Context, c Command) (Result, error) {
 	args := []string{"--quiet", "--wait", "--pipe", "--collect", "--service-type=exec",
 		"--unit=" + unit, "--description=ZenitDeck package operation", "--working-directory=/"}
 	for _, e := range append(BaseEnv(), c.Env...) {
-		// Command lines are world readable: never pass proxy credentials.
-		if k, v, _ := strings.Cut(e, "="); strings.Contains(v, "@") && strings.HasSuffix(strings.ToLower(k), "_proxy") {
+		// Command lines are world readable: never pass proxy credentials, and
+		// skip bare entries without '=' (systemd-run would pull their value
+		// from the caller's environment into unit properties).
+		k, v, ok := strings.Cut(e, "=")
+		if !ok || (strings.Contains(v, "@") && strings.HasSuffix(strings.ToLower(k), "_proxy")) {
 			continue
 		}
 		args = append(args, "--setenv="+e)

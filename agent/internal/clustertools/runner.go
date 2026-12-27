@@ -59,11 +59,12 @@ func (ExecRunner) Run(ctx context.Context, c Cmd, maxOutput int) (RunResult, err
 	if c.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(c.Stdin)
 	}
-	out := &limitedBuffer{max: maxOutput}
-	errb := &limitedBuffer{max: maxOutput}
+	limit := clampOutputLimit(maxOutput)
+	out := &limitedBuffer{max: limit}
+	errb := &limitedBuffer{max: limit}
 	cmd.Stdout, cmd.Stderr = out, errb
 	err := cmd.Run()
-	res := RunResult{Stdout: out.buf.Bytes(), Stderr: errb.buf.Bytes(), Truncated: out.truncated || errb.truncated}
+	res := RunResult{Stdout: out.Bytes(), Stderr: errb.Bytes(), Truncated: out.Truncated() || errb.Truncated()}
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && ctx.Err() == nil {
@@ -78,6 +79,16 @@ func (ExecRunner) Run(ctx context.Context, c Cmd, maxOutput int) (RunResult, err
 	return res, nil
 }
 
+func clampOutputLimit(maxOutput int) int {
+	if maxOutput < 0 {
+		return 0
+	}
+	if maxOutput > maxOutputLimit {
+		return maxOutputLimit
+	}
+	return maxOutput
+}
+
 type limitedBuffer struct {
 	mu        sync.Mutex
 	buf       bytes.Buffer
@@ -88,6 +99,9 @@ type limitedBuffer struct {
 func (l *limitedBuffer) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if len(p) == 0 {
+		return 0, nil
+	}
 	if room := l.max - l.buf.Len(); room < len(p) {
 		if room > 0 {
 			l.buf.Write(p[:room])
@@ -96,4 +110,16 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	return l.buf.Write(p)
+}
+
+func (l *limitedBuffer) Bytes() []byte {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return bytes.Clone(l.buf.Bytes())
+}
+
+func (l *limitedBuffer) Truncated() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.truncated
 }

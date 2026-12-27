@@ -12,11 +12,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -42,10 +44,51 @@ const maxStderr = 4 << 10
 
 // Start implements Runner.
 func (ExecRunner) Start(ctx context.Context, path string, args []string) (io.Reader, func() error, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- configured absolute journalctl path, arguments built by this package
 	// Fixed, minimal environment: no pager, no colors, UTF-8 output.
 	cmd.Env = []string{"LC_ALL=C.UTF-8", "SYSTEMD_PAGER=", "SYSTEMD_COLORS=0"}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = 2 * time.Second
+
+	var (
+		mu          sync.Mutex
+		waitStarted bool
+		waitDone    bool
+		killed      bool
+	)
+	// killGroupLocked kills the process group only before cmd.Wait can reap
+	// the leader PID, avoiding post-Wait PID-reuse kills.
+	killGroupLocked := func() error {
+		if cmd.Process == nil || waitDone {
+			return os.ErrProcessDone
+		}
+		if killed {
+			return nil
+		}
+		if waitStarted {
+			return cmd.Process.Kill()
+		}
+		killed = true
+		if pid := cmd.Process.Pid; pid > 0 {
+			if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
+				if errors.Is(err, syscall.ESRCH) {
+					return os.ErrProcessDone
+				}
+				return cmd.Process.Kill()
+			}
+			return nil
+		}
+		return cmd.Process.Kill()
+	}
+	cmd.Cancel = func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		return killGroupLocked()
+	}
+
 	stderr := &limitedBuffer{max: maxStderr}
 	cmd.Stderr = stderr
 	out, err := cmd.StdoutPipe()
@@ -53,16 +96,35 @@ func (ExecRunner) Start(ctx context.Context, path string, args []string) (io.Rea
 		return nil, nil, err
 	}
 	if err := cmd.Start(); err != nil {
+		_ = out.Close()
 		return nil, nil, err
 	}
+	var (
+		waitOnce sync.Once
+		waitErr  error
+	)
 	wait := func() error {
-		if err := cmd.Wait(); err != nil {
-			if msg := bytes.TrimSpace(stderr.Bytes()); len(msg) > 0 {
-				return fmt.Errorf("%w: %s", err, msg)
+		waitOnce.Do(func() {
+			_ = out.Close()
+			mu.Lock()
+			if ctx.Err() != nil && !killed {
+				_ = killGroupLocked()
 			}
-			return err
-		}
-		return nil
+			waitStarted = true
+			mu.Unlock()
+			err := cmd.Wait()
+			mu.Lock()
+			waitDone = true
+			mu.Unlock()
+			if err != nil {
+				if msg := bytes.TrimSpace(stderr.Bytes()); len(msg) > 0 {
+					waitErr = fmt.Errorf("%w: %s", err, sanitize(string(msg), maxStderr))
+				} else {
+					waitErr = err
+				}
+			}
+		})
+		return waitErr
 	}
 	return out, wait, nil
 }
@@ -237,10 +299,27 @@ func (j *Journal) limit(q *agentv1.JournalQuery) int {
 	return int(q.GetLimit())
 }
 
-// lineReader yields JSON lines, skipping lines longer than maxLineBytes.
-type lineReader struct{ r *bufio.Reader }
+// lineReader yields JSON lines, skipping lines longer than max.
+type lineReader struct {
+	r   *bufio.Reader
+	max int
+}
 
-func newLineReader(r io.Reader) *lineReader { return &lineReader{r: bufio.NewReaderSize(r, 64<<10)} }
+func newLineReader(r io.Reader) *lineReader { return newLineReaderWithMax(r, maxLineBytes) }
+
+func newLineReaderWithMax(r io.Reader, max int) *lineReader {
+	if max <= 0 {
+		max = maxLineBytes
+	}
+	bufSize := 64 << 10
+	if max < bufSize {
+		bufSize = max
+	}
+	if bufSize < 16 {
+		bufSize = 16
+	}
+	return &lineReader{r: bufio.NewReaderSize(r, bufSize), max: max}
+}
 
 func (l *lineReader) next() ([]byte, error) {
 	for {
@@ -252,7 +331,7 @@ func (l *lineReader) next() ([]byte, error) {
 				return nil, err
 			}
 			if !tooLong {
-				if len(line)+len(chunk) > maxLineBytes {
+				if len(chunk) > l.max-len(line) {
 					tooLong, line = true, nil
 				} else {
 					line = append(line, chunk...)
@@ -268,27 +347,71 @@ func (l *lineReader) next() ([]byte, error) {
 	}
 }
 
+func stdoutCloser(stdout io.Reader) func() {
+	c, ok := stdout.(io.Closer)
+	if !ok {
+		return func() {}
+	}
+	var once sync.Once
+	return func() { once.Do(func() { _ = c.Close() }) }
+}
+
 // Query runs a bounded journal query.
 func (j *Journal) Query(ctx context.Context, q *agentv1.JournalQuery) (*agentv1.JournalEntries, error) {
 	if err := j.ValidateQuery(q); err != nil {
 		return nil, err
 	}
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, j.cfg.queryTimeout())
 	defer cancel()
+	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			if parent.Err() != nil {
+				return nil, fmt.Errorf("journal query timed out: %w", err)
+			}
+			return nil, fmt.Errorf("journal query timed out after %s: %w", j.cfg.queryTimeout(), err)
+		}
+		return nil, err
+	}
 	stdout, wait, err := j.runner.Start(ctx, j.cfg.JournalctlPath, j.QueryArgs(q))
 	if err != nil {
 		return nil, fmt.Errorf("start journalctl: %w", err)
 	}
+	closeStdout := stdoutCloser(stdout)
+	watchStop := make(chan struct{})
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		select {
+		case <-ctx.Done():
+			closeStdout()
+		case <-watchStop:
+		}
+	}()
+	var stopOnce sync.Once
+	stopWatch := func() {
+		stopOnce.Do(func() {
+			close(watchStop)
+			<-watchDone
+		})
+	}
+	defer stopWatch()
+
 	limit := j.limit(q)
 	m := newMatcher(q.GetGrep())
 	forward := q.GetCursor() != ""
 	res := &agentv1.JournalEntries{}
 	lr := newLineReader(stdout)
 	scanned := 0
+	head := 0
 	lastCursor := ""
 	stoppedEarly := false
 	var readErr error
 	for {
+		if err := ctx.Err(); err != nil {
+			readErr = err
+			break
+		}
 		line, err := lr.next()
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
@@ -311,29 +434,53 @@ func (j *Journal) Query(ctx context.Context, q *agentv1.JournalQuery) (*agentv1.
 		if !m.match(e) {
 			continue
 		}
-		res.Entries = append(res.Entries, e)
-		if !forward && len(res.Entries) > limit {
-			res.Entries = res.Entries[1:]
+		if res.Entries == nil {
+			res.Entries = make([]*agentv1.JournalEntry, 0, limit)
+		}
+		if forward {
+			res.Entries = append(res.Entries, e)
+		} else if len(res.Entries) < limit {
+			res.Entries = append(res.Entries, e)
+		} else {
+			res.Entries[head] = e
+			head = (head + 1) % limit
 			res.Truncated = true
 		}
 	}
-	if stoppedEarly {
-		cancel() // kill journalctl; its exit error is expected
-	}
-	waitErr := wait()
-	if err := ctx.Err(); err != nil && !stoppedEarly {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, fmt.Errorf("journal query timed out after %s", j.cfg.queryTimeout())
+	ctxErr := ctx.Err()
+	if stoppedEarly || readErr != nil || ctxErr != nil {
+		closeStdout()
+		if ctxErr == nil {
+			cancel() // kill journalctl; its exit error is expected
 		}
-		return nil, err
+	}
+	stopWatch()
+	waitErr := wait()
+	if ctxErr == nil && readErr == nil && !stoppedEarly {
+		ctxErr = ctx.Err()
+	}
+	if ctxErr != nil && !stoppedEarly {
+		if errors.Is(ctxErr, context.DeadlineExceeded) {
+			if parent.Err() != nil {
+				return nil, fmt.Errorf("journal query timed out: %w", ctxErr)
+			}
+			return nil, fmt.Errorf("journal query timed out after %s: %w", j.cfg.queryTimeout(), ctxErr)
+		}
+		return nil, ctxErr
 	}
 	if !stoppedEarly {
-		if waitErr != nil {
-			return nil, fmt.Errorf("journalctl: %w", waitErr)
-		}
 		if readErr != nil {
 			return nil, fmt.Errorf("read journalctl output: %w", readErr)
 		}
+		if waitErr != nil {
+			return nil, fmt.Errorf("journalctl: %w", waitErr)
+		}
+	}
+	if !forward && head > 0 {
+		ordered := make([]*agentv1.JournalEntry, len(res.Entries))
+		n := copy(ordered, res.Entries[head:])
+		copy(ordered[n:], res.Entries[:head])
+		res.Entries = ordered
 	}
 	if !forward {
 		n := limit
@@ -375,29 +522,40 @@ func (j *Journal) Follow(ctx context.Context, f *agentv1.JournalFollow, emit Emi
 	if err := j.ValidateFollow(f); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stdout, wait, err := j.runner.Start(ctx, j.cfg.JournalctlPath, j.FollowArgs(f))
 	if err != nil {
 		return fmt.Errorf("start journalctl: %w", err)
 	}
+	closeStdout := stdoutCloser(stdout)
 
 	entries := make(chan *agentv1.JournalEntry, j.cfg.FollowBatchMaxEntries*2)
 	var dropped atomic.Uint64
-	readDone := make(chan error, 1)
+	var readErr error
+	readerDone := make(chan struct{})
 	go func() {
+		defer close(readerDone)
 		defer close(entries)
 		m := newMatcher(f.GetGrep())
 		lr := newLineReader(stdout)
 		var window time.Time
 		count := 0
 		for {
+			if ctx.Err() != nil {
+				return
+			}
 			line, err := lr.next()
 			if err != nil {
-				if errors.Is(err, io.EOF) {
-					err = nil
+				if !errors.Is(err, io.EOF) {
+					readErr = err
 				}
-				readDone <- err
+				return
+			}
+			if ctx.Err() != nil {
 				return
 			}
 			e, err := ParseEntry(line)
@@ -416,7 +574,6 @@ func (j *Journal) Follow(ctx context.Context, f *agentv1.JournalFollow, emit Emi
 			select {
 			case entries <- e:
 			case <-ctx.Done():
-				readDone <- nil
 				return
 			}
 		}
@@ -439,8 +596,10 @@ func (j *Journal) Follow(ctx context.Context, f *agentv1.JournalFollow, emit Emi
 	}
 	finish := func(err error) error {
 		cancel()
+		closeStdout()
 		for range entries {
 		}
+		<-readerDone
 		waitErr := wait()
 		if err != nil {
 			return err
@@ -448,19 +607,26 @@ func (j *Journal) Follow(ctx context.Context, f *agentv1.JournalFollow, emit Emi
 		return waitErr
 	}
 	for {
+		if err := ctx.Err(); err != nil {
+			return finish(err)
+		}
 		select {
 		case e, ok := <-entries:
 			if !ok {
-				readErr := <-readDone
+				<-readerDone
 				if ctx.Err() != nil {
+					closeStdout()
 					_ = wait()
 					return ctx.Err()
 				}
 				if err := flush(); err != nil {
 					return finish(err)
 				}
+				if err := ctx.Err(); err != nil {
+					return finish(err)
+				}
 				if readErr != nil {
-					return finish(readErr)
+					return finish(fmt.Errorf("read journalctl output: %w", readErr))
 				}
 				if err := wait(); err != nil {
 					return fmt.Errorf("journalctl exited: %w", err)
@@ -469,22 +635,22 @@ func (j *Journal) Follow(ctx context.Context, f *agentv1.JournalFollow, emit Emi
 			}
 			batch = append(batch, e)
 			if len(batch) >= j.cfg.FollowBatchMaxEntries {
+				if err := ctx.Err(); err != nil {
+					return finish(err)
+				}
 				if err := flush(); err != nil {
 					return finish(err)
 				}
 			}
 		case <-ticker.C:
+			if err := ctx.Err(); err != nil {
+				return finish(err)
+			}
 			if err := flush(); err != nil {
 				return finish(err)
 			}
 		case <-ctx.Done():
-			cancel()
-			for range entries {
-			}
-			// Canceled: the read and wait errors only reflect the kill.
-			readErr := <-readDone
-			_, _ = readErr, wait()
-			return ctx.Err()
+			return finish(ctx.Err())
 		}
 	}
 }

@@ -475,3 +475,102 @@ func defaultServices() Services {
 		Terminal: termconfig.Config{}.WithDefaults(),
 	}
 }
+
+func TestValidationEdgeCases(t *testing.T) {
+	panel := `"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}`
+	tooManyRoots := make([]string, maxFileRoots+1)
+	for i := range tooManyRoots {
+		tooManyRoots[i] = "/srv/r" + string(rune('a'+i%26)) + "/" + strings.Repeat("x", i/26+1)
+	}
+	tooManyRootsJSON, _ := json.Marshal(tooManyRoots)
+	tooLongRoot := "/" + strings.Repeat("a", maxFileRootLen)
+
+	tests := []struct {
+		name    string
+		json    string
+		wantErr string
+	}{
+		// JSON decoding edge cases.
+		{name: "null top level", json: `null`, wantErr: "expected JSON object"},
+		{name: "trailing brace", json: `{` + panel + `}}`, wantErr: "trailing data"},
+		{name: "trailing number", json: `{` + panel + `} 123`, wantErr: "trailing data"},
+		{name: "trailing null", json: `{` + panel + `} null`, wantErr: "trailing data"},
+		// IPv6 and URL/endpoint edge cases.
+		{name: "ipv6 endpoint", json: `{"panel": {"enroll_url": "https://[::1]:8443", "agent_endpoint": "[::1]:8443", "ca_fingerprint": "` + validFP + `"}}`},
+		{name: "ipv6 endpoint with zone", json: `{"panel": {"enroll_url": "https://[fe80::1%25eth0]:8443", "agent_endpoint": "[fe80::1%eth0]:8443", "ca_fingerprint": "` + validFP + `"}}`},
+		{name: "ipv6 url without port", json: `{"panel": {"enroll_url": "https://[2001:db8::1]", "agent_endpoint": "[2001:db8::1]:8443", "ca_fingerprint": "` + validFP + `"}}`},
+		{name: "unbracketed ipv6 endpoint", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "::1:8443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.agent_endpoint"},
+		{name: "bracketed hostname endpoint", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "[deck.example.org]:8443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.agent_endpoint"},
+		{name: "bracketed ipv4 endpoint", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "[127.0.0.1]:8443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.agent_endpoint"},
+		{name: "double bracket endpoint", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "[[::1]]:8443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.agent_endpoint"},
+		{name: "whitespace host endpoint", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": " :8443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.agent_endpoint"},
+		{name: "plus port endpoint", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:+8443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.agent_endpoint"},
+		{name: "leading zero port endpoint", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:08443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.agent_endpoint"},
+		{name: "zero port endpoint", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:0", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.agent_endpoint"},
+		{name: "host with slash endpoint", json: `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck/x:8443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.agent_endpoint"},
+		{name: "url missing hostname with port", json: `{"panel": {"enroll_url": "https://:8443", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.enroll_url"},
+		{name: "url empty ipv6 brackets", json: `{"panel": {"enroll_url": "https://[]:8443", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.enroll_url"},
+		{name: "url bad ipv6 host", json: `{"panel": {"enroll_url": "https://[not-ip]:8443", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.enroll_url"},
+		{name: "url trailing colon", json: `{"panel": {"enroll_url": "https://deck:", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.enroll_url"},
+		{name: "url port out of range", json: `{"panel": {"enroll_url": "https://deck:99999", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.enroll_url"},
+		{name: "url space in host", json: `{"panel": {"enroll_url": "https://deck example.org", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.enroll_url"},
+		{name: "url leading space", json: `{"panel": {"enroll_url": " https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.enroll_url"},
+		{name: "url trailing query mark", json: `{"panel": {"enroll_url": "https://deck?", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.enroll_url"},
+		{name: "url trailing hash", json: `{"panel": {"enroll_url": "https://deck#", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}}`, wantErr: "panel.enroll_url"},
+		// Duplicates and control characters.
+		{name: "duplicate fs type", json: `{` + panel + `, "metrics": {"fs_types": ["ext4", "ext4"]}}`, wantErr: "metrics.fs_types[1]"},
+		{name: "control char fs type", json: `{` + panel + `, "metrics": {"fs_types": ["ext4\r"]}}`, wantErr: "metrics.fs_types[0]"},
+		{name: "duplicate net exclude", json: `{` + panel + `, "metrics": {"net_exclude": ["lo", "lo"]}}`, wantErr: "metrics.net_exclude[1]"},
+		{name: "control char net exclude", json: `{` + panel + `, "metrics": {"net_exclude": ["lo\n"]}}`, wantErr: "metrics.net_exclude[0]"},
+		{name: "duplicate disk device", json: `{` + panel + `, "metrics": {"disk_devices": ["^sd[a-z]+$", "^sd[a-z]+$"]}}`, wantErr: "metrics.disk_devices[1]"},
+		{name: "nul disk device", json: `{` + panel + `, "metrics": {"disk_devices": ["sd\u0000a"]}}`, wantErr: "metrics.disk_devices[0]"},
+		{name: "duplicate allowed root", json: `{` + panel + `, "policy": {"files": {"enabled": true, "allowed_roots": ["/srv", "/srv"]}}}`, wantErr: "allowed_roots[1]"},
+		{name: "nul allowed root", json: `{` + panel + `, "policy": {"files": {"enabled": true, "allowed_roots": ["/srv\u0000/etc"]}}}`, wantErr: "allowed_roots[0]"},
+		{name: "too many allowed roots", json: `{` + panel + `, "policy": {"files": {"enabled": true, "allowed_roots": ` + string(tooManyRootsJSON) + `}}}`, wantErr: "policy.files.allowed_roots"},
+		{name: "too long allowed root", json: `{` + panel + `, "policy": {"files": {"enabled": true, "allowed_roots": ["` + tooLongRoot + `"]}}}`, wantErr: "allowed_roots[0]"},
+		{name: "duplicate terminal user", json: `{` + panel + `, "policy": {"terminal_users": ["root", "root"]}}`, wantErr: "policy.terminal_users[1]"},
+		// Negative timeouts.
+		{name: "negative metrics interval", json: `{` + panel + `, "metrics": {"interval_seconds": -5}}`, wantErr: "metrics.interval_seconds"},
+		{name: "negative metrics buffer", json: `{` + panel + `, "metrics": {"buffer_max_minutes": -1}}`, wantErr: "metrics.buffer_max_minutes"},
+		{name: "negative systemd job timeout", json: `{` + panel + `, "services": {"systemd": {"job_timeout_seconds": -1}}}`, wantErr: "services.systemd"},
+		{name: "negative journal query timeout", json: `{` + panel + `, "services": {"journal": {"query_timeout_seconds": -1}}}`, wantErr: "services.journal"},
+		{name: "negative streams close timeout", json: `{` + panel + `, "services": {"streams": {"close_timeout_seconds": -1}}}`, wantErr: "services.streams"},
+		{name: "negative terminal idle timeout", json: `{` + panel + `, "services": {"terminal": {"idle_timeout_seconds": -1}}}`, wantErr: "services.terminal"},
+		{name: "negative time sync timeout", json: `{` + panel + `, "time_sync": {"command_timeout_seconds": -1}}`, wantErr: "time_sync"},
+		{name: "negative self update confirm timeout", json: `{` + panel + `, "self_update": {"confirm_timeout_seconds": -1}}`, wantErr: "self_update"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse([]byte(tt.json))
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("err = %v, want containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestPolicyNullFailsClosed(t *testing.T) {
+	raw := `{"panel": {"enroll_url": "https://deck", "agent_endpoint": "deck:8443", "ca_fingerprint": "` + validFP + `"}, "policy": {"services": null, "self_update": null}}`
+	c, err := Parse([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Policy.Services || c.Policy.SelfUpdate {
+		t.Fatalf("expected null later capabilities to fail closed, got %+v", c.Policy)
+	}
+	if !slices.Contains(c.PolicyNotices(), "services") || !slices.Contains(c.PolicyNotices(), "self_update") {
+		t.Fatalf("expected notices to contain services and self_update, got %v", c.PolicyNotices())
+	}
+}
+
+func TestLoadForUpdateEmptyPath(t *testing.T) {
+	if _, err := LoadForUpdate(""); err == nil {
+		t.Fatal("expected error for empty path")
+	}
+}

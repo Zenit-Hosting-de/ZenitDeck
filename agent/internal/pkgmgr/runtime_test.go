@@ -96,6 +96,15 @@ func TestRebooter(t *testing.T) {
 		if _, err := rb.Schedule(context.Background(), 30*time.Second, "Kernel update"); !errors.Is(err, ErrRebootScheduled) {
 			t.Errorf("second schedule: %v", err)
 		}
+		// Simulate an agent restart where Guard is empty while zenitdeck-reboot.timer still exists.
+		g2 := &Guard{}
+		rb2 := &Rebooter{Sys: sys, Method: RebootAuto, Guard: g2}
+		if _, err := rb2.Schedule(context.Background(), 30*time.Second, "Kernel update"); !errors.Is(err, ErrRebootScheduled) {
+			t.Errorf("restart schedule: %v", err)
+		}
+		if !g2.RebootPending(sys.now()) {
+			t.Error("expected Guard to record pending reboot when timer already exists")
+		}
 	})
 	t.Run("timer", func(t *testing.T) {
 		r := newFakeRunner()
@@ -469,4 +478,41 @@ func TestSystemdRunRunner(t *testing.T) {
 	if !inner.called("systemctl stop zenitdeck-pkg-1.service") {
 		t.Errorf("unit not stopped; calls %v", inner.keys())
 	}
+
+	t.Run("proxy env forwarding", func(t *testing.T) {
+		t.Setenv("HTTP_PROXY", "http://proxy.internal:3128")
+		t.Setenv("HTTPS_PROXY", "http://proxy.internal:3129")
+		t.Setenv("NO_PROXY", "localhost,127.0.0.1")
+		t.Setenv("http_proxy", "http://alice:secret@proxy.internal:3128")
+		t.Setenv("https_proxy", "")
+		t.Setenv("no_proxy", "")
+		pin := newFakeRunner()
+		psr := SystemdRunRunner{Inner: pin, SystemdRun: "/usr/bin/systemd-run", Systemctl: "/usr/bin/systemctl", UnitName: func() string { return "zenitdeck-pkg-proxy" }}
+		res, err := psr.Run(context.Background(), Command{
+			Path:    "/usr/bin/apt-get",
+			Args:    []string{"-y", "dist-upgrade"},
+			Env:     []string{"DEBIAN_FRONTEND=noninteractive", "HTTP_PROXY"},
+			Isolate: true,
+		})
+		if err != nil || len(pin.calls) != 1 {
+			t.Fatalf("res=%+v err=%v calls=%v", res, err, pin.keys())
+		}
+		cmd := pin.calls[0].Key
+		for _, want := range []string{
+			"--setenv=HTTP_PROXY=http://proxy.internal:3128",
+			"--setenv=HTTPS_PROXY=http://proxy.internal:3129",
+			"--setenv=NO_PROXY=localhost,127.0.0.1",
+			"--setenv=DEBIAN_FRONTEND=noninteractive",
+		} {
+			if !strings.Contains(cmd, want) {
+				t.Errorf("missing %q in %q", want, cmd)
+			}
+		}
+		if strings.Contains(cmd, "alice:secret") || strings.Contains(cmd, "--setenv=http_proxy") {
+			t.Errorf("credential-bearing proxy leaked in %q", cmd)
+		}
+		if strings.Contains(cmd, "--setenv=HTTP_PROXY --") || strings.Contains(cmd, "--setenv=HTTP_PROXY ") {
+			t.Errorf("bare env key forwarded in %q", cmd)
+		}
+	})
 }

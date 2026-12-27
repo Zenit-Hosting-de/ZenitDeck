@@ -3,6 +3,7 @@ package clustertools
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +15,8 @@ import (
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
 
+const defaultRollbackTimeout = 30 * time.Second
+
 // Service runs the cluster tool operations.
 type Service struct {
 	cfg    Config
@@ -22,6 +25,12 @@ type Service struct {
 	ifaces InterfaceLister
 	log    *slog.Logger
 	now    func() time.Time
+
+	pveMu        chan struct{}
+	cephMu       chan struct{}
+	keepalivedMu chan struct{}
+	patroniMu    chan struct{}
+	sentinelMu   chan struct{}
 }
 
 // Option customizes a Service (tests).
@@ -47,7 +56,18 @@ func New(cfg Config, runner Runner, log *slog.Logger, opts ...Option) (*Service,
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	s := &Service{cfg: cfg, runner: runner, log: log, ifaces: netInterfaces{}, now: time.Now}
+	s := &Service{
+		cfg:          cfg,
+		runner:       runner,
+		log:          log,
+		ifaces:       netInterfaces{},
+		now:          time.Now,
+		pveMu:        make(chan struct{}, 1),
+		cephMu:       make(chan struct{}, 1),
+		keepalivedMu: make(chan struct{}, 1),
+		patroniMu:    make(chan struct{}, 1),
+		sentinelMu:   make(chan struct{}, 1),
+	}
 	for _, o := range opts {
 		o(s)
 	}
@@ -66,15 +86,55 @@ func (s *Service) Config() Config { return s.cfg }
 
 func (c *Config) timeout() time.Duration { return time.Duration(c.CommandTimeoutSeconds) * time.Second }
 
+func (s *Service) rollbackTimeout() time.Duration {
+	if t := s.cfg.timeout(); t > 0 && t < defaultRollbackTimeout {
+		return t
+	}
+	return defaultRollbackTimeout
+}
+
+// acquire serializes mutating operations for a tool while honoring ctx cancellation.
+func acquire(ctx context.Context, mu chan struct{}) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case mu <- struct{}{}:
+		return func() { <-mu }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // run runs c with a timeout and returns the result. Commands are logged
 // without stdin and environment.
 func (s *Service) run(ctx context.Context, timeout time.Duration, c Cmd) (RunResult, error) {
+	return s.runWithSecrets(ctx, timeout, c, nil)
+}
+
+func (s *Service) runWithSecrets(ctx context.Context, timeout time.Duration, c Cmd, secrets []string) (RunResult, error) {
+	allSecrets := collectSecrets(c, secrets)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	s.log.Debug("clustertools: run", "cmd", c.String())
+	s.log.Debug("clustertools: run", "cmd", RedactText(c.String(), allSecrets))
 	res, err := s.runner.Run(ctx, c, s.cfg.MaxOutputBytes)
+	if len(allSecrets) > 0 {
+		if len(res.Stdout) > 0 {
+			res.Stdout = []byte(Redact(string(res.Stdout), allSecrets))
+		}
+		if len(res.Stderr) > 0 {
+			res.Stderr = []byte(Redact(string(res.Stderr), allSecrets))
+		}
+	}
+	if len(res.Stderr) > 0 {
+		res.Stderr = []byte(redactPatterns(string(res.Stderr)))
+	}
+	var truncOut, truncErr bool
+	res.Stdout, truncOut = boundBytes(res.Stdout, s.cfg.MaxOutputBytes)
+	res.Stderr, truncErr = boundBytes(res.Stderr, s.cfg.MaxOutputBytes)
+	res.Truncated = res.Truncated || truncOut || truncErr
 	if err != nil {
-		return res, fmt.Errorf("%s: %w", filepath.Base(c.Path), err)
+		return res, redactErr(fmt.Errorf("%s: %w", filepath.Base(c.Path), err), allSecrets)
 	}
 	return res, nil
 }
@@ -82,14 +142,90 @@ func (s *Service) run(ctx context.Context, timeout time.Duration, c Cmd) (RunRes
 // runOK runs c and fails on a non-zero exit code with the last line of
 // stderr (or stdout).
 func (s *Service) runOK(ctx context.Context, timeout time.Duration, c Cmd) (RunResult, error) {
-	res, err := s.run(ctx, timeout, c)
+	return s.runOKWithSecrets(ctx, timeout, c, nil)
+}
+
+func (s *Service) runOKWithSecrets(ctx context.Context, timeout time.Duration, c Cmd, secrets []string) (RunResult, error) {
+	allSecrets := collectSecrets(c, secrets)
+	res, err := s.runWithSecrets(ctx, timeout, c, allSecrets)
 	if err != nil {
 		return res, err
 	}
 	if res.ExitCode != 0 {
-		return res, fmt.Errorf("%s exited with code %d: %s", filepath.Base(c.Path), res.ExitCode, lastLine(res))
+		return res, fmt.Errorf("%s exited with code %d: %s", filepath.Base(c.Path), res.ExitCode, lastLineRedacted(res, allSecrets))
 	}
 	return res, nil
+}
+
+func collectSecrets(c Cmd, extra []string) []string {
+	var out []string
+	out = append(out, extra...)
+	if len(c.Stdin) > 0 {
+		if s := strings.TrimRight(string(c.Stdin), "\r\n"); s != "" {
+			out = append(out, s)
+		}
+	}
+	for _, kv := range c.Env {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && v != "" && isSecretEnvKey(k) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func isSecretEnvKey(k string) bool {
+	u := strings.ToUpper(k)
+	return strings.Contains(u, "AUTH") ||
+		strings.Contains(u, "PASS") ||
+		strings.Contains(u, "TOKEN") ||
+		strings.Contains(u, "SECRET") ||
+		strings.Contains(u, "KEY")
+}
+
+func boundBytes(b []byte, max int) ([]byte, bool) {
+	if max < 0 {
+		max = 0
+	}
+	if len(b) > max {
+		return b[:max], true
+	}
+	return b, false
+}
+
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.err }
+
+// redactErr scrubs secrets from err while preserving context cancellation
+// sentinel matching.
+func redactErr(err error, secrets []string) error {
+	if err == nil {
+		return nil
+	}
+	raw := err.Error()
+	msg := RedactText(raw, secrets)
+	if msg == raw {
+		return err
+	}
+	if errors.Is(err, context.Canceled) {
+		return &redactedError{msg: msg, err: context.Canceled}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &redactedError{msg: msg, err: context.DeadlineExceeded}
+	}
+	return errors.New(msg)
+}
+
+func lastLineRedacted(r RunResult, secrets []string) string {
+	return lastLine(RunResult{
+		Stdout: []byte(RedactText(string(r.Stdout), secrets)),
+		Stderr: []byte(RedactText(string(r.Stderr), secrets)),
+	})
 }
 
 // lastLine returns the last non-empty line of stderr, else of stdout.
@@ -119,6 +255,19 @@ func combined(r RunResult) string {
 		b.Write(e)
 	}
 	return b.String()
+}
+
+func (s *Service) cmdResult(tool, op string, r RunResult) *agentv1.ClusterToolCommandResult {
+	return s.cmdResultWithSecrets(tool, op, r, nil)
+}
+
+func (s *Service) cmdResultWithSecrets(tool, op string, r RunResult, secrets []string) *agentv1.ClusterToolCommandResult {
+	out := RedactText(combined(r), secrets)
+	trunc := r.Truncated
+	if len(out) > s.cfg.MaxOutputBytes {
+		out, trunc = out[:s.cfg.MaxOutputBytes], true
+	}
+	return &agentv1.ClusterToolCommandResult{Tool: tool, Operation: op, Output: out, Truncated: trunc}
 }
 
 // ValidateAction checks an action against the configuration (no side effects).

@@ -99,6 +99,16 @@ func sha(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
+func keepalivedSecrets(k *agentv1.KeepalivedConfig) []string {
+	var out []string
+	for _, in := range k.GetInstances() {
+		if p := in.GetAuthPass(); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // KeepalivedRender renders, tests and (unless dry_run) installs keepalived.conf.
 func (s *Service) KeepalivedRender(ctx context.Context, op *agentv1.KeepalivedRender, progress func(string)) (*agentv1.KeepalivedRenderResult, error) {
 	kc := s.cfg.Keepalived
@@ -110,24 +120,47 @@ func (s *Service) KeepalivedRender(ctx context.Context, op *agentv1.KeepalivedRe
 	if err != nil {
 		return nil, err
 	}
+	secrets := keepalivedSecrets(op.GetConfig())
+
+	unlock, err := acquire(ctx, s.keepalivedMu)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	res := &agentv1.KeepalivedRenderResult{Config: string(masked), Sha256: sha(content)}
 	old, err := os.ReadFile(kc.ConfigPath)
 	switch {
 	case err == nil:
 		res.Changed = !bytes.Equal(old, content)
+		secrets = append(secrets, extractKeepalivedAuthPasses(old)...)
 	case errors.Is(err, os.ErrNotExist):
 		old, res.Changed = nil, true
 	default:
-		return nil, fmt.Errorf("read %s: %w", kc.ConfigPath, err)
+		return nil, redactErr(fmt.Errorf("read %s: %w", kc.ConfigPath, err), secrets)
+	}
+
+	var oldState []byte
+	var hasOldState bool
+	if !op.GetDryRun() {
+		oldState, err = os.ReadFile(kc.StatePath)
+		switch {
+		case err == nil:
+			hasOldState = true
+		case errors.Is(err, os.ErrNotExist):
+			oldState, hasOldState = nil, false
+		default:
+			return nil, redactErr(fmt.Errorf("read %s: %w", kc.StatePath, err), secrets)
+		}
 	}
 
 	dir := filepath.Dir(kc.ConfigPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil { // #nosec G301 -- /etc/keepalived is world-readable by convention; the file itself is 0600
-		return nil, err
+		return nil, redactErr(err, secrets)
 	}
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(kc.ConfigPath)+".zenitdeck-*")
 	if err != nil {
-		return nil, fmt.Errorf("create temporary file: %w", err)
+		return nil, redactErr(fmt.Errorf("create temporary file: %w", err), secrets)
 	}
 	tmpName := tmp.Name()
 	keep := false
@@ -137,20 +170,25 @@ func (s *Service) KeepalivedRender(ctx context.Context, op *agentv1.KeepalivedRe
 		}
 	}()
 	if err := writeAndClose(tmp, content); err != nil {
-		return nil, err
+		return nil, redactErr(err, secrets)
 	}
 
 	// Config test of the candidate.
 	switch {
 	case kc.KeepalivedPath != "" && fileExists(kc.KeepalivedPath):
 		progress("testing keepalived configuration")
-		r, err := s.run(ctx, s.cfg.timeout(), Cmd{Path: kc.KeepalivedPath, Args: []string{"-t", "-f", tmpName}})
+		r, err := s.runWithSecrets(ctx, s.cfg.timeout(), Cmd{Path: kc.KeepalivedPath, Args: []string{"-t", "-f", tmpName}}, secrets)
 		if err != nil {
-			return nil, err
+			return nil, redactErr(err, secrets)
 		}
-		res.TestOutput = strings.ReplaceAll(combined(r), tmpName, kc.ConfigPath)
+		out := RedactText(strings.ReplaceAll(combined(r), tmpName, kc.ConfigPath), secrets)
+		if len(out) > s.cfg.MaxOutputBytes {
+			out = out[:s.cfg.MaxOutputBytes]
+		}
+		res.TestOutput = out
 		if r.ExitCode != 0 {
-			return nil, fmt.Errorf("keepalived configuration test failed: %s", strings.ReplaceAll(lastLine(r), tmpName, kc.ConfigPath))
+			msg := RedactText(strings.ReplaceAll(lastLineRedacted(r, secrets), tmpName, kc.ConfigPath), secrets)
+			return nil, fmt.Errorf("keepalived configuration test failed: %s", msg)
 		}
 		res.Tested = true
 	case kc.RequireConfigTest:
@@ -160,33 +198,112 @@ func (s *Service) KeepalivedRender(ctx context.Context, op *agentv1.KeepalivedRe
 	if op.GetDryRun() {
 		return res, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if res.Changed {
 		if old != nil && kc.BackupsKept > 0 {
 			bp := fmt.Sprintf("%s.zenitdeck-%s.bak", kc.ConfigPath, s.now().UTC().Format("20060102T150405.000000000Z"))
 			if err := fsutil.WriteFileAtomic(bp, old, 0o600); err != nil {
-				return nil, fmt.Errorf("backup: %w", err)
+				return nil, redactErr(fmt.Errorf("backup: %w", err), secrets)
 			}
 			res.BackupPath = bp
-			s.pruneBackups(kc.ConfigPath, kc.BackupsKept)
 		}
 		if err := os.Rename(tmpName, kc.ConfigPath); err != nil {
-			return nil, fmt.Errorf("install %s: %w", kc.ConfigPath, err)
+			return nil, redactErr(fmt.Errorf("install %s: %w", kc.ConfigPath, err), secrets)
 		}
 		keep = true
 		syncDir(dir)
 		res.Written = true
+		if old != nil && kc.BackupsKept > 0 {
+			s.pruneBackups(kc.ConfigPath, kc.BackupsKept)
+		}
 	}
+
+	restoreConfig := func() error {
+		if !res.Written {
+			return nil
+		}
+		if old != nil {
+			if err := fsutil.WriteFileAtomic(kc.ConfigPath, old, 0o600); err != nil {
+				return fmt.Errorf("restore %s: %w", kc.ConfigPath, err)
+			}
+			return nil
+		}
+		if err := os.Remove(kc.ConfigPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", kc.ConfigPath, err)
+		}
+		syncDir(dir)
+		return nil
+	}
+	restoreState := func() error {
+		if hasOldState {
+			if err := fsutil.WriteFileAtomic(kc.StatePath, oldState, 0o600); err != nil {
+				return fmt.Errorf("restore %s: %w", kc.StatePath, err)
+			}
+			return nil
+		}
+		if err := os.Remove(kc.StatePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", kc.StatePath, err)
+		}
+		syncDir(filepath.Dir(kc.StatePath))
+		return nil
+	}
+
 	if err := s.saveKeepalivedState(op.GetConfig(), res.Sha256); err != nil {
-		return nil, err
+		errs := []error{err}
+		if rbErr := restoreConfig(); rbErr != nil {
+			s.log.Warn("clustertools: keepalived config rollback failed", "path", kc.ConfigPath, "err", redactErr(rbErr, secrets))
+			errs = append(errs, rbErr)
+		}
+		return nil, redactErr(errors.Join(errs...), secrets)
 	}
 	if op.GetReload() {
 		progress("reloading " + kc.Unit)
-		if _, err := s.runOK(ctx, s.cfg.timeout(), Cmd{Path: s.cfg.SystemctlPath, Args: []string{"reload-or-restart", kc.Unit}}); err != nil {
-			return nil, err
+		if _, err := s.runOKWithSecrets(ctx, s.cfg.timeout(), Cmd{Path: s.cfg.SystemctlPath, Args: []string{"reload-or-restart", kc.Unit}}, secrets); err != nil {
+			errs := []error{err}
+			if rbErr := s.rollbackKeepalived(ctx, kc, res.Written, old, restoreConfig, restoreState, secrets); rbErr != nil {
+				errs = append(errs, rbErr)
+			}
+			return nil, redactErr(errors.Join(errs...), secrets)
 		}
 		res.Reloaded = true
 	}
 	return res, nil
+}
+
+func (s *Service) rollbackKeepalived(
+	ctx context.Context,
+	kc KeepalivedConf,
+	written bool,
+	old []byte,
+	restoreConfig func() error,
+	restoreState func() error,
+	secrets []string,
+) error {
+	var errs []error
+	configRestored := true
+	if err := restoreConfig(); err != nil {
+		configRestored = false
+		s.log.Warn("clustertools: keepalived config rollback failed", "path", kc.ConfigPath, "err", redactErr(err, secrets))
+		errs = append(errs, err)
+	}
+	if err := restoreState(); err != nil {
+		s.log.Warn("clustertools: keepalived state rollback failed", "path", kc.StatePath, "err", redactErr(err, secrets))
+		errs = append(errs, err)
+	}
+	if written && old != nil && configRestored {
+		rbTimeout := s.rollbackTimeout()
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rbTimeout)
+		defer cancel()
+		if _, err := s.runOKWithSecrets(rbCtx, rbTimeout, Cmd{Path: s.cfg.SystemctlPath, Args: []string{"reload-or-restart", kc.Unit}}, secrets); err != nil {
+			s.log.Warn("clustertools: keepalived reload rollback failed", "unit", kc.Unit, "err", redactErr(err, secrets))
+			errs = append(errs, fmt.Errorf("rollback reload %s: %w", kc.Unit, err))
+		} else {
+			s.log.Info("clustertools: rolled back keepalived configuration", "path", kc.ConfigPath, "unit", kc.Unit)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func writeAndClose(f *os.File, data []byte) error {

@@ -114,7 +114,7 @@ func (s *Service) RedisSentinelStatus(ctx context.Context) (*agentv1.RedisSentin
 	}
 	st, err := ParseSentinelMasters(string(res.Stdout))
 	if err != nil {
-		return nil, err
+		return nil, redactErr(err, collectSecrets(c, nil))
 	}
 	for i, m := range st.GetMasters() {
 		if i >= s.cfg.RedisSentinel.MaxMasters {
@@ -132,7 +132,8 @@ func (s *Service) RedisSentinelStatus(ctx context.Context) (*agentv1.RedisSentin
 		if err != nil {
 			return nil, err
 		}
-		msg := strings.TrimSpace(firstLine(strings.TrimSpace(string(r.Stdout) + "\n" + string(r.Stderr))))
+		raw := strings.TrimSpace(string(r.Stdout) + "\n" + string(r.Stderr))
+		msg := strings.TrimSpace(firstLine(RedactText(raw, collectSecrets(c, nil))))
 		m.QuorumOk = r.ExitCode == 0 && strings.HasPrefix(msg, "OK")
 		m.QuorumMessage = msg
 	}
@@ -141,6 +142,11 @@ func (s *Service) RedisSentinelStatus(ctx context.Context) (*agentv1.RedisSentin
 
 // RedisSentinelFailover forces a failover of master.
 func (s *Service) RedisSentinelFailover(ctx context.Context, master string) (*agentv1.ClusterToolCommandResult, error) {
+	unlock, err := acquire(ctx, s.sentinelMu)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	c, err := s.redisCli("SENTINEL", "FAILOVER", master)
 	if err != nil {
 		return nil, err
@@ -149,14 +155,16 @@ func (s *Service) RedisSentinelFailover(ctx context.Context, master string) (*ag
 	if err != nil {
 		return nil, err
 	}
+	secrets := collectSecrets(c, nil)
 	out := strings.TrimSpace(string(res.Stdout))
 	if out != "OK" {
-		if e := redisError(out); e != nil {
+		redactedOut := RedactText(out, secrets)
+		if e := redisError(redactedOut); e != nil {
 			return nil, fmt.Errorf("sentinel failover %s: %w", master, e)
 		}
-		return nil, fmt.Errorf("sentinel failover %s: unexpected reply %q", master, firstLine(out))
+		return nil, fmt.Errorf("sentinel failover %s: unexpected reply %q", master, firstLine(redactedOut))
 	}
-	return cmdResult("redis-sentinel", "failover", res), nil
+	return s.cmdResultWithSecrets("redis-sentinel", "failover", res, secrets), nil
 }
 
 // sentinelAddr is used in messages.

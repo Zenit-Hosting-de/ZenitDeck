@@ -31,8 +31,10 @@ type Collector struct {
 	now    func() time.Time
 	log    *slog.Logger
 
-	mu   sync.Mutex
-	prev *snapshot
+	mu      sync.Mutex
+	prev    *snapshot
+	nextSeq uint64
+	prevSeq uint64
 }
 
 type snapshot struct {
@@ -72,22 +74,56 @@ func New(opts Options) (*Collector, error) {
 // ErrNotReady is returned by Collect on the priming read.
 var ErrNotReady = errors.New("metrics: collector primed, sample available after next read")
 
+type collectBatch struct {
+	cur    *snapshot
+	seq    uint64
+	sample *agentv1.MetricSample
+	mounts []Mount
+	errs   []error
+}
+
 // Collect reads all sources and returns a sample. The first successful call
 // returns ErrNotReady. Failures of individual optional sources (disks,
 // network, ...) are returned joined together with a still usable sample;
 // a failing /proc/stat returns no sample.
 func (c *Collector) Collect() (*agentv1.MetricSample, error) {
+	batch, err := c.snapshotCollect()
+	if err != nil {
+		return nil, err
+	}
+
+	// Statfs can block indefinitely on hung filesystems (e.g. stale NFS/FUSE),
+	// so never hold c.mu while probing mount targets.
+	if len(batch.mounts) > 0 {
+		disks, diskErr := c.statMounts(batch.mounts)
+		if diskErr != nil {
+			batch.errs = append(batch.errs, diskErr)
+		}
+		batch.sample.Disks = disks
+	}
+
+	c.mu.Lock()
+	if c.prev == nil || batch.seq > c.prevSeq {
+		c.prev = batch.cur
+		c.prevSeq = batch.seq
+	}
+	c.mu.Unlock()
+
+	return batch.sample, errors.Join(batch.errs...)
+}
+
+func (c *Collector) snapshotCollect() (collectBatch, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	now := c.now()
 	stat, err := c.readFile("stat")
 	if err != nil {
-		return nil, err
+		return collectBatch{}, err
 	}
 	cpu, err := ParseProcStat(stat)
 	if err != nil {
-		return nil, err
+		return collectBatch{}, err
 	}
 
 	var errs []error
@@ -107,10 +143,13 @@ func (c *Collector) Collect() (*agentv1.MetricSample, error) {
 		cur.disk = ds
 	}
 
+	c.nextSeq++
+	seq := c.nextSeq
 	prev := c.prev
-	c.prev = cur
 	if prev == nil {
-		return nil, ErrNotReady
+		c.prev = cur
+		c.prevSeq = seq
+		return collectBatch{}, ErrNotReady
 	}
 
 	stamp := now
@@ -151,11 +190,10 @@ func (c *Collector) Collect() (*agentv1.MetricSample, error) {
 	sample.Net = c.netRates(prev.net, cur.net, dt)
 	sample.DiskReadBytesPerSec, sample.DiskWriteBytesPerSec = c.diskRates(prev.disk, cur.disk, dt)
 
-	disks, err := c.diskUsage()
+	mounts, err := c.mountTargets()
 	if err != nil {
 		errs = append(errs, err)
 	}
-	sample.Disks = disks
 
 	if n, err := c.processCount(); err != nil {
 		errs = append(errs, err)
@@ -163,7 +201,7 @@ func (c *Collector) Collect() (*agentv1.MetricSample, error) {
 		sample.ProcessCount = n
 	}
 
-	return sample, errors.Join(errs...)
+	return collectBatch{cur: cur, seq: seq, sample: sample, mounts: mounts, errs: errs}, nil
 }
 
 // Run primes the collector immediately and then calls sink with a new sample
@@ -317,20 +355,31 @@ func (c *Collector) diskRates(prev, cur map[string]DiskStat, dt float64) (read, 
 	return read, write
 }
 
-// diskUsage lists allowlisted filesystems, one entry per device (the first
-// mountpoint wins, which is the one mounted earliest).
-func (c *Collector) diskUsage() ([]*agentv1.DiskUsage, error) {
+// mountTargets snapshots allowlisted mount entries in mount order so callers
+// can probe them with statfs without holding c.mu.
+func (c *Collector) mountTargets() ([]Mount, error) {
 	b, err := os.ReadFile(c.opts.mountsFile())
 	if err != nil {
 		return nil, fmt.Errorf("metrics: %w", err)
 	}
+	var targets []Mount
+	for _, m := range ParseMounts(string(b)) {
+		if slices.Contains(c.opts.FSTypes, m.FSType) {
+			targets = append(targets, m)
+		}
+	}
+	return targets, nil
+}
+
+// statMounts probes mount targets, keeping the first successful entry per device.
+func (c *Collector) statMounts(targets []Mount) ([]*agentv1.DiskUsage, error) {
 	var (
 		out  []*agentv1.DiskUsage
 		seen = map[string]bool{}
 		errs []error
 	)
-	for _, m := range ParseMounts(string(b)) {
-		if !slices.Contains(c.opts.FSTypes, m.FSType) || seen[m.Device] {
+	for _, m := range targets {
+		if seen[m.Device] {
 			continue
 		}
 		st, err := c.statfs(m.Mountpoint)

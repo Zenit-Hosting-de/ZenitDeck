@@ -110,20 +110,24 @@ func TestAPTUpgrade(t *testing.T) {
 		},
 		{
 			name: "security explicit", mode: ModeSecurity, progs: []string{"apt", "apt-get"},
-			runKey:       aptOpts + " install --only-upgrade libssl3 linux-image-6.1.0-41-amd64 linux-image-amd64",
+			runKey:       aptOpts + " install --only-upgrade -- libssl3 linux-image-6.1.0-41-amd64 linux-image-amd64",
 			wantUpgraded: []string{"libssl3", "linux-image-6.1.0-41-amd64", "linux-image-amd64"},
 		},
 		{
 			name: "security explicit when disabled", mode: ModeSecurity, progs: []string{"apt", "apt-get", "unattended-upgrade"},
 			cfg:          func(c *Config) { c.APT.UseUnattendedUpgrade = false },
-			runKey:       aptOpts + " install --only-upgrade libssl3 linux-image-6.1.0-41-amd64 linux-image-amd64",
+			runKey:       aptOpts + " install --only-upgrade -- libssl3 linux-image-6.1.0-41-amd64 linux-image-amd64",
 			wantUpgraded: []string{"libssl3", "linux-image-6.1.0-41-amd64", "linux-image-amd64"},
 		},
 		{
 			name: "names", mode: ModeNames, names: []string{"libssl3", "tzdata", "libc6:i386"}, progs: []string{"apt", "apt-get"},
-			runKey:       aptOpts + " install --only-upgrade libssl3 tzdata libc6:i386",
+			runKey:       aptOpts + " install --only-upgrade -- libssl3 tzdata libc6:i386",
 			wantUpgraded: []string{"libc6", "libssl3"},
 			wantFailed:   []string{"tzdata"},
+		},
+		{
+			name: "names with literal ++", mode: ModeNames, names: []string{"g++", "clang++", "g++-13", "libstdc++6"}, progs: []string{"apt", "apt-get"},
+			runKey: aptOpts + " install --only-upgrade -- g++ clang++ g++-13 libstdc++6",
 		},
 		{
 			name: "failing apt-get", mode: ModeAll, autoremove: true, progs: []string{"apt", "apt-get"},
@@ -188,19 +192,37 @@ func TestAPTUpgrade(t *testing.T) {
 }
 
 func TestAPTUpgradeRejectsInvalidNames(t *testing.T) {
+	good := []string{"g++", "gcc-c++", "g++-13", "clang++", "libstdc++6", "g++:amd64"}
+	for _, name := range good {
+		if !validAPTName(name) {
+			t.Errorf("validAPTName(%q) = false, want true", name)
+		}
+	}
 	bad := []string{
 		"-o=APT::x",
 		"-flag",
 		"openssh-server-",
+		"openssh-server+",
+		"pkg-",
 		"pkg+",
+		"foo-",
+		"foo+",
+		"pkg+++",
+		"pkg-++",
+		"pkg.++",
+		"pkg++-",
+		"pkg+++:amd64",
 		"pkg=1.0",
 		"pkg/stable",
 		"openssh-server-:amd64",
 		"libc6:amd64-",
+		"libc6:amd64+",
 		"NetworkManager",
 		"perl-Net_SSLeay",
 		"qt6-base@1",
+		"foo bar",
 		"pkg\n",
+		"pkg\x1b",
 	}
 	for _, name := range bad {
 		r := newFakeRunner()
@@ -473,14 +495,14 @@ func TestPacman(t *testing.T) {
 		r := newFakeRunner().on(quKey, out(fixture(t, "pacman/qu.txt"), 0), out("", 1)).
 			on("pacman -Syu --noconfirm --noprogressbar", out("", 0)).
 			on("pacman -Qdtq", out("libfoo\nlibbar\n", 0)).
-			on("pacman -Rns --noconfirm --noprogressbar libfoo libbar", out("", 0))
+			on("pacman -Rs --noconfirm --noprogressbar -- libfoo libbar", out("", 0))
 		sys := testSystem(t, r, "pacman")
 		writeFile(t, sys.Root, cfg.Pacman.DBPath+"/sync/core.db", "", 0o644)
 		rep, err := (&Pacman{Sys: sys, Cfg: cfg}).Upgrade(context.Background(), ModeAll, nil, true, nil)
 		if err != nil || len(rep.Upgraded) != 11 || len(rep.Failed) != 0 {
 			t.Fatalf("got %+v, %v", rep, err)
 		}
-		if !r.called("pacman -Rns --noconfirm --noprogressbar libfoo libbar") {
+		if !r.called("pacman -Rs --noconfirm --noprogressbar -- libfoo libbar") {
 			t.Errorf("calls %v", r.keys())
 		}
 	})

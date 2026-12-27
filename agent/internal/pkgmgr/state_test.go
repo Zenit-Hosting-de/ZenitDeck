@@ -97,22 +97,33 @@ func TestValidateStateNames(t *testing.T) {
 		names   []string
 		ok      bool
 	}{
-		{NameAPT, []string{"libc6:amd64", "libc6:arm64", "curl", "libstdc++6"}, true},
+		{NameAPT, []string{"libc6:amd64", "libc6:arm64", "curl", "libstdc++6", "g++", "g++-13", "clang++", "g++:amd64"}, true},
 		{NameDNF, []string{"libc6:amd64"}, false},
-		{NameDNF, []string{"NetworkManager", "perl-Net_SSLeay"}, true},
-		{NamePacman, []string{"openssh"}, true},
+		{NameDNF, []string{"NetworkManager", "perl-Net_SSLeay", "gcc-c++", "g++", "clang++", "libstdc++"}, true},
+		{NamePacman, []string{"openssh", "g++", "clang++"}, true},
 		{NameAPT, []string{"-oFoo"}, false},
 		{NameAPT, []string{"-flag"}, false},
 		{NameAPT, []string{"openssh-server-"}, false},
+		{NameAPT, []string{"openssh-server+"}, false},
+		{NameAPT, []string{"pkg-"}, false},
 		{NameAPT, []string{"pkg+"}, false},
+		{NameAPT, []string{"foo-"}, false},
+		{NameAPT, []string{"foo+"}, false},
+		{NameAPT, []string{"pkg+++"}, false},
+		{NameAPT, []string{"pkg-++"}, false},
+		{NameAPT, []string{"pkg.++"}, false},
 		{NameAPT, []string{"pkg=1.0"}, false},
 		{NameAPT, []string{"pkg/stable"}, false},
 		{NameAPT, []string{"libc6:amd64-"}, false},
+		{NameAPT, []string{"libc6:amd64+"}, false},
+		{NameAPT, []string{"pkg+++:amd64"}, false},
 		{NameAPT, []string{"NetworkManager"}, false},
 		{NameAPT, []string{"perl-Net_SSLeay"}, false},
 		{NameAPT, []string{"a", "a"}, false},
 		{NameAPT, nil, false},
 		{NameDNF, []string{"bash;rm"}, false},
+		{NameDNF, []string{"pkg+++"}, false},
+		{NamePacman, []string{"pkg-++"}, false},
 	}
 	for _, tt := range tests {
 		if err := ValidateStateNames(tt.backend, tt.names); (err == nil) != tt.ok {
@@ -126,7 +137,7 @@ func TestValidateStateNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"openssh-server-", "pkg+", "pkg=1.0", "-flag"} {
+	for _, bad := range []string{"openssh-server-", "openssh-server+", "pkg+", "foo-", "foo+", "pkg+++", "pkg-++", "pkg=1.0", "pkg/stable", "-flag"} {
 		if _, err := b.Installed(context.Background(), []string{bad}); !errors.Is(err, ErrInvalidName) {
 			t.Errorf("Installed(%q) = %v, want ErrInvalidName", bad, err)
 		}
@@ -162,17 +173,31 @@ func TestEnsureState(t *testing.T) {
 			name: "apt install and remove", backend: NameAPT, progs: []string{"apt-get", "dpkg-query"},
 			install: []string{"curl", "htop"}, remove: []string{"telnet"},
 			responses: map[string]fakeResp{
-				"apt-get " + aptOpts + " install curl htop":   {res: Result{}, lines: []string{"Setting up htop"}},
-				"apt-get " + aptOpts + " remove telnet":       {res: Result{}},
-				"dpkg-query " + dpkgFmt + " curl htop telnet": {res: Result{ExitCode: 0, Stdout: "curl\tamd64\tii \t8.0\nhtop\tamd64\tii \t3.2\ntelnet\tamd64\trc \t0.17\n"}},
+				"apt-get " + aptOpts + " install -- curl htop": {res: Result{}, lines: []string{"Setting up htop"}},
+				"apt-get " + aptOpts + " remove -- telnet":     {res: Result{}},
+				"dpkg-query " + dpkgFmt + " curl htop telnet":  {res: Result{ExitCode: 0, Stdout: "curl\tamd64\tii \t8.0\nhtop\tamd64\tii \t3.2\ntelnet\tamd64\trc \t0.17\n"}},
 			},
 			wantCalls: []string{
-				"apt-get " + aptOpts + " install curl htop",
-				"apt-get " + aptOpts + " remove telnet",
+				"apt-get " + aptOpts + " install -- curl htop",
+				"apt-get " + aptOpts + " remove -- telnet",
 				"dpkg-query " + dpkgFmt + " curl htop telnet",
 			},
 			wantIsolated: 2,
 			upgraded:     []string{"curl", "htop", "telnet"},
+		},
+		{
+			name: "apt install literal ++ packages", backend: NameAPT, progs: []string{"apt-get", "dpkg-query"},
+			install: []string{"g++", "clang++"},
+			responses: map[string]fakeResp{
+				"apt-get " + aptOpts + " install -- g++ clang++": {res: Result{}, lines: []string{"Setting up htop"}},
+				"dpkg-query " + dpkgFmt + " g++ clang++":         {res: Result{ExitCode: 0, Stdout: "g++\tamd64\tii \t4:12.2.0-3\nclang++\tamd64\tii \t1:14.0-55.7~deb12u1\n"}},
+			},
+			wantCalls: []string{
+				"apt-get " + aptOpts + " install -- g++ clang++",
+				"dpkg-query " + dpkgFmt + " g++ clang++",
+			},
+			wantIsolated: 1,
+			upgraded:     []string{"clang++", "g++"},
 		},
 		{
 			name: "dnf install fails, remove skipped", backend: NameDNF, progs: []string{"dnf", "rpm"},

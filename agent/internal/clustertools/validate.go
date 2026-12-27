@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -377,14 +378,103 @@ func Secrets(a *agentv1.ClusterToolAction) []string {
 	return out
 }
 
-// Redact replaces every occurrence of a secret in s.
+// Redact replaces every occurrence of a secret in s. Secrets are matched
+// longest-first so shorter secrets do not leave suffixes of longer secrets
+// unredacted.
 func Redact(s string, secrets []string) string {
+	if s == "" || len(secrets) == 0 {
+		return s
+	}
+	ordered := make([]string, 0, len(secrets))
 	for _, sec := range secrets {
 		if sec != "" {
-			s = strings.ReplaceAll(s, sec, "[redacted]")
+			ordered = append(ordered, sec)
 		}
 	}
+	if len(ordered) == 0 {
+		return s
+	}
+	if len(ordered) > 1 {
+		sort.Slice(ordered, func(i, j int) bool { return len(ordered[i]) > len(ordered[j]) })
+	}
+	for _, sec := range ordered {
+		s = strings.ReplaceAll(s, sec, "[redacted]")
+	}
 	return s
+}
+
+var (
+	// authHeaderRe redacts HTTP Authorization header values without crossing newlines.
+	authHeaderRe = regexp.MustCompile(`(?i)(\bauthorization[ \t]*:[ \t]*(?:basic|bearer|digest|token)[ \t]+)(\S+)`)
+	// keepalivedAuthPassRe redacts auth_pass directives in keepalived configs and output.
+	keepalivedAuthPassRe = regexp.MustCompile(`(?i)(\bauth_pass(?:[ \t]*[:=][ \t]*|[ \t]+))("[^"]*"|'[^']*'|[^\s;{}]+)`)
+	// kvSecretRe redacts common key=value, key: value, and JSON secret pairs without crossing newlines.
+	kvSecretRe = regexp.MustCompile(`(?i)(["']?(?:password|passwd|passphrase|access[_-]?token|auth[_-]?token|refresh[_-]?token|id[_-]?token|token|auth[_-]?key|api[_-]?key|private[_-]?key|client[_-]?secret|secret|rediscli_auth)["']?[ \t]*[:=][ \t]*)("[^"]*"|'[^']*'|(?:\[redacted\]|[^\s,;}\]])+)`)
+)
+
+// redactPatterns scrubs common secret key/value, auth_pass, and Authorization
+// header formats even when the exact secret value is not known beforehand.
+func redactPatterns(s string) string {
+	if s == "" {
+		return s
+	}
+	s = authHeaderRe.ReplaceAllString(s, "${1}[redacted]")
+	s = keepalivedAuthPassRe.ReplaceAllStringFunc(s, replaceKeepalivedAuthPass)
+	s = kvSecretRe.ReplaceAllStringFunc(s, replaceKVSecret)
+	return s
+}
+
+// RedactText replaces exact secret values and common secret formats in s.
+func RedactText(s string, secrets []string) string {
+	if s == "" {
+		return s
+	}
+	return redactPatterns(Redact(s, secrets))
+}
+
+func replaceKeepalivedAuthPass(m string) string {
+	sm := keepalivedAuthPassRe.FindStringSubmatch(m)
+	if len(sm) != 3 {
+		return "[redacted]"
+	}
+	return sm[1] + redactValuePreservingQuotes(sm[2])
+}
+
+func replaceKVSecret(m string) string {
+	sm := kvSecretRe.FindStringSubmatch(m)
+	if len(sm) != 3 {
+		return "[redacted]"
+	}
+	return sm[1] + redactValuePreservingQuotes(sm[2])
+}
+
+func redactValuePreservingQuotes(val string) string {
+	if len(val) >= 2 {
+		if val[0] == '"' && val[len(val)-1] == '"' {
+			return `"[redacted]"`
+		}
+		if val[0] == '\'' && val[len(val)-1] == '\'' {
+			return `'[redacted]'`
+		}
+	}
+	return "[redacted]"
+}
+
+func extractKeepalivedAuthPasses(conf []byte) []string {
+	var out []string
+	for _, line := range strings.Split(string(conf), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "!") {
+			continue
+		}
+		if sm := keepalivedAuthPassRe.FindStringSubmatch(trimmed); len(sm) == 3 {
+			val := strings.Trim(sm[2], `"'`)
+			if val != "" && val != MaskedSecret {
+				out = append(out, val)
+			}
+		}
+	}
+	return out
 }
 
 // hostPort joins host and port for display.

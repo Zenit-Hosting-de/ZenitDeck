@@ -47,7 +47,11 @@ func ParseEntry(line []byte) (*agentv1.JournalEntry, error) {
 
 // fieldValue decodes a journal field value in any of its JSON forms.
 func fieldValue(r json.RawMessage) string {
-	if len(r) == 0 {
+	return decodeFieldValue(r, 0)
+}
+
+func decodeFieldValue(r json.RawMessage, depth int) string {
+	if len(r) == 0 || depth > 1 {
 		return ""
 	}
 	switch r[0] {
@@ -69,9 +73,12 @@ func fieldValue(r json.RawMessage) string {
 			}
 			return string(buf)
 		}
+		if depth > 0 {
+			return ""
+		}
 		var multi []json.RawMessage
 		if json.Unmarshal(r, &multi) == nil && len(multi) > 0 {
-			return fieldValue(multi[0])
+			return decodeFieldValue(multi[0], depth+1)
 		}
 	case 'n':
 		return "" // null: value omitted by journalctl
@@ -92,17 +99,35 @@ func firstNonEmpty(v ...string) string {
 func capMessage(s string) string { return sanitize(s, MaxMessageBytes) }
 
 func sanitize(s string, limit int) string {
-	if !utf8.ValidString(s) {
-		s = strings.ToValidUTF8(s, "�")
+	if limit <= 0 {
+		return ""
 	}
-	if len(s) <= limit {
+	if len(s) <= limit && utf8.ValidString(s) && strings.IndexByte(s, 0) < 0 {
 		return s
 	}
-	cut := limit
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
+	var b strings.Builder
+	b.Grow(min(len(s), limit))
+	prevInvalid := false
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		if r == utf8.RuneError && size == 1 {
+			if prevInvalid {
+				continue
+			}
+			prevInvalid = true
+		} else {
+			prevInvalid = false
+			if r == 0 {
+				r = utf8.RuneError
+			}
+		}
+		if b.Len()+utf8.RuneLen(r) > limit {
+			break
+		}
+		b.WriteRune(r)
 	}
-	return s[:cut]
+	return b.String()
 }
 
 // matcher implements the case-insensitive plain substring filter.

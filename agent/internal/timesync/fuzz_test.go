@@ -57,14 +57,21 @@ func FuzzParseTimeOutputs(f *testing.F) {
 	f.Add("A,B,2,1.0,0.000001,x,x,x,x,x,x,x,x,Normal\n")
 	f.Add("     remote  refid st t when poll reach delay offset jitter\n*1.2.3.4 .GPS. 1 u 1 64 377 0.1 -0.5 0.1\n")
 	f.Fuzz(func(t *testing.T, out string) {
-		if tr, err := ParseChronyTracking(out); err == nil && tr == nil {
-			t.Fatal("nil tracking without error")
+		if tr, err := ParseChronyTracking(out); err == nil {
+			if tr == nil {
+				t.Fatal("nil tracking without error")
+			}
+			if math.IsNaN(tr.OffsetSeconds) || math.IsInf(tr.OffsetSeconds, 0) || math.Abs(tr.OffsetSeconds) > maxAbsOffsetSeconds {
+				t.Fatalf("chrony offset %v", tr.OffsetSeconds)
+			}
 		}
 		_ = ParseChronySources(out)
 		_ = TimesyncdServers(ParseProperties(out))
-		if off, ok := ParseTimesyncOffset(out); ok && (math.IsNaN(off) || math.IsInf(off, 0)) {
+		if off, ok := ParseTimesyncOffset(out); ok && (math.IsNaN(off) || math.IsInf(off, 0) || math.Abs(off) > maxAbsOffsetSeconds || (off == 0 && math.Signbit(off))) {
 			t.Fatalf("offset %v", off)
 		}
-		_, _, _ = ParseNTPQ(out)
+		if _, off, _ := ParseNTPQ(out); math.IsNaN(off) || math.IsInf(off, 0) || math.Abs(off) > maxAbsOffsetSeconds {
+			t.Fatalf("ntpq offset %v", off)
+		}
 	})
 }

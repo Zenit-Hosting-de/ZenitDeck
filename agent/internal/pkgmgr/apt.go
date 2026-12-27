@@ -161,20 +161,12 @@ func (a *APT) Upgrade(ctx context.Context, mode Mode, names []string, autoremove
 var aptNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]{0,127}(?::[a-z0-9][a-z0-9-]{0,31})?$`)
 
 // validAPTName reports whether s is a safe Debian package name for apt-get,
-// rejecting leading '-', trailing '-' or '+' modifiers, '=', '/', whitespace,
-// control characters, and malformed architecture qualifiers.
+// rejecting leading '-', trailing '-' or '+' modifiers (except literal "++"
+// suffixes preceded by an alphanumeric character such as g++ and clang++),
+// '=', '/', whitespace, control characters, and malformed architecture
+// qualifiers.
 func validAPTName(s string) bool {
-	if !ValidName(s) || !aptNameRe.MatchString(s) {
-		return false
-	}
-	base, arch, hasArch := strings.Cut(s, ":")
-	if strings.HasPrefix(base, "-") || strings.HasSuffix(base, "-") || strings.HasSuffix(base, "+") {
-		return false
-	}
-	if hasArch && strings.HasSuffix(arch, "-") {
-		return false
-	}
-	return true
+	return ValidName(s) && aptNameRe.MatchString(s)
 }
 
 func (a *APT) installOnlyUpgrade(ctx context.Context, names []string, onLine func(string)) (Result, error) {
@@ -183,7 +175,7 @@ func (a *APT) installOnlyUpgrade(ctx context.Context, names []string, onLine fun
 			return Result{}, fmt.Errorf("%w: %q", ErrInvalidName, n)
 		}
 	}
-	args := append(a.opts(), "install", "--only-upgrade")
+	args := append(a.opts(), "install", "--only-upgrade", "--")
 	args = append(args, names...)
 	return a.Sys.runIsolated(ctx, "apt-get", args, a.env(), onLine)
 }

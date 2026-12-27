@@ -90,6 +90,9 @@ func ValidateConsoleCommand(cmd string, maxBytes int) error {
 // CheckDownloadURL checks that u is an https URL on one of the allowed hosts
 // (no user info, no explicit port other than 443).
 func CheckDownloadURL(raw string, allowed []string) error {
+	if !printable(raw) || strings.ContainsRune(raw, '\\') {
+		return invalidf("invalid URL")
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return invalidf("invalid URL")
@@ -101,6 +104,9 @@ func CheckDownloadURL(raw string, allowed []string) error {
 		return invalidf("URL must use port 443")
 	}
 	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return invalidf("URL host is empty")
+	}
 	for _, h := range allowed {
 		if host == h {
 			return nil
@@ -241,8 +247,14 @@ func (t *Template) Resolve(current, set map[string]string, unset []string) (map[
 		if !ok || v == "" {
 			switch {
 			case s.Type == TypeSecret && s.Generate:
+				if s.MaxLength > 0 && s.MaxLength < MinGeneratedSecretLength {
+					return nil, invalidf("%s: generated secret max_length must be at least %d", s.Key, MinGeneratedSecretLength)
+				}
 				g, err := GenerateSecret(max(s.MinLength, 24), s.MaxLength)
 				if err != nil {
+					return nil, err
+				}
+				if err := s.Check(g); err != nil {
 					return nil, err
 				}
 				out[s.Key] = g
@@ -281,17 +293,28 @@ type ResolvedPort struct {
 	Port     uint32
 }
 
+func parsePortValue(raw string) (int, error) {
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != raw {
+		return 0, errors.New("invalid port")
+	}
+	return n, nil
+}
+
 // ResolvePorts returns the ports of resolved settings and rejects
 // duplicates (same number and protocol).
 func (t *Template) ResolvePorts(values map[string]string) ([]ResolvedPort, error) {
 	seen := map[string]string{}
 	var out []ResolvedPort
 	for _, p := range t.Ports {
-		n, err := strconv.Atoi(values[p.Setting])
+		base, err := parsePortValue(values[p.Setting])
 		if err != nil {
-			return nil, invalidf("port %s: setting %s is not set", p.Name, p.Setting)
+			return nil, invalidf("port %s: setting %s is not set or invalid", p.Name, p.Setting)
 		}
-		n += p.Offset
+		if p.Offset < 0 || p.Offset > 100 {
+			return nil, invalidf("port %s: offset %d out of range", p.Name, p.Offset)
+		}
+		n := base + p.Offset
 		if n < 1 || n > 65535 {
 			return nil, invalidf("port %s: %d out of range", p.Name, n)
 		}
@@ -306,10 +329,13 @@ func (t *Template) ResolvePorts(values map[string]string) ([]ResolvedPort, error
 	// either when the game binds both (conservative: same number, any
 	// protocol, for the console port).
 	if t.Console.PortSetting != "" {
-		rp := values[t.Console.PortSetting]
-		for _, p := range t.Ports {
-			if p.Setting != t.Console.PortSetting && p.Offset == 0 && values[p.Setting] == rp {
-				return nil, invalidf("console port %s equals port %s", rp, p.Name)
+		rp, err := parsePortValue(values[t.Console.PortSetting])
+		if err != nil {
+			return nil, invalidf("console port: setting %s is not set or invalid", t.Console.PortSetting)
+		}
+		for i, p := range t.Ports {
+			if (p.Setting != t.Console.PortSetting || p.Offset != 0) && int(out[i].Port) == rp {
+				return nil, invalidf("console port %d equals port %s", rp, p.Name)
 			}
 		}
 	}
@@ -342,11 +368,17 @@ const secretAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz2345678
 // GenerateSecret returns a random alphanumeric secret of n characters
 // (bounded by maxLen).
 func GenerateSecret(n, maxLen int) (string, error) {
+	if n < 0 || maxLen < 0 {
+		return "", invalidf("secret length bounds must not be negative")
+	}
+	if n == 0 {
+		n = 24
+	}
 	if maxLen > 0 && n > maxLen {
 		n = maxLen
 	}
-	if n < 1 {
-		n = 24
+	if n > MaxStringLength {
+		return "", invalidf("secret length exceeds %d", MaxStringLength)
 	}
 	b := make([]byte, n)
 	if _, err := rand.Read(b); err != nil {

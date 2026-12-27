@@ -199,15 +199,18 @@ type Mount struct {
 }
 
 // ParseMounts parses a mounts file (fstab format, octal escapes decoded).
+// Long lines (e.g. Kubernetes overlayfs mounts) are handled without any fixed
+// scanner buffer limit.
 func ParseMounts(content string) []Mount {
 	var out []Mount
-	sc := bufio.NewScanner(strings.NewReader(content))
-	for sc.Scan() {
-		f := strings.Fields(sc.Text())
+	for rest := content; rest != ""; {
+		var line string
+		line, rest, _ = strings.Cut(rest, "\n")
+		f := strings.Fields(line)
 		if len(f) < 3 {
 			continue
 		}
-		out = append(out, Mount{Device: unescapeMount(f[0]), Mountpoint: unescapeMount(f[1]), FSType: f[2]})
+		out = append(out, Mount{Device: unescapeMount(f[0]), Mountpoint: unescapeMount(f[1]), FSType: strings.Clone(f[2])})
 	}
 	return out
 }
@@ -216,7 +219,7 @@ func ParseMounts(content string) []Mount {
 // whitespace and backslashes in mount entries.
 func unescapeMount(s string) string {
 	if !strings.Contains(s, `\`) {
-		return s
+		return strings.Clone(s)
 	}
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {

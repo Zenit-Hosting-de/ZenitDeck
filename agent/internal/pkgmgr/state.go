@@ -14,7 +14,7 @@ import (
 // that reuse the backends' option sets and the System runner.
 //
 //   - apt:    dpkg-query -W -f '${Package}\t${Architecture}\t${db:Status-Abbrev}\t${Version}\n' <names>
-//     apt-get <opts> install <names> / apt-get <opts> remove <names>
+//     apt-get <opts> install -- <names> / apt-get <opts> remove -- <names>
 //   - dnf:    rpm -q --qf '%{NAME}\t%{ARCH}\t%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\n' <names>
 //     dnf -y install <names> / dnf -y remove <names>
 //   - pacman: pacman -Q <names>
@@ -190,7 +190,7 @@ func (s aptState) Install(ctx context.Context, names []string, onLine func(strin
 	if err := ValidateStateNames(NameAPT, names); err != nil {
 		return Result{}, err
 	}
-	args := append(s.a.opts(), "install")
+	args := append(s.a.opts(), "install", "--")
 	return s.a.Sys.runIsolated(ctx, "apt-get", append(args, names...), s.a.env(), onLine)
 }
 
@@ -198,7 +198,7 @@ func (s aptState) Remove(ctx context.Context, names []string, onLine func(string
 	if err := ValidateStateNames(NameAPT, names); err != nil {
 		return Result{}, err
 	}
-	args := append(s.a.opts(), "remove")
+	args := append(s.a.opts(), "remove", "--")
 	return s.a.Sys.runIsolated(ctx, "apt-get", append(args, names...), s.a.env(), onLine)
 }
 

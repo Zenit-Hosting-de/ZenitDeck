@@ -24,13 +24,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"regexp/syntax"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 //go:embed templates/*.json
@@ -79,15 +82,16 @@ var BuiltinVars = []string{VarInstanceDir, VarInstallDir, VarDataDir, VarHomeDir
 
 // Limits.
 const (
-	MaxTemplates       = 64
-	MaxTemplateBytes   = 64 << 10
-	MaxSettings        = 64
-	MaxStringLength    = 256
-	DefaultMaxLength   = 64
-	MaxArgs            = 64
-	MaxConfigFiles     = 16
-	MaxConfigFileBytes = 32 << 10
-	MaxEnv             = 16
+	MaxTemplates             = 64
+	MaxTemplateBytes         = 64 << 10
+	MaxSettings              = 64
+	MaxStringLength          = 256
+	DefaultMaxLength         = 64
+	MaxArgs                  = 64
+	MaxConfigFiles           = 16
+	MaxConfigFileBytes       = 32 << 10
+	MaxEnv                   = 16
+	MinGeneratedSecretLength = 12
 )
 
 var (
@@ -262,26 +266,33 @@ func Load(dir string) (*Catalog, error) {
 		}
 	}
 	if dir != "" {
-		if !filepath.IsAbs(dir) {
-			return nil, errors.New("gamecatalog: template_dir must be absolute")
+		if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+			return nil, errors.New("gamecatalog: template_dir must be a clean absolute path")
 		}
-		files, err := filepath.Glob(filepath.Join(dir, "*.json"))
+		entries, err := os.ReadDir(dir)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				sort.Strings(c.ids)
+				return c, nil
+			}
 			return nil, err
 		}
-		sort.Strings(files)
-		for _, f := range files {
-			st, err := os.Lstat(f)
+		for _, e := range entries {
+			if !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			f := filepath.Join(dir, e.Name())
+			lst, err := os.Lstat(f)
 			if err != nil {
 				return nil, err
 			}
-			if !st.Mode().IsRegular() {
+			if !lst.Mode().IsRegular() {
 				return nil, fmt.Errorf("gamecatalog: %s is not a regular file", f)
 			}
-			if st.Size() > MaxTemplateBytes {
+			if lst.Size() > MaxTemplateBytes {
 				return nil, fmt.Errorf("gamecatalog: %s exceeds %d bytes", f, MaxTemplateBytes)
 			}
-			b, err := os.ReadFile(f)
+			b, err := readRegularTemplate(f, lst)
 			if err != nil {
 				return nil, err
 			}
@@ -292,6 +303,32 @@ func Load(dir string) (*Catalog, error) {
 	}
 	sort.Strings(c.ids)
 	return c, nil
+}
+
+func readRegularTemplate(f string, lst os.FileInfo) ([]byte, error) {
+	fh, err := os.Open(f)
+	if err != nil {
+		return nil, err
+	}
+	defer fh.Close()
+	st, err := fh.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(lst, st) || !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("gamecatalog: %s changed while reading", f)
+	}
+	if st.Size() > MaxTemplateBytes {
+		return nil, fmt.Errorf("gamecatalog: %s exceeds %d bytes", f, MaxTemplateBytes)
+	}
+	b, err := io.ReadAll(io.LimitReader(fh, MaxTemplateBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > MaxTemplateBytes {
+		return nil, fmt.Errorf("gamecatalog: %s exceeds %d bytes", f, MaxTemplateBytes)
+	}
+	return b, nil
 }
 
 // Parse decodes and validates one template document.
@@ -305,13 +342,67 @@ func Parse(b []byte) (*Template, error) {
 	if err := dec.Decode(&t); err != nil {
 		return nil, fmt.Errorf("decode template: %w", err)
 	}
-	if dec.More() {
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		return nil, errors.New("decode template: trailing data")
+	}
+	if err := checkDuplicateJSONKeys(b); err != nil {
+		return nil, err
 	}
 	if err := t.validate(); err != nil {
 		return nil, fmt.Errorf("template %q: %w", t.ID, err)
 	}
 	return &t, nil
+}
+
+func checkDuplicateJSONKeys(b []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	return checkJSONValue(dec, 0)
+}
+
+func checkJSONValue(dec *json.Decoder, depth int) error {
+	if depth > 32 {
+		return errors.New("decode template: nesting too deep")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("decode template: %w", err)
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := map[string]bool{}
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				return fmt.Errorf("decode template: %w", err)
+			}
+			key, ok := kt.(string)
+			if !ok {
+				return errors.New("decode template: expected object key")
+			}
+			if seen[key] {
+				return fmt.Errorf("decode template: duplicate JSON key %q", key)
+			}
+			seen[key] = true
+			if err := checkJSONValue(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token()
+		return err
+	case '[':
+		for dec.More() {
+			if err := checkJSONValue(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token()
+		return err
+	}
+	return fmt.Errorf("decode template: unexpected delimiter %q", delim)
 }
 
 func (c *Catalog) add(name string, b []byte) error {
@@ -390,6 +481,7 @@ func (t *Template) validate() error {
 		add("settings: at most %d", MaxSettings)
 	}
 	keys := map[string]bool{}
+	settingTypes := map[string]SettingType{}
 	for _, b := range BuiltinVars {
 		keys[b] = true
 	}
@@ -397,43 +489,92 @@ func (t *Template) validate() error {
 		s := &t.Settings[i]
 		if keys[s.Key] {
 			add("settings[%d]: duplicate or reserved key %q", i, s.Key)
+		} else {
+			keys[s.Key] = true
+			settingTypes[s.Key] = s.Type
 		}
-		keys[s.Key] = true
 		if err := s.validate(); err != nil {
 			add("settings[%d] (%s): %w", i, s.Key, err)
 		}
 	}
+	type portBinding struct {
+		protocol string
+		setting  string
+		offset   int
+	}
 	portSeen := map[string]bool{}
+	bindingSeen := map[portBinding]int{}
+	fixedPortSeen := map[string]int{}
+	validPorts := make([]bool, len(t.Ports))
 	for i, p := range t.Ports {
 		if !portNameRe.MatchString(p.Name) || portSeen[p.Name] {
 			add("ports[%d]: invalid or duplicate name", i)
 		}
 		portSeen[p.Name] = true
-		if p.Protocol != "tcp" && p.Protocol != "udp" {
+		protoOK := p.Protocol == "tcp" || p.Protocol == "udp"
+		if !protoOK {
 			add("ports[%d]: protocol must be tcp or udp", i)
 		}
 		s, ok := t.Setting(p.Setting)
-		if !ok || s.Type != TypePort {
+		settingOK := ok && s.Type == TypePort
+		if !settingOK {
 			add("ports[%d]: setting %q must be a port setting", i, p.Setting)
 		}
-		if p.Offset < 0 || p.Offset > 100 {
+		offsetOK := p.Offset >= 0 && p.Offset <= 100
+		if !offsetOK {
 			add("ports[%d]: offset must be 0-100", i)
+		}
+		if !protoOK || !settingOK || !offsetOK || s.Min < 1024 || s.Max > 65535 || s.Min > s.Max {
+			continue
+		}
+		validPorts[i] = true
+		if s.Max+int64(p.Offset) > 65535 {
+			add("ports[%d]: setting %q max %d + offset %d exceeds 65535", i, p.Setting, s.Max, p.Offset)
+		}
+		b := portBinding{protocol: p.Protocol, setting: p.Setting, offset: p.Offset}
+		if prev, dup := bindingSeen[b]; dup {
+			add("ports[%d]: collides with ports[%d] (%s %s+%d)", i, prev, p.Protocol, p.Setting, p.Offset)
+		} else {
+			bindingSeen[b] = i
+		}
+		if s.Min == s.Max {
+			eff := fmt.Sprintf("%s/%d", p.Protocol, s.Min+int64(p.Offset))
+			if prev, dup := fixedPortSeen[eff]; dup {
+				add("ports[%d]: fixed port collides with ports[%d] (%s)", i, prev, eff)
+			} else {
+				fixedPortSeen[eff] = i
+			}
+		}
+	}
+	if cs, ok := t.Setting(t.Console.PortSetting); ok && cs.Type == TypePort && cs.Min >= 1024 && cs.Max <= 65535 && cs.Min == cs.Max {
+		for i, p := range t.Ports {
+			if !validPorts[i] || (p.Setting == t.Console.PortSetting && p.Offset == 0) {
+				continue
+			}
+			s, _ := t.Setting(p.Setting)
+			if s.Min == s.Max && s.Min+int64(p.Offset) == cs.Min {
+				add("ports[%d]: fixed port %d collides with console port %s", i, cs.Min, t.Console.PortSetting)
+			}
 		}
 	}
 	errs = append(errs, t.validateConsole())
-	errs = append(errs, t.validateStart(keys))
+	errs = append(errs, t.validateStart(keys, settingTypes))
 	if len(t.ConfigFiles) > MaxConfigFiles {
 		add("config_files: at most %d", MaxConfigFiles)
 	}
 	paths := map[string]bool{}
+	var validPaths []string
 	for i, f := range t.ConfigFiles {
 		if err := ValidateRelPath(f.Path); err != nil {
 			add("config_files[%d]: %w", i, err)
+		} else {
+			if paths[f.Path] {
+				add("config_files[%d]: duplicate path", i)
+			} else {
+				validPaths = append(validPaths, f.Path)
+			}
+			paths[f.Path] = true
 		}
-		if paths[f.Path] {
-			add("config_files[%d]: duplicate path", i)
-		}
-		paths[f.Path] = true
 		switch f.Format {
 		case FormatProperties, FormatINI, FormatText:
 		default:
@@ -442,8 +583,21 @@ func (t *Template) validate() error {
 		if len(f.Content) > MaxConfigFileBytes {
 			add("config_files[%d]: content exceeds %d bytes", i, MaxConfigFileBytes)
 		}
-		if err := checkPlaceholders(f.Content, keys); err != nil {
+		if err := checkPlaceholders(f.Content, keys, settingTypes); err != nil {
 			add("config_files[%d]: %w", i, err)
+		}
+	}
+	sort.Strings(validPaths)
+	for i := 0; i < len(validPaths)-1; i++ {
+		prefix := validPaths[i] + "/"
+		for j := i + 1; j < len(validPaths); j++ {
+			if strings.HasPrefix(validPaths[j], prefix) {
+				add("config_files: path %q conflicts with %q", validPaths[i], validPaths[j])
+				break
+			}
+			if !strings.HasPrefix(validPaths[j], validPaths[i]) {
+				break
+			}
 		}
 	}
 	return errors.Join(errs...)
@@ -462,7 +616,7 @@ func (m *Minecraft) validate() error {
 	if err := CheckDownloadURL(m.ManifestURL, m.AllowedHosts); err != nil {
 		errs = append(errs, fmt.Errorf("minecraft.manifest_url: %w", err))
 	}
-	if err := ValidateRelPath(m.Jar); err != nil || strings.Contains(m.Jar, "/") || !strings.HasSuffix(m.Jar, ".jar") {
+	if err := ValidateRelPath(m.Jar); err != nil || strings.Contains(m.Jar, "/") || strings.HasPrefix(m.Jar, ".") || !strings.HasSuffix(m.Jar, ".jar") {
 		errs = append(errs, errors.New("minecraft.jar: must be a plain *.jar file name"))
 	}
 	return errors.Join(errs...)
@@ -531,9 +685,12 @@ func (t *Template) validateConsole() error {
 	return errors.Join(errs...)
 }
 
-func (t *Template) validateStart(keys map[string]bool) error {
+func (t *Template) validateStart(keys map[string]bool, settingTypes map[string]SettingType) error {
 	s := t.Start
 	var errs []error
+	if len(s.Command) > 512 || !printable(s.Command) {
+		errs = append(errs, errors.New("start.command: at most 512 printable characters"))
+	}
 	if !strings.HasPrefix(s.Command, "{{") && !strings.HasPrefix(s.Command, "/") {
 		errs = append(errs, errors.New("start.command: must be absolute or start with {{install_dir}} / {{java}}"))
 	}
@@ -543,7 +700,23 @@ func (t *Template) validateStart(keys map[string]bool) error {
 	if strings.Contains(s.Command, "..") {
 		errs = append(errs, errors.New(`start.command: must not contain ".."`))
 	}
-	if err := checkPlaceholders(s.Command, keys); err != nil {
+	switch {
+	case s.Command == "{{"+VarJava+"}}":
+	case strings.HasPrefix(s.Command, "{{"+VarInstallDir+"}}/"):
+		rel := strings.TrimPrefix(s.Command, "{{"+VarInstallDir+"}}/")
+		if strings.Contains(rel, "{{") || strings.Contains(rel, "}}") {
+			errs = append(errs, errors.New("start.command: must not contain placeholders after {{install_dir}}/"))
+		} else if err := ValidateRelPath(rel); err != nil || strings.ContainsAny(rel, forbiddenChars+" ") {
+			errs = append(errs, errors.New("start.command: invalid executable path after {{install_dir}}/"))
+		}
+	case strings.HasPrefix(s.Command, "/"):
+		if strings.Contains(s.Command, "{{") || strings.Contains(s.Command, "}}") {
+			errs = append(errs, errors.New("start.command: must not contain placeholders"))
+		} else if path.Clean(s.Command) != s.Command || strings.ContainsAny(s.Command, forbiddenChars+" \\") {
+			errs = append(errs, errors.New("start.command: must be a clean absolute path without special characters"))
+		}
+	}
+	if err := checkPlaceholders(s.Command, keys, settingTypes); err != nil {
 		errs = append(errs, fmt.Errorf("start.command: %w", err))
 	}
 	if len(s.Args) > MaxArgs {
@@ -553,7 +726,7 @@ func (t *Template) validateStart(keys map[string]bool) error {
 		if len(a) > 512 || !printable(a) {
 			errs = append(errs, fmt.Errorf("start.args[%d]: at most 512 printable characters", i))
 		}
-		if err := checkPlaceholders(a, keys); err != nil {
+		if err := checkPlaceholders(a, keys, settingTypes); err != nil {
 			errs = append(errs, fmt.Errorf("start.args[%d]: %w", i, err))
 		}
 	}
@@ -567,7 +740,7 @@ func (t *Template) validateStart(keys map[string]bool) error {
 		if len(v) > 512 || !printable(v) {
 			errs = append(errs, fmt.Errorf("start.env[%s]: at most 512 printable characters", k))
 		}
-		if err := checkPlaceholders(v, keys); err != nil {
+		if err := checkPlaceholders(v, keys, settingTypes); err != nil {
 			errs = append(errs, fmt.Errorf("start.env[%s]: %w", k, err))
 		}
 	}
@@ -594,8 +767,8 @@ func (s *Setting) validate() error {
 		errs = append(errs, errors.New("description: at most 512 printable characters"))
 	}
 	if s.Pattern != "" {
-		if !strings.HasPrefix(s.Pattern, "^") || !strings.HasSuffix(s.Pattern, "$") {
-			errs = append(errs, errors.New("pattern: must be anchored with ^...$"))
+		if err := checkAnchoredPattern(s.Pattern); err != nil {
+			errs = append(errs, err)
 		}
 		re, err := regexp.Compile(s.Pattern)
 		if err != nil {
@@ -636,16 +809,30 @@ func (s *Setting) validate() error {
 		if len(s.Options) == 0 || len(s.Options) > 64 {
 			errs = append(errs, errors.New("options: 1-64 required"))
 		}
+		optSeen := map[string]bool{}
 		for _, o := range s.Options {
 			if !optionRe.MatchString(o) {
 				errs = append(errs, fmt.Errorf("options: invalid option %q", o))
+			} else if optSeen[o] {
+				errs = append(errs, fmt.Errorf("options: duplicate option %q", o))
 			}
+			optSeen[o] = true
 		}
 	default:
 		errs = append(errs, errors.New("type: must be string, int, bool, enum, port or secret"))
 	}
 	if s.Generate && s.Type != TypeSecret {
 		errs = append(errs, errors.New("generate: only for secret"))
+	}
+	if s.Generate && s.Type == TypeSecret {
+		if s.MaxLength >= 0 && s.MaxLength < MinGeneratedSecretLength {
+			errs = append(errs, fmt.Errorf("max_length: generated secrets must allow at least %d characters", MinGeneratedSecretLength))
+		} else if s.re != nil && s.MinLength >= 0 && s.MaxLength <= MaxStringLength && s.MinLength <= s.MaxLength {
+			genLen := min(max(s.MinLength, 24), s.MaxLength)
+			if err := checkSecretPatternCompatibility(s.re, genLen); err != nil {
+				errs = append(errs, err)
+			}
+		}
 	}
 	if s.Type == TypeSecret && s.Default != "" {
 		errs = append(errs, errors.New("default: secrets have no default"))
@@ -658,16 +845,64 @@ func (s *Setting) validate() error {
 	return errors.Join(errs...)
 }
 
+func checkAnchoredPattern(pattern string) error {
+	if !strings.HasPrefix(pattern, "^") || !strings.HasSuffix(pattern, "$") {
+		return errors.New("pattern: must be anchored with ^...$")
+	}
+	ast, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		// Leave the syntax error to regexp.Compile so callers see one error.
+		return nil
+	}
+	if ast.Op != syntax.OpConcat || len(ast.Sub) < 2 || ast.Sub[0].Op != syntax.OpBeginText || ast.Sub[len(ast.Sub)-1].Op != syntax.OpEndText {
+		return errors.New("pattern: must be anchored with ^...$")
+	}
+	return nil
+}
+
+func checkSecretPatternCompatibility(re *regexp.Regexp, genLen int) error {
+	if genLen < MinGeneratedSecretLength || genLen > MaxStringLength {
+		return fmt.Errorf("generated secret length %d out of bounds (%d-%d)", genLen, MinGeneratedSecretLength, MaxStringLength)
+	}
+	alphaLen := len(secretAlphabet)
+	offsets := make([]int, 0, alphaLen/genLen+2)
+	for offset := 0; offset < alphaLen; offset += genLen {
+		offsets = append(offsets, offset)
+	}
+	// Also test starting with a digit (last char of secretAlphabet) so patterns
+	// that forbid leading digits fail validation instead of intermittently at runtime.
+	offsets = append(offsets, alphaLen-1)
+	for _, offset := range offsets {
+		var b strings.Builder
+		b.Grow(genLen)
+		for i := 0; i < genLen; i++ {
+			b.WriteByte(secretAlphabet[(offset+i)%alphaLen])
+		}
+		if !re.MatchString(b.String()) {
+			return errors.New("pattern: incompatible with generated secrets")
+		}
+	}
+	return nil
+}
+
 // checkPlaceholders verifies that every {{...}} references a known key with
 // a known filter.
-func checkPlaceholders(s string, keys map[string]bool) error {
+func checkPlaceholders(s string, keys map[string]bool, settingTypes map[string]SettingType) error {
 	for _, m := range placeholdRe.FindAllStringSubmatch(s, -1) {
-		name, filter, _ := strings.Cut(m[1], "|")
+		name, filter, hasFilter := strings.Cut(m[1], "|")
 		if !keys[name] {
 			return fmt.Errorf("unknown placeholder %q", name)
 		}
-		if err := checkFilter(filter); err != nil {
-			return fmt.Errorf("placeholder %q: %w", m[1], err)
+		if hasFilter {
+			if filter == "" {
+				return fmt.Errorf("placeholder %q: empty filter", m[1])
+			}
+			if err := checkFilter(filter); err != nil {
+				return fmt.Errorf("placeholder %q: %w", m[1], err)
+			}
+			if settingTypes[name] != TypeBool {
+				return fmt.Errorf("placeholder %q: filter %q requires a bool setting", m[1], filter)
+			}
 		}
 	}
 	// Unbalanced braces are rejected so that a typo cannot leave a literal
@@ -708,7 +943,7 @@ func ValidateRelPath(p string) error {
 
 func printable(s string) bool {
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == ' ' || r == ' ' || r == '�' {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' || r == '\ufffd' {
 			return false
 		}
 	}

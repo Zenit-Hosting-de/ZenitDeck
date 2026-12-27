@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -408,4 +411,622 @@ func TestConfigValidate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func waitGoroutines(t *testing.T, before int) {
+	t.Helper()
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if runtime.NumGoroutine() <= before {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if after := runtime.NumGoroutine(); after > before {
+		t.Fatalf("goroutine leak: before=%d after=%d", before, after)
+	}
+}
+
+// unmanagedPipeRunner returns an io.PipeReader whose writer is NOT closed when
+// ctx is canceled, verifying that Query/Follow close stdout themselves.
+type unmanagedPipeRunner struct {
+	mu      sync.Mutex
+	started atomic.Int32
+	waited  atomic.Int32
+	r       *io.PipeReader
+	w       *io.PipeWriter
+	waitErr error
+}
+
+func (u *unmanagedPipeRunner) Start(_ context.Context, _ string, _ []string) (io.Reader, func() error, error) {
+	u.started.Add(1)
+	u.mu.Lock()
+	r := u.r
+	u.mu.Unlock()
+	return r, func() error {
+		u.waited.Add(1)
+		return u.waitErr
+	}, nil
+}
+
+type failingReader struct {
+	data []byte
+	sent bool
+	err  error
+}
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if !f.sent && len(f.data) > 0 {
+		f.sent = true
+		n := copy(p, f.data)
+		f.data = f.data[n:]
+		if len(f.data) > 0 {
+			f.sent = false
+		}
+		return n, nil
+	}
+	return 0, f.err
+}
+
+type staticRunner struct {
+	r       io.Reader
+	started atomic.Int32
+	waited  atomic.Int32
+	waitErr error
+}
+
+func (s *staticRunner) Start(_ context.Context, _ string, _ []string) (io.Reader, func() error, error) {
+	s.started.Add(1)
+	return s.r, func() error {
+		s.waited.Add(1)
+		return s.waitErr
+	}, nil
+}
+
+func TestSanitizeNULAndInvalidUTF8(t *testing.T) {
+	t.Run("fields and byte array", func(t *testing.T) {
+		raw := `{"__CURSOR":"c\u00001","_SYSTEMD_UNIT":"u\u0000.service","SYSLOG_IDENTIFIER":"id\u0000x","MESSAGE":[72,0,255,255,105]}`
+		got, err := ParseEntry([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.GetMessage() != "H\uFFFD\uFFFDi" {
+			t.Fatalf("message = %q", got.GetMessage())
+		}
+		if got.GetCursor() != "c\uFFFD1" || got.GetUnit() != "u\uFFFD.service" || got.GetIdentifier() != "id\uFFFDx" {
+			t.Fatalf("fields = cursor:%q unit:%q ident:%q", got.GetCursor(), got.GetUnit(), got.GetIdentifier())
+		}
+		for name, v := range map[string]string{
+			"message": got.GetMessage(),
+			"cursor":  got.GetCursor(),
+			"unit":    got.GetUnit(),
+			"ident":   got.GetIdentifier(),
+		} {
+			if strings.ContainsRune(v, 0) {
+				t.Fatalf("%s still contains NUL: %q", name, v)
+			}
+		}
+	})
+	t.Run("nul flood capped cleanly", func(t *testing.T) {
+		raw := `{"MESSAGE":"` + strings.Repeat(`\u0000`, 20000) + `"}`
+		got, err := ParseEntry([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := got.GetMessage()
+		wantLen := (MaxMessageBytes / len("\uFFFD")) * len("\uFFFD")
+		if len(msg) != wantLen || strings.ContainsRune(msg, 0) {
+			t.Fatalf("len=%d want=%d hasNUL=%v", len(msg), wantLen, strings.ContainsRune(msg, 0))
+		}
+	})
+	t.Run("nested multi array capped to one level", func(t *testing.T) {
+		got, err := ParseEntry([]byte(`{"MESSAGE":[[["x"]]]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.GetMessage() != "" {
+			t.Fatalf("message = %q, want empty", got.GetMessage())
+		}
+	})
+	t.Run("non-positive limit", func(t *testing.T) {
+		if got := sanitize("abc", 0); got != "" {
+			t.Fatalf("got %q", got)
+		}
+		if got := sanitize("abc", -5); got != "" {
+			t.Fatalf("got %q", got)
+		}
+	})
+}
+
+func TestLineReaderBoundsAndLargeLines(t *testing.T) {
+	t.Run("over 64KiB line preserved", func(t *testing.T) {
+		large := `{"__CURSOR":"big","MESSAGE":"` + strings.Repeat("a", 128<<10) + `"}`
+		lr := newLineReader(strings.NewReader("\n   \n" + large + "\n" + lineNginx))
+		got, err := lr.next()
+		if err != nil || string(got) != large {
+			t.Fatalf("len=%d err=%v", len(got), err)
+		}
+		got, err = lr.next()
+		if err != nil || string(got) != lineNginx {
+			t.Fatalf("got=%q err=%v", got, err)
+		}
+		if _, err := lr.next(); !errors.Is(err, io.EOF) {
+			t.Fatalf("err=%v", err)
+		}
+	})
+	t.Run("exact max accepted and max+1 skipped", func(t *testing.T) {
+		exact := strings.Repeat("a", 64)
+		tooLong := strings.Repeat("b", 65)
+		lr := newLineReaderWithMax(strings.NewReader(exact+"\n"+tooLong+"\n"+strings.Repeat("c", 65)), 64)
+		got, err := lr.next()
+		if err != nil || string(got) != exact {
+			t.Fatalf("got=%q err=%v", got, err)
+		}
+		if _, err := lr.next(); !errors.Is(err, io.EOF) {
+			t.Fatalf("err=%v, want EOF", err)
+		}
+	})
+}
+
+func TestQueryHandlesLinesOver64KiBAndMax(t *testing.T) {
+	over64k := `{"__CURSOR":"c1","MESSAGE":"` + strings.Repeat("x", 100<<10) + `"}`
+	overMax := `{"__CURSOR":"c2","MESSAGE":"` + strings.Repeat("y", maxLineBytes) + `"}`
+	r := &fakeRunner{output: over64k + "\n" + overMax + "\n" + lineNginx + "\n"}
+	j, err := New(Config{}, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := j.Query(context.Background(), &agentv1.JournalQuery{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.GetEntries()) != 2 {
+		t.Fatalf("entries=%d, want 2", len(res.GetEntries()))
+	}
+	if len(res.Entries[0].GetMessage()) != MaxMessageBytes {
+		t.Fatalf("first message len=%d, want %d", len(res.Entries[0].GetMessage()), MaxMessageBytes)
+	}
+	if res.Entries[1].GetMessage() != "GET /index.html 200" || res.GetNextCursor() != "s=abc;i=1" {
+		t.Fatalf("second=%v cursor=%q", res.Entries[1], res.GetNextCursor())
+	}
+}
+
+func TestFollowHandlesLinesOver64KiBAndMax(t *testing.T) {
+	over64k := `{"__CURSOR":"c1","MESSAGE":"` + strings.Repeat("x", 100<<10) + `"}`
+	overMax := `{"__CURSOR":"c2","MESSAGE":"` + strings.Repeat("y", maxLineBytes) + `"}`
+	pr, pw := io.Pipe()
+	r := &unmanagedPipeRunner{r: pr, w: pw}
+	j, err := New(Config{FollowBatchMaxEntries: 1, FollowBatchIntervalMs: 20}, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	var got []*agentv1.JournalEntry
+	done := make(chan error, 1)
+	go func() {
+		done <- j.Follow(ctx, &agentv1.JournalFollow{}, func(b *agentv1.JournalEntries) error {
+			mu.Lock()
+			got = append(got, b.GetEntries()...)
+			n := len(got)
+			mu.Unlock()
+			if n >= 2 {
+				cancel()
+			}
+			return nil
+		})
+	}()
+	go func() {
+		_, _ = io.WriteString(pw, over64k+"\n"+overMax+"\n"+lineNginx+"\n")
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Follow err=%v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Follow timed out")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 2 || len(got[0].GetMessage()) != MaxMessageBytes || got[1].GetMessage() != "GET /index.html 200" {
+		t.Fatalf("unexpected entries: count=%d len0=%d", len(got), len(got[0].GetMessage()))
+	}
+}
+
+func TestQueryRingBufferOrderAndCap(t *testing.T) {
+	for _, total := range []int{50, 51} {
+		t.Run(fmt.Sprintf("total_%d", total), func(t *testing.T) {
+			r := &fakeRunner{output: lines(total, 1)}
+			j, err := New(Config{}, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := j.Query(context.Background(), &agentv1.JournalQuery{Limit: 3, Grep: "NEEDLE"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Entries) != 3 || cap(res.Entries) > 3 {
+				t.Fatalf("len=%d cap=%d", len(res.Entries), cap(res.Entries))
+			}
+			for i, want := range []int{total - 2, total - 1, total} {
+				wantMsg := fmt.Sprintf("line %d NEEDLE", want)
+				if res.Entries[i].GetMessage() != wantMsg {
+					t.Fatalf("entry[%d]=%q want=%q", i, res.Entries[i].GetMessage(), wantMsg)
+				}
+			}
+			if !res.GetTruncated() || res.GetNextCursor() != fmt.Sprintf("c%d", total) {
+				t.Fatalf("truncated=%v cursor=%q", res.GetTruncated(), res.GetNextCursor())
+			}
+		})
+	}
+}
+
+func TestQueryTimeoutCancelAndErrors(t *testing.T) {
+	t.Run("parent timeout unblocks unmanaged pipe", func(t *testing.T) {
+		before := runtime.NumGoroutine()
+		pr, pw := io.Pipe()
+		defer pw.Close()
+		r := &unmanagedPipeRunner{r: pr, w: pw}
+		j, err := New(Config{}, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		_, err = j.Query(ctx, &agentv1.JournalQuery{})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err=%v, want DeadlineExceeded", err)
+		}
+		if r.waited.Load() != 1 {
+			t.Fatalf("wait called %d times", r.waited.Load())
+		}
+		waitGoroutines(t, before)
+	})
+	t.Run("config timeout wraps DeadlineExceeded", func(t *testing.T) {
+		before := runtime.NumGoroutine()
+		pr, pw := io.Pipe()
+		defer pw.Close()
+		r := &unmanagedPipeRunner{r: pr, w: pw}
+		j, err := New(Config{QueryTimeoutSeconds: 1}, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = j.Query(context.Background(), &agentv1.JournalQuery{})
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "journal query timed out after 1s") {
+			t.Fatalf("err=%v", err)
+		}
+		waitGoroutines(t, before)
+	})
+	t.Run("already canceled does not start runner", func(t *testing.T) {
+		r := &staticRunner{r: strings.NewReader(lineNginx + "\n")}
+		j, _ := New(Config{}, r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := j.Query(ctx, &agentv1.JournalQuery{}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err=%v", err)
+		}
+		if r.started.Load() != 0 {
+			t.Fatalf("runner started %d times", r.started.Load())
+		}
+	})
+	t.Run("already expired does not start runner", func(t *testing.T) {
+		r := &staticRunner{r: strings.NewReader(lineNginx + "\n")}
+		j, _ := New(Config{}, r)
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		if _, err := j.Query(ctx, &agentv1.JournalQuery{}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err=%v", err)
+		}
+		if r.started.Load() != 0 {
+			t.Fatalf("runner started %d times", r.started.Load())
+		}
+	})
+	t.Run("canceled mid-stream unblocks unmanaged pipe", func(t *testing.T) {
+		before := runtime.NumGoroutine()
+		pr, pw := io.Pipe()
+		defer pw.Close()
+		r := &unmanagedPipeRunner{r: pr, w: pw}
+		j, _ := New(Config{}, r)
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(40 * time.Millisecond)
+			cancel()
+		}()
+		_, err := j.Query(ctx, &agentv1.JournalQuery{})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err=%v", err)
+		}
+		if r.waited.Load() != 1 {
+			t.Fatalf("wait called %d times", r.waited.Load())
+		}
+		waitGoroutines(t, before)
+	})
+	t.Run("read error returned cleanly", func(t *testing.T) {
+		r := &staticRunner{r: &failingReader{data: []byte(lineNginx + "\n"), err: io.ErrUnexpectedEOF}}
+		j, _ := New(Config{}, r)
+		_, err := j.Query(context.Background(), &agentv1.JournalQuery{})
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("err=%v", err)
+		}
+		if r.waited.Load() != 1 {
+			t.Fatalf("wait called %d times", r.waited.Load())
+		}
+	})
+	t.Run("forward stoppedEarly closes unmanaged pipe", func(t *testing.T) {
+		before := runtime.NumGoroutine()
+		pr, pw := io.Pipe()
+		defer pw.Close()
+		r := &unmanagedPipeRunner{r: pr, w: pw}
+		j, _ := New(Config{}, r)
+		go func() {
+			_, _ = io.WriteString(pw, lines(3, 0))
+		}()
+		res, err := j.Query(context.Background(), &agentv1.JournalQuery{Limit: 2, Cursor: "c0"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.GetEntries()) != 2 || !res.GetTruncated() || res.GetNextCursor() != "c2" {
+			t.Fatalf("res=%v", res)
+		}
+		waitGoroutines(t, before)
+	})
+}
+
+func TestFollowCancelTimeoutAndErrors(t *testing.T) {
+	t.Run("already canceled does not start runner", func(t *testing.T) {
+		r := &staticRunner{r: strings.NewReader(lineNginx + "\n")}
+		j, _ := New(Config{}, r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := j.Follow(ctx, &agentv1.JournalFollow{}, func(*agentv1.JournalEntries) error { return nil })
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err=%v", err)
+		}
+		if r.started.Load() != 0 {
+			t.Fatalf("runner started %d times", r.started.Load())
+		}
+	})
+	t.Run("canceled unblocks unmanaged pipe", func(t *testing.T) {
+		before := runtime.NumGoroutine()
+		pr, pw := io.Pipe()
+		defer pw.Close()
+		r := &unmanagedPipeRunner{r: pr, w: pw}
+		j, _ := New(Config{FollowBatchIntervalMs: 20}, r)
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(40 * time.Millisecond)
+			cancel()
+		}()
+		err := j.Follow(ctx, &agentv1.JournalFollow{}, func(*agentv1.JournalEntries) error { return nil })
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err=%v", err)
+		}
+		if r.waited.Load() != 1 {
+			t.Fatalf("wait called %d times", r.waited.Load())
+		}
+		waitGoroutines(t, before)
+	})
+	t.Run("timeout unblocks unmanaged pipe", func(t *testing.T) {
+		before := runtime.NumGoroutine()
+		pr, pw := io.Pipe()
+		defer pw.Close()
+		r := &unmanagedPipeRunner{r: pr, w: pw}
+		j, _ := New(Config{FollowBatchIntervalMs: 20}, r)
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		err := j.Follow(ctx, &agentv1.JournalFollow{}, func(*agentv1.JournalEntries) error { return nil })
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err=%v", err)
+		}
+		waitGoroutines(t, before)
+	})
+	t.Run("canceled while entries channel is full", func(t *testing.T) {
+		before := runtime.NumGoroutine()
+		pr, pw := io.Pipe()
+		defer pw.Close()
+		r := &unmanagedPipeRunner{r: pr, w: pw}
+		j, _ := New(Config{FollowBatchMaxEntries: 1, FollowBatchIntervalMs: 10, FollowMaxLinesPerSecond: 1000}, r)
+		ctx, cancel := context.WithCancel(context.Background())
+		firstEmit := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			done <- j.Follow(ctx, &agentv1.JournalFollow{}, func(*agentv1.JournalEntries) error {
+				select {
+				case <-firstEmit:
+				default:
+					close(firstEmit)
+				}
+				<-ctx.Done()
+				return nil
+			})
+		}()
+		go func() {
+			_, _ = io.WriteString(pw, lines(10, 0))
+		}()
+		select {
+		case <-firstEmit:
+		case <-time.After(3 * time.Second):
+			t.Fatal("emit not called")
+		}
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err=%v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Follow deadlocked")
+		}
+		waitGoroutines(t, before)
+	})
+	t.Run("emit error unblocks unmanaged pipe", func(t *testing.T) {
+		before := runtime.NumGoroutine()
+		pr, pw := io.Pipe()
+		defer pw.Close()
+		r := &unmanagedPipeRunner{r: pr, w: pw}
+		j, _ := New(Config{FollowBatchMaxEntries: 1, FollowBatchIntervalMs: 20}, r)
+		go func() {
+			_, _ = io.WriteString(pw, lineNginx+"\n")
+		}()
+		boom := errors.New("consumer stopped")
+		err := j.Follow(context.Background(), &agentv1.JournalFollow{}, func(*agentv1.JournalEntries) error { return boom })
+		if !errors.Is(err, boom) {
+			t.Fatalf("err=%v", err)
+		}
+		if r.waited.Load() != 1 {
+			t.Fatalf("wait called %d times", r.waited.Load())
+		}
+		waitGoroutines(t, before)
+	})
+	t.Run("emit error on final flush after EOF does not deadlock", func(t *testing.T) {
+		r := &staticRunner{r: strings.NewReader(lineNginx + "\n")}
+		j, _ := New(Config{FollowBatchMaxEntries: 10, FollowBatchIntervalMs: 5000}, r)
+		boom := errors.New("flush failed")
+		err := j.Follow(context.Background(), &agentv1.JournalFollow{}, func(*agentv1.JournalEntries) error { return boom })
+		if !errors.Is(err, boom) {
+			t.Fatalf("err=%v", err)
+		}
+	})
+	t.Run("read error wrapped cleanly", func(t *testing.T) {
+		r := &staticRunner{r: &failingReader{err: io.ErrUnexpectedEOF}}
+		j, _ := New(Config{FollowBatchIntervalMs: 20}, r)
+		err := j.Follow(context.Background(), &agentv1.JournalFollow{}, func(*agentv1.JournalEntries) error { return nil })
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("err=%v", err)
+		}
+	})
+}
+
+func TestExecRunner(t *testing.T) {
+	sh, err := exec.LookPath("/bin/sh")
+	if err != nil {
+		t.Skip("/bin/sh not available")
+	}
+
+	t.Run("already canceled does not spawn", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, _, err := (ExecRunner{}).Start(ctx, sh, []string{"-c", "echo hi"})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err=%v", err)
+		}
+	})
+
+	t.Run("stderr sanitized on exit error", func(t *testing.T) {
+		out, wait, err := (ExecRunner{}).Start(context.Background(), sh, []string{"-c", `printf 'bad\000\377err\n' >&2; exit 2`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.ReadAll(out)
+		err = wait()
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		if strings.ContainsRune(err.Error(), 0) || !strings.Contains(err.Error(), "bad\uFFFD\uFFFDerr") {
+			t.Fatalf("unsanitized stderr error: %q", err.Error())
+		}
+		// Calling wait a second time is idempotent.
+		if err2 := wait(); err2 == nil || err2.Error() != err.Error() {
+			t.Fatalf("second wait=%v first=%v", err2, err)
+		}
+	})
+
+	t.Run("cancel kills child and grandchild promptly", func(t *testing.T) {
+		before := runtime.NumGoroutine()
+		ctx, cancel := context.WithCancel(context.Background())
+		out, wait, err := (ExecRunner{}).Start(ctx, sh, []string{"-c", "sleep 30 & echo ready; wait"})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		lr := newLineReader(out)
+		line, err := lr.next()
+		if err != nil || string(line) != "ready" {
+			cancel()
+			_ = wait()
+			t.Fatalf("line=%q err=%v", line, err)
+		}
+		start := time.Now()
+		cancel()
+		if c, ok := out.(io.Closer); ok {
+			_ = c.Close()
+		}
+		_ = wait()
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("cancel took %s, expected prompt process group kill", elapsed)
+		}
+		// Canceling again after wait must be safe.
+		cancel()
+		waitGoroutines(t, before)
+	})
+
+	t.Run("cancel after normal exit does not error", func(t *testing.T) {
+		before := runtime.NumGoroutine()
+		ctx, cancel := context.WithCancel(context.Background())
+		out, wait, err := (ExecRunner{}).Start(ctx, sh, []string{"-c", "echo done"})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(out)
+		if err != nil || strings.TrimSpace(string(b)) != "done" {
+			cancel()
+			_ = wait()
+			t.Fatalf("out=%q err=%v", b, err)
+		}
+		if err := wait(); err != nil {
+			cancel()
+			t.Fatalf("wait=%v", err)
+		}
+		// Canceling after wait has returned must be a safe no-op.
+		cancel()
+		waitGoroutines(t, before)
+	})
+
+	t.Run("query timeout and follow cancel with hanging ExecRunner script", func(t *testing.T) {
+		before := runtime.NumGoroutine()
+		sleepRunner := runnerFunc(func(ctx context.Context, _ string, _ []string) (io.Reader, func() error, error) {
+			return (ExecRunner{}).Start(ctx, sh, []string{"-c", "sleep 30 & printf '%s\\n' '" + lineNginx + "'; wait"})
+		})
+		j, err := New(Config{}, sleepRunner)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		qctx, qcancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+		defer qcancel()
+		start := time.Now()
+		if _, err := j.Query(qctx, &agentv1.JournalQuery{}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Query err=%v", err)
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("Query timeout took %s", elapsed)
+		}
+
+		fctx, fcancel := context.WithCancel(context.Background())
+		defer fcancel()
+		start = time.Now()
+		err = j.Follow(fctx, &agentv1.JournalFollow{}, func(b *agentv1.JournalEntries) error {
+			if len(b.GetEntries()) > 0 {
+				fcancel()
+			}
+			return nil
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Follow err=%v", err)
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("Follow cancel took %s", elapsed)
+		}
+		waitGoroutines(t, before)
+	})
+}
+
+type runnerFunc func(ctx context.Context, path string, args []string) (io.Reader, func() error, error)
+
+func (f runnerFunc) Start(ctx context.Context, path string, args []string) (io.Reader, func() error, error) {
+	return f(ctx, path, args)
 }

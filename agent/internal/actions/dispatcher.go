@@ -53,6 +53,9 @@ func (d *Dispatcher) Register(kind string, h Handler) {
 	if !validKinds()[kind] {
 		panic(fmt.Sprintf("actions: %q is not a field of ActionEnvelope.action", kind))
 	}
+	if h == nil {
+		panic(fmt.Sprintf("actions: nil handler for %q", kind))
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if _, dup := d.handlers[kind]; dup {
@@ -63,6 +66,9 @@ func (d *Dispatcher) Register(kind string, h Handler) {
 
 // Lookup returns the handler for kind.
 func (d *Dispatcher) Lookup(kind string) (Handler, bool) {
+	if d == nil {
+		return nil, false
+	}
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	h, ok := d.handlers[kind]
@@ -71,6 +77,9 @@ func (d *Dispatcher) Lookup(kind string) (Handler, bool) {
 
 // Kinds returns the registered kinds, sorted.
 func (d *Dispatcher) Kinds() []string {
+	if d == nil {
+		return nil
+	}
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	out := make([]string, 0, len(d.handlers))
@@ -83,6 +92,9 @@ func (d *Dispatcher) Kinds() []string {
 
 // Kind returns the name of the action set in env ("" if none).
 func Kind(env *agentv1.ActionEnvelope) string {
+	if env == nil {
+		return ""
+	}
 	od := env.ProtoReflect().Descriptor().Oneofs().ByName("action")
 	if od == nil {
 		return ""
@@ -105,26 +117,60 @@ func validKinds() map[string]bool {
 }
 
 // Execute runs an accepted action and always returns a complete result.
-func Execute(ctx context.Context, acc *Accepted, progress ProgressFunc) *agentv1.ActionResult {
+// Panics inside the handler or progress callback are recovered and returned as
+// an error result so a faulty handler cannot crash the agent daemon.
+func Execute(ctx context.Context, acc *Accepted, progress ProgressFunc) (res *agentv1.ActionResult) {
+	if acc == nil {
+		return &agentv1.ActionResult{
+			Status: agentv1.ResultStatus_RESULT_STATUS_ERROR,
+			Error:  "missing accepted action",
+		}
+	}
+	if acc.Envelope == nil {
+		return &agentv1.ActionResult{
+			Status: agentv1.ResultStatus_RESULT_STATUS_ERROR,
+			Error:  "missing action envelope",
+		}
+	}
+	actionID := acc.Envelope.GetActionId()
+	if acc.Handler == nil {
+		return &agentv1.ActionResult{
+			ActionId: actionID,
+			Status:   agentv1.ResultStatus_RESULT_STATUS_ERROR,
+			Error:    "missing action handler",
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if progress == nil {
 		progress = func(string, uint32) {}
 	}
-	res, err := acc.Handler.Execute(ctx, acc.Envelope, progress)
-	if res == nil {
-		res = &agentv1.ActionResult{}
+	defer func() {
+		if r := recover(); r != nil {
+			res = &agentv1.ActionResult{
+				ActionId: actionID,
+				Status:   agentv1.ResultStatus_RESULT_STATUS_ERROR,
+				Error:    fmt.Sprintf("action handler panicked (%T)", r),
+			}
+		}
+	}()
+	out, err := acc.Handler.Execute(ctx, acc.Envelope, progress)
+	if out == nil {
+		out = &agentv1.ActionResult{}
 	}
-	res.ActionId = acc.Envelope.GetActionId()
+	out.ActionId = actionID
 	switch {
 	case err == nil:
-		res.Status = agentv1.ResultStatus_RESULT_STATUS_OK
-	case errors.Is(err, context.Canceled) || ctx.Err() != nil:
-		res.Status = agentv1.ResultStatus_RESULT_STATUS_CANCELED
-		res.Error = "canceled"
-		res.Result = nil
+		out.Status = agentv1.ResultStatus_RESULT_STATUS_OK
+	case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
+		out.Status = agentv1.ResultStatus_RESULT_STATUS_CANCELED
+		out.Error = "canceled"
+		out.Result = nil
 	default:
-		res.Status = agentv1.ResultStatus_RESULT_STATUS_ERROR
-		res.Error = err.Error()
-		res.Result = nil
+		out.Status = agentv1.ResultStatus_RESULT_STATUS_ERROR
+		out.Error = err.Error()
+		out.Result = nil
 	}
-	return res
+	return out
 }

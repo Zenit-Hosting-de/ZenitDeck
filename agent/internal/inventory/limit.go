@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"cmp"
+	"math"
 	"net/netip"
 	"slices"
 	"strings"
@@ -28,9 +29,13 @@ type Limits struct {
 func (l Limits) withDefaults() Limits {
 	if l.MaxInterfaces <= 0 {
 		l.MaxInterfaces = DefaultMaxInterfaces
+	} else if l.MaxInterfaces > MaxMaxInterfaces {
+		l.MaxInterfaces = MaxMaxInterfaces
 	}
 	if l.MaxAddressesPerInterface <= 0 {
 		l.MaxAddressesPerInterface = DefaultMaxAddressesPerInterface
+	} else if l.MaxAddressesPerInterface > MaxMaxAddressesPerInterface {
+		l.MaxAddressesPerInterface = MaxMaxAddressesPerInterface
 	}
 	return l
 }
@@ -48,21 +53,40 @@ func Limit(inv *agentv1.Inventory, l Limits) {
 	}
 	l = l.withDefaults()
 	ifs := inv.GetInterfaces()
+	if slices.Contains(ifs, nil) {
+		nonNil := make([]*agentv1.NetworkInterface, 0, len(ifs))
+		for _, ni := range ifs {
+			if ni != nil {
+				nonNil = append(nonNil, ni)
+			}
+		}
+		ifs = nonNil
+	}
 	for _, ni := range ifs {
 		slices.SortStableFunc(ni.Addresses, compareAddresses)
 	}
 	slices.SortStableFunc(ifs, compareInterfaces)
 	if len(ifs) > l.MaxInterfaces {
-		inv.InterfacesOmitted += uint32(len(ifs) - l.MaxInterfaces) // #nosec G115 -- bounded by the interface count
+		inv.InterfacesOmitted = saturatingAddUint32(inv.InterfacesOmitted, len(ifs)-l.MaxInterfaces)
 		ifs = ifs[:l.MaxInterfaces:l.MaxInterfaces]
 	}
 	for _, ni := range ifs {
 		if n := len(ni.Addresses); n > l.MaxAddressesPerInterface {
-			inv.AddressesOmitted += uint32(n - l.MaxAddressesPerInterface) // #nosec G115 -- bounded by the address count
+			inv.AddressesOmitted = saturatingAddUint32(inv.AddressesOmitted, n-l.MaxAddressesPerInterface)
 			ni.Addresses = ni.Addresses[:l.MaxAddressesPerInterface:l.MaxAddressesPerInterface]
 		}
 	}
 	inv.Interfaces = ifs
+}
+
+func saturatingAddUint32(cur uint32, delta int) uint32 {
+	if delta <= 0 {
+		return cur
+	}
+	if uint64(delta) >= uint64(math.MaxUint32-cur) {
+		return math.MaxUint32
+	}
+	return cur + uint32(delta) // #nosec G115 -- guarded above against uint32 overflow
 }
 
 // rank orders interfaces: lower is more relevant.
