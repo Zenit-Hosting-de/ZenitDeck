@@ -321,7 +321,7 @@ describe('AccountsTab', () => {
 
 describe('AccountsTab authorized keys', () => {
   it('shows managed keys with origin, foreign keys read-only, and adds a library key', async () => {
-    const { fixture, el, calls, toast } = await setup({ role: Role.OPERATOR });
+    const { fixture, el, calls, toast } = await setup({ role: Role.ADMIN });
     byLabel(el, T.aktionSchluessel('deploy'))!.click();
     await settle(fixture);
     const panel = el.querySelector('[data-testid="authorized-keys"]')!;
@@ -365,19 +365,22 @@ describe('AccountsTab authorized keys', () => {
     expect(toast.warning).toHaveBeenCalledWith(T.schluessel.gespeichertOffline);
   });
 
-  it('is read-only for the readonly role', async () => {
-    const { fixture, el } = await setup({ role: Role.READONLY });
-    byLabel(el, T.aktionSchluessel('deploy'))!.click();
-    await settle(fixture);
-    const panel = el.querySelector('[data-testid="authorized-keys"]')!;
-    expect(panel.querySelector('#add-key')).toBeNull();
-    expect(panel.querySelector('[data-testid="keys-resync"]')).toBeNull();
-    expect(byLabel(panel as HTMLElement, T.schluessel.entfernen('ada-laptop'))).toBeNull();
+  it('is read-only for the readonly and operator roles', async () => {
+    for (const role of [Role.READONLY, Role.OPERATOR]) {
+      const { fixture, el } = await setup({ role });
+      byLabel(el, T.aktionSchluessel('deploy'))!.click();
+      await settle(fixture);
+      const panel = el.querySelector('[data-testid="authorized-keys"]')!;
+      expect(panel.querySelector('#add-key')).toBeNull();
+      expect(panel.querySelector('[data-testid="keys-resync"]')).toBeNull();
+      expect(byLabel(panel as HTMLElement, T.schluessel.entfernen('ada-laptop'))).toBeNull();
+      TestBed.resetTestingModule();
+    }
   });
 
   it('asks for a fresh second factor on SetAuthorizedKeys and retries once', async () => {
     const { fixture, el, calls, dialog, toast } = await setup({
-      role: Role.OPERATOR,
+      role: Role.ADMIN,
       setKeysErrors: [FRESH],
       totp: true,
     });
@@ -397,7 +400,7 @@ describe('AccountsTab authorized keys', () => {
 
   it('suppresses error toast and keeps selection when Step-Up is canceled on SetAuthorizedKeys', async () => {
     const { fixture, el, calls, dialog, toast } = await setup({
-      role: Role.OPERATOR,
+      role: Role.ADMIN,
       setKeysErrors: [FRESH],
       totp: false,
     });

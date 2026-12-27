@@ -175,7 +175,7 @@ async function setup(options: Setup = {}) {
     ],
   });
   TestBed.inject(SessionStore).set(
-    create(UserSchema, { id: 'u1', username: 'ada', role: options.role ?? Role.OPERATOR }),
+    create(UserSchema, { id: 'u1', username: 'ada', role: options.role ?? Role.ADMIN }),
   );
   const fixture = TestBed.createComponent(SshKeysPage);
   await settle(fixture);

@@ -18,7 +18,9 @@ import {
   ZToast,
   type ZSpecItem,
 } from 'zenit-ui';
+import { Role } from '../../../gen/zenitdeck/api/v1/auth_pb';
 import type { GetHelmReleaseResponse } from '../../../gen/zenitdeck/api/v1/helm_pb';
+import { SessionStore } from '../../core/auth/session-store';
 import { formatDateTime, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { PhCodeEditor } from '../../placeholders/code-editor/code-editor';
@@ -179,18 +181,20 @@ export function releaseFacts(r: GetHelmReleaseResponse, locale: string): ZSpecIt
                   </p>
                 </div>
                 @if (values() === undefined) {
-                  <div class="z-cluster">
-                    <button
-                      zBtn="secondary"
-                      size="sm"
-                      type="button"
-                      [loading]="loadingValues()"
-                      (click)="showValues()"
-                    >
-                      <z-icon name="visibility" />{{ T.werteLaden }}
-                    </button>
-                    <span class="caption z-subtle">{{ T.werteHinweis }}</span>
-                  </div>
+                  @if (canReadValues()) {
+                    <div class="z-cluster">
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        [loading]="loadingValues()"
+                        (click)="showValues()"
+                      >
+                        <z-icon name="visibility" />{{ T.werteLaden }}
+                      </button>
+                      <span class="caption z-subtle">{{ T.werteHinweis }}</span>
+                    </div>
+                  }
                 } @else {
                   <app-ph-code-editor readonly [label]="T.werte(name())" [value]="values() ?? ''" />
                 }
@@ -272,9 +276,14 @@ export class HelmReleaseDetail {
 
   private readonly api = inject(HelmApi);
   private readonly dialog = inject(ZDialog);
+  private readonly session = inject(SessionStore);
   private readonly stepUp = inject(StepUp);
   private readonly toast = inject(ZToast);
   private readonly locale = inject(APP_SETTINGS).locale;
+
+  protected readonly canReadValues = computed(
+    () => (this.session.user()?.role ?? Role.UNSPECIFIED) >= Role.ADMIN,
+  );
 
   protected readonly T = TEXTE.helm.release;
   protected readonly TR = TEXTE.helm.releases;

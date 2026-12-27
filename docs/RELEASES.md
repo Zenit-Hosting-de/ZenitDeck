@@ -134,7 +134,7 @@ Beim Erzeugen eines Tokens liefert das Panel den Fingerprint (`release_key_finge
   - Backup-SQL-Restore mit Streaming-SQL-Filter, `--no-defaults`, MariaDB `--sandbox` und unprivilegierter Ausführung für TCP-Restores sowie fester Ausschlussliste (`DefaultDeniedPaths` inkl. `/var/lib/zenitdeck`).
   - Strengere Compose-Policy (ausschließlich JSON ohne Tabs, Service-Schlüssel-Allowlist, Verbot von `$VAR`-Interpolation in geprüften Feldern, strenge Typprüfung für `driver`/`driver_opts`, `external`/`host`-Netzwerkprüfungen).
   - Helm-SSRF-Schutz (Blockieren privater/reservierter/eingebetteter IP-Bereiche und DNS-Rebinding) sowie rekursive Schwärzung von Secret-Feldern und sensitiven Annotationen in Helm-Diffs.
-  - Domänenseparierte Ed25519-Signaturen für `ActionEnvelope`, `SigningKeySet` und `TunnelHeader`.
+  - Domänenseparierte Ed25519-Signaturen für `ActionEnvelope`, `SigningKeySet` und `TunnelHeader` (Hinweis: Panel und Node-/Cluster-Agents müssen gemeinsam aktualisiert werden; gemischte Stände werden abgelehnt).
   - Go-Toolchain `go1.27.5` (`go.work` und Dockerfiles) und `golang.org/x/net v0.64.0` in allen vier Go-Modulen.
   - Getrennte Migrationszugangsdaten: eigener Einmal-Dienst `migrate` mit `migrate.env` unter Docker Compose sowie `migrations.enabled`, `existingSecret.migrationDatabaseUrlKey` und `migrationExistingSecret` im Helm-Chart (der laufende `panel`-Container erhält `ZENITDECK_MIGRATION_DATABASE_URL` nicht).
   - Hinweis zu Roadmaps: `WebAuthn`, `OIDC`, `Vault`/`KMS`, S3-Ablage für Terminal-Aufzeichnungen und Audit-Syslog-Export sind weiterhin geplant und noch nicht umgesetzt (SECURITY.md).

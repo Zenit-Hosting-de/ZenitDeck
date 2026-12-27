@@ -272,11 +272,13 @@ export class SshKeysPage {
   async sync(row: AssignmentRow): Promise<void> {
     this.busy.set(row.key);
     try {
-      const jobId = await this.api.sync(row.target, [row.unixUser]);
+      const jobId = await this.stepUp.run(() => this.api.sync(row.target, [row.unixUser]));
       this.activeJob.set(jobId);
       this.toast.success(TEXTE.sshKeys.abgleichGestartet);
     } catch (err) {
-      this.toast.error(accountsError(err).message, { title: TEXTE.sshKeys.abgleichFehler });
+      if (!(err instanceof StepUpCanceledError)) {
+        this.toast.error(accountsError(err).message, { title: TEXTE.sshKeys.abgleichFehler });
+      }
     } finally {
       this.busy.set(undefined);
     }
