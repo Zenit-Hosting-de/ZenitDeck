@@ -1,7 +1,7 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { TestBed } from '@angular/core/testing';
 import { create } from '@bufbuild/protobuf';
-import { createRouterTransport } from '@connectrpc/connect';
+import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import {
   AlertMetric,
   AlertService,
@@ -10,22 +10,46 @@ import {
 } from '../../../gen/zenitdeck/api/v1/alerts_pb';
 import { ServerSchema } from '../../../gen/zenitdeck/api/v1/server_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
-import { RuleDialog, type RuleDialogData } from './rule-dialog';
+import { TEXTE } from '../../i18n/texte';
+import { RuleDialog, toggled, type RuleDialogData } from './rule-dialog';
 import { clickButton, settle, type } from './spec-helpers';
 import { testDiscordChannel, testRule, testSmtpChannel } from './testing';
 
-async function setup(data: Partial<RuleDialogData> = {}) {
+interface SetupOptions {
+  data?: Partial<RuleDialogData>;
+  error?: Error;
+  returnUndefined?: boolean;
+}
+
+async function setup(dataOrOptions: Partial<RuleDialogData> = {}, opts: Omit<SetupOptions, 'data'> = {}) {
   const requests: { op: string; rule: AlertRule | undefined }[] = [];
   const ref = { close: vi.fn() };
+  let nextError = opts.error;
   const transport = createRouterTransport((router) =>
     router.service(AlertService, {
       createRule: (req) => {
         requests.push({ op: 'create', rule: req.rule });
-        return { rule: req.rule ? Object.assign(req.rule, { id: 'new' }) : undefined };
+        if (nextError) {
+          const err = nextError;
+          nextError = undefined;
+          throw err;
+        }
+        return {
+          rule: opts.returnUndefined
+            ? undefined
+            : req.rule
+              ? Object.assign(req.rule, { id: 'new' })
+              : undefined,
+        };
       },
       updateRule: (req) => {
         requests.push({ op: 'update', rule: req.rule });
-        return { rule: req.rule };
+        if (nextError) {
+          const err = nextError;
+          nextError = undefined;
+          throw err;
+        }
+        return { rule: opts.returnUndefined ? undefined : req.rule };
       },
     }),
   );
@@ -38,7 +62,7 @@ async function setup(data: Partial<RuleDialogData> = {}) {
         useValue: {
           channels: [testSmtpChannel(), testDiscordChannel()],
           servers: [create(ServerSchema, { id: 'srv-1', name: 'web-01' })],
-          ...data,
+          ...dataOrOptions,
         } satisfies RuleDialogData,
       },
     ],
@@ -85,6 +109,38 @@ describe('RuleDialog', () => {
     expect(el.querySelector('#rule-units')).not.toBeNull();
     expect(el.querySelector('#rule-for')).toBeNull();
     expect(el.querySelector('#rule-resolve')).not.toBeNull();
+
+    type(el, '#rule-type', 'agentEvent');
+    await settle(fixture);
+    expect(el.querySelector('#rule-event')).not.toBeNull();
+    expect(el.querySelector('#rule-resolve')).not.toBeNull();
+  });
+
+  it('presets threshold only when switching threshold unit kind', async () => {
+    const { el, fixture } = await setup();
+    const threshold = () => el.querySelector<HTMLInputElement>('#rule-threshold')?.value;
+
+    type(el, '#rule-threshold', '88');
+    type(el, '#rule-type', 'disk');
+    await settle(fixture);
+    // Same unit kind (percent): keep the user value.
+    expect(threshold()).toBe('88');
+
+    type(el, '#rule-type', 'load');
+    await settle(fixture);
+    expect(threshold()).toBe('2');
+
+    type(el, '#rule-type', 'netRx');
+    await settle(fixture);
+    expect(threshold()).toBe('100000000');
+
+    // Non-metric type does not clobber lastKind; returning to rate keeps user value.
+    type(el, '#rule-threshold', '5000');
+    type(el, '#rule-type', 'offline');
+    await settle(fixture);
+    type(el, '#rule-type', 'netTx');
+    await settle(fixture);
+    expect(threshold()).toBe('5000');
   });
 
   it('creates a disk rule for chosen servers with channels', async () => {
@@ -93,6 +149,10 @@ describe('RuleDialog', () => {
     type(el, '#rule-type', 'disk');
     await settle(fixture);
     type(el, '#rule-threshold', '92,5');
+    type(el, '#rule-mount', 'var');
+    await submit();
+    expect(errors(el)).toContain(TEXTE.alarme.regelDialog.mountUngueltig);
+
     type(el, '#rule-mount', '/var');
     type(el, '#rule-severity', 'critical');
     type(el, '#rule-scope', 'servers');
@@ -125,15 +185,89 @@ describe('RuleDialog', () => {
     expect(ref.close).toHaveBeenCalledWith(expect.objectContaining({ id: 'new' }));
   });
 
-  it('rejects bad unit patterns', async () => {
+  it('validates labels scope, unit patterns, agent events, and durations', async () => {
     const { el, fixture, requests, submit } = await setup();
-    type(el, '#rule-name', 'Units');
+    type(el, '#rule-name', 'Labels');
+    type(el, '#rule-scope', 'labels');
+    await settle(fixture);
+    await submit();
+    expect(errors(el)).toContain(TEXTE.alarme.regelDialog.labelsFehlen);
+
+    type(el, '#rule-scope', 'all');
     type(el, '#rule-type', 'unitFailed');
     await settle(fixture);
+    await submit();
+    expect(errors(el)).toContain(TEXTE.alarme.regelDialog.unitFehlt);
+
     type(el, '#rule-units', 'nginx.service, $(reboot)');
     await submit();
-    expect(requests).toEqual([]);
     expect(errors(el).some((e) => e?.includes('„$(reboot)“'))).toBe(true);
+
+    type(el, '#rule-type', 'agentEvent');
+    await settle(fixture);
+    type(el, '#rule-event', 'BadEvent');
+    type(el, '#rule-resolve', 'abc');
+    type(el, '#rule-repeat', '-5');
+    await submit();
+    expect(requests).toEqual([]);
+    expect(errors(el)).toEqual(
+      expect.arrayContaining([
+        TEXTE.alarme.regelDialog.ereignisUngueltig,
+        TEXTE.alarme.regelDialog.sekundenUngueltig(86400),
+        TEXTE.alarme.regelDialog.sekundenUngueltig(604800),
+      ]),
+    );
+  });
+
+  it('creates an agentEvent rule and labels inactive channels / missing servers clearly', async () => {
+    const { el, fixture, ref, requests, submit } = await setup({
+      channels: [testSmtpChannel({ enabled: false })],
+      servers: undefined,
+    });
+    expect(el.textContent).toContain(TEXTE.alarme.regelDialog.kanalInaktiv('Ops-Mail'));
+    type(el, '#rule-scope', 'servers');
+    await settle(fixture);
+    expect(el.textContent).toContain(TEXTE.alarme.regelDialog.serverLaedt);
+
+    type(el, '#rule-scope', 'all');
+    type(el, '#rule-name', 'Metrics dropped');
+    type(el, '#rule-type', 'agentEvent');
+    await settle(fixture);
+    type(el, '#rule-event', 'metrics_dropped');
+    type(el, '#rule-resolve', '600');
+    await submit();
+    expect(requests[0]?.rule?.condition?.kind).toMatchObject({
+      case: 'agentEvent',
+      value: { kind: 'metrics_dropped', autoResolveSeconds: 600 },
+    });
+    expect(ref.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows empty server/channel hints when none exist', async () => {
+    const { el, fixture } = await setup({ channels: [], servers: [] });
+    expect(el.textContent).toContain(TEXTE.alarme.regelDialog.kanaeleLeer);
+    type(el, '#rule-scope', 'servers');
+    await settle(fixture);
+    expect(el.textContent).toContain(TEXTE.alarme.regelDialog.serverLeer);
+  });
+
+  it('shows mapped error alert on API failure and generic error when API returns undefined', async () => {
+    const failing = await setup({}, { error: new ConnectError('bad rule', Code.InvalidArgument) });
+    type(failing.el, '#rule-name', 'CPU');
+    await failing.submit();
+    expect(failing.ref.close).not.toHaveBeenCalled();
+    expect(failing.el.querySelector('z-alert')?.textContent).toContain(TEXTE.alarme.fehler.ungueltig);
+    expect(failing.el.querySelector('z-alert')?.textContent).toContain('bad rule');
+
+    await failing.submit();
+    expect(failing.ref.close).toHaveBeenCalledTimes(1);
+
+    TestBed.resetTestingModule();
+    const empty = await setup({}, { returnUndefined: true });
+    type(empty.el, '#rule-name', 'CPU');
+    await empty.submit();
+    expect(empty.ref.close).not.toHaveBeenCalled();
+    expect(empty.el.querySelector('z-alert')?.textContent).toContain(TEXTE.alarme.regelDialog.fehler);
   });
 
   it('edits an existing rule with update', async () => {
@@ -153,3 +287,13 @@ describe('RuleDialog', () => {
     expect(ref.close).toHaveBeenCalledWith();
   });
 });
+
+describe('toggled', () => {
+  it('adds and removes ids without duplicates while preserving order', () => {
+    expect(toggled(['a', 'b'], 'c', true)).toEqual(['a', 'b', 'c']);
+    expect(toggled(['a', 'b'], 'a', true)).toEqual(['b', 'a']);
+    expect(toggled(['a', 'b'], 'a', false)).toEqual(['b']);
+    expect(toggled(['a', 'b'], 'z', false)).toEqual(['a', 'b']);
+  });
+});
+

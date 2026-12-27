@@ -129,3 +129,110 @@ func TestStatusOf(t *testing.T) {
 		t.Error("health not bounded")
 	}
 }
+
+func TestEdgeCasesAndSanitization(t *testing.T) {
+	// NodeFrom nil safety.
+	if got := NodeFrom(nil); got.Name != "" || got.MachineID != "" || len(got.InternalIPs) != 0 {
+		t.Fatalf("NodeFrom(nil) = %+v", got)
+	}
+	// Invalid UTF-8, NUL, whitespace, and oversized names/hostnames are cleaned and bounded.
+	n := NodeFrom(&corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "n\x00\xff" + strings.Repeat("ä", 200),
+			Labels: map[string]string{"kubernetes.io/hostname": "  Host\x00\xff.Example  "},
+		},
+		Status: corev1.NodeStatus{
+			Addresses: []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "::ffff:10.0.0.9"}},
+		},
+	})
+	if len(n.Name) > 253 || strings.ContainsRune(n.Name, 0) || len(n.Hostname) > 253 || strings.ContainsRune(n.Hostname, 0) {
+		t.Fatalf("node not cleaned/bounded: nameLen=%d host=%q", len(n.Name), n.Hostname)
+	}
+	if len(n.InternalIPs) != 1 || n.InternalIPs[0] != netip.MustParseAddr("10.0.0.9") {
+		t.Fatalf("IPv4-mapped IPv6 not unmapped: %v", n.InternalIPs)
+	}
+	s := ServerFrom(uuid.New(), "s", []byte(`{"hostname":"  W\u0000`+strings.Repeat("é", 200)+`  ","interfaces":[{"addresses":["::ffff:10.0.0.9/128"]}]}`))
+	if len(s.Hostname) > 253 || strings.ContainsRune(s.Hostname, 0) || len(s.IPs) != 1 || s.IPs[0] != netip.MustParseAddr("10.0.0.9") {
+		t.Fatalf("server not cleaned/bounded: %+v", s)
+	}
+
+	// Leading-dot hostnames must not falsely match via empty shortHost.
+	if got := Suggest(
+		[]Node{node("n1", "", ".example.org", "10.0.0.5")},
+		[]Server{server("s1", "", ".other.org", "10.0.0.5")},
+		nil,
+	); len(got) != 0 {
+		t.Fatalf("leading-dot hostnames matched: %+v", got)
+	}
+	// Link-local and unspecified IPs must be ignored.
+	for _, ip := range []string{"0.0.0.0", "::", "169.254.1.2", "fe80::1", "224.0.0.1"} {
+		if got := Suggest(
+			[]Node{node("n1", "", "web1", ip)},
+			[]Server{server("s1", "", "web1", ip)},
+			nil,
+		); len(got) != 0 {
+			t.Fatalf("non-unique IP %s matched: %+v", ip, got)
+		}
+	}
+	// Duplicate node names must not match twice even with distinct machine IDs.
+	gotDup := Suggest(
+		[]Node{node("dup", mid1, "a"), node("dup", mid2, "b")},
+		[]Server{server("s1", mid1, "x"), server("s2", mid2, "y")},
+		nil,
+	)
+	if len(gotDup) != 1 {
+		t.Fatalf("duplicate node matched %d times: %+v", len(gotDup), gotDup)
+	}
+
+	// ValidRole bounds.
+	for _, r := range []string{RoleControlPlane, RoleWorker, RoleEtcd} {
+		if !ValidRole(r) {
+			t.Errorf("ValidRole(%q) = false", r)
+		}
+	}
+	for _, r := range []string{"", "admin", "worker\x00", "WORKER"} {
+		if ValidRole(r) {
+			t.Errorf("ValidRole(%q) = true", r)
+		}
+	}
+
+	// Nil Factory / nil NodeLister / invalid ConfirmLink inputs do not panic.
+	if _, err := (FactoryNodes{}).ListNodes(t.Context(), uuid.New()); err == nil {
+		t.Fatal("nil Factory must error")
+	}
+	svc := &Service{}
+	if _, err := svc.listNodes(t.Context(), uuid.New()); err == nil {
+		t.Fatal("nil NodeLister must error")
+	}
+	if _, err := svc.ConfirmLink(t.Context(), nil, LinkRequest{NodeName: "BAD/NAME"}); err != ErrInvalidNode {
+		t.Fatalf("invalid node err = %v", err)
+	}
+	if _, err := svc.ConfirmLink(t.Context(), nil, LinkRequest{NodeName: "node-1", Role: "admin"}); err != ErrInvalidRole {
+		t.Fatalf("invalid role err = %v", err)
+	}
+}
+
+func TestHealthAndStatusConcurrent(t *testing.T) {
+	done := make(chan struct{})
+	for i := 0; i < 8; i++ {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			for j := 0; j < 200; j++ {
+				h := HealthFrom(&clusteragentv1.Health{
+					ApiServerReachable: j%2 == 0,
+					KubernetesVersion:  "v1.31.1\x00\xff" + strings.Repeat("ü", 40),
+					NodeCount:          3,
+					ReadyNodeCount:     uint32(j % 5),
+					Error:              strings.Repeat("😀", 200) + "\x00\xff",
+				})
+				if len(h.KubernetesVersion) > 64 || len(h.Error) > 512 || strings.ContainsRune(h.Error, 0) {
+					t.Errorf("dirty health: %+v", h)
+				}
+				_ = StatusOf(h)
+			}
+		}()
+	}
+	for i := 0; i < 8; i++ {
+		<-done
+	}
+}

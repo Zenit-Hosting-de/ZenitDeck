@@ -11,6 +11,8 @@ import {
   JobState,
   RebootPolicy,
   UpdateService,
+  UpgradeStatus,
+  UpgradeSummarySchema,
   type ServerUpdates,
 } from '../../../gen/zenitdeck/api/v1/updates_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
@@ -33,6 +35,8 @@ interface Setup {
   isAdmin?: boolean;
   state?: ServerUpdates;
   listError?: ConnectError;
+  refreshError?: ConnectError;
+  installError?: ConnectError;
   rebootErrors?: ConnectError[];
   installChoice?: InstallChoice;
   totp?: boolean;
@@ -42,6 +46,7 @@ interface Setup {
   tabRefreshMs?: number;
   activeJobPollMs?: number;
   jobState?: JobState;
+  searchMaxLength?: number;
 }
 
 async function setup(options: Setup = {}) {
@@ -65,6 +70,9 @@ async function setup(options: Setup = {}) {
       },
       refreshUpdates: (req) => {
         calls.push({ refresh: req.serverId });
+        if (options.refreshError) {
+          throw options.refreshError;
+        }
         return { jobId: 'job-r' };
       },
       installUpdates: (req) => {
@@ -74,6 +82,9 @@ async function setup(options: Setup = {}) {
           names: req.names,
           policy: req.rebootPolicy,
         });
+        if (options.installError) {
+          throw options.installError;
+        }
         return { jobId: 'job-i' };
       },
       rebootServer: (req) => {
@@ -139,6 +150,7 @@ async function setup(options: Setup = {}) {
         useValue: {
           ...DEFAULT_UPDATES_SETTINGS,
           tabRefreshMs: options.tabRefreshMs ?? 0,
+          searchMaxLength: options.searchMaxLength ?? DEFAULT_UPDATES_SETTINGS.searchMaxLength,
           jobs: {
             ...DEFAULT_UPDATES_SETTINGS.jobs,
             activeJobPollMs: options.activeJobPollMs ?? 0,
@@ -416,5 +428,133 @@ describe('UpdatesTab', () => {
         delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
       }
     }
+  });
+
+  it('hides reboot for operators and passes canReboot=false to InstallDialog', async () => {
+    const choice: InstallChoice = {
+      mode: InstallMode.ALL,
+      names: [],
+      autoremove: false,
+      rebootPolicy: RebootPolicy.NEVER,
+      scheduleAt: new Date(2026, 11, 20, 3, 0),
+    };
+    const { fixture, el, dialog, toast } = await setup({
+      canWrite: true,
+      isAdmin: false,
+      installChoice: choice,
+    });
+    expect(el.querySelector('[data-testid="action-refresh"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="action-install"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="action-reboot"]')).toBeNull();
+
+    await fixture.componentInstance.install();
+    expect(dialog.open).toHaveBeenCalledWith(InstallDialog, {
+      data: expect.objectContaining({ canReboot: false }),
+    });
+    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('geplant'));
+  });
+
+  it('reports refresh and install errors including Step-Up cancel', async () => {
+    const refreshErr = await setup({ refreshError: new ConnectError('down', Code.Unavailable) });
+    await refreshErr.fixture.componentInstance.refresh();
+    expect(refreshErr.toast.error).toHaveBeenCalledWith(T.fehler.offline, {
+      title: T.ladeFehlerTitel,
+    });
+    refreshErr.fixture.destroy();
+    TestBed.resetTestingModule();
+
+    const installCancel = await setup({
+      installChoice: {
+        mode: InstallMode.ALL,
+        names: [],
+        autoremove: false,
+        rebootPolicy: RebootPolicy.IF_REQUIRED,
+      },
+      installError: FRESH,
+      totp: false,
+    });
+    await installCancel.fixture.componentInstance.install();
+    expect(installCancel.toast.error).toHaveBeenCalledWith(T.fehler.zweiterFaktor, {
+      title: T.installFehler,
+    });
+  });
+
+  it('shows offline, refreshError, lastUpgrade, missing security info and empty states', async () => {
+    const offline = await setup({
+      state: testServerUpdates({
+        connected: false,
+        updates: [],
+        totalCount: 0,
+        securityCount: 0,
+        securityInfoAvailable: false,
+        lastUpgrade: create(UpgradeSummarySchema, {
+          status: UpgradeStatus.SUCCEEDED,
+          upgradedCount: 1,
+          upgraded: ['openssl'],
+          failed: [],
+          rebooted: false,
+          rebootRequired: false,
+          requestedBy: 'ada',
+          error: '',
+        }),
+      }),
+    });
+    expect(offline.el.textContent).toContain(T.offlineHinweis);
+    expect(offline.el.textContent).toContain(T.keineSicherheitsInfo);
+    expect(offline.el.textContent).toContain(T.panelLetzteInstallation);
+    expect(offline.el.textContent).toContain(T.leerTitel);
+    offline.fixture.destroy();
+    TestBed.resetTestingModule();
+
+    const refreshFailed = await setup({
+      state: testServerUpdates({ refreshError: 'apt lock held' }),
+    });
+    expect(refreshFailed.el.textContent).toContain(T.aktualisierungFehlerTitel);
+    expect(refreshFailed.el.textContent).toContain('apt lock held');
+  });
+
+  it('resets empty filter results, validates search length and reloads on serverId change', async () => {
+    const { fixture, el, calls } = await setup({ searchMaxLength: 5 });
+    const search = el.querySelector<HTMLInputElement>('#updates-search')!;
+    search.value = 'toolong';
+    search.dispatchEvent(new Event('input'));
+    search.dispatchEvent(new Event('blur'));
+    await new Promise((r) => setTimeout(r, 250));
+    await settle(fixture);
+    expect(el.textContent).toContain(T.sucheZuLang(5));
+
+    // When search exceeds maxLength, filtering ignores it and keeps all 3 rows.
+    expect(rowNames(el)).toHaveLength(3);
+
+    search.value = 'zzzz';
+    search.dispatchEvent(new Event('input'));
+    await new Promise((r) => setTimeout(r, 250));
+    await settle(fixture);
+    expect(el.textContent).toContain(T.keinTrefferTitel);
+    button(el, T.filterZuruecksetzen)!.click();
+    await settle(fixture);
+    expect(rowNames(el)).toHaveLength(3);
+
+    const box = el.querySelector<HTMLInputElement>('input[aria-label="openssl auswählen"]')!;
+    box.click();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="updates-selected"]')?.textContent).toContain('1 Paket');
+
+    (
+      fixture.componentInstance as unknown as { jobFinished(state: JobState): void }
+    ).jobFinished(JobState.FAILED);
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="updates-selected"]')).not.toBeNull();
+
+    (
+      fixture.componentInstance as unknown as { jobFinished(state: JobState): void }
+    ).jobFinished(JobState.SUCCEEDED);
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="updates-selected"]')).toBeNull();
+
+    fixture.componentRef.setInput('serverId', 'srv-2');
+    await settle(fixture);
+    expect(calls).toContainEqual({ list: ['srv-2'] });
+    expect(calls).toContainEqual({ jobs: 'srv-2', size: DEFAULT_UPDATES_SETTINGS.jobs.recentJobs });
   });
 });

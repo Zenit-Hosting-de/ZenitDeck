@@ -15,6 +15,7 @@ import { SessionStore } from '../../core/auth/session-store';
 import { settle } from '../clusters/spec-helpers';
 import { K8sExplorerTab, type ExplorerFocus } from './k8s-explorer-tab';
 import { DEFAULT_K8S_EXPLORER_SETTINGS, K8S_EXPLORER_SETTINGS } from './k8s-explorer-settings';
+import { ResourceDetail } from './resource-detail';
 import { ResourceList } from './resource-list';
 import { discovery, podJson } from './testing';
 import { TEXTE } from '../../i18n/texte';
@@ -25,6 +26,7 @@ interface Options {
   role?: Role;
   readonly?: boolean;
   discoveryFails?: boolean;
+  namespacesFail?: boolean;
   focus?: ExplorerFocus;
 }
 
@@ -32,7 +34,8 @@ async function setup(opts: Options = {}) {
   const calls: string[] = [];
   const transport = createRouterTransport((router) =>
     router.service(K8sResourceService, {
-      listAPIResources: () => {
+      listAPIResources: (req) => {
+        calls.push(`discovery:${req.refresh}`);
         if (opts.discoveryFails) {
           throw new Error('discovery failed');
         }
@@ -42,6 +45,9 @@ async function setup(opts: Options = {}) {
         const what = `${req.gvr?.group}/${req.gvr?.resource}`;
         calls.push(`list:${what}:${req.namespace}`);
         if (req.gvr?.resource === 'namespaces') {
+          if (opts.namespacesFail) {
+            throw new Error('forbidden namespaces');
+          }
           return { items: [{ name: 'default' }, { name: 'kube-system' }] };
         }
         return {
@@ -201,6 +207,73 @@ describe('K8sExplorerTab', () => {
     tab.selectType('/pods');
     await settle(fixture, 8);
     expect(el.querySelector('app-k8s-resource-detail')).toBeNull();
+  });
+
+  it.each([
+    { name: 'admin', role: Role.ADMIN, readonly: false, canChange: true, canOperate: true },
+    { name: 'operator', role: Role.OPERATOR, readonly: false, canChange: true, canOperate: true },
+    { name: 'reader', role: Role.READONLY, readonly: false, canChange: false, canOperate: false },
+    {
+      name: 'admin on a readonly cluster',
+      role: Role.ADMIN,
+      readonly: true,
+      canChange: false,
+      canOperate: true,
+    },
+    {
+      name: 'operator on a readonly cluster',
+      role: Role.OPERATOR,
+      readonly: true,
+      canChange: false,
+      canOperate: true,
+    },
+  ])(
+    '$name gets canChange=$canChange and canOperate=$canOperate in detail view',
+    async ({ role, readonly, canChange, canOperate }) => {
+      const { fixture, el } = await setup({
+        role,
+        readonly,
+        focus: { key: '/pods', namespace: 'default', name: 'web-1' },
+      });
+      const detail = fixture.debugElement.query(By.directive(ResourceDetail))
+        .componentInstance as ResourceDetail;
+      expect(detail.canChange()).toBe(canChange);
+      expect(detail.canOperate()).toBe(canOperate);
+      expect(el.textContent?.includes(T.nurLesenHinweis)).toBe(readonly);
+    },
+  );
+
+  it('validates custom namespace input and falls back gracefully when listing namespaces fails', async () => {
+    const { fixture, el, calls } = await setup({ namespacesFail: true });
+    const tab = fixture.componentInstance as unknown as {
+      setNamespace(value: string): void;
+      namespace(): string;
+      namespaceInvalid(): boolean;
+    };
+
+    tab.setNamespace('BAD_NS');
+    await settle(fixture, 4);
+    expect(tab.namespaceInvalid()).toBe(true);
+    expect(tab.namespace()).toBe('');
+    expect(el.textContent).toContain(T.namespace.ungueltig);
+
+    tab.setNamespace('prod');
+    await settle(fixture, 8);
+    expect(tab.namespaceInvalid()).toBe(false);
+    expect(tab.namespace()).toBe('prod');
+    expect(calls).toContain('list:/pods:prod');
+
+    tab.setNamespace('*');
+    await settle(fixture, 8);
+    expect(tab.namespace()).toBe('');
+  });
+
+  it('forces discovery refresh when refresh button is clicked', async () => {
+    const { fixture, el, calls } = await setup();
+    expect(calls).toContain('discovery:false');
+    el.querySelector<HTMLButtonElement>(`[aria-label="${T.navigator.aktualisieren}"]`)!.click();
+    await settle(fixture, 6);
+    expect(calls).toContain('discovery:true');
   });
 
   it('shows the discovery error', async () => {

@@ -74,10 +74,15 @@ func IsReadRequest(r *http.Request) bool {
 }
 
 func isUpgrade(h http.Header) bool {
-	for _, v := range h.Values("Connection") {
-		for _, t := range strings.Split(v, ",") {
-			if strings.EqualFold(strings.TrimSpace(t), "upgrade") {
-				return true
+	for k, vs := range h {
+		if !strings.EqualFold(k, "connection") {
+			continue
+		}
+		for _, v := range vs {
+			for _, t := range strings.Split(v, ",") {
+				if strings.EqualFold(strings.TrimSpace(t), "upgrade") {
+					return true
+				}
 			}
 		}
 	}
@@ -112,11 +117,13 @@ func (t *Transport) roundTrip(req *http.Request) (*http.Response, error) {
 	upgrade := isUpgrade(req.Header)
 	// One request per tunnel.
 	out.Close = !upgrade
-	// Credentials and impersonation never come from the request.
-	out.Header.Del("Authorization")
+	// Credentials and impersonation never come from the request. Delete on
+	// case-insensitive matches so non-canonical map keys cannot bypass
+	// http.Header.Del and smuggle headers across the tunnel.
 	for k := range out.Header {
-		if strings.HasPrefix(strings.ToLower(k), "impersonate-") {
-			out.Header.Del(k)
+		lk := strings.ToLower(k)
+		if lk == "authorization" || strings.HasPrefix(lk, "impersonate-") || strings.HasPrefix(lk, "x-remote-") {
+			delete(out.Header, k)
 		}
 	}
 

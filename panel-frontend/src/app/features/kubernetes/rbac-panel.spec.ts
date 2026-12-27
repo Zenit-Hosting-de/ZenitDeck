@@ -16,35 +16,59 @@ import { TEXTE } from '../../i18n/texte';
 
 const T = TEXTE.kubernetes.rbac;
 
-async function setup(role: Role, managed = true) {
+interface SetupOptions {
+  managed?: boolean;
+  empty?: boolean;
+  failList?: boolean;
+  driftError?: string;
+  reconcileError?: string;
+}
+
+async function setup(role: Role, managedOrOpts: boolean | SetupOptions = true) {
+  const opts: SetupOptions =
+    typeof managedOrOpts === 'boolean' ? { managed: managedOrOpts } : managedOrOpts;
+  const managed = opts.managed ?? true;
   const deleted: string[] = [];
+  const listCalls: string[] = [];
+  let failList = opts.failList ?? false;
   const transport = createRouterTransport((router) =>
     router.service(KubernetesService, {
-      listRoleBindings: () => ({
-        bindings: [
-          ...defaultBindings(),
-          testBinding({
-            id: 'b9',
-            subjectKind: 'user',
-            subject: 'bob',
-            clusterRole: 'edit',
-            namespace: 'web',
-            kubernetesSubject: 'zenitdeck:user:bob',
-          }),
-        ].filter((b) => !deleted.includes(b.id)),
-        drift: [
-          {
-            kind: 'missing',
-            objectKind: 'RoleBinding',
-            namespace: 'web',
-            name: 'zenitdeck-bob-edit',
-          },
-        ],
-        managed,
-      }),
+      listRoleBindings: (req) => {
+        listCalls.push(req.clusterId);
+        if (failList) {
+          throw new ConnectError('down', Code.Unavailable);
+        }
+        return {
+          bindings: opts.empty
+            ? []
+            : [
+                ...defaultBindings(),
+                testBinding({
+                  id: 'b9',
+                  subjectKind: 'user',
+                  subject: 'bob',
+                  clusterRole: 'edit',
+                  namespace: 'web',
+                  kubernetesSubject: 'zenitdeck:user:bob',
+                }),
+              ].filter((b) => !deleted.includes(b.id)),
+          drift: opts.empty
+            ? []
+            : [
+                {
+                  kind: 'missing',
+                  objectKind: 'RoleBinding',
+                  namespace: 'web',
+                  name: 'zenitdeck-bob-edit',
+                },
+              ],
+          driftError: opts.driftError ?? '',
+          managed,
+        };
+      },
       deleteRoleBinding: (req) => {
         deleted.push(req.id);
-        return { reconcileError: '' };
+        return { reconcileError: opts.reconcileError ?? '' };
       },
     }),
   );
@@ -64,7 +88,16 @@ async function setup(role: Role, managed = true) {
   fixture.componentRef.setInput('clusterId', 'k1');
   await settle(fixture, 6);
   const el = fixture.nativeElement as HTMLElement;
-  return { fixture, el, deleted, dialog, toast, stepUp };
+  return {
+    fixture,
+    el,
+    deleted,
+    listCalls,
+    dialog,
+    toast,
+    stepUp,
+    recoverList: () => (failList = false),
+  };
 }
 
 const text = (el: Element | null) => el?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
@@ -140,5 +173,55 @@ describe('RbacPanel', () => {
     )!.click();
     await settle(fixture, 6);
     expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a load error and retries loading bindings', async () => {
+    const { el, fixture, listCalls, recoverList } = await setup(Role.ADMIN, { failList: true });
+    expect(el.textContent).toContain(T.ladeFehler);
+    recoverList();
+    buttonByText(el, TEXTE.kubernetes.erneutLaden).click();
+    await settle(fixture, 6);
+    expect(listCalls).toEqual(['k1', 'k1']);
+    expect(el.querySelectorAll('[data-testid="binding-row"]')).toHaveLength(4);
+  });
+
+  it('shows drift errors and the empty state', async () => {
+    const { el } = await setup(Role.READONLY, { empty: true, driftError: 'unreachable' });
+    expect(el.textContent).toContain(T.driftFehler('unreachable'));
+    expect(el.textContent).toContain(T.leerTitel);
+    expect(el.querySelector('[data-testid="rbac-drift"]')).toBeNull();
+  });
+
+  it('does not reload when add dialog is dismissed and skips delete when declined', async () => {
+    const { el, fixture, dialog, listCalls, deleted, stepUp } = await setup(Role.ADMIN);
+    const before = listCalls.length;
+    dialog.open.mockReturnValue({ closed: of(false) });
+    buttonByText(el, T.hinzufuegen).click();
+    await settle(fixture, 4);
+    expect(listCalls).toHaveLength(before);
+
+    dialog.confirm.mockReturnValue(of(false));
+    el.querySelector<HTMLButtonElement>(
+      `[aria-label="${T.entfernenLabel('Benutzer bob', 'edit')}"]`,
+    )!.click();
+    await settle(fixture, 4);
+    expect(stepUp.run).not.toHaveBeenCalled();
+    expect(deleted).toEqual([]);
+  });
+
+  it('warns when deleteRoleBinding returns a reconcileError', async () => {
+    const { el, fixture, toast } = await setup(Role.ADMIN, { reconcileError: 'agent offline' });
+    el.querySelector<HTMLButtonElement>(
+      `[aria-label="${T.entfernenLabel('Benutzer bob', 'edit')}"]`,
+    )!.click();
+    await settle(fixture, 6);
+    expect(toast.warning).toHaveBeenCalledWith(T.abgleichFehler('agent offline'));
+  });
+
+  it('reloads bindings when clusterId changes', async () => {
+    const { fixture, listCalls } = await setup(Role.READONLY);
+    fixture.componentRef.setInput('clusterId', 'k2');
+    await settle(fixture, 6);
+    expect(listCalls).toEqual(['k1', 'k2']);
   });
 });

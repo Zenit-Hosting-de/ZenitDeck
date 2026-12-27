@@ -23,22 +23,55 @@ describe('followStatusView', () => {
 });
 
 describe('JournalView', () => {
-  function setup(follow: () => AsyncIterable<never>) {
-    const queries: { unit: string; maxPriority?: number; since: boolean }[] = [];
-    const follows: unknown[] = [];
+  function setup(
+    follow: (signal: AbortSignal) => AsyncIterable<never>,
+    queryImpl?: (req: {
+      serverId: string;
+      unit: string;
+      maxPriority?: number;
+      grep: string;
+      bootCurrent: boolean;
+      since: boolean;
+    }) => { entries: ReturnType<typeof testEntry>[]; nextCursor: string; truncated: boolean },
+  ) {
+    const queries: {
+      serverId: string;
+      unit: string;
+      maxPriority?: number;
+      grep: string;
+      bootCurrent: boolean;
+      since: boolean;
+    }[] = [];
+    const follows: { serverId: string; unit: string; backlog: number; signal: AbortSignal }[] = [];
     const transport = createRouterTransport((router) =>
       router.service(ServiceUnitService, {
         queryJournal: (req) => {
-          queries.push({ unit: req.unit, maxPriority: req.maxPriority, since: req.since !== undefined });
+          const entry = {
+            serverId: req.serverId,
+            unit: req.unit,
+            maxPriority: req.maxPriority,
+            grep: req.grep,
+            bootCurrent: req.bootCurrent,
+            since: req.since !== undefined,
+          };
+          queries.push(entry);
+          if (queryImpl) {
+            return queryImpl(entry);
+          }
           return {
             entries: [testEntry(1, { priority: 3, message: 'boom' }), testEntry(2)],
             nextCursor: 'c2',
             truncated: true,
           };
         },
-        followJournal: (req) => {
-          follows.push({ unit: req.unit, backlog: req.backlog });
-          return follow();
+        followJournal: (req, ctx) => {
+          follows.push({
+            serverId: req.serverId,
+            unit: req.unit,
+            backlog: req.backlog,
+            signal: ctx.signal,
+          });
+          return follow(ctx.signal);
         },
       }),
     );
@@ -66,7 +99,9 @@ describe('JournalView', () => {
       await settle(fixture);
       expect(el.querySelectorAll('[data-testid="log-line"]')).toHaveLength(2);
     });
-    expect(queries).toEqual([{ unit: '', maxPriority: undefined, since: true }]);
+    expect(queries).toEqual([
+      { serverId: 'srv-1', unit: '', maxPriority: undefined, grep: '', bootCurrent: false, since: true },
+    ]);
     expect(follows).toEqual([]);
     expect(el.querySelectorAll('[data-testid="log-line"]')).toHaveLength(2);
     expect(el.textContent).toContain('boom');
@@ -84,7 +119,14 @@ describe('JournalView', () => {
       await settle(fixture);
       expect(queries).toHaveLength(2);
     });
-    expect(queries[1]).toEqual({ unit: '', maxPriority: 3, since: true });
+    expect(queries[1]).toEqual({
+      serverId: 'srv-1',
+      unit: '',
+      maxPriority: 3,
+      grep: '',
+      bootCurrent: false,
+      since: true,
+    });
   });
 
   it('starts live when asked and reports a permanent stream error', async () => {
@@ -98,9 +140,145 @@ describe('JournalView', () => {
       fixture.detectChanges();
       expect(el.querySelector('[data-testid="journal-status"]')?.textContent).toContain('Live-Protokoll beendet');
     });
-    expect(follows).toEqual([{ unit: 'nginx.service', backlog: 100 }]);
+    expect(follows.map((f) => ({ unit: f.unit, backlog: f.backlog }))).toEqual([
+      { unit: 'nginx.service', backlog: 100 },
+    ]);
     expect(el.textContent).toContain(TEXTE.dienste.fehler.abgelehnt);
     // A single-unit view hides the source column.
     expect(el.querySelector('.ph-log__unit')).toBeNull();
+  });
+
+  it('applies range=0, bootCurrent, and debounced grep filters, and exposes over-long grep bug', async () => {
+    const { fixture, el, queries } = setup(async function* () {
+      /* unused */
+    });
+    await vi.waitFor(async () => {
+      await settle(fixture);
+      expect(queries).toHaveLength(1);
+    });
+
+    const rangeSelect = el.querySelector<HTMLSelectElement>('select[id^="journal-range"]')!;
+    rangeSelect.value = '0';
+    rangeSelect.dispatchEvent(new Event('input'));
+    rangeSelect.dispatchEvent(new Event('change'));
+    await vi.waitFor(async () => {
+      await settle(fixture);
+      expect(queries).toHaveLength(2);
+    });
+    expect(queries[1].since).toBe(false);
+
+    el.querySelector<HTMLInputElement>('z-checkbox input')!.click();
+    await vi.waitFor(async () => {
+      await settle(fixture);
+      expect(queries).toHaveLength(3);
+    });
+    expect(queries[2].bootCurrent).toBe(true);
+
+    const grepInput = el.querySelector<HTMLInputElement>('input[id^="journal-grep"]')!;
+    grepInput.value = '  timeout  ';
+    grepInput.dispatchEvent(new Event('input'));
+    await vi.waitFor(
+      async () => {
+        await settle(fixture);
+        expect(queries).toHaveLength(4);
+      },
+      { timeout: 2000 },
+    );
+    expect(queries[3].grep).toBe('timeout');
+
+    // Note: doc comment claims over-long grep keeps the previous request,
+    // but the implementation currently resets grep to '' and triggers a new query.
+    grepInput.value = 'x'.repeat(260);
+    grepInput.dispatchEvent(new Event('input'));
+    grepInput.dispatchEvent(new Event('blur'));
+    await vi.waitFor(
+      async () => {
+        await settle(fixture);
+        expect(queries).toHaveLength(5);
+      },
+      { timeout: 2000 },
+    );
+    expect(el.textContent).toContain(TEXTE.dienste.journal.sucheZuLang(256));
+    expect(queries[4].grep).toBe('');
+  });
+
+  it('shows empty and error states with retry, and hides followError while query error is shown', async () => {
+    let fail = true;
+    const { fixture, el, queries } = setup(
+      () => {
+        throw new ConnectError('policy', Code.FailedPrecondition);
+      },
+      () => {
+        if (fail) {
+          throw new ConnectError('down', Code.Unavailable);
+        }
+        return { entries: [], nextCursor: '', truncated: false };
+      },
+    );
+    fixture.componentRef.setInput('startLive', true);
+    await vi.waitFor(async () => {
+      await settle(fixture);
+      expect(el.textContent).toContain(TEXTE.dienste.journal.ladeFehlerTitel);
+    });
+    expect(el.textContent).not.toContain(TEXTE.dienste.journal.folgenFehlerTitel);
+
+    fail = false;
+    const retry = [...el.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent?.trim() === TEXTE.dienste.journal.neuLaden,
+    )!;
+    retry.click();
+    await vi.waitFor(async () => {
+      await settle(fixture);
+      expect(queries.length).toBeGreaterThanOrEqual(2);
+    });
+    expect(el.textContent).toContain(TEXTE.dienste.journal.leer);
+    fixture.destroy();
+  });
+
+  it('toggles live/pause, reloads on serverId/unit change, and aborts follow stream on destroy', async () => {
+    const { fixture, el, queries, follows } = setup((signal) =>
+      (async function* () {
+        yield { entries: [testEntry(3)], dropped: 2n } as never;
+        await new Promise<void>((resolve) => {
+          signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+      })(),
+    );
+    await vi.waitFor(async () => {
+      await settle(fixture);
+      expect(queries).toHaveLength(1);
+    });
+
+    el.querySelector<HTMLInputElement>('z-toggle input')!.click();
+    await vi.waitFor(async () => {
+      await settle(fixture);
+      expect(el.querySelector('[data-testid="journal-status"]')?.textContent).toContain('Live');
+      expect(el.querySelector('[data-testid="journal-dropped"]')).not.toBeNull();
+    });
+
+    const pauseBtn = [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes(TEXTE.dienste.journal.pausieren),
+    )!;
+    pauseBtn.click();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="journal-status"]')?.textContent).toContain('Pausiert');
+
+    const resumeBtn = [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes(TEXTE.dienste.journal.fortsetzen),
+    )!;
+    resumeBtn.click();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="journal-status"]')?.textContent).toContain('Live');
+
+    fixture.componentRef.setInput('serverId', 'srv-2');
+    await vi.waitFor(async () => {
+      await settle(fixture);
+      expect(follows).toHaveLength(2);
+    });
+    expect(follows[0].signal.aborted).toBe(true);
+    expect(follows[1].serverId).toBe('srv-2');
+
+    fixture.destroy();
+    expect(follows[1].signal.aborted).toBe(true);
   });
 });

@@ -121,7 +121,7 @@ openssl pkeyutl -verify -pubin -inkey release.pub -rawin -in SHA256SUMS -sigfile
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-`deploy/install/verify-release.sh` fasst diese Schritte zusammen (INSTALL-AGENT.md 7). Das Panel-Image wird per Digest referenziert; der Digest steht in `zenitdeck-panel-image.txt` (in `SHA256SUMS`). Bei öffentlichem Repository ist es zusätzlich mit cosign signiert.
+`deploy/install/verify-release.sh` fasst diese Schritte zusammen (INSTALL-AGENT.md 7); es prüft den Fingerprint strikt als 64 Hex-Zeichen (groß oder klein, nach Kleinschreibung normiert) und ruft `sha256sum -- "$path"` mit Options-Trenner auf. Das Panel-Image wird per Digest referenziert; der Digest steht in `zenitdeck-panel-image.txt` (in `SHA256SUMS`). Bei öffentlichem Repository ist es zusätzlich mit cosign signiert.
 
 ## 3. PostgreSQL und TimescaleDB vorbereiten
 
@@ -231,7 +231,7 @@ sudo --preserve-env=ZENITDECK_DATABASE_URL bash install-panel.sh \
 unset ZENITDECK_DATABASE_URL
 ```
 
-Die URL steht so nur in der Umgebung und nie in einer Befehlszeile (`sudo env VAR=…` zeigt sie in `/proc/<pid>/cmdline`, vgl. Abschnitt 10.3). Mit getrennten Rollen (Abschnitt 3.3) zusätzlich `ZENITDECK_MIGRATION_DATABASE_URL` (Eigentümer) auf dieselbe Weise einlesen, exportieren und mit `--preserve-env=ZENITDECK_DATABASE_URL,ZENITDECK_MIGRATION_DATABASE_URL` übergeben (anschließend `unset ZENITDECK_MIGRATION_DATABASE_URL`); das Script schreibt sie nach `/etc/zenitdeck/migrate.env` (`root:root 0600`), sofern die Datei noch fehlt.
+Die URL steht so nur in der Umgebung und nie in einer Befehlszeile (`sudo env VAR=…` zeigt sie in `/proc/<pid>/cmdline`, vgl. Abschnitt 10.3). Mit getrennten Rollen (Abschnitt 3.3) zusätzlich `ZENITDECK_MIGRATION_DATABASE_URL` (Eigentümer) auf dieselbe Weise einlesen, exportieren und mit `--preserve-env=ZENITDECK_DATABASE_URL,ZENITDECK_MIGRATION_DATABASE_URL` übergeben (anschließend `unset ZENITDECK_MIGRATION_DATABASE_URL`); das Script schreibt sie atomar nach `/etc/zenitdeck/migrate.env` (`root:root 0600`), sofern die Datei noch fehlt. Sowohl `migrate.env` (`0600`) als auch `panel.env` (`0640`) erzeugt `install-panel.sh` mit `umask 077` in derselben Subshell wie die Dateiumleitung (kein lesbares Zeitfenster vor `chmod`, temporäre Datei wird bei Fehlern gelöscht); das Agent-Tarball wird beim Import über ein separates temporäres Import-Verzeichnis bereitgestellt, sodass `$work` auf `0700 root:root` bleibt.
 
 | Option | Wirkung |
 |---|---|
@@ -388,7 +388,7 @@ Port 8443 bleibt direkt am Panel. Soll auch er über den Proxy-Host laufen, nur 
 
 `init --tls-cert … --tls-key …` bzw. `http.tls_cert_file`/`http.tls_key_file`. Das Panel lädt erneuerte Dateien ohne Neustart (`http.tls_reload_interval`, Standard 1 min). Mit certbot:
 
-Der private Schlüssel von certbot (`/etc/letsencrypt/live/…/privkey.pem`, `root:root 0600`) ist für den Dienstbenutzer nicht lesbar. Deshalb eine Kopie unter `/etc/zenitdeck/tls` ablegen, die ein Deploy-Hook bei jeder Erneuerung aktualisiert. Die Gruppe `zenitdeck` vorher anlegen; `install-panel.sh` verwendet eine vorhandene Gruppe:
+Der private Schlüssel von certbot (`/etc/letsencrypt/live/…/privkey.pem`, `root:root 0600`) ist für den Dienstbenutzer nicht lesbar. Deshalb eine Kopie unter `/etc/zenitdeck/tls` ablegen, die ein Deploy-Hook bei jeder Erneuerung aktualisiert. Die Gruppe `zenitdeck` vorher anlegen; `install-panel.sh` verwendet eine vorhandene Gruppe. (`zenitdeck-panel check` prüft `http.tls_key_file` bewusst per `os.Stat`, folgt also Symlinks wie unter `/etc/letsencrypt/live/` und bewertet die Rechte der Zieldatei.)
 
 ```bash
 sudo certbot certonly --standalone -d deck.example.org     # Port 80 muss erreichbar sein
@@ -434,7 +434,7 @@ sudo zenitdeck-panelctl check            # VM
 docker compose exec panel zenitdeck-panel check
 ```
 
-Geprüft werden: Rechte von `panel.json`, `panel.env` und Master-Key, gültiger Master-Key, TLS-Modus, Zertifikat (Name, Ablauf < 14 Tage), Agent-Releases (`install.sh` lieferbar), PostgreSQL-Version, TimescaleDB-Erweiterung, Schema-Version gegenüber dem Binary. Der Befehl schreibt nichts. Exit-Code 1 bei Fehlern; Warnungen (`warn`) brechen nicht ab. `--skip-db` lässt die Datenbank aus.
+Geprüft werden: Rechte von `panel.json`, `panel.env`, `migrate.env` und Master-Key (mit `O_NOFOLLOW|O_NONBLOCK`, Symlinks und Nicht-reguläre Dateien wie FIFOs werden abgelehnt; Ausnahme ist `http.tls_key_file`, das für certbot per `os.Stat` auf das Ziel geprüft wird), gültiger Master-Key, TLS-Modus, Zertifikat (Name, Ablauf < 14 Tage), Agent-Releases (`install.sh` lieferbar), PostgreSQL-Version, TimescaleDB-Erweiterung, Schema-Version gegenüber dem Binary. Diagnose- und Fehlermeldungen von `panel/internal/setup` schwärzen erkannte Zugangsdaten (`scrub.go`). Der Befehl schreibt nichts. Exit-Code 1 bei Fehlern; Warnungen (`warn`) brechen nicht ab. `--skip-db` lässt die Datenbank aus.
 
 `zenitdeck-panel healthcheck` fragt `GET /healthz` des lokalen Listeners ab (200 = Datenbank erreichbar) und dient als Container-Healthcheck.
 

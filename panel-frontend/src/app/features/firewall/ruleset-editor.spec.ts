@@ -2,7 +2,8 @@ import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 import { ZDialog } from 'zenit-ui';
-import { toDraft, toDraftRule, type Draft } from './firewall-model';
+import { emptyDraft, toDraft, toDraftRule, type Draft } from './firewall-model';
+import { DEFAULT_FIREWALL_SETTINGS, FIREWALL_SETTINGS } from './firewall-settings';
 import { RulesetEditor } from './ruleset-editor';
 import { buttonByLabel, find, settle, typeInto } from './spec-helpers';
 import { testRule, testRuleset } from './testing';
@@ -15,19 +16,47 @@ const T = TEXTE.firewall.regeln;
   template: `<app-firewall-ruleset-editor
     [(draft)]="draft"
     [readonly]="readonly()"
-    backend="nftables"
+    [backend]="backend()"
   />`,
 })
 class Host {
   readonly draft = signal<Draft>(toDraft(testRuleset()));
   readonly readonly = signal(false);
+  readonly backend = signal('nftables');
 }
 
-async function setup(readonly = false, dialogResult?: unknown) {
-  const dialog = { open: vi.fn(() => ({ closed: of(dialogResult) })) };
-  TestBed.configureTestingModule({ providers: [{ provide: ZDialog, useValue: dialog }] });
+async function setup(options: {
+  readonly?: boolean;
+  dialogResult?: unknown;
+  backend?: string;
+  draft?: Draft;
+  maxRules?: number;
+} = {}) {
+  const dialog = { open: vi.fn(() => ({ closed: of(options.dialogResult) })) };
+  TestBed.configureTestingModule({
+    providers: [
+      { provide: ZDialog, useValue: dialog },
+      ...(options.maxRules !== undefined
+        ? [
+            {
+              provide: FIREWALL_SETTINGS,
+              useValue: {
+                ...DEFAULT_FIREWALL_SETTINGS,
+                limits: { ...DEFAULT_FIREWALL_SETTINGS.limits, maxRules: options.maxRules },
+              },
+            },
+          ]
+        : []),
+    ],
+  });
   const fixture = TestBed.createComponent(Host);
-  fixture.componentInstance.readonly.set(readonly);
+  fixture.componentInstance.readonly.set(options.readonly ?? false);
+  if (options.backend !== undefined) {
+    fixture.componentInstance.backend.set(options.backend);
+  }
+  if (options.draft !== undefined) {
+    fixture.componentInstance.draft.set(options.draft);
+  }
   await settle(fixture);
   const el = fixture.nativeElement as HTMLElement;
   const comments = () =>
@@ -71,7 +100,7 @@ describe('RulesetEditor', () => {
 
   it('adds a rule from the dialog and edits one in place', async () => {
     const added = toDraftRule(testRule({ id: '', comment: 'DNS', ports: [{ from: 53, to: 0 }] }));
-    const { fixture, el, dialog, comments } = await setup(false, added);
+    const { fixture, el, dialog, comments } = await setup({ dialogResult: added });
     find<HTMLButtonElement>(el, '[data-testid="rule-add"]').click();
     await settle(fixture);
     expect(dialog.open).toHaveBeenCalledTimes(1);
@@ -92,8 +121,32 @@ describe('RulesetEditor', () => {
     expect(el.querySelector('[data-testid="draft-error"]')?.textContent).toContain(T.doppelt(1, 3));
   });
 
+  it('leaves the draft unchanged when RuleDialog is canceled', async () => {
+    const { fixture, el, comments } = await setup({ dialogResult: undefined });
+    find<HTMLButtonElement>(el, '[data-testid="rule-add"]').click();
+    await settle(fixture);
+    expect(comments()).toEqual(['SSH admin', 'Web']);
+  });
+
+  it('shows empty states, maxRules limit error and firewalld forward hint', async () => {
+    const emptyEditable = await setup({ draft: emptyDraft(), backend: 'firewalld' });
+    expect(emptyEditable.el.textContent).toContain(T.leerTitel);
+    expect(emptyEditable.el.textContent).toContain(T.leerTextSchreibend);
+    expect(emptyEditable.el.textContent).toContain(T.weiterleitungHinweis);
+
+    TestBed.resetTestingModule();
+    const emptyReadonly = await setup({ draft: emptyDraft(), readonly: true });
+    expect(emptyReadonly.el.textContent).toContain(T.leerText);
+    expect(emptyReadonly.el.textContent).not.toContain(T.weiterleitungHinweis);
+
+    TestBed.resetTestingModule();
+    const capped = await setup({ maxRules: 1 });
+    expect(find<HTMLButtonElement>(capped.el, '[data-testid="rule-add"]').disabled).toBe(true);
+    expect(find(capped.el, '[data-testid="draft-error"]').textContent).toContain(T.zuViele(1));
+  });
+
   it('shows no actions when read-only', async () => {
-    const { el } = await setup(true);
+    const { el } = await setup({ readonly: true });
     expect(el.querySelector('[data-testid="rule-add"]')).toBeNull();
     expect(el.querySelector(`button[aria-label="${T.entfernen(1)}"]`)).toBeNull();
     expect(el.querySelector('select')).toBeNull();

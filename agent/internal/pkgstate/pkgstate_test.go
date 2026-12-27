@@ -3,10 +3,12 @@ package pkgstate
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -202,5 +204,136 @@ func TestNewDetects(t *testing.T) {
 	}
 	if (*Service)(nil).ManagerName() != "" {
 		t.Error("nil service")
+	}
+}
+
+func TestNilServiceAndTimeoutBounds(t *testing.T) {
+	var nilSvc *Service
+	if err := nilSvc.ValidateQuery([]string{"curl"}); !errors.Is(err, pkgmgr.ErrNoManager) {
+		t.Fatalf("nil ValidateQuery = %v", err)
+	}
+	if err := nilSvc.ValidateEnsure([]string{"curl"}, nil, 0); !errors.Is(err, pkgmgr.ErrNoManager) {
+		t.Fatalf("nil ValidateEnsure = %v", err)
+	}
+	if _, err := nilSvc.Query(context.Background(), []string{"curl"}); !errors.Is(err, pkgmgr.ErrNoManager) {
+		t.Fatalf("nil Query = %v", err)
+	}
+	if _, err := nilSvc.Ensure(context.Background(), []string{"curl"}, nil, 0, nil); !errors.Is(err, pkgmgr.ErrNoManager) {
+		t.Fatalf("nil Ensure = %v", err)
+	}
+
+	// Unvalidated MaxExecTimeoutMinutes values that are non-positive or overflow time.Duration.
+	for _, maxMin := range []int{0, -1, int(math.MaxInt64/time.Minute) + 1} {
+		s := newService(&fakeBackend{name: "apt"})
+		s.Cfg.MaxExecTimeoutMinutes = maxMin
+		if err := s.ValidateEnsure([]string{"curl"}, nil, 10); err == nil {
+			t.Fatalf("MaxExecTimeoutMinutes=%d accepted", maxMin)
+		}
+	}
+	// 71582789 minutes previously wrapped uint32(max)*60 to 44s, falsely rejecting 60s.
+	wrapSvc := newService(&fakeBackend{name: "apt"})
+	wrapSvc.Cfg.MaxExecTimeoutMinutes = 71582789
+	if err := wrapSvc.ValidateEnsure([]string{"curl"}, nil, 60); err != nil {
+		t.Fatalf("MaxExecTimeoutMinutes=71582789 with 60s failed: %v", err)
+	}
+	s := newService(&fakeBackend{name: "apt"})
+	if err := s.ValidateEnsure([]string{"curl"}, nil, math.MaxUint32); err == nil {
+		t.Fatal("MaxUint32 timeout accepted")
+	}
+}
+
+type blockingBackend struct {
+	mu      sync.Mutex
+	started chan struct{}
+	release chan struct{}
+	calls   int
+	once    sync.Once
+}
+
+func (b *blockingBackend) Name() string { return "apt" }
+func (b *blockingBackend) Installed(_ context.Context, names []string) (map[string]string, error) {
+	out := make(map[string]string, len(names))
+	for _, n := range names {
+		out[n] = "1.0"
+	}
+	return out, nil
+}
+func (b *blockingBackend) Install(ctx context.Context, _ []string, _ func(string)) (pkgmgr.Result, error) {
+	b.mu.Lock()
+	b.calls++
+	b.mu.Unlock()
+	b.once.Do(func() { close(b.started) })
+	select {
+	case <-b.release:
+		return pkgmgr.Result{}, nil
+	case <-ctx.Done():
+		return pkgmgr.Result{ExitCode: 1}, ctx.Err()
+	}
+}
+func (b *blockingBackend) Remove(context.Context, []string, func(string)) (pkgmgr.Result, error) {
+	return pkgmgr.Result{}, nil
+}
+
+func TestNilGuardSerializesConcurrently(t *testing.T) {
+	b := &blockingBackend{started: make(chan struct{}), release: make(chan struct{})}
+	s := &Service{Backend: b, Cfg: pkgmgr.DefaultConfig()} // Guard intentionally nil.
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Ensure(context.Background(), []string{"curl"}, nil, 0, nil)
+		done <- err
+	}()
+	<-b.started
+
+	if _, err := s.Ensure(context.Background(), []string{"htop"}, nil, 0, nil); !errors.Is(err, pkgmgr.ErrBusy) {
+		t.Fatalf("concurrent Ensure err = %v, want ErrBusy", err)
+	}
+	close(b.release)
+	if err := <-done; err != nil {
+		t.Fatalf("first Ensure err = %v", err)
+	}
+	if _, err := s.Ensure(context.Background(), []string{"htop"}, nil, 0, nil); err != nil {
+		t.Fatalf("subsequent Ensure err = %v", err)
+	}
+}
+
+func TestContextHandling(t *testing.T) {
+	b := &fakeBackend{name: "apt", installed: map[string]string{"curl": "8.0"}}
+	s := newService(b)
+
+	// Nil context is handled cleanly.
+	var nilCtx context.Context
+	if _, err := s.Query(nilCtx, []string{"curl"}); err != nil {
+		t.Fatalf("Query(nil) err = %v", err)
+	}
+	if _, err := s.Ensure(nilCtx, []string{"htop"}, nil, 0, nil); err != nil {
+		t.Fatalf("Ensure(nil) err = %v", err)
+	}
+
+	// Pre-canceled context returns immediately without calling backend or taking guard.
+	b.calls = nil
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.Query(canceled, []string{"curl"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Query(canceled) err = %v", err)
+	}
+	if _, err := s.Ensure(canceled, []string{"htop"}, nil, 0, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Ensure(canceled) err = %v", err)
+	}
+	if len(b.calls) != 0 || s.Guard.Running() != "" {
+		t.Fatalf("calls=%v running=%q after canceled ctx", b.calls, s.Guard.Running())
+	}
+
+	// Caller deadline shorter than local timeout wraps context.DeadlineExceeded.
+	bb := &blockingBackend{started: make(chan struct{}), release: make(chan struct{})}
+	bs := &Service{Backend: bb, Cfg: pkgmgr.DefaultConfig()}
+	shortCtx, shortCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer shortCancel()
+	_, err := bs.Ensure(shortCtx, []string{"curl"}, nil, 600, nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline err = %v, want DeadlineExceeded", err)
+	}
+	if strings.Contains(err.Error(), "after 10m0s") {
+		t.Fatalf("misleading local timeout in caller deadline error: %v", err)
 	}
 }

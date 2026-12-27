@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -50,4 +51,29 @@ func TestRegister(t *testing.T) {
 	if _, err := e.kinds[KindRBACReconcile](context.Background(), &jobs.Job{}); err != nil || r.calls != 1 {
 		t.Fatalf("reconcile job: %v (%d)", err, r.calls)
 	}
+	if _, err := e.kinds[KindTokenCleanup](context.Background(), &jobs.Job{}); err == nil {
+		t.Fatal("expected error when cleanup pool is nil")
+	}
+}
+
+func TestEdgeCases(t *testing.T) {
+	e := &fakeEngine{kinds: map[string]jobs.HandlerFunc{}}
+	r := &fakeRBAC{}
+	if err := Register(Deps{RBAC: r}); err == nil {
+		t.Fatal("nil Engine must error")
+	}
+	if err := Register(Deps{Engine: e}); err == nil {
+		t.Fatal("nil RBAC must error")
+	}
+	if _, err := Cleanup(context.Background(), nil, time.Now().UTC(), 0); err == nil {
+		t.Fatal("nil Queries must error")
+	}
+	if _, err := Cleanup(context.Background(), &sqlc.Queries{}, time.Now().UTC(), -1); err == nil {
+		t.Fatal("negative retention must error")
+	}
+	// Run returns immediately for nil Engine or already-canceled context.
+	Run(context.Background(), Deps{})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	Run(ctx, Deps{Engine: e, RBAC: r, Config: k8sconfig.Default()})
 }

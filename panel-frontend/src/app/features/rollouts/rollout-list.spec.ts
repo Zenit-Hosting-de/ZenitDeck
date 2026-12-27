@@ -1,26 +1,44 @@
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { createRouterTransport } from '@connectrpc/connect';
-import { RolloutService, RolloutStatus } from '../../../gen/zenitdeck/api/v1/clusters_pb';
+import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
+import { RolloutService, RolloutStatus, type Rollout } from '../../../gen/zenitdeck/api/v1/clusters_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
 import { RolloutList, toRolloutRows } from './rollout-list';
-import { ACTIVE_STATUSES } from './rollout-view';
+import { ACTIVE_STATUSES, FINAL_STATUSES } from './rollout-view';
 import { DEFAULT_ROLLOUTS_SETTINGS, ROLLOUTS_SETTINGS } from './rollouts-settings';
 import { testRollout } from './testing';
 import { TEXTE } from '../../i18n/texte';
 
 const T = TEXTE.rollouts;
 
-async function setup(clusterId = '', listRefreshMs = 0) {
+interface ListResponse {
+  rollouts: Rollout[];
+  nextPageToken?: string;
+}
+
+interface SetupOptions {
+  clusterId?: string;
+  listRefreshMs?: number;
+  deferSettle?: boolean;
+  handler?: (req: { clusterId: string; statuses: number[]; pageToken: string }) =>
+    | ListResponse
+    | Promise<ListResponse>;
+}
+
+async function setup(options: SetupOptions = {}) {
   const requests: { clusterId: string; statuses: number[]; pageToken: string }[] = [];
   const transport = createRouterTransport((router) =>
     router.service(RolloutService, {
       listRollouts: (req) => {
-        requests.push({
+        const entry = {
           clusterId: req.clusterId,
           statuses: [...req.statuses],
           pageToken: req.pageToken,
-        });
+        };
+        requests.push(entry);
+        if (options.handler) {
+          return options.handler(entry);
+        }
         if (req.pageToken === 'p2') {
           return { rollouts: [testRollout({ id: 'ro-3', name: 'drei' })], nextPageToken: '' };
         }
@@ -41,12 +59,21 @@ async function setup(clusterId = '', listRefreshMs = 0) {
     providers: [
       provideRouter([]),
       { provide: CONNECT_TRANSPORT, useValue: transport },
-      { provide: ROLLOUTS_SETTINGS, useValue: { ...DEFAULT_ROLLOUTS_SETTINGS, listRefreshMs } },
+      {
+        provide: ROLLOUTS_SETTINGS,
+        useValue: { ...DEFAULT_ROLLOUTS_SETTINGS, listRefreshMs: options.listRefreshMs ?? 0 },
+      },
     ],
   });
   const fixture = TestBed.createComponent(RolloutList);
-  fixture.componentRef.setInput('clusterId', clusterId);
-  await settle(fixture);
+  fixture.componentRef.setInput('clusterId', options.clusterId ?? '');
+  if (options.deferSettle) {
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+  } else {
+    await settle(fixture);
+  }
   return { fixture, el: fixture.nativeElement as HTMLElement, requests };
 }
 
@@ -63,8 +90,11 @@ const button = (el: HTMLElement, text: string) =>
   [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === text)!;
 
 describe('toRolloutRows', () => {
-  it('prepares rows', () => {
-    const [row] = toRolloutRows([testRollout()], 'de-DE');
+  it('prepares rows and handles missing createdAt', () => {
+    const [row, noDate] = toRolloutRows(
+      [testRollout(), testRollout({ id: 'ro-x', createdAt: undefined })],
+      'de-DE',
+    );
     expect(row).toMatchObject({
       id: 'ro-1',
       name: 'web angleichen',
@@ -74,29 +104,92 @@ describe('toRolloutRows', () => {
     });
     expect(row.status.text).toBe(T.status.laeuft);
     expect(row.createdText).toContain('07.12.2026');
+    expect(noDate.createdText).toBe('–');
+    expect(noDate.createdIso).toBe('');
   });
 });
 
 describe('RolloutList', () => {
-  it('lists rollouts of a cluster and loads more', async () => {
-    const { fixture, el, requests } = await setup('c1');
+  it('shows skeleton rows while loading and then renders the table', async () => {
+    let resolveLoad!: (res: ListResponse) => void;
+    const { fixture, el } = await setup({
+      deferSettle: true,
+      handler: () =>
+        new Promise<ListResponse>((resolve) => {
+          resolveLoad = resolve;
+        }),
+    });
+    expect(el.querySelectorAll('z-skeleton').length).toBeGreaterThan(0);
+    expect(el.querySelector(`[aria-label="${T.laedt}"]`)).not.toBeNull();
+
+    resolveLoad({ rollouts: [testRollout({ name: 'Geladen' })], nextPageToken: '' });
+    await settle(fixture);
+    expect(el.querySelectorAll('z-skeleton')).toHaveLength(0);
+    expect(names(el)).toEqual(['Geladen']);
+  });
+
+  it('shows the empty state when there are no rollouts', async () => {
+    const { el } = await setup({ handler: () => ({ rollouts: [], nextPageToken: '' }) });
+    expect(el.textContent).toContain(T.leerTitel);
+    expect(el.textContent).not.toContain(T.filterZuruecksetzen);
+  });
+
+  it('shows an error alert on load failure and recovers on retry', async () => {
+    let shouldFail = true;
+    const { fixture, el, requests } = await setup({
+      handler: () => {
+        if (shouldFail) {
+          throw new ConnectError('panel down', Code.Unavailable);
+        }
+        return { rollouts: [testRollout({ name: 'Wieder da' })], nextPageToken: '' };
+      },
+    });
+    expect(el.textContent).toContain(T.ladeFehlerTitel);
+    expect(el.textContent).toContain(T.fehler.offline);
+
+    shouldFail = false;
+    button(el, T.erneutLaden).click();
+    await settle(fixture);
+    expect(requests).toHaveLength(2);
+    expect(el.textContent).not.toContain(T.ladeFehlerTitel);
+    expect(names(el)).toEqual(['Wieder da']);
+  });
+
+  it('lists rollouts of a cluster, loads more, and clears extra pages on reload or cluster change', async () => {
+    const { fixture, el, requests } = await setup({ clusterId: 'c1' });
     expect(requests[0]).toEqual({ clusterId: 'c1', statuses: [], pageToken: '' });
     expect(names(el)).toEqual(['web angleichen', T.ohneName('ro-2')]);
     expect(el.textContent).toContain(T.fehlerAnzahl(1));
+
     button(el, T.mehrLaden).click();
     await settle(fixture);
     expect(names(el)).toEqual(['web angleichen', T.ohneName('ro-2'), 'drei']);
     expect(el.textContent).not.toContain(T.mehrLaden);
+
+    el.querySelector<HTMLButtonElement>(`button[aria-label="${T.neuLaden}"]`)!.click();
+    await settle(fixture);
+    expect(requests.at(-1)).toEqual({ clusterId: 'c1', statuses: [], pageToken: '' });
+    expect(names(el)).toEqual(['web angleichen', T.ohneName('ro-2')]);
+
+    fixture.componentRef.setInput('clusterId', 'c2');
+    await settle(fixture);
+    expect(requests.at(-1)).toEqual({ clusterId: 'c2', statuses: [], pageToken: '' });
   });
 
-  it('filters active rollouts on the panel', async () => {
+  it('filters active and final rollouts on the panel and resets the filter', async () => {
     const { fixture, el, requests } = await setup();
     button(el, T.filter.aktiv).click();
     await settle(fixture);
     expect(requests.at(-1)?.statuses).toEqual([...ACTIVE_STATUSES]);
     expect(el.textContent).toContain(T.keinTrefferTitel);
+
+    button(el, T.filter.beendet).click();
+    await settle(fixture);
+    expect(requests.at(-1)?.statuses).toEqual([...FINAL_STATUSES]);
+
     button(el, T.filterZuruecksetzen).click();
     await settle(fixture);
+    expect(requests.at(-1)?.statuses).toEqual([]);
     expect(names(el).length).toBe(2);
   });
 
@@ -106,7 +199,7 @@ describe('RolloutList', () => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
-      const { fixture, requests } = await setup('', 5000);
+      const { fixture, requests } = await setup({ listRefreshMs: 5000 });
       expect(requests).toHaveLength(1);
 
       vi.advanceTimersByTime(5000);

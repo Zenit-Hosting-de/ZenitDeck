@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/tunnel"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // GroupVersion is the Velero API.
@@ -112,11 +114,17 @@ type TunnelClients struct{ Factory *tunnel.Factory }
 
 // Discovery implements Clients.
 func (t TunnelClients) Discovery(clusterID uuid.UUID) (discovery.DiscoveryInterface, error) {
+	if t.Factory == nil {
+		return nil, errors.New("tunnel factory unavailable")
+	}
 	return discovery.NewDiscoveryClientForConfig(t.Factory.BackgroundConfig(clusterID))
 }
 
 // ForUser implements Clients.
 func (t TunnelClients) ForUser(clusterID uuid.UUID, a Actor) (dynamic.Interface, error) {
+	if t.Factory == nil {
+		return nil, errors.New("tunnel factory unavailable")
+	}
 	cfg, err := t.Factory.UserConfig(clusterID, a.Username, []string{a.Role})
 	if err != nil {
 		return nil, fmt.Errorf("impersonation: %w", err)
@@ -173,6 +181,9 @@ func New(cfg Config, c Clients) *Service { return &Service{cfg: cfg, clients: c,
 func (s *Service) Namespace() string { return s.cfg.Namespace }
 
 func (s *Service) ctx(ctx context.Context) (context.Context, context.CancelFunc) {
+	if s.cfg.RequestTimeoutSeconds <= 0 {
+		return context.WithCancel(ctx)
+	}
 	return context.WithTimeout(ctx, time.Duration(s.cfg.RequestTimeoutSeconds)*time.Second)
 }
 
@@ -189,6 +200,9 @@ func (s *Service) Installed(ctx context.Context, clusterID uuid.UUID) (bool, err
 	if err != nil {
 		return false, fmt.Errorf("discover %s: %w", GroupVersion, err)
 	}
+	if res == nil {
+		return false, nil
+	}
 	for _, r := range res.APIResources {
 		if r.Name == BackupsGVR.Resource {
 			return true, nil
@@ -204,11 +218,11 @@ func mapErr(err error, what string) error {
 	case apierrors.IsNotFound(err):
 		return fmt.Errorf("%w: %s", ErrNotFound, what)
 	case apierrors.IsForbidden(err):
-		return fmt.Errorf("%w: %s", ErrForbidden, err.Error())
+		return fmt.Errorf("%w: %s", ErrForbidden, textutil.Clean(err.Error(), 512))
 	case apierrors.IsAlreadyExists(err):
 		return fmt.Errorf("%w: %s", ErrConflict, what)
 	case apierrors.IsInvalid(err):
-		return fmt.Errorf("%w: %s", ErrInvalid, err.Error())
+		return fmt.Errorf("%w: %s", ErrInvalid, textutil.Clean(err.Error(), 512))
 	}
 	return err
 }
@@ -255,7 +269,7 @@ func (s *Service) ListSchedules(ctx context.Context, clusterID uuid.UUID, a Acto
 	out := make([]Schedule, 0, len(items))
 	for i := range items {
 		u := &items[i]
-		sc := Schedule{Name: u.GetName(), Schedule: str(u, "spec", "schedule"), Phase: str(u, "status", "phase"),
+		sc := Schedule{Name: textutil.Clean(u.GetName(), 253), Schedule: str(u, "spec", "schedule"), Phase: str(u, "status", "phase"),
 			IncludedNamespaces: strs(u, "spec", "template", "includedNamespaces"), TTL: str(u, "spec", "template", "ttl"),
 			LastBackupAt: ts(u, "status", "lastBackup")}
 		sc.Paused, _, _ = unstructured.NestedBool(u.Object, "spec", "paused")
@@ -460,17 +474,24 @@ func (s *Service) Restore(ctx context.Context, clusterID uuid.UUID, a Actor, in 
 	if err != nil {
 		return Restore{}, mapErr(err, "restore "+in.RestoreName)
 	}
-	return Restore{Name: created.GetName(), BackupName: str(created, "spec", "backupName"), Phase: str(created, "status", "phase")}, nil
+	return Restore{Name: textutil.Clean(created.GetName(), 253), BackupName: str(created, "spec", "backupName"), Phase: str(created, "status", "phase")}, nil
 }
 
 func str(u *unstructured.Unstructured, path ...string) string {
 	v, _, _ := unstructured.NestedString(u.Object, path...)
-	return v
+	return textutil.Clean(v, 512)
 }
 
 func strs(u *unstructured.Unstructured, path ...string) []string {
 	v, _, _ := unstructured.NestedStringSlice(u.Object, path...)
-	return v
+	if v == nil {
+		return nil
+	}
+	out := make([]string, len(v))
+	for i, s := range v {
+		out[i] = textutil.Clean(s, 253)
+	}
+	return out
 }
 
 func ts(u *unstructured.Unstructured, path ...string) time.Time {
@@ -492,10 +513,28 @@ func num(u *unstructured.Unstructured, path ...string) int32 {
 	}
 	switch n := v.(type) {
 	case int64:
+		if n < 0 {
+			return 0
+		}
+		if n > math.MaxInt32 {
+			return math.MaxInt32
+		}
 		return int32(n)
 	case float64:
+		if math.IsNaN(n) || n < 0 {
+			return 0
+		}
+		if math.IsInf(n, 1) || n >= math.MaxInt32 {
+			return math.MaxInt32
+		}
 		return int32(n)
 	case int:
+		if n < 0 {
+			return 0
+		}
+		if int64(n) > math.MaxInt32 {
+			return math.MaxInt32
+		}
 		return int32(n)
 	}
 	return 0
@@ -503,10 +542,10 @@ func num(u *unstructured.Unstructured, path ...string) int32 {
 
 func backupFrom(u *unstructured.Unstructured) Backup {
 	return Backup{
-		Name: u.GetName(), Phase: str(u, "status", "phase"),
+		Name: textutil.Clean(u.GetName(), 253), Phase: str(u, "status", "phase"),
 		IncludedNamespaces: strs(u, "spec", "includedNamespaces"), ExcludedNamespaces: strs(u, "spec", "excludedNamespaces"),
 		StorageLocation: str(u, "spec", "storageLocation"), TTL: str(u, "spec", "ttl"),
-		ScheduleName: u.GetLabels()["velero.io/schedule-name"],
+		ScheduleName: textutil.Clean(u.GetLabels()["velero.io/schedule-name"], 253),
 		Errors:       num(u, "status", "errors"), Warnings: num(u, "status", "warnings"),
 		CreatedAt: u.GetCreationTimestamp().Time, StartedAt: ts(u, "status", "startTimestamp"),
 		CompletedAt: ts(u, "status", "completionTimestamp"), ExpiresAt: ts(u, "status", "expiration"),

@@ -1,6 +1,6 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { TestBed } from '@angular/core/testing';
-import { createRouterTransport } from '@connectrpc/connect';
+import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import {
   LogicalClusterService,
   type PutConfigItemRequest,
@@ -20,12 +20,18 @@ const KINDS = [
   { kind: 'ssh_keys', description: 'SSH', schemaJson: '{}' },
 ];
 
-async function setup(data: Partial<ConfigItemDialogData> = {}) {
+async function setup(
+  data: Partial<ConfigItemDialogData> = {},
+  putHandler?: (req: PutConfigItemRequest) => Promise<{ item: ReturnType<typeof testItem> }> | { item: ReturnType<typeof testItem> },
+) {
   const requests: PutConfigItemRequest[] = [];
   const transport = createRouterTransport((router) =>
     router.service(LogicalClusterService, {
-      putConfigItem: (req) => {
+      putConfigItem: async (req) => {
         requests.push(req);
+        if (putHandler) {
+          return putHandler(req);
+        }
         return { item: testItem({ id: req.itemId || 'new', name: req.name, kind: req.kind }) };
       },
     }),
@@ -158,11 +164,83 @@ describe('ConfigItemDialog', () => {
   });
 
   it('edits an existing item with its version', async () => {
-    const { input, submitForm, requests } = await setup({ item: testItem() });
+    const { el, input, submitForm, requests } = await setup({ item: testItem() });
     expect(input('item-name').value).toBe('kernel');
     expect(input('sysctl-key-0').value).not.toBe('');
+    expect([...el.querySelectorAll('#item-kind option')].map((o) => (o as HTMLOptionElement).value)).toEqual([
+      'sysctl',
+    ]);
     await submitForm();
     expect(requests[0].itemId).toBe('i1');
     expect(requests[0].expectedVersion).toBe(3);
+  });
+
+  it('falls back to editor kinds when panel returns none and supports removing rows', async () => {
+    const { el, fixture, input } = await setup({ kinds: [] });
+    const options = [...el.querySelectorAll('#item-kind option')].map((o) => (o as HTMLOptionElement).value);
+    expect(options).toEqual(['sysctl', 'ntp', 'packages']);
+
+    el.querySelector<HTMLButtonElement>(`[aria-label="${E.parameterEntfernen('')}"]`)!.click();
+    await settle(fixture);
+    expect(el.textContent).toContain(E.keineParameter);
+
+    typeInto(el.querySelector<HTMLSelectElement>('#item-kind')!, 'ntp');
+    await settle(fixture);
+    expect(input('ntp-host-0')).not.toBeNull();
+    buttonByText(el, E.serverHinzufuegen).click();
+    await settle(fixture);
+    expect(input('ntp-host-1')).not.toBeNull();
+    el.querySelector<HTMLButtonElement>(`[aria-label="${E.serverEntfernen('')}"]`)!.click();
+    await settle(fixture);
+    expect(el.querySelector('#ntp-host-1')).toBeNull();
+  });
+
+  it('validates and saves raw JSON for unknown kinds', async () => {
+    const { el, input, choose, submitForm, requests } = await setup();
+    await choose('ssh_keys');
+    typeInto(input('item-name'), 'keys');
+    typeInto(el.querySelector<HTMLTextAreaElement>('#item-raw')!, '[]');
+    await submitForm();
+    expect(requests).toHaveLength(0);
+    expect(errors(el)).toContain(E.jsonUngueltig);
+
+    typeInto(el.querySelector<HTMLTextAreaElement>('#item-raw')!, '{"keys":["ssh-ed25519 abc"]}');
+    await submitForm();
+    expect(JSON.parse(requests[0].specJson)).toEqual({ keys: ['ssh-ed25519 abc'] });
+  });
+
+  it('shows API error detail, prevents duplicate submits, and closes on cancel', async () => {
+    let resolveSave!: (value: { item: ReturnType<typeof testItem> }) => void;
+    let first = true;
+    const { el, fixture, input, submitForm, requests, ref } = await setup({}, (req) => {
+      if (first) {
+        first = false;
+        throw new ConnectError('version conflict', Code.Aborted);
+      }
+      return new Promise((resolve) => {
+        resolveSave = resolve;
+        void req;
+      });
+    });
+    typeInto(input('item-name'), 'kernel');
+    typeInto(input('sysctl-key-0'), 'vm.swappiness');
+    typeInto(input('sysctl-value-0'), '10');
+    await submitForm();
+    expect(el.textContent).toContain(TEXTE.cluster.konfiguration.fehlerTitel);
+    expect(el.textContent).toContain('version conflict');
+    expect(ref.close).not.toHaveBeenCalled();
+
+    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle(fixture);
+    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle(fixture);
+    expect(requests).toHaveLength(2);
+
+    resolveSave({ item: testItem({ name: 'kernel' }) });
+    await settle(fixture);
+    expect(ref.close).toHaveBeenCalledTimes(1);
+
+    buttonByText(el, E.abbrechen).click();
+    expect(ref.close).toHaveBeenCalledWith();
   });
 });

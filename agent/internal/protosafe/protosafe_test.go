@@ -1,6 +1,8 @@
 package protosafe
 
 import (
+	"bytes"
+	"sync"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -72,4 +74,98 @@ func FuzzFixUTF8(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestFixUTF8TypedNilAndBytes(t *testing.T) {
+	var typedNil *agentv1.Event
+	if FixUTF8(typedNil) {
+		t.Fatal("typed nil reported change")
+	}
+	raw := []byte{0xff, 0xfe, 0x00, 0x01}
+	sk := &agentv1.SigningKey{KeyId: "k\x00\xff", PublicKey: append([]byte(nil), raw...)}
+	if !FixUTF8(sk) {
+		t.Fatal("expected change on KeyId")
+	}
+	if sk.GetKeyId() != "k\x00\uFFFD" {
+		t.Fatalf("KeyId = %q", sk.GetKeyId())
+	}
+	if !bytes.Equal(sk.GetPublicKey(), raw) {
+		t.Fatalf("bytes field modified: %x", sk.GetPublicKey())
+	}
+	if _, err := proto.Marshal(sk); err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+}
+
+func TestFixUTF8MapKeyCollisions(t *testing.T) {
+	// Valid key matching fixed form must never be overwritten by an invalid key.
+	for i := 0; i < 20; i++ {
+		ev := &agentv1.Event{
+			Attributes: map[string]string{
+				"\uFFFD": "keep",
+				"\xff":   "drop1",
+				"\xfe":   "drop2",
+			},
+		}
+		if !FixUTF8(ev) {
+			t.Fatal("expected change")
+		}
+		if got := ev.GetAttributes(); len(got) != 1 || got["\uFFFD"] != "keep" {
+			t.Fatalf("iter %d: attributes = %#v", i, got)
+		}
+		if _, err := proto.Marshal(ev); err != nil {
+			t.Fatalf("marshal failed: %v", err)
+		}
+	}
+
+	// Colliding invalid keys resolve deterministically (smallest original key wins).
+	for i := 0; i < 20; i++ {
+		ev := &agentv1.Event{
+			Attributes: map[string]string{
+				"a\xfe": "first",
+				"a\xff": "second",
+			},
+		}
+		if !FixUTF8(ev) {
+			t.Fatal("expected change")
+		}
+		if got := ev.GetAttributes(); len(got) != 1 || got["a\uFFFD"] != "first" {
+			t.Fatalf("iter %d: attributes = %#v", i, got)
+		}
+		if _, err := proto.Marshal(ev); err != nil {
+			t.Fatalf("marshal failed: %v", err)
+		}
+	}
+}
+
+func TestFixUTF8SharedDAGAndConcurrent(t *testing.T) {
+	shared := &agentv1.LocalUser{Name: "u\xff", Groups: []string{"g\xfe"}}
+	ul := &agentv1.UserList{Users: []*agentv1.LocalUser{shared, shared, shared}}
+	if !FixUTF8(ul) {
+		t.Fatal("expected change")
+	}
+	if shared.GetName() != "u\uFFFD" || shared.GetGroups()[0] != "g\uFFFD" {
+		t.Fatalf("shared user = %+v", shared)
+	}
+	if FixUTF8(ul) {
+		t.Fatal("second FixUTF8 changed shared message")
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				m := &agentv1.Event{Kind: "k\xff", Attributes: map[string]string{"\xfe": "v\xc3"}}
+				if !FixUTF8(m) {
+					t.Error("expected change")
+				}
+				if _, err := proto.Marshal(m); err != nil {
+					t.Errorf("marshal: %v", err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

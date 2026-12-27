@@ -3,11 +3,14 @@ package configstate
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/proto"
 
@@ -311,5 +314,191 @@ func TestExecuteCanceled(t *testing.T) {
 	res = actions.Execute(ctx, &actions.Accepted{Envelope: pkgEnsure([]string{"curl"}, nil), Handler: h}, nil)
 	if res.GetStatus() != agentv1.ResultStatus_RESULT_STATUS_CANCELED {
 		t.Errorf("package status %v", res.GetStatus())
+	}
+}
+
+type ctxKey struct{}
+
+type fakeSysctlWithCtx struct {
+	gotCtx      context.Context
+	usedCtx     bool
+	usedLegacy  bool
+	gotValues   map[string]string
+	gotPersist  bool
+	returnError error
+}
+
+func (f *fakeSysctlWithCtx) ValidateKeys([]string) error            { return nil }
+func (f *fakeSysctlWithCtx) ValidateValues(map[string]string) error { return nil }
+func (f *fakeSysctlWithCtx) Get(keys []string) (map[string]string, error) {
+	return map[string]string{}, nil
+}
+func (f *fakeSysctlWithCtx) Apply(map[string]string, bool) (map[string]string, error) {
+	f.usedLegacy = true
+	return map[string]string{}, f.returnError
+}
+func (f *fakeSysctlWithCtx) ApplyContext(ctx context.Context, values map[string]string, persist bool) (map[string]string, error) {
+	f.usedCtx = true
+	f.gotCtx = ctx
+	f.gotValues = values
+	f.gotPersist = persist
+	return values, f.returnError
+}
+
+type fakeSysctlLegacy struct {
+	usedLegacy bool
+}
+
+func (f *fakeSysctlLegacy) ValidateKeys([]string) error            { return nil }
+func (f *fakeSysctlLegacy) ValidateValues(map[string]string) error { return nil }
+func (f *fakeSysctlLegacy) Get([]string) (map[string]string, error) {
+	return map[string]string{}, nil
+}
+func (f *fakeSysctlLegacy) Apply(values map[string]string, _ bool) (map[string]string, error) {
+	f.usedLegacy = true
+	return values, nil
+}
+
+func TestSysctlApplyContextWiring(t *testing.T) {
+	fs := &fakeSysctlWithCtx{}
+	h := SysctlHandler{Sysctl: fs}
+	ctx := context.WithValue(context.Background(), ctxKey{}, "marker")
+	env := apply(map[string]string{"vm.swappiness": "10"}, true)
+	res, err := h.Execute(ctx, env, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fs.usedCtx || fs.usedLegacy {
+		t.Fatalf("usedCtx=%v usedLegacy=%v, want ApplyContext", fs.usedCtx, fs.usedLegacy)
+	}
+	if fs.gotCtx.Value(ctxKey{}) != "marker" || !fs.gotPersist {
+		t.Fatalf("ctx=%v persist=%v", fs.gotCtx.Value(ctxKey{}), fs.gotPersist)
+	}
+	if res.GetSysctlValues().GetValues()["vm.swappiness"] != "10" {
+		t.Fatalf("result = %v", res)
+	}
+
+	// Legacy Sysctl without ApplyContext falls back to Apply.
+	legacy := &fakeSysctlLegacy{}
+	if _, err := (SysctlHandler{Sysctl: legacy}).Execute(context.Background(), env, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !legacy.usedLegacy {
+		t.Fatal("legacy Apply was not called")
+	}
+
+	// Real *sysctl.Sysctl honors canceled context via ApplyContext.
+	sc, root := newSysctl(t)
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := (SysctlHandler{Sysctl: sc}).Execute(canceled, apply(map[string]string{"vm.swappiness": "10"}, true), nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled err = %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(root, "proc/sys/vm/swappiness"))
+	if err != nil || string(b) != "60\n" {
+		t.Fatalf("swappiness changed despite cancel: %q %v", b, err)
+	}
+}
+
+func TestNilDepsCtxProgressAndEdgeCases(t *testing.T) {
+	var nilCtx context.Context
+	if err := (SysctlHandler{}).Validate(getKeys("vm.swappiness")); err == nil {
+		t.Fatal("nil sysctl Validate succeeded")
+	}
+	if _, err := (SysctlHandler{}).Execute(nilCtx, getKeys("vm.swappiness"), nil); err == nil {
+		t.Fatal("nil sysctl Execute succeeded")
+	}
+	if _, err := (TimeSyncHandler{}).Execute(nilCtx, timeStatus(), nil); err == nil {
+		t.Fatal("nil timesync Execute succeeded")
+	}
+	if _, err := (TimeSyncConfigureHandler{}).Execute(nilCtx, timeConfigure("ntp.example.com"), nil); err == nil {
+		t.Fatal("nil timesync configure Execute succeeded")
+	}
+	if err := (PackageStateHandler{}).Validate(pkgQuery("curl")); err == nil {
+		t.Fatal("nil package state Validate succeeded")
+	}
+	if _, err := (PackageStateHandler{}).Execute(nilCtx, pkgQuery("curl"), nil); err == nil {
+		t.Fatal("nil package state Execute succeeded")
+	}
+
+	// Pre-canceled context short-circuits TimeSync and PackageState handlers.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	ts := &fakeTimeSync{st: &timesync.Status{Service: "chrony"}}
+	if _, err := (TimeSyncHandler{TimeSync: ts}).Execute(canceled, timeStatus(), nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("time status canceled err = %v", err)
+	}
+	if _, err := (TimeSyncConfigureHandler{TimeSync: ts}).Execute(canceled, timeConfigure("ntp.example.com"), nil); !errors.Is(err, context.Canceled) || len(ts.configured) != 0 {
+		t.Fatalf("time configure canceled err=%v configured=%v", err, ts.configured)
+	}
+	ps := &fakeState{}
+	if _, err := (PackageStateHandler{State: ps}).Execute(canceled, pkgQuery("curl"), nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("pkg query canceled err = %v", err)
+	}
+
+	// Empty nil status/report without error fails cleanly instead of panicking.
+	nilTS := &fakeTimeSync{}
+	if _, err := (TimeSyncHandler{TimeSync: nilTS}).Execute(nilCtx, timeStatus(), nil); err == nil {
+		t.Fatal("nil status accepted")
+	}
+	if _, err := (TimeSyncConfigureHandler{TimeSync: nilTS}).Execute(nilCtx, timeConfigure("ntp.example.com"), nil); err == nil {
+		t.Fatal("nil configure status accepted")
+	}
+	if _, err := (PackageStateHandler{State: &fakeState{}}).Execute(nilCtx, pkgEnsure([]string{"curl"}, nil), nil); err == nil {
+		t.Fatal("nil ensure report accepted")
+	}
+
+	// Direct Execute with nil ctx & progress, overflowing ProgressIntervalMS,
+	// ExitCode clamping, and UTF-8 safe LogTail truncation.
+	cfg := pkgmgr.DefaultConfig()
+	cfg.ProgressIntervalMS = math.MaxInt
+	tail := strings.Repeat("a", pkgmgr.MaxLogTail-1) + "éé"
+	psHigh := &fakeState{
+		report: &pkgmgr.Report{ExitCode: math.MaxInt, LogTail: tail},
+		lines:  []string{"line1"},
+	}
+	res, err := (PackageStateHandler{State: psHigh, Cfg: cfg}).Execute(nilCtx, pkgEnsure([]string{"curl"}, nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := res.GetUpgradeReport()
+	if rep.GetExitCode() != math.MaxInt32 {
+		t.Fatalf("ExitCode = %d, want MaxInt32", rep.GetExitCode())
+	}
+	if len(rep.GetLogTail()) > pkgmgr.MaxLogTail || !utf8.ValidString(rep.GetLogTail()) {
+		t.Fatalf("LogTail invalid or too long: len=%d valid=%v", len(rep.GetLogTail()), utf8.ValidString(rep.GetLogTail()))
+	}
+	if clampInt32(math.MinInt) != math.MinInt32 {
+		t.Fatal("clampInt32(MinInt) failed")
+	}
+}
+
+func TestHandlersConcurrent(t *testing.T) {
+	f := newFixture(t)
+	f.ps.report = &pkgmgr.Report{Upgraded: []string{"curl"}, LogTail: "ok"}
+	var wg sync.WaitGroup
+	errs := make(chan error, 32)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 10; j++ {
+				env := getKeys("vm.swappiness")
+				if id%2 == 1 {
+					env = pkgEnsure([]string{"curl"}, nil)
+				}
+				h, _ := f.d.Lookup(actions.Kind(env))
+				res := actions.Execute(context.Background(), &actions.Accepted{Envelope: env, Handler: h}, func(string, uint32) {})
+				if res.GetStatus() != agentv1.ResultStatus_RESULT_STATUS_OK {
+					errs <- errors.New(res.GetError())
+					return
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
 	}
 }

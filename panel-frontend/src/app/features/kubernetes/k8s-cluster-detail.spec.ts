@@ -8,6 +8,7 @@ import { ZDialog, ZToast } from 'zenit-ui';
 import { Role, UserSchema } from '../../../gen/zenitdeck/api/v1/auth_pb';
 import {
   GetK8sClusterResponseSchema,
+  K8sAgentMode,
   K8sClusterStatus,
   KubernetesService,
   type GetK8sClusterResponse,
@@ -16,7 +17,7 @@ import { CONNECT_TRANSPORT } from '../../core/api/transport';
 import { K8sExplorerTab } from '../k8s-explorer/k8s-explorer-tab';
 import { SessionStore } from '../../core/auth/session-store';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
-import { label, settle } from '../clusters/spec-helpers';
+import { buttonByText, label, settle } from '../clusters/spec-helpers';
 import { CleanupDialog } from './cleanup-dialog';
 import { K8sClusterDetail } from './k8s-cluster-detail';
 import { KubeconfigDialog } from './kubeconfig-dialog';
@@ -27,39 +28,67 @@ import { TEXTE } from '../../i18n/texte';
 
 const T = TEXTE.kubernetes;
 
+interface SetupOpts {
+  emptyNodes?: boolean;
+  suggestionsError?: string;
+  failLoad?: boolean;
+  failLink?: boolean;
+  failUnlink?: boolean;
+  cleanupCommand?: string;
+  detailRefreshMs?: number;
+}
+
 async function setup(
   role: Role,
   cluster = testK8sCluster(),
   inputs: Readonly<Record<string, string>> = {},
+  opts: SetupOpts = {},
 ) {
   const calls: string[] = [];
+  let getClusterCalls = 0;
+  let failLoad = opts.failLoad ?? false;
   const transport = createRouterTransport((router) =>
     router.service(KubernetesService, {
-      getCluster: () => ({
-        cluster,
-        memberships: [testMembership()],
-        unlinkedNodes: ['node-02', 'node-03'],
-        suggestions: [
-          {
-            nodeName: 'node-02',
-            serverId: 'srv-2',
-            serverName: 'web-02',
-            matchedBy: 'ip_hostname',
-            role: 'worker',
-          },
-        ],
-      }),
+      getCluster: () => {
+        getClusterCalls++;
+        if (failLoad) {
+          throw new ConnectError('down', Code.Unavailable);
+        }
+        return {
+          cluster,
+          memberships: opts.emptyNodes ? [] : [testMembership()],
+          unlinkedNodes: opts.emptyNodes ? [] : ['node-02', 'node-03'],
+          suggestions: opts.emptyNodes
+            ? []
+            : [
+                {
+                  nodeName: 'node-02',
+                  serverId: 'srv-2',
+                  serverName: 'web-02',
+                  matchedBy: 'ip_hostname',
+                  role: 'worker',
+                },
+              ],
+          suggestionsError: opts.suggestionsError ?? '',
+        };
+      },
       confirmNodeLink: (req) => {
+        if (opts.failLink) {
+          throw new ConnectError('conflict', Code.AlreadyExists);
+        }
         calls.push(`link:${req.nodeName}:${req.serverId}:${req.role}`);
         return { membership: testMembership({ serverId: req.serverId, nodeName: req.nodeName }) };
       },
       unlinkNode: (req) => {
+        if (opts.failUnlink) {
+          throw new ConnectError('busy', Code.FailedPrecondition);
+        }
         calls.push(`unlink:${req.serverId}`);
         return {};
       },
       deleteCluster: (req) => {
         calls.push(`delete:${req.id}:${req.confirmName}`);
-        return { cleanupCommand: 'kubectl delete namespace zenitdeck-system' };
+        return { cleanupCommand: opts.cleanupCommand ?? 'kubectl delete namespace zenitdeck-system' };
       },
       listKubeconfigTokens: () => ({ tokens: [] }),
       listRoleBindings: () => ({ bindings: [], drift: [], managed: true }),
@@ -80,7 +109,7 @@ async function setup(
       { provide: StepUp, useValue: stepUp },
       {
         provide: KUBERNETES_SETTINGS,
-        useValue: { ...DEFAULT_KUBERNETES_SETTINGS, detailRefreshMs: 0 },
+        useValue: { ...DEFAULT_KUBERNETES_SETTINGS, detailRefreshMs: opts.detailRefreshMs ?? 0 },
       },
     ],
   });
@@ -100,7 +129,19 @@ async function setup(
     await settle(fixture, 6);
   };
   const byLabel = (aria: string) => el.querySelector<HTMLButtonElement>(`[aria-label="${aria}"]`);
-  return { fixture, el, calls, dialog, toast, stepUp, navigate, openTab, byLabel };
+  return {
+    fixture,
+    el,
+    calls,
+    dialog,
+    toast,
+    stepUp,
+    navigate,
+    openTab,
+    byLabel,
+    getClusterCalls: () => getClusterCalls,
+    recoverLoad: () => (failLoad = false),
+  };
 }
 
 const text = (el: Element | null) => el?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
@@ -302,5 +343,135 @@ describe('K8sClusterDetail', () => {
     await linking;
 
     expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('shows offline alert, disconnected agent details, suggestions error and empty nodes', async () => {
+    const { el } = await setup(
+      Role.READONLY,
+      testK8sCluster({
+        status: K8sClusterStatus.OFFLINE,
+        agentConnected: false,
+        apiServerReachable: false,
+        agentVersion: '0.2.0',
+      }),
+      {},
+      { emptyNodes: true, suggestionsError: 'inventory down' },
+    );
+    expect(text(el)).toContain(T.zustand.offlineTitel);
+    expect(text(el.querySelector('[data-testid="k8s-metrics"]'))).toContain(
+      T.zustand.apiNichtErreichbar,
+    );
+    expect(text(el.querySelector('[data-testid="k8s-metrics"]'))).toContain(
+      T.zustand.zuletztGesehen,
+    );
+    expect(text(el)).toContain(T.nodes.vorschlaegeFehler);
+    expect(text(el)).toContain('inventory down');
+    expect(text(el)).toContain(T.nodes.leerTitel);
+  });
+
+  it('passes readonly=true to K8sExplorerTab for readonly clusters', async () => {
+    const { fixture } = await setup(
+      Role.ADMIN,
+      testK8sCluster({ mode: K8sAgentMode.READONLY }),
+      { group: 'core', version: 'v1', plural: 'pods', namespace: 'web', name: 'api-1' },
+    );
+    const explorer = fixture.debugElement.query(By.directive(K8sExplorerTab));
+    expect((explorer.componentInstance as K8sExplorerTab).readonly()).toBe(true);
+  });
+
+  it('shows a load error and retries reloading the cluster', async () => {
+    const { el, fixture, recoverLoad, getClusterCalls } = await setup(
+      Role.READONLY,
+      testK8sCluster(),
+      {},
+      { failLoad: true },
+    );
+    expect(text(el)).toContain(T.ladeFehlerDetail);
+    recoverLoad();
+    buttonByText(el, T.erneutLaden).click();
+    await settle(fixture, 6);
+    expect(getClusterCalls()).toBe(2);
+    expect(text(el.querySelector('h1'))).toBe('prod');
+  });
+
+  it('reports link/unlink errors, skips declined unlink and skips empty cleanup dialog', async () => {
+    const linkFail = await setup(Role.OPERATOR, testK8sCluster(), {}, { failLink: true });
+    linkFail.byLabel(T.nodes.verknuepfenLabel('node-02', 'web-02'))!.click();
+    await settle(linkFail.fixture, 6);
+    expect(linkFail.toast.error).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ title: T.nodes.verknuepfenFehler }),
+    );
+    linkFail.fixture.destroy();
+    TestBed.resetTestingModule();
+
+    const unlinkFail = await setup(Role.OPERATOR, testK8sCluster(), {}, { failUnlink: true });
+    unlinkFail.dialog.confirm.mockReturnValueOnce(of(false));
+    unlinkFail.byLabel(T.nodes.trennenLabel('node-01'))!.click();
+    await settle(unlinkFail.fixture, 4);
+    expect(unlinkFail.toast.error).not.toHaveBeenCalled();
+
+    unlinkFail.byLabel(T.nodes.trennenLabel('node-01'))!.click();
+    await settle(unlinkFail.fixture, 6);
+    expect(unlinkFail.toast.error).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ title: T.nodes.trennenFehler }),
+    );
+    unlinkFail.fixture.destroy();
+    TestBed.resetTestingModule();
+
+    const emptyCleanup = await setup(Role.ADMIN, testK8sCluster(), {}, { cleanupCommand: '' });
+    await (emptyCleanup.fixture.componentInstance as unknown as { remove(): Promise<void> }).remove();
+    expect(emptyCleanup.navigate).toHaveBeenCalledWith(['/kubernetes']);
+    expect(emptyCleanup.dialog.open).not.toHaveBeenCalled();
+  });
+
+  it('pauses detail polling while hidden, resumes when visible and cleans up on destroy', async () => {
+    let visibilityState: DocumentVisibilityState = 'visible';
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { fixture, getClusterCalls } = await setup(
+        Role.READONLY,
+        testK8sCluster(),
+        {},
+        { detailRefreshMs: 1000 },
+      );
+      expect(getClusterCalls()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle(fixture);
+      expect(getClusterCalls()).toBe(2);
+
+      visibilityState = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(5000);
+      await settle(fixture);
+      expect(getClusterCalls()).toBe(2);
+
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle(fixture);
+      expect(getClusterCalls()).toBe(3);
+
+      fixture.destroy();
+      await vi.advanceTimersByTimeAsync(3000);
+      visibilityState = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(getClusterCalls()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+      if (descriptor) {
+        Object.defineProperty(document, 'visibilityState', descriptor);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+    }
   });
 });

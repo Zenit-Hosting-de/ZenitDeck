@@ -21,13 +21,17 @@ import { TEXTE } from '../../i18n/texte';
 
 const T = TEXTE.kubernetes;
 
-async function setup(role: Role, opts: { empty?: boolean; fail?: boolean } = {}) {
+async function setup(
+  role: Role,
+  opts: { empty?: boolean; fail?: boolean; listRefreshMs?: number } = {},
+) {
   let lists = 0;
+  let fail = opts.fail ?? false;
   const transport = createRouterTransport((router) =>
     router.service(KubernetesService, {
       listClusters: () => {
         lists++;
-        if (opts.fail) {
+        if (fail) {
           throw new ConnectError('down', Code.Unavailable);
         }
         return {
@@ -50,7 +54,7 @@ async function setup(role: Role, opts: { empty?: boolean; fail?: boolean } = {})
       listKubeconfigTokens: () => ({ tokens: [] }),
     }),
   );
-  const dialog = { open: vi.fn(() => ({ closed: of('k3') })) };
+  const dialog = { open: vi.fn(() => ({ closed: of('k3' as string | undefined) })) };
   const toast = { success: vi.fn(), error: vi.fn() };
   TestBed.configureTestingModule({
     providers: [
@@ -60,7 +64,7 @@ async function setup(role: Role, opts: { empty?: boolean; fail?: boolean } = {})
       { provide: ZToast, useValue: toast },
       {
         provide: KUBERNETES_SETTINGS,
-        useValue: { ...DEFAULT_KUBERNETES_SETTINGS, listRefreshMs: 0 },
+        useValue: { ...DEFAULT_KUBERNETES_SETTINGS, listRefreshMs: opts.listRefreshMs ?? 0 },
       },
     ],
   });
@@ -68,7 +72,13 @@ async function setup(role: Role, opts: { empty?: boolean; fail?: boolean } = {})
   const fixture = TestBed.createComponent(K8sClusterList);
   await settle(fixture, 6);
   const el = fixture.nativeElement as HTMLElement;
-  return { fixture, el, dialog, lists: () => lists };
+  return {
+    fixture,
+    el,
+    dialog,
+    lists: () => lists,
+    recover: () => (fail = false),
+  };
 }
 
 const rows = (el: HTMLElement) =>
@@ -133,8 +143,74 @@ describe('K8sClusterList', () => {
     expect(el.querySelector('z-empty-state a')?.getAttribute('href')).toBe('/kubernetes/new');
   });
 
-  it('shows a load error', async () => {
-    const { el } = await setup(Role.ADMIN, { fail: true });
+  it('shows a load error and retries reloading', async () => {
+    const { el, fixture, lists, recover } = await setup(Role.ADMIN, { fail: true });
     expect(el.textContent).toContain(T.ladeFehlerTitel);
+    recover();
+    buttonByText(el, T.erneutLaden).click();
+    await settle(fixture, 6);
+    expect(lists()).toBe(2);
+    expect(rows(el)).toHaveLength(2);
+  });
+
+  it('shows the readonly empty state without import or provisioning actions', async () => {
+    const { el } = await setup(Role.READONLY, { empty: true });
+    expect(el.textContent).toContain(T.leerTitel);
+    expect(el.textContent).toContain(T.leerTextLesend);
+    expect(el.querySelectorAll('z-empty-state button')).toHaveLength(0);
+    expect(el.querySelectorAll('z-empty-state a')).toHaveLength(0);
+  });
+
+  it('does not reload when the import wizard is dismissed', async () => {
+    const { el, fixture, dialog, lists } = await setup(Role.ADMIN);
+    dialog.open.mockReturnValue({ closed: of(undefined) });
+    const before = lists();
+    buttonByText(el, T.importieren).click();
+    await settle(fixture, 4);
+    expect(lists()).toBe(before);
+  });
+
+  it('pauses list polling while hidden, resumes when visible and cleans up on destroy', async () => {
+    let visibilityState: DocumentVisibilityState = 'visible';
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { fixture, lists } = await setup(Role.READONLY, { listRefreshMs: 1000 });
+      expect(lists()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle(fixture);
+      expect(lists()).toBe(2);
+
+      visibilityState = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(5000);
+      await settle(fixture);
+      expect(lists()).toBe(2);
+
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle(fixture);
+      expect(lists()).toBe(3);
+
+      fixture.destroy();
+      await vi.advanceTimersByTimeAsync(3000);
+      visibilityState = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(lists()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+      if (descriptor) {
+        Object.defineProperty(document, 'visibilityState', descriptor);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+    }
   });
 });

@@ -56,6 +56,9 @@ type Deps struct {
 
 // Register registers both job kinds (before the engine runs).
 func Register(d Deps) error {
+	if d.Engine == nil || d.RBAC == nil {
+		return errors.New("k8sjobs: engine and reconciler are required")
+	}
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
@@ -65,6 +68,9 @@ func Register(d Deps) error {
 		return err
 	}
 	return d.Engine.Register(KindTokenCleanup, func(ctx context.Context, _ *jobs.Job) (any, error) {
+		if d.Pool == nil {
+			return nil, errors.New("k8sjobs: pool is nil")
+		}
 		return Cleanup(ctx, sqlc.New(d.Pool), time.Now(), d.Config.TokenRetention.Duration)
 	}, jobs.KindOptions{MaxAttempts: 3, Timeout: 5 * time.Minute})
 }
@@ -77,6 +83,12 @@ type CleanupResult struct {
 
 // Cleanup deletes stale tokens.
 func Cleanup(ctx context.Context, q *sqlc.Queries, now time.Time, retention time.Duration) (CleanupResult, error) {
+	if q == nil {
+		return CleanupResult{}, errors.New("k8sjobs: queries is nil")
+	}
+	if retention < 0 {
+		return CleanupResult{}, errors.New("k8sjobs: retention must not be negative")
+	}
 	before := now.Add(-retention)
 	var r CleanupResult
 	var err error
@@ -90,6 +102,9 @@ func Cleanup(ctx context.Context, q *sqlc.Queries, now time.Time, retention time
 // Run enqueues the jobs at their intervals until ctx ends (deduplicated: at
 // most one queued or running job per kind).
 func Run(ctx context.Context, d Deps) {
+	if d.Engine == nil || ctx.Err() != nil {
+		return
+	}
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}

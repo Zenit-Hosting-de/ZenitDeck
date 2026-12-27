@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/pkgmgr"
@@ -30,6 +31,8 @@ type Service struct {
 	Cfg          pkgmgr.Config
 	// Now returns the current time; nil uses time.Now.
 	Now func() time.Time
+
+	privateGuard pkgmgr.Guard
 }
 
 // New detects the backend (cfg.Manager) on sys. guard should be the Guard
@@ -72,6 +75,13 @@ func (s *Service) ManagerName() string {
 	return s.Backend.Name()
 }
 
+func (s *Service) guard() *pkgmgr.Guard {
+	if s.Guard != nil {
+		return s.Guard
+	}
+	return &s.privateGuard
+}
+
 func (s *Service) now() time.Time {
 	if s.Now != nil {
 		return s.Now()
@@ -81,7 +91,7 @@ func (s *Service) now() time.Time {
 
 // ValidateQuery checks the names of a query.
 func (s *Service) ValidateQuery(names []string) error {
-	if s.Backend == nil {
+	if s == nil || s.Backend == nil {
 		return pkgmgr.ErrNoManager
 	}
 	return pkgmgr.ValidateStateNames(s.Backend.Name(), names)
@@ -89,7 +99,7 @@ func (s *Service) ValidateQuery(names []string) error {
 
 // ValidateEnsure checks an Ensure request without side effects.
 func (s *Service) ValidateEnsure(install, remove []string, timeoutSeconds uint32) error {
-	if s.Backend == nil {
+	if s == nil || s.Backend == nil {
 		return pkgmgr.ErrNoManager
 	}
 	if len(install) == 0 && len(remove) == 0 {
@@ -120,7 +130,10 @@ func (s *Service) ValidateEnsure(install, remove []string, timeoutSeconds uint32
 			seen[base] = true
 		}
 	}
-	if limit := uint32(s.Cfg.MaxExecTimeoutMinutes) * 60; timeoutSeconds > limit { //nolint:gosec // validated config value
+	if s.Cfg.MaxExecTimeoutMinutes <= 0 || int64(s.Cfg.MaxExecTimeoutMinutes) > int64(math.MaxInt64/time.Minute) {
+		return errors.New("invalid max_exec_timeout_minutes configuration")
+	}
+	if limit := int64(s.Cfg.MaxExecTimeoutMinutes) * 60; int64(timeoutSeconds) > limit {
 		return fmt.Errorf("timeout_seconds exceeds the local maximum of %d", limit)
 	}
 	return nil
@@ -129,6 +142,12 @@ func (s *Service) ValidateEnsure(install, remove []string, timeoutSeconds uint32
 // Query returns name -> installed version ("" = absent).
 func (s *Service) Query(ctx context.Context, names []string) (map[string]string, error) {
 	if err := s.ValidateQuery(names); err != nil {
+		return nil, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.Cfg.QueryTimeout())
@@ -143,15 +162,23 @@ func (s *Service) Ensure(ctx context.Context, install, remove []string, timeoutS
 	if err := s.ValidateEnsure(install, remove, timeoutSeconds); err != nil {
 		return nil, err
 	}
-	if err := s.Guard.TryAcquire("ensure"); err != nil {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	defer s.Guard.Release()
-	if s.Guard.RebootPending(s.now()) {
+	g := s.guard()
+	if err := g.TryAcquire("ensure"); err != nil {
+		return nil, err
+	}
+	defer g.Release()
+	if g.RebootPending(s.now()) {
 		return nil, pkgmgr.ErrRebootScheduled
 	}
+	parentCtx := ctx
 	timeout := s.Cfg.ExecTimeout(timeoutSeconds)
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 	rep, err := pkgmgr.EnsureState(ctx, s.Backend, install, remove, progress)
 	if rep != nil && s.RebootStatus != nil && ctx.Err() == nil {
@@ -160,7 +187,10 @@ func (s *Service) Ensure(ctx context.Context, install, remove []string, timeoutS
 		}
 	}
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return rep, fmt.Errorf("package state change timed out after %s", timeout)
+		if parentErr := parentCtx.Err(); errors.Is(parentErr, context.DeadlineExceeded) {
+			return rep, fmt.Errorf("package state change timed out: %w", parentErr)
+		}
+		return rep, fmt.Errorf("package state change timed out after %s: %w", timeout, ctx.Err())
 	}
 	return rep, err
 }

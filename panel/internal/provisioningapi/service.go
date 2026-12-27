@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -33,6 +34,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clustertypes"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clustertypes/kubedist"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/provisioning"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
@@ -116,8 +118,8 @@ func NewService(pool *pgxpool.Pool, b Backend, al Auditor, log *slog.Logger, opt
 }
 
 func newService(b Backend, al Auditor, log *slog.Logger, opts Options, inTx func(context.Context, func(pgx.Tx) error) error) (*Service, error) {
-	if b == nil || al == nil {
-		return nil, errors.New("provisioningapi: backend and auditor are required")
+	if b == nil || al == nil || inTx == nil {
+		return nil, errors.New("provisioningapi: backend, auditor and transaction runner are required")
 	}
 	if opts.FreshMFAWindow <= 0 {
 		return nil, errors.New("provisioningapi: FreshMFAWindow must be positive")
@@ -152,6 +154,9 @@ func (s *Service) PreflightCluster(ctx context.Context, req *connect.Request[api
 	p := principal(ctx)
 	entry := actorEntry(ctx, p, "k8s.provision.preflight", "k8s_cluster", "")
 	entry.Details["distribution"] = m.GetDistribution()
+	if p.Role < auth.RoleOperator {
+		return nil, s.deny(ctx, entry, connect.CodePermissionDenied, "operator role required")
+	}
 	dist, raw, members, err := s.specInput(m.GetDistribution(), m.GetConfigJson(), m.GetMembers())
 	if err != nil {
 		return nil, s.fail(ctx, entry, err)
@@ -173,6 +178,9 @@ func (s *Service) PlanCreateCluster(ctx context.Context, req *connect.Request[ap
 	p := principal(ctx)
 	entry := actorEntry(ctx, p, "k8s.provision.plan_create", "k8s_cluster", "")
 	entry.Details["name"], entry.Details["distribution"] = m.GetName(), m.GetDistribution()
+	if p.Role < auth.RoleAdmin {
+		return nil, s.deny(ctx, entry, connect.CodePermissionDenied, "admin role required")
+	}
 	dist, raw, members, err := s.specInput(m.GetDistribution(), m.GetConfigJson(), m.GetMembers())
 	if err != nil {
 		return nil, s.fail(ctx, entry, err)
@@ -196,7 +204,7 @@ func (s *Service) PlanCreateCluster(ctx context.Context, req *connect.Request[ap
 
 // CreateCluster implements ProvisioningServiceHandler.
 func (s *Service) CreateCluster(ctx context.Context, req *connect.Request[apiv1.ProvCreateClusterRequest]) (*connect.Response[apiv1.ProvCreateClusterResponse], error) {
-	run, err := s.confirm(ctx, "k8s.provision.create", kubedist.OperationCreate, req.Msg.GetRunId(), req.Msg.GetConfirm(), "")
+	run, err := s.confirm(ctx, "k8s.provision.create", auth.RoleAdmin, kubedist.OperationCreate, req.Msg.GetRunId(), req.Msg.GetConfirm(), "")
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +216,9 @@ func (s *Service) PlanJoin(ctx context.Context, req *connect.Request[apiv1.ProvP
 	m := req.Msg
 	p := principal(ctx)
 	entry := actorEntry(ctx, p, "k8s.provision.plan_join", "k8s_cluster", m.GetClusterId())
+	if p.Role < auth.RoleAdmin {
+		return nil, s.deny(ctx, entry, connect.CodePermissionDenied, "admin role required")
+	}
 	id, err := parseID(m.GetClusterId(), "cluster id")
 	if err != nil {
 		return nil, s.fail(ctx, entry, err)
@@ -230,7 +241,7 @@ func (s *Service) PlanJoin(ctx context.Context, req *connect.Request[apiv1.ProvP
 
 // JoinNodes implements ProvisioningServiceHandler.
 func (s *Service) JoinNodes(ctx context.Context, req *connect.Request[apiv1.ProvJoinNodesRequest]) (*connect.Response[apiv1.ProvJoinNodesResponse], error) {
-	run, err := s.confirm(ctx, "k8s.provision.join", kubedist.OperationJoin, req.Msg.GetRunId(), req.Msg.GetConfirm(), "")
+	run, err := s.confirm(ctx, "k8s.provision.join", auth.RoleAdmin, kubedist.OperationJoin, req.Msg.GetRunId(), req.Msg.GetConfirm(), "")
 	if err != nil {
 		return nil, err
 	}
@@ -242,6 +253,9 @@ func (s *Service) PlanRemove(ctx context.Context, req *connect.Request[apiv1.Pro
 	m := req.Msg
 	p := principal(ctx)
 	entry := actorEntry(ctx, p, "k8s.provision.plan_remove", "k8s_cluster", m.GetClusterId())
+	if p.Role < auth.RoleAdmin {
+		return nil, s.deny(ctx, entry, connect.CodePermissionDenied, "admin role required")
+	}
 	id, err := parseID(m.GetClusterId(), "cluster id")
 	if err != nil {
 		return nil, s.fail(ctx, entry, err)
@@ -267,7 +281,7 @@ func (s *Service) PlanRemove(ctx context.Context, req *connect.Request[apiv1.Pro
 // RemoveNodes implements ProvisioningServiceHandler (destructive).
 func (s *Service) RemoveNodes(ctx context.Context, req *connect.Request[apiv1.ProvRemoveNodesRequest]) (*connect.Response[apiv1.ProvRemoveNodesResponse], error) {
 	m := req.Msg
-	run, err := s.confirm(ctx, "k8s.provision.remove", kubedist.OperationRemove, m.GetRunId(), m.GetConfirm(), m.GetConfirmName())
+	run, err := s.confirm(ctx, "k8s.provision.remove", auth.RoleAdmin, kubedist.OperationRemove, m.GetRunId(), m.GetConfirm(), m.GetConfirmName())
 	if err != nil {
 		return nil, err
 	}
@@ -280,6 +294,9 @@ func (s *Service) PlanUpgrade(ctx context.Context, req *connect.Request[apiv1.Pr
 	p := principal(ctx)
 	entry := actorEntry(ctx, p, "k8s.provision.plan_upgrade", "k8s_cluster", m.GetClusterId())
 	entry.Details["target_version"] = m.GetTargetVersion()
+	if p.Role < auth.RoleOperator {
+		return nil, s.deny(ctx, entry, connect.CodePermissionDenied, "operator role required")
+	}
 	id, err := parseID(m.GetClusterId(), "cluster id")
 	if err != nil {
 		return nil, s.fail(ctx, entry, err)
@@ -305,7 +322,7 @@ func (s *Service) PlanUpgrade(ctx context.Context, req *connect.Request[apiv1.Pr
 
 // UpgradeCluster implements ProvisioningServiceHandler.
 func (s *Service) UpgradeCluster(ctx context.Context, req *connect.Request[apiv1.ProvUpgradeClusterRequest]) (*connect.Response[apiv1.ProvUpgradeClusterResponse], error) {
-	run, err := s.confirm(ctx, "k8s.provision.upgrade", kubedist.OperationUpgrade, req.Msg.GetRunId(), req.Msg.GetConfirm(), "")
+	run, err := s.confirm(ctx, "k8s.provision.upgrade", auth.RoleOperator, kubedist.OperationUpgrade, req.Msg.GetRunId(), req.Msg.GetConfirm(), "")
 	if err != nil {
 		return nil, err
 	}
@@ -343,6 +360,9 @@ func (s *Service) CreateSnapshot(ctx context.Context, req *connect.Request[apiv1
 	m := req.Msg
 	p := principal(ctx)
 	entry := actorEntry(ctx, p, "k8s.provision.snapshot", "k8s_cluster", m.GetClusterId())
+	if p.Role < auth.RoleOperator {
+		return nil, s.deny(ctx, entry, connect.CodePermissionDenied, "operator role required")
+	}
 	id, err := parseID(m.GetClusterId(), "cluster id")
 	if err != nil {
 		return nil, s.fail(ctx, entry, err)
@@ -372,11 +392,14 @@ func (s *Service) RestoreSnapshot(ctx context.Context, req *connect.Request[apiv
 	m := req.Msg
 	p := principal(ctx)
 	if !m.GetPlanOnly() {
+		if p.Role < auth.RoleAdmin {
+			return nil, s.deny(ctx, actorEntry(ctx, p, "k8s.provision.restore", "k8s_cluster", m.GetClusterId()), connect.CodePermissionDenied, "admin role required")
+		}
 		clusterID, err := parseID(m.GetClusterId(), "cluster id")
 		if err != nil {
 			return nil, err
 		}
-		run, err := s.confirm(ctx, "k8s.provision.restore", kubedist.OperationRestore, m.GetRunId(), m.GetConfirm(), m.GetConfirmName(),
+		run, err := s.confirm(ctx, "k8s.provision.restore", auth.RoleAdmin, kubedist.OperationRestore, m.GetRunId(), m.GetConfirm(), m.GetConfirmName(),
 			func(r provisioning.Run) error {
 				if r.ClusterID != clusterID {
 					return invalid(errors.New("the plan belongs to another cluster"))
@@ -390,6 +413,9 @@ func (s *Service) RestoreSnapshot(ctx context.Context, req *connect.Request[apiv
 	}
 	entry := actorEntry(ctx, p, "k8s.provision.plan_restore", "k8s_cluster", m.GetClusterId())
 	entry.Details["snapshot_id"] = m.GetSnapshotId()
+	if p.Role < auth.RoleAdmin {
+		return nil, s.deny(ctx, entry, connect.CodePermissionDenied, "admin role required")
+	}
 	id, err := parseID(m.GetClusterId(), "cluster id")
 	if err != nil {
 		return nil, s.fail(ctx, entry, err)
@@ -447,11 +473,14 @@ func (s *Service) ListProvisioningRuns(ctx context.Context, req *connect.Request
 
 // confirm confirms a stored plan. Destructive plans (decided by the stored
 // plan) require confirmName == cluster name and a fresh second factor.
-func (s *Service) confirm(ctx context.Context, action string, op kubedist.Operation, runID string, confirmed bool, confirmName string,
+func (s *Service) confirm(ctx context.Context, action string, minRole auth.Role, op kubedist.Operation, runID string, confirmed bool, confirmName string,
 	checks ...func(provisioning.Run) error) (provisioning.Run, error) {
 	p := principal(ctx)
 	entry := actorEntry(ctx, p, action, "k8s_cluster", "")
 	entry.Details["run_id"] = runID
+	if p.Role < minRole {
+		return provisioning.Run{}, s.deny(ctx, entry, connect.CodePermissionDenied, minRole.String()+" role required")
+	}
 	id, err := parseID(runID, "run id")
 	if err != nil {
 		return provisioning.Run{}, s.fail(ctx, entry, err)
@@ -467,7 +496,7 @@ func (s *Service) confirm(ctx context.Context, action string, op kubedist.Operat
 	entry.Details["cluster_name"] = run.ClusterName
 	entry.Details["operation"] = string(run.Operation)
 	entry.Details["summary"] = run.Plan.Summary
-	entry.Details["destructive"] = run.Plan.Destructive
+	entry.Details["destructive"] = run.Plan.Destructive || run.Destructive
 	if run.Operation != op {
 		return run, s.fail(ctx, entry, invalid(fmt.Errorf("the plan is a %s plan", run.Operation)))
 	}
@@ -479,13 +508,22 @@ func (s *Service) confirm(ctx context.Context, action string, op kubedist.Operat
 	if run.Plan.Destructive || run.Destructive {
 		entry.Details["confirm_name"] = confirmName
 		switch {
-		case confirmName != run.ClusterName:
+		case run.ClusterName == "" || confirmName != run.ClusterName:
 			return run, s.deny(ctx, entry, connect.CodeFailedPrecondition, "confirm_name does not match the cluster name")
-		case !p.FreshMFA(s.now(), s.opts.FreshMFAWindow):
+		case !freshMFACtx(ctx, p, s.now(), s.opts.FreshMFAWindow):
 			return run, s.deny(ctx, entry, connect.CodePermissionDenied, auth.FreshMFAMessage)
 		}
 	}
 	return s.confirmTx(ctx, entry, id, op, p)
+}
+
+// freshMFACtx checks Principal.FreshMFA and additionally rejects non-dangerous
+// API tokens even if a caller constructed a principal with a recent MFAAt.
+func freshMFACtx(ctx context.Context, p auth.Principal, now time.Time, window time.Duration) bool {
+	if tok, ok := auth.APITokenFrom(ctx); ok && !tok.Dangerous {
+		return false
+	}
+	return p.FreshMFA(now, window)
 }
 
 // confirmTx confirms the run and writes the audit entry in one transaction.
@@ -513,7 +551,8 @@ func (s *Service) specInput(dist, cfg string, ms []*apiv1.ProvMember) (string, j
 	if dist != kubedist.TypeK3s && dist != kubedist.TypeRKE2 {
 		return "", nil, nil, invalid(errors.New("distribution must be k3s or rke2"))
 	}
-	if len(cfg) == 0 || len(cfg) > maxConfigJSON || !json.Valid([]byte(cfg)) {
+	trimmed := strings.TrimSpace(cfg)
+	if len(cfg) == 0 || len(cfg) > maxConfigJSON || !strings.HasPrefix(trimmed, "{") || strings.ContainsRune(cfg, 0) || !json.Valid([]byte(cfg)) {
 		return "", nil, nil, invalid(fmt.Errorf("config_json must be a JSON object of at most %d bytes", maxConfigJSON))
 	}
 	members, err := s.membersInput(ms)
@@ -565,7 +604,7 @@ func (s *Service) planned(ctx context.Context, entry audit.Entry, run provisioni
 	entry.TargetID = run.ClusterID.String()
 	entry.Details["run_id"] = run.ID.String()
 	entry.Details["summary"] = run.Plan.Summary
-	entry.Details["destructive"] = run.Plan.Destructive
+	entry.Details["destructive"] = run.Plan.Destructive || run.Destructive
 	entry.Details["steps"] = len(run.Plan.Steps)
 	s.write(ctx, entry)
 }
@@ -618,10 +657,11 @@ func (s *Service) mapErr(what string, err error) error {
 }
 
 func clipMsg(s string) string {
-	if len(s) > 1000 {
-		return s[:1000] + "…"
+	clean := textutil.Clean(s, 0)
+	if len(clean) > 1000 {
+		return textutil.Truncate(clean, 1000) + "…"
 	}
-	return s
+	return clean
 }
 
 func invalid(err error) error { return connect.NewError(connect.CodeInvalidArgument, err) }

@@ -77,4 +77,21 @@ describe('accountsError', () => {
       'invalid name "X"',
     );
   });
+
+  it('maps FailedPrecondition confirm_name, Unauthenticated, network, and generic errors', () => {
+    expect(
+      accountsError(new ConnectError('confirm_name mismatch', Code.FailedPrecondition)),
+    ).toMatchObject({ kind: 'confirmName', message: F.nameFalsch });
+    expect(accountsError(new ConnectError('expired', Code.Unauthenticated)).kind).toBe(
+      'unauthenticated',
+    );
+    expect(accountsError(new TypeError('Failed to fetch'))).toMatchObject({
+      kind: 'other',
+      detail: '',
+    });
+    expect(accountsError(new ConnectError('boom', Code.Internal))).toMatchObject({
+      kind: 'other',
+      detail: 'boom',
+    });
+  });
 });

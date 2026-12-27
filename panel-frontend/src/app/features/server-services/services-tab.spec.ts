@@ -25,10 +25,14 @@ interface Setup {
   canWrite?: boolean;
   confirm?: boolean;
   controlError?: ConnectError;
+  controlHandler?: (req: { unit: string; op: UnitOperation }) => Promise<ReturnType<typeof testUnit>>;
+  units?: ReturnType<typeof testUnit>[];
   /** Capability "services" the agent announced; undefined: never connected. */
   services?: boolean;
   /** GetServer fails with this error. */
   serverError?: ConnectError;
+  unitListRefreshMs?: number;
+  skipSettle?: boolean;
 }
 
 async function setup(options: Setup = {}) {
@@ -56,14 +60,17 @@ async function setup(options: Setup = {}) {
     router.service(ServiceUnitService, {
       listUnits: (req) => {
         calls.push({ list: req.serverId });
-        return { units: UNITS };
+        return { units: options.units ?? UNITS };
       },
       getUnit: (req) => {
         calls.push({ get: req.unit });
         return { unit: testUnit({ name: req.unit, memoryBytes: 4096n, restarts: 2 }) };
       },
-      controlUnit: (req) => {
+      controlUnit: async (req) => {
         calls.push({ control: req.unit, op: req.op });
+        if (options.controlHandler) {
+          return { unit: await options.controlHandler({ unit: req.unit, op: req.op }) };
+        }
         if (options.controlError) {
           throw options.controlError;
         }
@@ -86,13 +93,20 @@ async function setup(options: Setup = {}) {
       { provide: CONNECT_TRANSPORT, useValue: transport },
       { provide: ZToast, useValue: toast },
       { provide: ZDialog, useValue: dialog },
-      { provide: SERVICES_SETTINGS, useValue: { ...DEFAULT_SERVICES_SETTINGS, unitListRefreshMs: 0 } },
+      {
+        provide: SERVICES_SETTINGS,
+        useValue: { ...DEFAULT_SERVICES_SETTINGS, unitListRefreshMs: options.unitListRefreshMs ?? 0 },
+      },
     ],
   });
   const fixture = TestBed.createComponent(ServicesTab);
   fixture.componentRef.setInput('serverId', 'srv-1');
   fixture.componentRef.setInput('canWrite', options.canWrite ?? true);
-  await settle(fixture);
+  if (options.skipSettle) {
+    fixture.detectChanges();
+  } else {
+    await settle(fixture);
+  }
   return { fixture, el: fixture.nativeElement as HTMLElement, calls, toast, dialog };
 }
 
@@ -301,5 +315,87 @@ describe('ServicesTab', () => {
     await settle(fixture);
     expect(calls.some((c) => typeof c === 'object' && c !== null && 'control' in c)).toBe(false);
     expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('shows empty state when no units exist and validates over-long search', async () => {
+    const empty = await setup({ units: [] });
+    expect(empty.el.textContent).toContain(TEXTE.dienste.leerTitel);
+
+    TestBed.resetTestingModule();
+    const { fixture, el } = await setup();
+    const input = el.querySelector<HTMLInputElement>('#services-search')!;
+    input.value = 'x'.repeat(DEFAULT_SERVICES_SETTINGS.searchMaxLength + 1);
+    input.dispatchEvent(new Event('input'));
+    input.dispatchEvent(new Event('blur'));
+    await new Promise((r) => setTimeout(r, 250));
+    await settle(fixture);
+    expect(el.textContent).toContain(TEXTE.dienste.sucheZuLang(DEFAULT_SERVICES_SETTINGS.searchMaxLength));
+    expect(rowNames(el)).toHaveLength(3);
+  });
+
+  it('confirms disable, bumps detail revision on selected unit control, and ignores stale in-flight control', async () => {
+    let resolveControl!: (u: ReturnType<typeof testUnit>) => void;
+    const { fixture, el, calls, dialog, toast } = await setup({
+      controlHandler: (req) => {
+        if (req.op === UnitOperation.RELOAD) {
+          return new Promise((r) => {
+            resolveControl = r;
+          });
+        }
+        return Promise.resolve(testUnit({ name: req.unit, unitFileState: 'disabled' }));
+      },
+    });
+    el.querySelector<HTMLButtonElement>(`[aria-label="${TEXTE.dienste.detailsOeffnen('nginx.service')}"]`)?.click();
+    await settle(fixture);
+    const getBefore = calls.filter((c) => typeof c === 'object' && c !== null && 'get' in c).length;
+
+    await fixture.componentInstance.run(row(fixture, 'nginx.service'), 'disable');
+    await settle(fixture);
+    expect(dialog.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ title: TEXTE.dienste.bestaetigen.disableTitel('nginx.service'), danger: true }),
+    );
+    expect(calls.filter((c) => typeof c === 'object' && c !== null && 'get' in c).length).toBeGreaterThan(getBefore);
+    expect(toast.success).toHaveBeenCalledWith(TEXTE.dienste.erfolg.disable('nginx.service'));
+
+    toast.success.mockClear();
+    const pendingReload = fixture.componentInstance.run(row(fixture, 'nginx.service'), 'reload');
+    fixture.componentRef.setInput('serverId', 'srv-2');
+    await settle(fixture);
+    resolveControl(testUnit({ name: 'nginx.service', activeState: 'active' }));
+    await pendingReload;
+    await settle(fixture);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('refreshes on visible interval and clears the timer on destroy', async () => {
+    vi.useFakeTimers();
+    try {
+      const { fixture, el, calls } = await setup({
+        unitListRefreshMs: 5000,
+        services: true,
+        skipSettle: true,
+      });
+      const flush = async () => {
+        for (let i = 0; i < 12; i++) {
+          await Promise.resolve();
+          fixture.detectChanges();
+        }
+      };
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      expect(rowNames(el)).toHaveLength(3);
+      const initial = calls.filter((c) => typeof c === 'object' && c !== null && 'list' in c).length;
+
+      await vi.advanceTimersByTimeAsync(5000);
+      await flush();
+      const afterTick = calls.filter((c) => typeof c === 'object' && c !== null && 'list' in c).length;
+      expect(afterTick).toBeGreaterThan(initial);
+
+      fixture.destroy();
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(calls.filter((c) => typeof c === 'object' && c !== null && 'list' in c).length).toBe(afterTick);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

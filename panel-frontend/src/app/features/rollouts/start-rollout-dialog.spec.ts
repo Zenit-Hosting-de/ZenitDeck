@@ -37,13 +37,22 @@ const CLUSTER_DATA: StartRolloutDialogData = {
 interface SetupOptions {
   /** The real start asks for a fresh second factor (panel message) until the TOTP dialog was confirmed. */
   freshMfa?: boolean;
+  /** Whether the StepUp dialog confirms verification (defaults to true). */
+  stepUpConfirmed?: boolean;
   /** Every StartRollout call fails with this error. */
   fail?: ConnectError;
+  /** Custom failure returned after step-up succeeds. */
+  failAfterStepUp?: ConnectError;
+  /** Custom failure returned only for dry-run preview calls. */
+  failPreview?: ConnectError;
+  /** Optional settings override. */
+  settings?: typeof DEFAULT_ROLLOUTS_SETTINGS;
 }
 
 async function setup(data: StartRolloutDialogData = CLUSTER_DATA, options: SetupOptions = {}) {
   const requests: StartRolloutRequest[] = [];
   let verified = !options.freshMfa;
+  let steppedUp = false;
   const stepUps: number[] = [];
   const transport = createRouterTransport((router) => {
     router.service(RolloutService, {
@@ -53,9 +62,13 @@ async function setup(data: StartRolloutDialogData = CLUSTER_DATA, options: Setup
           throw options.fail;
         }
         if (req.dryRun) {
+          if (options.failPreview) {
+            throw options.failPreview;
+          }
           return {
             rollout: testRollout({
               id: '',
+              warnings: ['1 node is slow'],
               batches: [
                 batch(0, [
                   testStep({ serverName: 'web-01', status: RolloutStepStatus.PENDING }),
@@ -76,6 +89,9 @@ async function setup(data: StartRolloutDialogData = CLUSTER_DATA, options: Setup
             Code.PermissionDenied,
           );
         }
+        if (steppedUp && options.failAfterStepUp) {
+          throw options.failAfterStepUp;
+        }
         return { rollout: testRollout({ id: 'ro-9', name: req.name }) };
       },
     });
@@ -83,8 +99,12 @@ async function setup(data: StartRolloutDialogData = CLUSTER_DATA, options: Setup
   const dialog = {
     open: () => {
       stepUps.push(1);
-      verified = true;
-      return { closed: of(true) };
+      const confirmed = options.stepUpConfirmed ?? true;
+      if (confirmed) {
+        verified = true;
+        steppedUp = true;
+      }
+      return { closed: of(confirmed) };
     },
   };
   const ref = { close: vi.fn() };
@@ -94,7 +114,7 @@ async function setup(data: StartRolloutDialogData = CLUSTER_DATA, options: Setup
       { provide: DialogRef, useValue: ref },
       { provide: DIALOG_DATA, useValue: data },
       { provide: ZDialog, useValue: dialog },
-      { provide: ROLLOUTS_SETTINGS, useValue: DEFAULT_ROLLOUTS_SETTINGS },
+      { provide: ROLLOUTS_SETTINGS, useValue: options.settings ?? DEFAULT_ROLLOUTS_SETTINGS },
     ],
   });
   const fixture = TestBed.createComponent(StartRolloutDialog);
@@ -261,5 +281,101 @@ describe('StartRolloutDialog', () => {
     expect(alert.textContent).toContain(TEXTE.rollouts.fehler.ungueltig);
     expect(alert.textContent).toContain('no server to run on');
     expect(ref.close).not.toHaveBeenCalled();
+  });
+
+  it('suppresses the error alert when step-up MFA is canceled and shows errors when retry fails', async () => {
+    const canceled = await setup(CLUSTER_DATA, { freshMfa: true, stepUpConfirmed: false });
+    await canceled.choose(S.aktionNeustart);
+    await canceled.start();
+    expect(canceled.stepUps).toHaveLength(1);
+    expect(canceled.requests).toHaveLength(1);
+    expect(canceled.el.querySelector('[data-testid="start-rollout-error"]')).toBeNull();
+    expect(canceled.ref.close).not.toHaveBeenCalled();
+
+    TestBed.resetTestingModule();
+    const retryFailed = await setup(CLUSTER_DATA, {
+      freshMfa: true,
+      stepUpConfirmed: true,
+      failAfterStepUp: new ConnectError('role required', Code.PermissionDenied),
+    });
+    await retryFailed.choose(S.aktionNeustart);
+    await retryFailed.start();
+    expect(retryFailed.stepUps).toHaveLength(1);
+    expect(retryFailed.requests).toHaveLength(2);
+    expect(retryFailed.el.querySelector('[data-testid="start-rollout-error"]')?.textContent).toContain(
+      TEXTE.rollouts.fehler.keineBerechtigung,
+    );
+    expect(retryFailed.ref.close).not.toHaveBeenCalled();
+  });
+
+  it('shows preview errors and clears any previous plan', async () => {
+    const { el, preview } = await setup();
+    await preview();
+    expect(el.querySelector('[data-testid="start-rollout-plan"]')).not.toBeNull();
+    expect(el.textContent).toContain('1 node is slow');
+
+    TestBed.resetTestingModule();
+    const failed = await setup(CLUSTER_DATA, {
+      failPreview: new ConnectError('cluster offline', Code.Unavailable),
+    });
+    await failed.preview();
+    expect(failed.el.querySelector('[data-testid="start-rollout-plan"]')).toBeNull();
+    const alert = failed.el.querySelector('[data-testid="start-rollout-error"]')!;
+    expect(alert.textContent).toContain(S.planFehlerTitel);
+    expect(alert.textContent).toContain(TEXTE.rollouts.fehler.offline);
+  });
+
+  it('falls back to install when reboot is preselected for non-admins', async () => {
+    const { requests, start } = await setup({
+      ...CLUSTER_DATA,
+      canReboot: false,
+      action: 'reboot',
+    });
+    await start();
+    expect(requests[0].action?.action.case).toBe('installUpdates');
+  });
+
+  it('supports empty roles, empty server list, select-all toggle, and cancel', async () => {
+    const noRoles = await setup({
+      cluster: { id: 'c1', name: 'empty', roles: [] },
+      servers: [],
+      canReboot: true,
+    });
+    expect(noRoles.el.textContent).toContain(S.keineRollen);
+    await noRoles.choose(S.zielServer);
+    expect(noRoles.el.textContent).toContain(S.keineServerVerfuegbar);
+    buttonByText(noRoles.el, S.abbrechen).click();
+    expect(noRoles.ref.close).toHaveBeenCalledWith();
+
+    TestBed.resetTestingModule();
+    const withServers = await setup();
+    await withServers.choose(S.zielServer);
+    await withServers.check(S.alleServer);
+    expect(withServers.el.textContent).toContain(S.serverAnzahl(2, 2));
+    await withServers.check(S.alleServer);
+    expect(withServers.el.textContent).toContain(S.serverAnzahl(0, 2));
+  });
+
+  it('validates name control chars, reboot delay, and maximum server count', async () => {
+    const { el, requests, choose, check, start } = await setup(CLUSTER_DATA, {
+      settings: {
+        ...DEFAULT_ROLLOUTS_SETTINGS,
+        start: { ...DEFAULT_ROLLOUTS_SETTINGS.start, serversMax: 1 },
+      },
+    });
+    typeInto(el.querySelector<HTMLInputElement>('input[id$="-name"]')!, 'bad\u0007name');
+    await choose(S.aktionNeustart);
+    typeInto(el.querySelector<HTMLInputElement>('input[id$="-delay"]')!, '3');
+    await choose(S.zielServer);
+    await check(S.alleServer);
+    await start();
+    expect(requests).toHaveLength(0);
+    expect(el.textContent).toContain(S.nameUngueltig);
+    expect(el.textContent).toContain(
+      S.verzoegerungBereich(DEFAULT_ROLLOUTS_SETTINGS.start.rebootDelayMaxSeconds),
+    );
+    expect(el.querySelector('[data-testid="start-rollout-servers-error"]')?.textContent).toContain(
+      S.zuVieleServer(1),
+    );
   });
 });

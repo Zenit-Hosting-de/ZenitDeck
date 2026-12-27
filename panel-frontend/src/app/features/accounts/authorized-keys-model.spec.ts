@@ -138,3 +138,39 @@ describe('toForeignKeyRows', () => {
     ]);
   });
 });
+
+describe('authorized-keys-model edge cases', () => {
+  it('skips missing/duplicate fingerprints and falls back to ohneName', () => {
+    const rows = toManagedKeyRows(
+      testKeysResponse({
+        desired: [
+          testDesired(testAuthorizedKey({ fingerprint: '' }), [KeySource.SERVER]),
+          testDesired(serverKey, [KeySource.SERVER]),
+          testDesired(serverKey, [KeySource.CLUSTER]),
+          testDesired(
+            testAuthorizedKey({ fingerprint: 'SHA256:noname', keyName: '', comment: '' }),
+            [KeySource.INLINE],
+          ),
+        ],
+        managed: [serverKey, serverKey],
+      }),
+    );
+    expect(rows.map((r) => [r.fingerprint, r.name])).toEqual([
+      ['SHA256:srv', 'srv'],
+      ['SHA256:noname', K.ohneName],
+    ]);
+  });
+
+  it('addableKeys excludes expired and active/pending keys but keeps removing keys', () => {
+    const rows = toManagedKeyRows(response);
+    expect(
+      addableKeys(
+        [
+          testKey({ id: 'old', name: 'old', fingerprint: 'SHA256:old' }),
+          testKey({ id: 'in', name: 'in', fingerprint: 'SHA256:in' }),
+        ],
+        rows,
+      ).map((k) => k.id),
+    ).toEqual(['old']);
+  });
+});

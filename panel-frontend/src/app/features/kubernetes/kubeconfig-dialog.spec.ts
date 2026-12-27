@@ -1,12 +1,14 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { TestBed } from '@angular/core/testing';
-import { createRouterTransport } from '@connectrpc/connect';
+import { By } from '@angular/platform-browser';
+import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { ZToast } from 'zenit-ui';
 import {
   KubernetesService,
   type CreateKubeconfigRequest,
 } from '../../../gen/zenitdeck/api/v1/kubernetes_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
+import { PhCodeBlock } from '../../placeholders/code-block/code-block';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { buttonByText, settle, typeInto } from '../clusters/spec-helpers';
 import { KubeconfigDialog } from './kubeconfig-dialog';
@@ -29,13 +31,19 @@ const YAML = [
   '',
 ].join('\n');
 
-async function setup() {
+async function setup(opts: { fail?: boolean; yaml?: string; omitExpiry?: boolean } = {}) {
   const requests: CreateKubeconfigRequest[] = [];
   const transport = createRouterTransport((router) =>
     router.service(KubernetesService, {
       createKubeconfig: (req) => {
         requests.push(req);
-        return { kubeconfig: YAML, token: testToken() };
+        if (opts.fail) {
+          throw new ConnectError('denied', Code.PermissionDenied);
+        }
+        return {
+          kubeconfig: opts.yaml ?? YAML,
+          token: opts.omitExpiry ? testToken({ expiresAt: undefined }) : testToken(),
+        };
       },
     }),
   );
@@ -131,5 +139,31 @@ describe('KubeconfigDialog', () => {
     expect(requests).toEqual([]);
     expect(el.querySelectorAll('textarea')).toHaveLength(0);
     expect(el.textContent).not.toContain(T.fehler);
+  });
+
+  it('shows an error alert on API failure and closes with false when canceled', async () => {
+    const { el, submitForm, ref } = await setup({ fail: true });
+    await submitForm();
+    expect(el.textContent).toContain(T.fehler);
+    expect(el.querySelector('[data-testid="kubeconfig-result"]')).toBeNull();
+    buttonByText(el, T.abbrechen).click();
+    expect(ref.close).toHaveBeenCalledWith(false);
+  });
+
+  it('omits token block and expiry when unavailable and reports copy events', async () => {
+    const { fixture, el, submitForm, toast } = await setup({
+      yaml: 'apiVersion: v1\nkind: Config\n',
+      omitExpiry: true,
+    });
+    await submitForm();
+    expect(el.querySelectorAll('textarea')).toHaveLength(1);
+    expect(el.textContent).not.toContain('Gültig bis');
+
+    const block = fixture.debugElement.query(By.directive(PhCodeBlock))
+      .componentInstance as PhCodeBlock;
+    block.copied.emit();
+    block.copyFailed.emit(new Error('denied'));
+    expect(toast.success).toHaveBeenCalledWith(T.kopiert);
+    expect(toast.error).toHaveBeenCalledWith(T.kopierenFehler);
   });
 });

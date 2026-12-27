@@ -10,6 +10,7 @@ import { CONNECT_TRANSPORT } from '../../core/api/transport';
 import { SessionStore } from '../../core/auth/session-store';
 import { StartRolloutDialog } from '../rollouts/start-rollout-dialog';
 import { testRollout } from '../rollouts/testing';
+import { AgentUpdateFlow } from './agent-update-flow';
 import { FleetUpdates } from './fleet-updates';
 import { DEFAULT_UPDATES_SETTINGS, UPDATES_SETTINGS } from './updates-settings';
 import { testServerUpdates } from './testing';
@@ -43,18 +44,32 @@ const SERVERS = [
 ];
 
 async function setup(
-  options: { role?: Role; failRefresh?: string[]; fleetRefreshMs?: number } = {},
+  options: {
+    role?: Role;
+    failRefresh?: string[];
+    failList?: boolean;
+    empty?: boolean;
+    fleetRefreshMs?: number;
+  } = {},
 ) {
   const calls: Record<string, unknown>[] = [];
+  let failList = options.failList ?? false;
   const toast = { success: vi.fn(), error: vi.fn() };
   const dialog = {
     confirm: vi.fn(() => of(true)),
-    open: vi.fn(() => ({ closed: of(testRollout({ id: 'ro-7', name: 'Patchday' })) })),
+    open: vi.fn(() => ({ closed: of(testRollout({ id: 'ro-7', name: 'Patchday' }) as unknown) })),
   };
+  const agentFlow = { run: vi.fn(async () => undefined) };
   const transport = createRouterTransport((router) =>
     router.service(UpdateService, {
       listUpdates: (req) => {
         calls.push({ labels: req.labels, summary: req.summaryOnly });
+        if (failList) {
+          throw new ConnectError('down', Code.Unavailable);
+        }
+        if (options.empty) {
+          return { servers: [] };
+        }
         return { servers: req.labels['env'] === 'dev' ? [SERVERS[1]] : SERVERS };
       },
       refreshUpdates: (req) => {
@@ -72,6 +87,7 @@ async function setup(
       { provide: CONNECT_TRANSPORT, useValue: transport },
       { provide: ZToast, useValue: toast },
       { provide: ZDialog, useValue: dialog },
+      { provide: AgentUpdateFlow, useValue: agentFlow },
       {
         provide: UPDATES_SETTINGS,
         useValue: { ...DEFAULT_UPDATES_SETTINGS, fleetRefreshMs: options.fleetRefreshMs ?? 0 },
@@ -84,7 +100,16 @@ async function setup(
   const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
   const fixture = TestBed.createComponent(FleetUpdates);
   await settle(fixture);
-  return { fixture, el: fixture.nativeElement as HTMLElement, calls, toast, dialog, navigate };
+  return {
+    fixture,
+    el: fixture.nativeElement as HTMLElement,
+    calls,
+    toast,
+    dialog,
+    agentFlow,
+    navigate,
+    recoverList: () => (failList = false),
+  };
 }
 
 async function settle(fixture: ComponentFixture<unknown>): Promise<void> {
@@ -236,5 +261,68 @@ describe('FleetUpdates', () => {
         delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
       }
     }
+  });
+
+  it('shows validation error on invalid label filter and keeps the last valid selector', async () => {
+    const { fixture, el, calls } = await setup();
+    const input = el.querySelector<HTMLInputElement>('#fleet-updates-filter')!;
+    input.value = 'env=dev';
+    input.dispatchEvent(new Event('input'));
+    await new Promise((r) => setTimeout(r, 350));
+    await settle(fixture);
+    const countAfterValid = calls.filter((c) => 'labels' in c).length;
+
+    input.value = 'not-a-selector';
+    input.dispatchEvent(new Event('input'));
+    input.dispatchEvent(new Event('blur'));
+    await new Promise((r) => setTimeout(r, 350));
+    await settle(fixture);
+    expect(el.textContent).toContain(F.filterUngueltig('not-a-selector'));
+    expect(calls.filter((c) => 'labels' in c).length).toBe(countAfterValid);
+    expect(names(el)).toEqual(['db-01']);
+  });
+
+  it('shows load error retry and empty state', async () => {
+    const err = await setup({ failList: true });
+    expect(err.el.textContent).toContain(F.ladeFehlerTitel);
+    err.recoverList();
+    [...err.el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === F.neuLaden && b.hasAttribute('zalertaction'))!
+      .click();
+    await settle(err.fixture);
+    expect(names(err.el)).toEqual(['web-01', 'db-01', 'mail-01']);
+    err.fixture.destroy();
+    TestBed.resetTestingModule();
+
+    const empty = await setup({ empty: true });
+    expect(empty.el.textContent).toContain(F.leerTitel);
+  });
+
+  it('supports select-all, skips declined bulkRefresh and keeps selection if agent update is dismissed', async () => {
+    const { fixture, el, calls, dialog, agentFlow, navigate, toast } = await setup();
+    el.querySelector<HTMLInputElement>(`input[aria-label="${F.alleAuswaehlen}"]`)!.click();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="fleet-selected"]')?.textContent).toContain(
+      '3 Server ausgewählt',
+    );
+
+    dialog.confirm.mockReturnValueOnce(of(false));
+    await fixture.componentInstance.bulkRefresh();
+    expect(calls.some((c) => 'refresh' in c)).toBe(false);
+
+    await fixture.componentInstance.updateAgents();
+    expect(agentFlow.run).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('[data-testid="fleet-selected"]')?.textContent).toContain(
+      '3 Server ausgewählt',
+    );
+
+    dialog.open.mockReturnValueOnce({ closed: of(undefined) });
+    await fixture.componentInstance.startRollout();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+
+    el.querySelector<HTMLInputElement>(`input[aria-label="${F.alleAuswaehlen}"]`)!.click();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="fleet-selected"]')).toBeNull();
   });
 });

@@ -17,6 +17,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"time"
+	"unicode/utf8"
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/config"
@@ -66,10 +69,15 @@ type PackageState interface {
 	Ensure(ctx context.Context, install, remove []string, timeoutSeconds uint32, progress func(string)) (*pkgmgr.Report, error)
 }
 
+type sysctlContextApplier interface {
+	ApplyContext(ctx context.Context, values map[string]string, persist bool) (map[string]string, error)
+}
+
 var (
-	_ Sysctl       = (*sysctl.Sysctl)(nil)
-	_ TimeSync     = (*timesync.TimeSync)(nil)
-	_ PackageState = (*pkgstate.Service)(nil)
+	_ Sysctl               = (*sysctl.Sysctl)(nil)
+	_ sysctlContextApplier = (*sysctl.Sysctl)(nil)
+	_ TimeSync             = (*timesync.TimeSync)(nil)
+	_ PackageState         = (*pkgstate.Service)(nil)
 )
 
 // Register adds the four handlers to d. pkgCfg supplies the progress
@@ -92,6 +100,9 @@ func (SysctlHandler) Capability() config.Capability { return CapabilitySystem }
 // Validate implements actions.Handler: syntax, deny list and existence of
 // every key, value format.
 func (h SysctlHandler) Validate(env *agentv1.ActionEnvelope) error {
+	if h.Sysctl == nil {
+		return errors.New("sysctl handler is not configured")
+	}
 	switch op := env.GetSysctl().GetOp().(type) {
 	case *agentv1.SysctlAction_Get_:
 		return h.Sysctl.ValidateKeys(op.Get.GetKeys())
@@ -103,6 +114,12 @@ func (h SysctlHandler) Validate(env *agentv1.ActionEnvelope) error {
 
 // Execute implements actions.Handler.
 func (h SysctlHandler) Execute(ctx context.Context, env *agentv1.ActionEnvelope, progress actions.ProgressFunc) (*agentv1.ActionResult, error) {
+	if h.Sysctl == nil {
+		return nil, errors.New("sysctl handler is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -114,8 +131,14 @@ func (h SysctlHandler) Execute(ctx context.Context, env *agentv1.ActionEnvelope,
 	case *agentv1.SysctlAction_Get_:
 		values, err = h.Sysctl.Get(op.Get.GetKeys())
 	case *agentv1.SysctlAction_Apply_:
-		progress(fmt.Sprintf("applying %d kernel parameters", len(op.Apply.GetValues())), 0)
-		values, err = h.Sysctl.Apply(op.Apply.GetValues(), op.Apply.GetPersist())
+		if progress != nil {
+			progress(fmt.Sprintf("applying %d kernel parameters", len(op.Apply.GetValues())), 0)
+		}
+		if ac, ok := h.Sysctl.(sysctlContextApplier); ok {
+			values, err = ac.ApplyContext(ctx, op.Apply.GetValues(), op.Apply.GetPersist())
+		} else {
+			values, err = h.Sysctl.Apply(op.Apply.GetValues(), op.Apply.GetPersist())
+		}
 	default:
 		return nil, errors.New("sysctl action without operation")
 	}
@@ -143,9 +166,21 @@ func (TimeSyncHandler) Validate(env *agentv1.ActionEnvelope) error {
 
 // Execute implements actions.Handler.
 func (h TimeSyncHandler) Execute(ctx context.Context, _ *agentv1.ActionEnvelope, _ actions.ProgressFunc) (*agentv1.ActionResult, error) {
+	if h.TimeSync == nil {
+		return nil, errors.New("time sync handler is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	st, err := h.TimeSync.Status(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if st == nil {
+		return nil, errors.New("time sync returned empty status")
 	}
 	return statusResult(st), nil
 }
@@ -167,10 +202,24 @@ func (TimeSyncConfigureHandler) Validate(env *agentv1.ActionEnvelope) error {
 
 // Execute implements actions.Handler.
 func (h TimeSyncConfigureHandler) Execute(ctx context.Context, env *agentv1.ActionEnvelope, progress actions.ProgressFunc) (*agentv1.ActionResult, error) {
-	progress("configuring time servers", 0)
+	if h.TimeSync == nil {
+		return nil, errors.New("time sync handler is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if progress != nil {
+		progress("configuring time servers", 0)
+	}
 	st, err := h.TimeSync.Configure(ctx, env.GetTimeSyncConfigure().GetServers())
 	if err != nil {
 		return nil, err
+	}
+	if st == nil {
+		return nil, errors.New("time sync returned empty status")
 	}
 	return statusResult(st), nil
 }
@@ -195,6 +244,9 @@ func (PackageStateHandler) Capability() config.Capability { return config.Capabi
 
 // Validate implements actions.Handler.
 func (h PackageStateHandler) Validate(env *agentv1.ActionEnvelope) error {
+	if h.State == nil {
+		return errors.New("package state handler is not configured")
+	}
 	switch op := env.GetPackageState().GetOp().(type) {
 	case *agentv1.PackageStateAction_Query_:
 		return h.State.ValidateQuery(op.Query.GetNames())
@@ -207,6 +259,15 @@ func (h PackageStateHandler) Validate(env *agentv1.ActionEnvelope) error {
 
 // Execute implements actions.Handler.
 func (h PackageStateHandler) Execute(ctx context.Context, env *agentv1.ActionEnvelope, progress actions.ProgressFunc) (*agentv1.ActionResult, error) {
+	if h.State == nil {
+		return nil, errors.New("package state handler is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	switch op := env.GetPackageState().GetOp().(type) {
 	case *agentv1.PackageStateAction_Query_:
 		v, err := h.State.Query(ctx, op.Query.GetNames())
@@ -223,14 +284,23 @@ func (h PackageStateHandler) Execute(ctx context.Context, env *agentv1.ActionEnv
 }
 
 func (h PackageStateHandler) ensure(ctx context.Context, e *agentv1.PackageStateAction_Ensure, progress actions.ProgressFunc) (*agentv1.ActionResult, error) {
-	interval := h.Cfg.ProgressInterval()
-	if interval <= 0 {
-		interval = pkgmgr.DefaultConfig().ProgressInterval()
+	interval := pkgmgr.DefaultConfig().ProgressInterval()
+	if h.Cfg.ProgressIntervalMS > 0 && int64(h.Cfg.ProgressIntervalMS) <= int64(math.MaxInt64/time.Millisecond) {
+		interval = h.Cfg.ProgressInterval()
 	}
-	b := pkgmgr.NewLineBatcher(interval, progressMaxBytes, func(msg string) { progress(msg, 0) })
+	emit := func(msg string) {
+		if progress != nil {
+			progress(msg, 0)
+		}
+	}
+	b := pkgmgr.NewLineBatcher(interval, progressMaxBytes, emit)
+	defer b.Close()
 	rep, err := h.State.Ensure(ctx, e.GetInstall(), e.GetRemove(), e.GetTimeoutSeconds(), b.Add)
 	b.Close()
 	if rep == nil {
+		if err == nil {
+			return nil, errors.New("package state ensure returned empty report")
+		}
 		return nil, err
 	}
 	if err != nil && ctx.Err() != nil {
@@ -239,14 +309,28 @@ func (h PackageStateHandler) ensure(ctx context.Context, e *agentv1.PackageState
 	}
 	tail := rep.LogTail
 	if len(tail) > pkgmgr.MaxLogTail {
-		tail = tail[len(tail)-pkgmgr.MaxLogTail:]
+		start := len(tail) - pkgmgr.MaxLogTail
+		for start < len(tail) && !utf8.RuneStart(tail[start]) {
+			start++
+		}
+		tail = tail[start:]
 	}
 	p := &agentv1.UpgradeReport{
 		Upgraded: rep.Upgraded, Failed: rep.Failed, LogTail: tail,
-		RebootRequired: rep.RebootRequired, ExitCode: int32(rep.ExitCode),
+		RebootRequired: rep.RebootRequired, ExitCode: clampInt32(rep.ExitCode),
 	}
 	if err != nil {
 		p.Error = err.Error()
 	}
 	return &agentv1.ActionResult{Result: &agentv1.ActionResult_UpgradeReport{UpgradeReport: p}}, nil
+}
+
+func clampInt32(n int) int32 {
+	if n > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if n < math.MinInt32 {
+		return math.MinInt32
+	}
+	return int32(n)
 }

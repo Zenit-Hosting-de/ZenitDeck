@@ -1,6 +1,7 @@
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { create } from '@bufbuild/protobuf';
-import { createRouterTransport } from '@connectrpc/connect';
+import { timestampFromDate } from '@bufbuild/protobuf/wkt';
+import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { ZDialog, ZToast } from 'zenit-ui';
 import {
   JobEventKind,
@@ -51,15 +52,52 @@ describe('toAgentResultRows', () => {
       ['db-01', TEXTE.updates.agent.unbekannt, R.uebersprungen, 'not connected'],
     ]);
   });
+
+  it('falls back to serverId, omits percent on final jobs and formats lastMessage alone', () => {
+    const res = create(UpdateAgentsResponseSchema, {
+      version: '0.3.0',
+      targets: [
+        { serverId: 's1', serverName: '', currentVersion: '0.1.0', jobId: 'j1' },
+        { serverId: 's2', serverName: 'app-02', currentVersion: '0.1.0', jobId: 'j2' },
+        { serverId: 's3', serverName: 'app-03', currentVersion: '0.1.0', jobId: 'j3' },
+      ],
+    });
+    const jobs = new Map([
+      ['j1', testJob({ id: 'j1', state: JobState.SUCCEEDED, lastMessage: 'done', percent: 100 })],
+      ['j2', testJob({ id: 'j2', state: JobState.RUNNING, lastMessage: 'checking', percent: -1 })],
+      [
+        'j3',
+        testJob({
+          id: 'j3',
+          state: JobState.QUEUED,
+          runAt: timestampFromDate(new Date(Date.now() + 3_600_000)),
+        }),
+      ],
+    ]);
+    const rows = toAgentResultRows(res, jobs, 'de-DE');
+    expect(rows.map((r) => [r.name, r.state.text, r.message])).toEqual([
+      ['s1', Z.erfolgreich, 'done'],
+      ['app-02', Z.laeuft, 'checking'],
+      ['app-03', Z.geplant, ''],
+    ]);
+  });
 });
 
-async function setup(res: UpdateAgentsResponse, statusPollMs = 0) {
+async function setup(
+  res: UpdateAgentsResponse,
+  statusPollMs = 0,
+  options: { failGetJob?: boolean } = {},
+) {
   const states = new Map<string, JobState>();
+  let failGetJob = options.failGetJob ?? false;
   let getJobCalls = 0;
   const transport = createRouterTransport((router) =>
     router.service(UpdateService, {
       getJob: (req) => {
         getJobCalls++;
+        if (failGetJob) {
+          throw new ConnectError('down', Code.Unavailable);
+        }
         return {
           job: testJob({
             id: req.jobId,
@@ -99,6 +137,7 @@ async function setup(res: UpdateAgentsResponse, statusPollMs = 0) {
     states,
     finished,
     getJobCalls: () => getJobCalls,
+    setFailGetJob: (v: boolean) => (failGetJob = v),
   };
 }
 
@@ -195,5 +234,24 @@ describe('AgentUpdateResults', () => {
         delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
       }
     }
+  });
+
+  it('keeps the last known job state when polling fails and emits closed', async () => {
+    const { fixture, el, setFailGetJob } = await setup(response(['j1']));
+    const closed = vi.fn();
+    fixture.componentInstance.closed.subscribe(closed);
+    setFailGetJob(true);
+    await fixture.componentInstance.poll();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="agent-result-row"]')?.textContent).toContain(Z.laeuft);
+
+    el.querySelector<HTMLButtonElement>(`button[aria-label="${R.schliessen}"]`)!.click();
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not poll or emit finished when every target was skipped', async () => {
+    const { getJobCalls, finished } = await setup(response([]));
+    expect(getJobCalls()).toBe(0);
+    expect(finished).not.toHaveBeenCalled();
   });
 });

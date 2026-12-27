@@ -26,6 +26,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/firewall"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
@@ -100,7 +101,12 @@ func NewService(pool *pgxpool.Pool, m *firewall.Manager, store Store, al Auditor
 		log = slog.Default()
 	}
 	return &Service{m: m, store: store, audit: al, opts: opts, log: log, now: time.Now,
-		inTx: func(ctx context.Context, fn func(pgx.Tx) error) error { return pgx.BeginFunc(ctx, pool, fn) }}, nil
+		inTx: func(ctx context.Context, fn func(pgx.Tx) error) error {
+			if pool == nil {
+				return errors.New("firewallapi: pool is nil")
+			}
+			return pgx.BeginFunc(ctx, pool, fn)
+		}}, nil
 }
 
 var (
@@ -125,7 +131,7 @@ func (s *Service) GetFirewall(ctx context.Context, req *connect.Request[apiv1.Ge
 	out := &apiv1.GetFirewallResponse{ServerId: id.String(), Connected: o.Connected, KubernetesNode: o.Kubernetes,
 		Warnings: warningsToProto(o.Warnings)}
 	if o.Err != nil {
-		out.ObserveError = o.Err.Error()
+		out.ObserveError = textutil.Clean(o.Err.Error(), 512)
 	} else {
 		st := o.State
 		out.Backend, out.Active, out.Managed = st.Backend, st.Active, st.Managed != nil
@@ -185,6 +191,9 @@ func (s *Service) ApplyFirewall(ctx context.Context, req *connect.Request[apiv1.
 	entry := actorEntry(ctx, p, "firewall.apply", "server", id.String())
 	entry.Details["force"] = m.GetForce()
 	entry.Details["confirm_name"] = m.GetConfirmName()
+	if p.Role < auth.RoleOperator {
+		return nil, s.deny(ctx, entry, connect.CodePermissionDenied, "operator role required")
+	}
 	srv, err := s.server(ctx, id)
 	if err != nil {
 		return nil, s.fail(ctx, entry, err)
@@ -235,9 +244,9 @@ func (s *Service) start(ctx context.Context, p auth.Principal, entry audit.Entry
 		case !force:
 			return started{}, s.deny(ctx, entry, connect.CodeFailedPrecondition,
 				fmt.Sprintf("the ruleset may lock out SSH, the panel connection or Kubernetes (%d warnings): force, confirm_name and a fresh second factor are required", len(plan.Warnings)))
-		case confirmName != srv.Name:
+		case srv.Name == "" || confirmName != srv.Name:
 			return started{}, s.deny(ctx, entry, connect.CodeFailedPrecondition, "confirm_name does not match the server name")
-		case !p.FreshMFA(s.now(), s.opts.FreshMFAWindow):
+		case !freshMFACtx(ctx, p, s.now(), s.opts.FreshMFAWindow):
 			return started{}, s.deny(ctx, entry, connect.CodePermissionDenied, auth.FreshMFAMessage)
 		}
 	}
@@ -321,6 +330,9 @@ func (s *Service) RollbackFirewall(ctx context.Context, req *connect.Request[api
 	p := principal(ctx)
 	entry := actorEntry(ctx, p, "firewall.rollback", "server", serverID.String())
 	entry.Details["apply_id"] = applyID.String()
+	if p.Role < auth.RoleOperator {
+		return nil, s.deny(ctx, entry, connect.CodePermissionDenied, "operator role required")
+	}
 	srv, err := s.server(ctx, serverID)
 	if err != nil {
 		return nil, s.fail(ctx, entry, err)
@@ -365,7 +377,7 @@ func (s *Service) RollbackFirewall(ctx context.Context, req *connect.Request[api
 			prev, err = s.m.Normalize(prev)
 		}
 		if err != nil {
-			return nil, s.deny(ctx, entry, connect.CodeFailedPrecondition, "the previous ruleset cannot be applied again: "+err.Error())
+			return nil, s.deny(ctx, entry, connect.CodeFailedPrecondition, textutil.Clean("the previous ruleset cannot be applied again: "+err.Error(), 512))
 		}
 		res, err := s.start(ctx, p, entry, srv, prev, "", s.m.Config().DefaultRollbackAfter.Duration, m.GetForce(), m.GetConfirmName(), "", rec.ID)
 		if err != nil {
@@ -419,6 +431,9 @@ func (s *Service) CreateTemplate(ctx context.Context, req *connect.Request[apiv1
 	p := principal(ctx)
 	entry := actorEntry(ctx, p, "firewall.template.create", "firewall_template", "")
 	entry.Details["name"] = m.GetName()
+	if p.Role < auth.RoleOperator {
+		return nil, s.deny(ctx, entry, connect.CodePermissionDenied, "operator role required")
+	}
 	rs, err := s.templateInput(m.GetName(), m.GetDescription(), m.GetRuleset())
 	if err != nil {
 		return nil, s.fail(ctx, entry, err)
@@ -463,6 +478,9 @@ func (s *Service) UpdateTemplate(ctx context.Context, req *connect.Request[apiv1
 	p := principal(ctx)
 	entry := actorEntry(ctx, p, "firewall.template.update", "firewall_template", id.String())
 	entry.Details["name"] = m.GetName()
+	if p.Role < auth.RoleOperator {
+		return nil, s.deny(ctx, entry, connect.CodePermissionDenied, "operator role required")
+	}
 	rs, err := s.templateInput(m.GetName(), m.GetDescription(), m.GetRuleset())
 	if err != nil {
 		return nil, s.fail(ctx, entry, err)
@@ -502,6 +520,9 @@ func (s *Service) DeleteTemplate(ctx context.Context, req *connect.Request[apiv1
 	}
 	p := principal(ctx)
 	entry := actorEntry(ctx, p, "firewall.template.delete", "firewall_template", id.String())
+	if p.Role < auth.RoleOperator {
+		return nil, s.deny(ctx, entry, connect.CodePermissionDenied, "operator role required")
+	}
 	err = s.inTx(ctx, func(tx pgx.Tx) error {
 		old, err := sqlc.New(tx).DeleteFirewallTemplate(ctx, id)
 		if err != nil {
@@ -581,7 +602,7 @@ func (s *Service) fail(ctx context.Context, e audit.Entry, err error) error {
 	if errors.As(err, &cerr) {
 		msg = cerr.Message()
 	}
-	e.Result, e.Error = audit.ResultError, msg
+	e.Result, e.Error = audit.ResultError, textutil.Clean(msg, 1000)
 	if aerr := s.audit.Write(ctx, e); aerr != nil {
 		s.log.Error("audit failed request", "action", e.Action, "err", aerr)
 	}
@@ -590,11 +611,21 @@ func (s *Service) fail(ctx context.Context, e audit.Entry, err error) error {
 
 // deny audits a refused request (result denied).
 func (s *Service) deny(ctx context.Context, e audit.Entry, code connect.Code, msg string) error {
+	msg = textutil.Clean(msg, 1000)
 	e.Result, e.Error = audit.ResultDenied, msg
 	if aerr := s.audit.Write(ctx, e); aerr != nil {
 		s.log.Error("audit denied request", "action", e.Action, "err", aerr)
 	}
 	return connect.NewError(code, errors.New(msg))
+}
+
+// freshMFACtx checks Principal.FreshMFA and additionally rejects non-dangerous
+// API tokens even if a caller constructed a principal with a recent MFAAt.
+func freshMFACtx(ctx context.Context, p auth.Principal, now time.Time, window time.Duration) bool {
+	if tok, ok := auth.APITokenFrom(ctx); ok && !tok.Dangerous {
+		return false
+	}
+	return p.FreshMFA(now, window)
 }
 
 func (s *Service) internal(what string, err error) error {
