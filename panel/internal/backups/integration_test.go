@@ -141,7 +141,7 @@ func TestIntegrationBackups(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	admin := Actor{Name: "admin"}
+	admin := Actor{Name: "admin", IsAdmin: true, FreshMFA: true}
 
 	// Targets: credentials are sealed, never returned.
 	const secret = "TOP-SECRET-KEY-123"
@@ -219,9 +219,25 @@ func TestIntegrationBackups(t *testing.T) {
 	if !job.PasswordSet["pg"] {
 		t.Fatal("password dropped on update")
 	}
-	// Pointing the stored password at another host needs the password again.
+	// Pointing the stored password at another host or database name needs
+	// admin+fresh MFA and the password again.
+	operator := Actor{Name: "op"}
+	inName := in
+	inName.Sources = []Source{in.Sources[0], {Label: "pg", Database: &DatabaseSource{Kind: DBPostgres, Name: "other", Username: "backup"}}}
+	if _, err := svc.UpdateJob(ctx, job.ID, job.Version, inName, operator); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("operator db name change: %v", err)
+	}
+	if _, err := svc.UpdateJob(ctx, job.ID, job.Version, inName, Actor{Name: "admin", IsAdmin: true}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("admin without fresh MFA db name change: %v", err)
+	}
+	if _, err := svc.UpdateJob(ctx, job.ID, job.Version, inName, admin); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("db name change without password: %v", err)
+	}
 	in3 := in
 	in3.Sources = []Source{in.Sources[0], {Label: "pg", Database: &DatabaseSource{Kind: DBPostgres, Name: "app", Host: "attacker.example", Username: "backup"}}}
+	if _, err := svc.UpdateJob(ctx, job.ID, job.Version, in3, operator); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("operator host change: %v", err)
+	}
 	if _, err := svc.UpdateJob(ctx, job.ID, job.Version, in3, admin); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("host change without password: %v", err)
 	}
@@ -288,6 +304,12 @@ func TestIntegrationBackups(t *testing.T) {
 	if len(rr) != 1 || strings.Contains(string(rr[0].Params), dbPassword) {
 		t.Fatalf("restore runs = %+v", rr)
 	}
+	// Operator cannot redirect a queued restore by changing job DB settings/password.
+	inRedirect := in
+	inRedirect.Sources = []Source{in.Sources[0], {Label: "pg", Database: &DatabaseSource{Kind: DBPostgres, Name: "app", Host: "evil.example", Username: "backup", Password: "x"}}}
+	if _, err := svc.UpdateJob(ctx, job.ID, job.Version, inRedirect, operator); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("operator redirecting queued restore: %v", err)
+	}
 	if _, err := svc.Execute(ctx, rr[0].ID, "", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -325,6 +347,26 @@ func TestIntegrationBackups(t *testing.T) {
 	}
 	if e := pub.events[len(pub.events)-1]; e.kind != EventBackupFailed || !strings.Contains(e.message, "s3 unreachable") {
 		t.Fatalf("event = %+v", e)
+	}
+	// Canceled run records StatusCanceled and emits no failure alert.
+	eventsBeforeCancel := len(pub.events)
+	cancelRuns, err := svc.RunJob(ctx, cj.ID, admin)
+	if err != nil || len(cancelRuns) != 1 {
+		t.Fatalf("RunJob for cancel: %v %v", cancelRuns, err)
+	}
+	agent.failRun = context.Canceled
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	st, err := svc.Execute(cctx, cancelRuns[0].ID, "", nil)
+	if st != StatusCanceled || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Execute = %q, %v", st, err)
+	}
+	canceledRun, err := svc.GetRun(ctx, cancelRuns[0].ID)
+	if err != nil || canceledRun.Status != StatusCanceled {
+		t.Fatalf("canceled run = %+v %v", canceledRun, err)
+	}
+	if len(pub.events) != eventsBeforeCancel {
+		t.Fatalf("canceled run emitted alert: %+v", pub.events[eventsBeforeCancel:])
 	}
 	if _, err := svc.ListSnapshots(ctx, cj.ID, uuid.Nil, 0, admin); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("cluster snapshots without server: %v", err)

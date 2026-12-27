@@ -105,8 +105,16 @@ func (g *GatewayAgent) Do(ctx context.Context, c Call, a *agentv1.GameserverActi
 	return res, nil
 }
 
-// truncate shortens s to at most n bytes on a rune boundary.
+func stripNUL(s string) string {
+	if strings.IndexByte(s, 0) < 0 {
+		return s
+	}
+	return strings.ReplaceAll(s, "\x00", "")
+}
+
+// truncate shortens s to at most n bytes on a rune boundary without NUL bytes.
 func truncate(s string, n int) string {
+	s = stripNUL(s)
 	if len(s) <= n {
 		return s
 	}

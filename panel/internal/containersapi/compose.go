@@ -29,7 +29,7 @@ func (s *Service) auditHook(ctx context.Context, e *audit.Entry) func(tx pgx.Tx,
 		e.Details["name"] = st.Name
 		e.Details["version"] = st.Version
 		e.Result = audit.ResultOK
-		return s.o.Audit.WriteTx(ctx, tx, *e)
+		return s.o.Audit.WriteTx(ctx, tx, cleanAuditEntry(*e))
 	}
 }
 

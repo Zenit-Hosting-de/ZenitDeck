@@ -3,6 +3,8 @@ package provisioning
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -10,7 +12,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clustertypes/kubedist"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/testpg"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -314,4 +318,129 @@ func TestGatewayAgent(t *testing.T) {
 	if !NewGatewayAgent(&fakeExecutor{connected: true}).Connected(sid) {
 		t.Fatal("connected")
 	}
+}
+
+func TestIntegrationRecoverOrphaned(t *testing.T) {
+	pool := testpg.Pool(t, testpg.AllowOutOfOrder())
+	ctx := context.Background()
+	m := &Manager{
+		cfg: DefaultConfig(),
+		d:   Deps{Pool: pool, Log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		q:   sqlc.New(pool),
+		now: time.Now,
+	}
+
+	mkCluster := func(name, state, errMsg string) uuid.UUID {
+		t.Helper()
+		id, _ := uuid.NewV7()
+		if _, err := pool.Exec(ctx, `INSERT INTO k8s_clusters (id, name, origin, distribution, version, agent_mode, status) VALUES ($1, $2, 'provisioned', 'k3s', 'v1.31.1+k3s1', 'full', 'pending')`, id, name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO k8s_provisioning (cluster_id, distribution, spec, state, error) VALUES ($1, 'k3s', '{}', $2, $3)`, id, state, errMsg); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	mkJob := func(state, errMsg string) uuid.UUID {
+		t.Helper()
+		id, _ := uuid.NewV7()
+		if _, err := pool.Exec(ctx, `INSERT INTO jobs (id, kind, state, error) VALUES ($1, 'k8s.provision', $2, $3)`, id, state, errMsg); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	mkRun := func(cid uuid.UUID, name, op, status string, jobID uuid.NullUUID, secrets []byte) uuid.UUID {
+		t.Helper()
+		id, _ := uuid.NewV7()
+		if _, err := pool.Exec(ctx, `INSERT INTO k8s_provisioning_runs (id, cluster_id, cluster_name, distribution, operation, status, plan, secrets_enc, job_id, expires_at)
+			VALUES ($1, $2, $3, 'k3s', $4, $5, '{}', $6, $7, now() + interval '1 hour')`, id, cid, name, op, status, secrets, jobID); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	// 1. upgrading + running run whose job failed (+ open step + secrets_enc).
+	c1 := mkCluster("c1", StateUpgrading, "")
+	j1 := mkJob("failed", "lease expired")
+	r1 := mkRun(c1, "c1", "upgrade", RunRunning, uuid.NullUUID{UUID: j1, Valid: true}, []byte("secret"))
+	if _, err := pool.Exec(ctx, `INSERT INTO k8s_provisioning_steps (run_id, idx, batch, kind, name, status) VALUES ($1, 0, 0, 'agent', 's0', 'running')`, r1); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. provisioning + queued run whose job was canceled.
+	c2 := mkCluster("c2", StateProvisioning, "")
+	j2 := mkJob("canceled", "")
+	r2 := mkRun(c2, "c2", "create", RunQueued, uuid.NullUUID{UUID: j2, Valid: true}, []byte("secret"))
+
+	// 3. restoring + running run whose job row was removed.
+	c3 := mkCluster("c3", StateRestoring, "")
+	r3 := mkRun(c3, "c3", "restore", RunRunning, uuid.NullUUID{UUID: uuid.New(), Valid: true}, nil)
+
+	// 4. changing + running run with NULL job_id.
+	c4 := mkCluster("c4", StateChanging, "")
+	r4 := mkRun(c4, "c4", "join", RunRunning, uuid.NullUUID{}, nil)
+
+	// 5. upgrading + no active run + latest run succeeded -> active, empty error.
+	c5 := mkCluster("c5", StateUpgrading, "stale error")
+	mkRun(c5, "c5", "upgrade", RunSucceeded, uuid.NullUUID{}, nil)
+
+	// 6. changing + no active run + already failed run (legacy orphan) -> active.
+	c6 := mkCluster("c6", StateChanging, "")
+	mkRun(c6, "c6", "remove", RunFailed, uuid.NullUUID{}, nil)
+
+	// 7. provisioning + running run whose job is still running -> untouched.
+	c7 := mkCluster("c7", StateProvisioning, "")
+	j7 := mkJob("running", "")
+	r7 := mkRun(c7, "c7", "create", RunRunning, uuid.NullUUID{UUID: j7, Valid: true}, []byte("keep"))
+
+	runs, clusters, err := m.recoverOrphaned(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runs != 4 || clusters != 6 {
+		t.Fatalf("recovered runs=%d clusters=%d, want 4, 6", runs, clusters)
+	}
+
+	checkRun := func(id uuid.UUID, wantStatus, wantErrSub string, wantNilSecrets bool) {
+		t.Helper()
+		var st, em string
+		var sec []byte
+		if err := pool.QueryRow(ctx, `SELECT status, error, secrets_enc FROM k8s_provisioning_runs WHERE id = $1`, id).Scan(&st, &em, &sec); err != nil {
+			t.Fatal(err)
+		}
+		if st != wantStatus || (wantErrSub != "" && !strings.Contains(em, wantErrSub)) || (wantNilSecrets && sec != nil) || (!wantNilSecrets && sec == nil) {
+			t.Fatalf("run %s: status=%s err=%q sec=%v", id, st, em, sec)
+		}
+	}
+	checkRun(r1, RunFailed, "lease expired", true)
+	checkRun(r2, RunCanceled, "job canceled", true)
+	checkRun(r3, RunFailed, "missing or removed", true)
+	checkRun(r4, RunFailed, "missing or removed", true)
+	checkRun(r7, RunRunning, "", false)
+
+	var stepStatus string
+	if err := pool.QueryRow(ctx, `SELECT status FROM k8s_provisioning_steps WHERE run_id = $1 AND idx = 0`, r1).Scan(&stepStatus); err != nil {
+		t.Fatal(err)
+	}
+	if stepStatus != StepSkipped {
+		t.Fatalf("step status = %s, want skipped", stepStatus)
+	}
+
+	checkCluster := func(id uuid.UUID, wantState string, wantEmptyErr bool) {
+		t.Helper()
+		var st, em string
+		if err := pool.QueryRow(ctx, `SELECT state, error FROM k8s_provisioning WHERE cluster_id = $1`, id).Scan(&st, &em); err != nil {
+			t.Fatal(err)
+		}
+		if st != wantState || (wantEmptyErr && em != "") || (!wantEmptyErr && em == "") {
+			t.Fatalf("cluster %s: state=%s err=%q", id, st, em)
+		}
+	}
+	checkCluster(c1, StateActive, false)
+	checkCluster(c2, StateFailed, false)
+	checkCluster(c3, StateFailed, false)
+	checkCluster(c4, StateActive, false)
+	checkCluster(c5, StateActive, true)
+	checkCluster(c6, StateActive, false)
+	checkCluster(c7, StateProvisioning, true)
 }

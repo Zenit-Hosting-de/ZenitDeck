@@ -13,18 +13,25 @@ func TestClientIPMiddleware(t *testing.T) {
 		name    string
 		trusted []string
 		remote  string
-		xff     string
+		xffs    []string
 		want    string
 	}{
-		{"direct", nil, "1.2.3.4:5000", "", "1.2.3.4"},
-		{"untrusted proxy ignored", nil, "1.2.3.4:5000", "9.9.9.9", "1.2.3.4"},
-		{"trusted proxy", []string{"10.0.0.1"}, "10.0.0.1:5000", "9.9.9.9", "9.9.9.9"},
-		{"spoofed left entry", []string{"10.0.0.0/8"}, "10.0.0.1:5000", "6.6.6.6, 9.9.9.9, 10.0.0.2", "9.9.9.9"},
-		{"ipv6 proxy range", []string{"2001:db8::/32"}, "[2001:db8::1]:5000", "2001:db8:1::5, 9.9.9.9", "9.9.9.9"},
-		{"mapped peer matches ipv4 entry", []string{"10.0.0.1"}, "[::ffff:10.0.0.1]:5000", "9.9.9.9", "9.9.9.9"},
-		{"mapped peer reported as ipv4", nil, "[::ffff:1.2.3.4]:5000", "", "1.2.3.4"},
-		{"garbage xff stops walk", []string{"10.0.0.1"}, "10.0.0.1:5000", "9.9.9.9, junk", "10.0.0.1"},
-		{"invalid entry trusts nobody", []string{"10.0.0.300"}, "10.0.0.1:5000", "9.9.9.9", "10.0.0.1"},
+		{"direct", nil, "1.2.3.4:5000", nil, "1.2.3.4"},
+		{"untrusted proxy ignored", nil, "1.2.3.4:5000", []string{"9.9.9.9"}, "1.2.3.4"},
+		{"untrusted proxy ignores multiple headers", nil, "1.2.3.4:5000", []string{"6.6.6.6", "9.9.9.9"}, "1.2.3.4"},
+		{"trusted proxy", []string{"10.0.0.1"}, "10.0.0.1:5000", []string{"9.9.9.9"}, "9.9.9.9"},
+		{"spoofed left entry", []string{"10.0.0.0/8"}, "10.0.0.1:5000", []string{"6.6.6.6, 9.9.9.9, 10.0.0.2"}, "9.9.9.9"},
+		{"spoofed first header overridden by second header", []string{"10.0.0.1"}, "10.0.0.1:5000", []string{"6.6.6.6", "9.9.9.9"}, "9.9.9.9"},
+		{"multi-hop trusted proxy chain across headers", []string{"10.0.0.0/8"}, "10.0.0.1:5000", []string{"6.6.6.6", "9.9.9.9", "10.0.0.2"}, "9.9.9.9"},
+		{"multi-hop mixed comma and separate headers", []string{"10.0.0.0/8"}, "10.0.0.1:5000", []string{"6.6.6.6, 9.9.9.9", "10.0.0.2, 10.0.0.3"}, "9.9.9.9"},
+		{"invalid token in second header stops walk", []string{"10.0.0.1"}, "10.0.0.1:5000", []string{"9.9.9.9", "junk"}, "10.0.0.1"},
+		{"empty second header stops walk", []string{"10.0.0.1"}, "10.0.0.1:5000", []string{"9.9.9.9", ""}, "10.0.0.1"},
+		{"invalid token in earlier header stops walk at trusted hop", []string{"10.0.0.0/8"}, "10.0.0.1:5000", []string{"9.9.9.9, junk", "10.0.0.2"}, "10.0.0.2"},
+		{"ipv6 proxy range", []string{"2001:db8::/32"}, "[2001:db8::1]:5000", []string{"2001:db8:1::5, 9.9.9.9"}, "9.9.9.9"},
+		{"mapped peer matches ipv4 entry", []string{"10.0.0.1"}, "[::ffff:10.0.0.1]:5000", []string{"9.9.9.9"}, "9.9.9.9"},
+		{"mapped peer reported as ipv4", nil, "[::ffff:1.2.3.4]:5000", nil, "1.2.3.4"},
+		{"garbage xff stops walk", []string{"10.0.0.1"}, "10.0.0.1:5000", []string{"9.9.9.9, junk"}, "10.0.0.1"},
+		{"invalid entry trusts nobody", []string{"10.0.0.300"}, "10.0.0.1:5000", []string{"9.9.9.9"}, "10.0.0.1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -34,8 +41,8 @@ func TestClientIPMiddleware(t *testing.T) {
 			}))
 			r := httptest.NewRequest(http.MethodGet, "/", nil)
 			r.RemoteAddr = tt.remote
-			if tt.xff != "" {
-				r.Header.Set("X-Forwarded-For", tt.xff)
+			for _, xff := range tt.xffs {
+				r.Header.Add("X-Forwarded-For", xff)
 			}
 			h.ServeHTTP(httptest.NewRecorder(), r)
 			if got != tt.want {

@@ -15,6 +15,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/drift"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/firewall"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/rollout"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // PlannedStep is a step rendered for one server.
@@ -164,6 +165,11 @@ func (p *Planner) Build(ctx context.Context, d Definition, paramsJSON []byte, t 
 	if err := t.Validate(rollout.Config{MaxServers: p.MaxServers}); err != nil {
 		return nil, Plan{}, invalidf("target: %v", err)
 	}
+	for k, v := range t.Labels {
+		if !textutil.IsClean(k) || !textutil.IsClean(v) {
+			return nil, Plan{}, invalidf("target label must be valid UTF-8 without NUL characters")
+		}
+	}
 	// Render every step once (parameters are global); conditions are per server.
 	rendered := make([]Rendered, len(d.Steps))
 	var plan Plan
@@ -206,7 +212,7 @@ func (p *Planner) Build(ctx context.Context, d Definition, paramsJSON []byte, t 
 	}
 	unknownFacts := 0
 	for _, c := range cands {
-		ps := PlannedServer{ServerID: c.id, ServerName: c.name, Steps: []PlannedStep{}}
+		ps := PlannedServer{ServerID: c.id, ServerName: textutil.Clean(c.name, 0), Steps: []PlannedStep{}}
 		srv, err := p.Store.GetServer(ctx, c.id)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, Plan{}, err

@@ -383,11 +383,15 @@ func (q *fakeQueue) Watch(_ context.Context, _ uuid.UUID, after int64, send func
 type fakeAudit struct {
 	mu      sync.Mutex
 	entries []audit.Entry
+	err     error
 }
 
 func (a *fakeAudit) Write(_ context.Context, e audit.Entry) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.err != nil {
+		return a.err
+	}
 	a.entries = append(a.entries, e)
 	return nil
 }

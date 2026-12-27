@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -52,6 +53,30 @@ func TestBackupEventSourcePublish(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBackupEventSourceSanitizesNULAndControlChars(t *testing.T) {
+	srv := uuid.New()
+	s := NewBackupEventSource(nil, 2)
+	s.Publish(srv, KindBackupFailed, "bad\x00msg\nline\xff", map[string]string{
+		"job\x00name": "db\x00main\xff",
+		"\x00":        "ignored",
+		"\xffbad":     "ignored",
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.Run(ctx)
+	select {
+	case ev := <-s.Events():
+		if strings.ContainsRune(ev.Message, 0) || strings.ContainsRune(ev.Message, '\n') || !utf8.ValidString(ev.Message) || ev.Message != "badmsg line\uFFFD" {
+			t.Fatalf("message = %q", ev.Message)
+		}
+		if len(ev.Attributes) != 1 || ev.Attributes["jobname"] != "dbmain\uFFFD" {
+			t.Fatalf("attrs = %+v", ev.Attributes)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no event")
 	}
 }
 

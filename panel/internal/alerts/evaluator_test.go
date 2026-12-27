@@ -682,6 +682,113 @@ func TestFingerprintStable(t *testing.T) {
 	}
 }
 
+func TestHandleEventPreservesAttributesAndFingerprints(t *testing.T) {
+	e := newEnv(t)
+	e.f.addRule(t, Rule{
+		Name: "backup-failed", Scope: Scope{All: true}, Enabled: true, ChannelIDs: []uuid.UUID{e.ch},
+		Condition: Condition{AgentEvent: &AgentEventCondition{Kind: KindBackupFailed}},
+	})
+	e.f.addRule(t, Rule{
+		Name: "restart-loop", Scope: Scope{All: true}, Enabled: true, ChannelIDs: []uuid.UUID{e.ch},
+		Condition: Condition{AgentEvent: &AgentEventCondition{Kind: KindContainerRestartLoop}},
+	})
+	e.f.addRule(t, Rule{
+		Name: "reboot", Scope: Scope{All: true}, Enabled: true, ChannelIDs: []uuid.UUID{e.ch},
+		Condition: Condition{AgentEvent: &AgentEventCondition{Kind: EventRebootRequired}},
+	})
+	e.f.addRule(t, Rule{
+		Name: "units", Scope: Scope{All: true}, Enabled: true, ChannelIDs: []uuid.UUID{e.ch},
+		Condition: Condition{UnitFailed: &UnitFailedCondition{Patterns: []string{"nginx.service"}}},
+	})
+	e.tick()
+
+	// Two distinct backup jobs must not collide; repeated failure of same job
+	// with a new run_id deduplicates and preserves the latest attributes.
+	if err := e.ev.HandleEvent(context.Background(), AgentEvent{
+		ServerID: e.server, Kind: KindBackupFailed, Message: "job1\x00failed",
+		Attributes: map[string]string{"job_id": "j1", "job_name": "app\x00db", "run_id": "r1", "trigger": "schedule"},
+		Time:       e.clock.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ev.HandleEvent(context.Background(), AgentEvent{
+		ServerID: e.server, Kind: KindBackupFailed, Message: "job1 again",
+		Attributes: map[string]string{"job_id": "j1", "job_name": "appdb", "run_id": "r2", "trigger": "manual"},
+		Time:       e.clock.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ev.HandleEvent(context.Background(), AgentEvent{
+		ServerID: e.server, Kind: KindBackupFailed, Message: "job2 failed",
+		Attributes: map[string]string{"job_id": "j2", "job_name": "files", "run_id": "r3"},
+		Time:       e.clock.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Two distinct containers must not collide; repeated loop with new restarts deduplicates.
+	e.event(e.server, KindContainerRestartLoop, map[string]string{"container_id": "c1", "container_name": "web", "restarts": "5"})
+	e.event(e.server, KindContainerRestartLoop, map[string]string{"container_id": "c1", "container_name": "web-new", "restarts": "6"})
+	e.event(e.server, KindContainerRestartLoop, map[string]string{"container_id": "c2", "container_name": "api", "restarts": "5"})
+
+	// Reboot required stays a single alert per server across reason changes.
+	e.event(e.server, EventRebootRequired, map[string]string{"reasons": "kernel"})
+	e.event(e.server, EventRebootRequired, map[string]string{"reasons": "kernel,libc"})
+
+	// Unit failed preserves extra attributes alongside unit and message.
+	e.event(e.server, EventUnitFailed, map[string]string{"unit": "nginx.service", "extra": "val\x00"})
+
+	alerts := e.f.alertsList()
+	if len(alerts) != 6 {
+		t.Fatalf("alerts = %d, want 6 (%+v)", len(alerts), alerts)
+	}
+	byKey := map[string]sqlc.Alert{}
+	for _, a := range alerts {
+		switch {
+		case detail(&a, "job_id") != "":
+			byKey["job:"+detail(&a, "job_id")] = a
+		case detail(&a, "container_id") != "":
+			byKey["c:"+detail(&a, "container_id")] = a
+		case detail(&a, "reasons") != "":
+			byKey["reboot"] = a
+		case detail(&a, "unit") != "":
+			byKey["unit"] = a
+		}
+	}
+	if a := byKey["job:j1"]; a.Value != 2 || detail(&a, "run_id") != "r2" || detail(&a, "job_name") != "appdb" {
+		t.Fatalf("job j1 alert = %+v details=%s", a, a.Details)
+	}
+	if a := byKey["job:j2"]; a.Value != 1 || detail(&a, "job_name") != "files" {
+		t.Fatalf("job j2 alert = %+v details=%s", a, a.Details)
+	}
+	if a := byKey["c:c1"]; a.Value != 2 || detail(&a, "restarts") != "6" || detail(&a, "container_name") != "web-new" {
+		t.Fatalf("container c1 alert = %+v details=%s", a, a.Details)
+	}
+	if a := byKey["c:c2"]; a.Value != 1 || detail(&a, "container_name") != "api" {
+		t.Fatalf("container c2 alert = %+v details=%s", a, a.Details)
+	}
+	if a := byKey["reboot"]; a.Value != 2 || detail(&a, "reasons") != "kernel,libc" {
+		t.Fatalf("reboot alert = %+v details=%s", a, a.Details)
+	}
+	if a := byKey["unit"]; detail(&a, "extra") != "val" || detail(&a, "unit") != "nginx.service" {
+		t.Fatalf("unit alert = %+v details=%s", a, a.Details)
+	}
+}
+
+func TestEventFingerprintKeyDeterministic(t *testing.T) {
+	a := eventFingerprintKey(map[string]string{"b": "2", "a": "1", "run_id": "x", "message": "m1"})
+	b := eventFingerprintKey(map[string]string{"a": "1", "b": "2", "run_id": "y", "message": "m2"})
+	if a != b || a == "" {
+		t.Fatalf("expected equal keys: %q vs %q", a, b)
+	}
+	if eventFingerprintKey(map[string]string{"ab": "c"}) == eventFingerprintKey(map[string]string{"a": "bc"}) {
+		t.Fatal("ambiguous key/value boundary collision")
+	}
+	if eventFingerprintKey(map[string]string{"job_name": "a"}) == eventFingerprintKey(map[string]string{"job_name": "b"}) {
+		t.Fatal("job_name fallback should discriminate when job_id is absent")
+	}
+}
+
 // TestEvaluatorMetrics checks the evaluation counters, the time of the last
 // successful evaluation and the open alerts gauge.
 func TestEvaluatorMetrics(t *testing.T) {

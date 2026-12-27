@@ -36,6 +36,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/containers"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
 	"github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1/apiv1connect"
@@ -221,8 +222,19 @@ func (s *Service) ok(ctx context.Context, e audit.Entry) {
 	s.write(ctx, e)
 }
 
+func cleanAuditEntry(e audit.Entry) audit.Entry {
+	e.Actor = textutil.Clean(e.Actor, audit.MaxFieldLen)
+	e.IP = textutil.Clean(e.IP, audit.MaxFieldLen)
+	e.Action = textutil.Clean(e.Action, audit.MaxFieldLen)
+	e.TargetKind = textutil.Clean(e.TargetKind, audit.MaxFieldLen)
+	e.TargetID = textutil.Clean(e.TargetID, audit.MaxFieldLen)
+	e.Error = textutil.Clean(e.Error, audit.MaxErrorLen)
+	e.Details = textutil.CleanMap(e.Details, audit.MaxDetailValueLen)
+	return e
+}
+
 func (s *Service) write(ctx context.Context, e audit.Entry) {
-	if err := s.o.Audit.Write(ctx, e); err != nil {
+	if err := s.o.Audit.Write(ctx, cleanAuditEntry(e)); err != nil {
 		s.o.Log.Error("audit failed", "action", e.Action, "err", err)
 	}
 }

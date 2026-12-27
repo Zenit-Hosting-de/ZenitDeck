@@ -376,6 +376,35 @@ func (s *Service) GetJob(ctx context.Context, req *connect.Request[apiv1.GetJobR
 	return connect.NewResponse(&apiv1.GetJobResponse{Job: jobToProto(rec)}), nil
 }
 
+// operatorCancelableKinds lists job kinds an operator may cancel without admin
+// privileges and a fresh second factor. Every other kind (including reboots,
+// agent updates, provisioning, restores, compose deploys, firewall applies,
+// playbooks, rollouts, uninstalls, SSH key syncs, and unknown future kinds)
+// requires RoleAdmin plus a fresh second factor (and a dangerous API token
+// when called with a token). updates.install is handled separately so installs
+// with a reboot policy require admin step-up as well.
+var operatorCancelableKinds = map[string]bool{
+	KindRefresh:                     true,
+	"drift.check":                   true,
+	"containers.image_update_check": true,
+	"gameservers.update_check":      true,
+	"helm.index_refresh":            true,
+}
+
+func requiresAdminCancel(rec jobs.Record) bool {
+	if operatorCancelableKinds[rec.Kind] {
+		return false
+	}
+	if rec.Kind == KindInstall {
+		var p InstallPayload
+		if err := json.Unmarshal(rec.Payload, &p); err != nil {
+			return true
+		}
+		return p.RebootPolicy != RebootNever
+	}
+	return true
+}
+
 // CancelJob implements UpdateServiceHandler.
 func (s *Service) CancelJob(ctx context.Context, req *connect.Request[apiv1.CancelJobRequest]) (*connect.Response[apiv1.CancelJobResponse], error) {
 	id, err := parseJobID(req.Msg.GetJobId())
@@ -385,30 +414,49 @@ func (s *Service) CancelJob(ctx context.Context, req *connect.Request[apiv1.Canc
 	p := principal(ctx)
 	entry := actorEntry(ctx, p, "job.cancel", uuid.Nil)
 	entry.TargetKind, entry.TargetID = "job", id.String()
-	if cur, err := s.jobs.Get(ctx, id); err == nil {
-		if hint, ok := s.opts.NonCancelableKinds[cur.Kind]; ok {
-			entry.Details["kind"] = cur.Kind
-			msg := fmt.Sprintf("jobs of kind %s cannot be canceled: %s", cur.Kind, hint)
-			return nil, s.fail(ctx, entry, connect.NewError(connect.CodeFailedPrecondition, errors.New(msg)), msg)
-		}
-	} else if !errors.Is(err, jobs.ErrNotFound) {
+	cur, err := s.jobs.Get(ctx, id)
+	switch {
+	case errors.Is(err, jobs.ErrNotFound):
+		return nil, s.failClosed(ctx, entry, errJobNotFound, "not found")
+	case err != nil:
 		s.log.Error("cancel job: read job", "job_id", id, "err", err)
-		return nil, s.fail(ctx, entry, connect.NewError(connect.CodeInternal, errors.New("internal error")), "internal error")
+		return nil, s.failClosed(ctx, entry, connect.NewError(connect.CodeInternal, errors.New("internal error")), "internal error")
+	}
+	entry.Details["kind"] = cur.Kind
+	entry.Details["job_target"] = cur.TargetKind + ":" + cur.TargetID
+	if requiresAdminCancel(cur) {
+		if p.Role < auth.RoleAdmin {
+			return nil, s.deny(ctx, entry, connect.CodePermissionDenied, errors.New("canceling this job requires the admin role"))
+		}
+		if tok, ok := auth.APITokenFrom(ctx); ok && !tok.Dangerous {
+			return nil, s.deny(ctx, entry, connect.CodePermissionDenied, auth.ErrFreshMFARequired)
+		}
+		if !freshMFA(p, s.now(), s.opts.FreshMFAWindow) {
+			return nil, s.deny(ctx, entry, connect.CodePermissionDenied, auth.ErrFreshMFARequired)
+		}
+	}
+	if hint, ok := s.opts.NonCancelableKinds[cur.Kind]; ok {
+		msg := fmt.Sprintf("jobs of kind %s cannot be canceled: %s", cur.Kind, hint)
+		return nil, s.failClosed(ctx, entry, connect.NewError(connect.CodeFailedPrecondition, errors.New(msg)), msg)
 	}
 	rec, err := s.jobs.Cancel(ctx, id, p.Username)
 	switch {
 	case errors.Is(err, jobs.ErrNotFound):
-		return nil, s.fail(ctx, entry, errJobNotFound, "not found")
+		return nil, s.failClosed(ctx, entry, errJobNotFound, "not found")
 	case errors.Is(err, jobs.ErrNotCancelable):
-		return nil, s.fail(ctx, entry, connect.NewError(connect.CodeFailedPrecondition, err), err.Error())
+		return nil, s.failClosed(ctx, entry, connect.NewError(connect.CodeFailedPrecondition, err), err.Error())
 	case err != nil:
 		s.log.Error("cancel job", "job_id", id, "err", err)
-		return nil, s.fail(ctx, entry, connect.NewError(connect.CodeInternal, errors.New("internal error")), "internal error")
+		return nil, s.failClosed(ctx, entry, connect.NewError(connect.CodeInternal, errors.New("internal error")), "internal error")
 	}
 	entry.Details["kind"] = rec.Kind
 	entry.Details["job_target"] = rec.TargetKind + ":" + rec.TargetID
-	if err := s.audit.Write(ctx, entry); err != nil {
-		s.log.Error("audit job cancel", "err", err)
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	aerr := s.audit.Write(actx, entry)
+	cancel()
+	if aerr != nil {
+		s.log.Error("audit job cancel", "job_id", id, "err", aerr)
+		return nil, connect.NewError(connect.CodeInternal, errors.New("audit failed"))
 	}
 	return connect.NewResponse(&apiv1.CancelJobResponse{Job: jobToProto(rec)}), nil
 }
@@ -463,11 +511,26 @@ func (s *Service) enqueueOpts(p auth.Principal, serverID uuid.UUID, dedupe strin
 // deny audits a denied request and returns a Connect error.
 func (s *Service) deny(ctx context.Context, e audit.Entry, code connect.Code, err error) error {
 	e.Result, e.Error = audit.ResultDenied, err.Error()
-	if aerr := s.audit.Write(ctx, e); aerr != nil {
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	aerr := s.audit.Write(actx, e)
+	cancel()
+	if aerr != nil {
 		s.log.Error("audit denied request", "action", e.Action, "err", aerr)
 		return connect.NewError(connect.CodeInternal, errors.New("audit failed"))
 	}
 	return connect.NewError(code, err)
+}
+
+func (s *Service) failClosed(ctx context.Context, e audit.Entry, err error, msg string) error {
+	e.Result, e.Error = audit.ResultError, msg
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	aerr := s.audit.Write(actx, e)
+	cancel()
+	if aerr != nil {
+		s.log.Error("audit failed request", "action", e.Action, "err", aerr)
+		return connect.NewError(connect.CodeInternal, errors.New("audit failed"))
+	}
+	return err
 }
 
 // denyOrFail audits a failed precondition lookup (e.g. unknown server).

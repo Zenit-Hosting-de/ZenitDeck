@@ -137,6 +137,17 @@ func TestPolicyRoles(t *testing.T) {
 		{"/zenitdeck.api.v1.TerminalService/CreateTerminalTicket", operator, 0},
 		{"/zenitdeck.api.v1.TerminalService/GetRecording", operator, connect.CodePermissionDenied},
 		{"/zenitdeck.api.v1.TerminalService/GetRecording", admin, 0},
+		{"/zenitdeck.api.v1.UpdateService/CancelJob", readonly, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.UpdateService/CancelJob", operator, 0},
+		{"/zenitdeck.api.v1.AccountService/SetAuthorizedKeys", operator, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.AccountService/SetAuthorizedKeys", admin, 0},
+		{"/zenitdeck.api.v1.SSHKeyLibraryService/CreateKey", operator, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.SSHKeyLibraryService/CreateKey", admin, 0},
+		{"/zenitdeck.api.v1.SSHKeyLibraryService/UpdateKey", operator, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.SSHKeyLibraryService/DeleteKey", operator, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.SSHKeyLibraryService/AssignKey", operator, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.SSHKeyLibraryService/UnassignKey", operator, connect.CodePermissionDenied},
+		{"/zenitdeck.api.v1.SSHKeyLibraryService/Sync", operator, connect.CodePermissionDenied},
 	}
 	for _, tt := range tests {
 		name := tt.procedure + "/anonymous"

@@ -143,12 +143,8 @@ func (i *interceptor) authorize(ctx context.Context, procedure string, header ht
 		}
 	}
 	if err := Decide(access, known, principal); err != nil {
-		if i.denied != nil && connect.CodeOf(err) == connect.CodePermissionDenied {
-			var p Principal
-			if principal != nil {
-				p = *principal
-			}
-			i.denied(ctx, procedure, p, err)
+		if i.denied != nil && connect.CodeOf(err) == connect.CodePermissionDenied && principal != nil {
+			i.denied(ctx, procedure, *principal, err)
 		}
 		return ctx, err
 	}

@@ -143,8 +143,8 @@ func TestIntegrationPlaybooks(t *testing.T) {
 	if _, err := svc.Run(ctx, actor, RunRequest{PlanID: plan.Row.ID, ConfirmName: "restart-web", Authorize: deny}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("denied run: %v", err)
 	}
-	if seen.MinRole != auth.RoleOperator || seen.FreshMFA {
-		t.Fatalf("requirement of service/sysctl steps: %+v", seen)
+	if seen.MinRole != auth.RoleOperator || !seen.FreshMFA {
+		t.Fatalf("requirement of destructive service/sysctl steps: %+v", seen)
 	}
 	if r, _ := svc.GetRun(ctx, plan.Row.ID); r.Row.Status != RunPlanned || len(r.Steps) != 0 {
 		t.Fatalf("denied run changed the plan: %s %d", r.Row.Status, len(r.Steps))

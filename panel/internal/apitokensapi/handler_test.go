@@ -148,6 +148,37 @@ func TestHandler(t *testing.T) {
 			}
 			return err
 		}},
+		{name: "admin without fresh MFA", as: ctxOpt{role: auth.RoleAdmin}, want: connect.CodePermissionDenied, wantAudit: ActionCreate, wantResult: audit.ResultDenied, call: func(h *Handler, ctx context.Context, f *fakeTokens) error {
+			_, err := h.CreateToken(ctx, connect.NewRequest(&apiv1.CreateAPITokenRequest{Name: "ci", Role: apiv1.Role_ROLE_ADMIN}))
+			return err
+		}},
+		{name: "implicit admin without fresh MFA", as: ctxOpt{role: auth.RoleAdmin}, want: connect.CodePermissionDenied, wantAudit: ActionCreate, wantResult: audit.ResultDenied, call: func(h *Handler, ctx context.Context, f *fakeTokens) error {
+			_, err := h.CreateToken(ctx, connect.NewRequest(&apiv1.CreateAPITokenRequest{Name: "ci"}))
+			return err
+		}},
+		{name: "admin via token", as: ctxOpt{role: auth.RoleAdmin, freshMFA: true, viaToken: true}, want: connect.CodePermissionDenied, wantAudit: ActionCreate, wantResult: audit.ResultDenied, call: func(h *Handler, ctx context.Context, f *fakeTokens) error {
+			_, err := h.CreateToken(ctx, connect.NewRequest(&apiv1.CreateAPITokenRequest{Name: "ci", Role: apiv1.Role_ROLE_ADMIN}))
+			return err
+		}},
+		{name: "implicit admin via token", as: ctxOpt{role: auth.RoleAdmin, freshMFA: true, viaToken: true}, want: connect.CodePermissionDenied, wantAudit: ActionCreate, wantResult: audit.ResultDenied, call: func(h *Handler, ctx context.Context, f *fakeTokens) error {
+			_, err := h.CreateToken(ctx, connect.NewRequest(&apiv1.CreateAPITokenRequest{Name: "ci"}))
+			return err
+		}},
+		{name: "admin with fresh MFA", as: ctxOpt{role: auth.RoleAdmin, freshMFA: true}, wantAudit: ActionCreate, wantResult: audit.ResultOK, call: func(h *Handler, ctx context.Context, f *fakeTokens) error {
+			res, err := h.CreateToken(ctx, connect.NewRequest(&apiv1.CreateAPITokenRequest{Name: "ci", Role: apiv1.Role_ROLE_ADMIN}))
+			if err == nil && res.Msg.Token.Role != apiv1.Role_ROLE_ADMIN {
+				t.Errorf("role = %v, want admin", res.Msg.Token.Role)
+			}
+			return err
+		}},
+		{name: "implicit admin with fresh MFA", as: ctxOpt{role: auth.RoleAdmin, freshMFA: true}, wantAudit: ActionCreate, wantResult: audit.ResultOK, call: func(h *Handler, ctx context.Context, f *fakeTokens) error {
+			_, err := h.CreateToken(ctx, connect.NewRequest(&apiv1.CreateAPITokenRequest{Name: "ci"}))
+			return err
+		}},
+		{name: "lower privilege via admin token", as: ctxOpt{role: auth.RoleAdmin, viaToken: true}, wantAudit: ActionCreate, wantResult: audit.ResultOK, call: func(h *Handler, ctx context.Context, f *fakeTokens) error {
+			_, err := h.CreateToken(ctx, connect.NewRequest(&apiv1.CreateAPITokenRequest{Name: "ci", Role: apiv1.Role_ROLE_OPERATOR}))
+			return err
+		}},
 		{name: "revoke own", as: ctxOpt{role: auth.RoleReadonly}, wantAudit: ActionRevoke, wantResult: audit.ResultOK, call: func(h *Handler, ctx context.Context, f *fakeTokens) error {
 			_, err := h.RevokeToken(ctx, connect.NewRequest(&apiv1.RevokeAPITokenRequest{Id: seed(f, self).String()}))
 			return err

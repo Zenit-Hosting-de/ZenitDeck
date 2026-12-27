@@ -58,6 +58,9 @@ var (
 	errRevoked          = errors.New("disconnected by the panel")
 	errPanic            = errors.New("internal error while handling an agent message")
 	errCertExpired      = errors.New("client certificate expired")
+	errServerDeleted    = errors.New("server deleted")
+	errRenewCertRevoked = errors.New("certificate revoked or server missing")
+	errRenewTooFrequent = errors.New("certificate renewed too recently")
 )
 
 // Defaults of the options (config agent.*), used when an option is zero.
@@ -729,11 +732,56 @@ func (g *Gateway) register(ctx context.Context, log *slog.Logger, c *conn, hello
 		return status.Error(codes.Unavailable, "panel shutting down")
 	}
 	dctx, dcancel := g.dbContext(ctx)
-	n, err := g.q.SetServerOnline(dctx, sqlc.SetServerOnlineParams{
-		ID: c.agentID, AgentVersion: textutil.Clean(hello.GetAgentVersion(), maxAgentVersionLen), Inventory: invJSON, Capabilities: capsJSON,
+	err := pgx.BeginFunc(dctx, g.pool, func(tx pgx.Tx) error {
+		txq := sqlc.New(tx)
+		if _, err := txq.LockServer(dctx, c.agentID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errServerDeleted
+			}
+			return err
+		}
+		// Re-check revocation after recvHello (and under both agentLocks and
+		// the server row lock) so a revoked certificate can neither mark the
+		// server online nor evict an existing legitimate connection.
+		certRec, err := txq.GetAgentCert(dctx, c.serial)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return errCertRejected(fmt.Errorf("unknown certificate %s", c.serial))
+		case err != nil:
+			return errIdentityUnavailable(fmt.Errorf("load certificate %s: %w", c.serial, err))
+		case certRec.RevokedAt != nil:
+			return errCertRejected(fmt.Errorf("certificate %s revoked", c.serial))
+		case certRec.AgentID != c.agentID || certRec.AgentKind != pki.KindNode:
+			return errCertRejected(errors.New("certificate does not match record"))
+		}
+		n, err := txq.SetServerOnline(dctx, sqlc.SetServerOnlineParams{
+			ID: c.agentID, AgentVersion: textutil.Clean(hello.GetAgentVersion(), maxAgentVersionLen), Inventory: invJSON, Capabilities: capsJSON,
+		})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errServerDeleted
+		}
+		return nil
 	})
 	dcancel()
 	if err != nil {
+		var ae *admissionError
+		if errors.As(err, &ae) {
+			if ae.code != codes.PermissionDenied {
+				g.tm.AgentDBErrors.WithLabelValues(telemetry.DBOpOnline).Inc()
+			}
+			return g.rejectIdentity(log, ae)
+		}
+		if errors.Is(err, errServerDeleted) {
+			// The server was deleted after identify() (DeleteServer revokes the
+			// certificates and deletes the row in one transaction, then calls
+			// Disconnect, which may have run before this registration).
+			g.rejectConn(telemetry.RejectServerDeleted)
+			log.Warn("agent connection rejected: server deleted")
+			return status.Error(codes.PermissionDenied, "certificate not accepted")
+		}
 		g.tm.AgentDBErrors.WithLabelValues(telemetry.DBOpOnline).Inc()
 		g.rejectConn(telemetry.RejectInternal)
 		log.Error("mark server online", "err", err)
@@ -741,14 +789,6 @@ func (g *Gateway) register(ctx context.Context, log *slog.Logger, c *conn, hello
 			return status.Error(codes.Unavailable, "panel temporarily unavailable, retry later")
 		}
 		return status.Error(codes.Internal, "internal error")
-	}
-	if n == 0 {
-		// The server was deleted after identify() (DeleteServer revokes the
-		// certificates and deletes the row in one transaction, then calls
-		// Disconnect, which may have run before this registration).
-		g.rejectConn(telemetry.RejectServerDeleted)
-		log.Warn("agent connection rejected: server deleted")
-		return status.Error(codes.PermissionDenied, "certificate not accepted")
 	}
 	g.mu.Lock()
 	if g.closing {
@@ -1082,7 +1122,32 @@ func (g *Gateway) renewCertificate(ctx context.Context, log *slog.Logger, c *con
 		return
 	}
 	err = pgx.BeginFunc(ctx, g.pool, func(tx pgx.Tx) error {
-		if err := sqlc.New(tx).InsertAgentCert(ctx, sqlc.InsertAgentCertParams{
+		txq := sqlc.New(tx)
+		// Lock the server row so renewal serializes with certificate
+		// revocation, re-enrollment, server deletion, and concurrent renewals.
+		if _, err := txq.LockServer(ctx, c.agentID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errRenewCertRevoked
+			}
+			return err
+		}
+		certRec, err := txq.GetAgentCert(ctx, c.serial)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return errRenewCertRevoked
+		case err != nil:
+			return err
+		case certRec.RevokedAt != nil || certRec.AgentID != c.agentID || certRec.AgentKind != pki.KindNode:
+			return errRenewCertRevoked
+		}
+		if dbLast, err := txq.LatestAgentCertIssuedAt(ctx, c.agentID); err == nil {
+			if now.Sub(dbLast) < g.opts.RenewalMinInterval {
+				return fmt.Errorf("%w: last certificate issued at %s", errRenewTooFrequent, dbLast.UTC().Format(time.RFC3339))
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err := txq.InsertAgentCert(ctx, sqlc.InsertAgentCertParams{
 			Serial: issued.Serial, AgentID: c.agentID, AgentKind: pki.KindNode, NotAfter: issued.NotAfter,
 		}); err != nil {
 			return err
@@ -1099,6 +1164,14 @@ func (g *Gateway) renewCertificate(ctx context.Context, log *slog.Logger, c *con
 		})
 	})
 	if err != nil {
+		if errors.Is(err, errRenewTooFrequent) {
+			reject(telemetry.RenewalTooFrequent, err)
+			return
+		}
+		if errors.Is(err, errRenewCertRevoked) {
+			reject(telemetry.RenewalError, err)
+			return
+		}
 		g.tm.AgentCertRenewals.WithLabelValues(telemetry.RenewalError).Inc()
 		log.Error("store renewed certificate", "err", err)
 		return
@@ -1124,8 +1197,15 @@ func (g *Gateway) retirePredecessors(ctx context.Context, log *slog.Logger, agen
 	defer cancel()
 	var retired []string
 	err := pgx.BeginFunc(dctx, g.pool, func(tx pgx.Tx) error {
+		txq := sqlc.New(tx)
+		if _, err := txq.LockServer(dctx, agentID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
 		var err error
-		retired, err = sqlc.New(tx).RevokePredecessorCerts(dctx, sqlc.RevokePredecessorCertsParams{AgentID: agentID, Serial: serial})
+		retired, err = txq.RevokePredecessorCerts(dctx, sqlc.RevokePredecessorCertsParams{AgentID: agentID, Serial: serial})
 		if err != nil || len(retired) == 0 || g.opts.Audit == nil {
 			return err
 		}

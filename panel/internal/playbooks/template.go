@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // Parameter references in action fields:
@@ -45,6 +47,9 @@ func references(raw []byte) ([]string, error) {
 	walk = func(v any) error {
 		switch x := v.(type) {
 		case string:
+			if !textutil.IsClean(x) {
+				return invalidf("action must be valid UTF-8 without NUL characters")
+			}
 			for _, m := range refRe.FindAllStringSubmatch(x, -1) {
 				if m[0] == "$${" {
 					continue

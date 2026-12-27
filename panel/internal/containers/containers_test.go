@@ -159,6 +159,12 @@ func TestValidateEnv(t *testing.T) {
 	if ValidateExecCommand(nil) == nil || ValidateExecCommand([]string{""}) == nil {
 		t.Fatal("expected invalid command")
 	}
+	if got := truncate("a\x00b\x00c", 5); got != "abc" {
+		t.Fatalf("truncate with NUL = %q", got)
+	}
+	if got := truncate("äää", 3); got != "ä…" {
+		t.Fatalf("truncate UTF-8 = %q", got)
+	}
 }
 
 func TestAnalyzeCompose(t *testing.T) {
@@ -187,11 +193,60 @@ func TestAnalyzeCompose(t *testing.T) {
 		{name: "driver opts srv", yaml: "services:\n  a:\n    image: x\nvolumes:\n  v:\n    driver_opts: {type: none, o: bind, device: /srv/app}\n"},
 		{name: "volumes_from container", yaml: "services:\n  x:\n    image: alpine\n    volumes_from: ['container:watchtower']\n", reasons: []string{"volumes_from container:watchtower"}},
 		{name: "volumes_from service", yaml: "services:\n  d:\n    image: x\n  x:\n    image: alpine\n    volumes_from: [d]\n"},
+		{name: "volumes_from external name", yaml: "services:\n  x:\n    image: alpine\n    volumes_from: [other]\n", reasons: []string{"volumes_from other"}},
+		{name: "volumes_from var", yaml: "services:\n  x:\n    image: alpine\n    volumes_from: ['${VF}']\n", reasons: []string{"uses variables"}},
 		{name: "pid container", yaml: "services:\n  x:\n    image: alpine\n    pid: 'container:w'\n", reasons: []string{"pid: container:w"}},
+		{name: "pid podman ns", yaml: "services:\n  x:\n    image: alpine\n    pid: 'ns:/proc/1/ns/pid'\n", reasons: []string{"pid: ns:/proc/1/ns/pid"}},
+		{name: "network_mode podman ns upper", yaml: "services:\n  x:\n    image: alpine\n    network_mode: 'NS:/run/netns/host'\n", reasons: []string{"network_mode: NS:/run/netns/host"}},
+		{name: "network_mode host upper", yaml: "services:\n  x:\n    image: alpine\n    network_mode: ' HOST '\n", reasons: []string{"network_mode"}},
+		{name: "network_mode var", yaml: "services:\n  x:\n    image: alpine\n    network_mode: '${NET}'\n", reasons: []string{"uses variables"}},
+		{name: "network_mode unknown scheme", yaml: "services:\n  x:\n    image: alpine\n    network_mode: 'slirp4netns:allow_host_loopback=true'\n", reasons: []string{"unsupported namespace scheme"}},
+		{name: "network_mode service ok", yaml: "services:\n  web:\n    image: nginx\n  sidecar:\n    image: alpine\n    network_mode: 'service:web'\n"},
+		{name: "network_mode missing service", yaml: "services:\n  x:\n    image: alpine\n    network_mode: 'service:ghost'\n", reasons: []string{"network_mode: service:ghost"}},
+		{name: "ipc var", yaml: "services:\n  x:\n    image: alpine\n    ipc: '${IPC}'\n", reasons: []string{"ipc"}},
+		{name: "uts ns", yaml: "services:\n  x:\n    image: alpine\n    uts: 'ns:/proc/1/ns/uts'\n", reasons: []string{"uts"}},
+		{name: "userns_mode non-string", yaml: "services:\n  x:\n    image: alpine\n    userns_mode: 1\n", reasons: []string{"userns_mode must be a string"}},
+		{name: "cgroup var", yaml: "services:\n  x:\n    image: alpine\n    cgroup: '${CG}'\n", reasons: []string{"cgroup"}},
+		{name: "privileged var", yaml: "services:\n  a:\n    image: x\n    privileged: '${PRIV}'\n", reasons: []string{"service a: privileged"}},
+		{name: "privileged numeric", yaml: "services:\n  a:\n    image: x\n    privileged: 1\n", reasons: []string{"service a: privileged"}},
+		{name: "privileged false ok", yaml: "services:\n  a:\n    image: x\n    privileged: false\n"},
+		{name: "post_start privileged", yaml: "services:\n  a:\n    image: x\n    post_start:\n      - command: id\n        privileged: true\n", reasons: []string{"post_start privileged"}},
+		{name: "pre_stop privileged var", yaml: "services:\n  a:\n    image: x\n    pre_stop:\n      - command: id\n        privileged: '${P}'\n", reasons: []string{"pre_stop privileged"}},
+		{name: "post_start unprivileged ok", yaml: "services:\n  a:\n    image: x\n    post_start:\n      - command: id\n        privileged: false\n"},
+		{name: "cap_add var string", yaml: "services:\n  a:\n    image: x\n    cap_add: '${CAP}'\n", reasons: []string{"cap_add"}},
+		{name: "cap_add var list", yaml: "services:\n  a:\n    image: x\n    cap_add: ['${CAP}']\n", reasons: []string{"cap_add"}},
+		{name: "gpus all", yaml: "services:\n  a:\n    image: x\n    gpus: all\n", reasons: []string{"gpus"}},
+		{name: "gpus list", yaml: "services:\n  a:\n    image: x\n    gpus: [{driver: nvidia, count: 1}]\n", reasons: []string{"gpus"}},
+		{name: "deploy reservation devices", yaml: "services:\n  a:\n    image: x\n    deploy:\n      resources:\n        reservations:\n          devices:\n            - driver: nvidia\n              capabilities: [gpu]\n", reasons: []string{"deploy.resources.reservations.devices"}},
+		{name: "volume short full var", yaml: "services:\n  a:\n    image: x\n    volumes: ['${MOUNT}']\n", reasons: []string{"uses variables"}},
+		{name: "volume short target var", yaml: "services:\n  a:\n    image: x\n    volumes: ['/srv/app:${DST}']\n", reasons: []string{"uses variables"}},
+		{name: "volume short nested escape", yaml: "services:\n  a:\n    image: x\n    volumes: ['foo/../../etc:/x']\n", reasons: []string{"leaves the project directory"}},
+		{name: "volume long type var", yaml: "services:\n  a:\n    image: x\n    volumes: [{type: '${TYPE}', source: data, target: /data}]\n", reasons: []string{"type ${TYPE} uses variables"}},
+		{name: "volume long source var on volume type", yaml: "services:\n  a:\n    image: x\n    volumes: [{type: volume, source: '${SRC}', target: /data}]\n", reasons: []string{"uses variables"}},
+		{name: "volume long source var on tmpfs", yaml: "services:\n  a:\n    image: x\n    volumes: [{type: tmpfs, source: '${SRC}', target: /tmp}]\n", reasons: []string{"uses variables"}},
+		{name: "volume long volume type host path", yaml: "services:\n  a:\n    image: x\n    volumes: [{type: volume, source: /etc, target: /data}]\n", reasons: []string{"is a host path"}},
+		{name: "volume long bind uppercase", yaml: "services:\n  a:\n    image: x\n    volumes: [{type: BIND, source: /etc, target: /data}]\n", reasons: []string{"/etc"}},
+		{name: "volume long unsupported type", yaml: "services:\n  a:\n    image: x\n    volumes: [{type: npipe, source: x, target: /data}]\n", reasons: []string{"unsupported volume type"}},
+		{name: "var run containerd normalized", yaml: "services:\n  a:\n    image: x\n    volumes: ['/var/run/containerd/containerd.sock:/s']\n", reasons: []string{"/var/run/containerd/containerd.sock"}},
+		{name: "driver_opts type var", yaml: "services:\n  a:\n    image: x\nvolumes:\n  v:\n    driver_opts: {type: '${TYP}', o: bind, device: /srv/app}\n", reasons: []string{"driver_opts.type uses variables"}},
+		{name: "driver_opts o var", yaml: "services:\n  a:\n    image: x\nvolumes:\n  v:\n    driver_opts: {type: none, o: '${OPT}', device: /srv/app}\n", reasons: []string{"driver_opts.o uses variables"}},
+		{name: "driver_opts nfs device var", yaml: "services:\n  a:\n    image: x\nvolumes:\n  v:\n    driver_opts: {type: nfs, o: 'addr=10.0.0.1,rw', device: '${DEV}'}\n", reasons: []string{"driver_opts.device uses variables"}},
+		{name: "driver var", yaml: "services:\n  a:\n    image: x\nvolumes:\n  v:\n    driver: '${DRV}'\n    driver_opts: {type: none, o: bind, device: /srv/app}\n", reasons: []string{"driver uses variables"}},
+		{name: "driver_opts overlay no device", yaml: "services:\n  a:\n    image: x\nvolumes:\n  v:\n    driver_opts: {type: overlay, o: 'lowerdir=/etc'}\n", reasons: []string{"driver_opts.type overlay is not allowed", "lowerdir"}},
+		{name: "driver_opts bind missing device", yaml: "services:\n  a:\n    image: x\nvolumes:\n  v:\n    driver_opts: {type: bind}\n", reasons: []string{"requires an explicit absolute host path"}},
+		{name: "driver_opts duplicate case key", yaml: "services:\n  a:\n    image: x\nvolumes:\n  v:\n    driver_opts: {type: nfs, Type: bind, device: ':/export'}\n", reasons: []string{"duplicate key"}},
 		{name: "secret file", yaml: "services:\n  a:\n    image: x\nsecrets:\n  s:\n    file: /etc/shadow\n", reasons: []string{"secrets s"}},
+		{name: "secret file var", yaml: "services:\n  a:\n    image: x\nsecrets:\n  s:\n    file: '${SECRET}'\n", reasons: []string{"uses variables"}},
+		{name: "config file non-string", yaml: "services:\n  a:\n    image: x\nconfigs:\n  c:\n    file: 123\n", reasons: []string{"file must be a string"}},
 		{name: "unconfined", yaml: "services:\n  a:\n    image: x\n    security_opt: ['seccomp:unconfined']\n", reasons: []string{"security_opt"}},
+		{name: "security_opt var list", yaml: "services:\n  a:\n    image: x\n    security_opt: ['${OPT}']\n", reasons: []string{"uses variables"}},
+		{name: "security_opt var string", yaml: "services:\n  a:\n    image: x\n    security_opt: '${OPT}'\n", reasons: []string{"security_opt must be a list"}},
+		{name: "security_opt custom profile", yaml: "services:\n  a:\n    image: x\n    security_opt: ['seccomp:./custom.json']\n", reasons: []string{"security_opt"}},
+		{name: "security_opt no-new-privileges ok", yaml: "services:\n  a:\n    image: x\n    security_opt: ['no-new-privileges:true', 'no-new-privileges']\n"},
 		{name: "build", yaml: "services:\n  a:\n    build: .\n", wantErr: "build is not supported"},
 		{name: "env_file", yaml: "services:\n  a:\n    image: x\n    env_file: /etc/passwd\n", wantErr: "env_file"},
+		{name: "label_file", yaml: "services:\n  a:\n    image: x\n    label_file: /etc/labels\n", wantErr: "label_file"},
+		{name: "yaml escaped nul", yaml: "services:\n  a:\n    image: \"nginx\\u0000\"\n", wantErr: "NUL"},
 		{name: "include", yaml: "include: [other.yaml]\nservices:\n  a:\n    image: x\n", wantErr: "include"},
 		{name: "no services", yaml: "version: '3'\n", wantErr: "at least one service"},
 		{name: "bad yaml", yaml: "services: [\n", wantErr: "not valid YAML"},

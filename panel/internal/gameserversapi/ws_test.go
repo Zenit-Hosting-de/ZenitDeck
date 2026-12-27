@@ -34,13 +34,21 @@ func (f fakeSessions) Revalidate(ctx context.Context, token string) (auth.Princi
 }
 
 type memAudit struct {
-	mu sync.Mutex
-	e  []audit.Entry
+	mu      sync.Mutex
+	e       []audit.Entry
+	failFor string
+	onWrite func(e audit.Entry)
 }
 
 func (m *memAudit) Write(_ context.Context, e audit.Entry) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.failFor != "" && e.Action == m.failFor {
+		return errors.New("audit down")
+	}
+	if m.onWrite != nil {
+		m.onWrite(e)
+	}
 	m.e = append(m.e, e)
 	return nil
 }
@@ -89,12 +97,18 @@ func (s *fakeStream) Recv() (*agentv1.StreamFrame, error) {
 func (s *fakeStream) Close() { s.once.Do(func() { close(s.closed) }) }
 
 type fakeOpener struct {
+	mu     sync.Mutex
 	st     *fakeStream
 	claims ConsoleClaims
 }
 
 func (o *fakeOpener) Open(_ context.Context, c ConsoleClaims, _ string) (terminal.AgentStream, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	o.claims = c
+	if o.st == nil {
+		return newFakeStream(), nil
+	}
 	return o.st, nil
 }
 
@@ -265,4 +279,222 @@ func TestConsoleWebSocketCloseCodes(t *testing.T) {
 			h.Wait()
 		})
 	}
+}
+
+func TestConsoleWebSocketSecurity(t *testing.T) {
+	t.Run("start audit failure fails closed before opening stream", func(t *testing.T) {
+		user := uuid.New()
+		p := auth.Principal{UserID: user, Username: "alice", Role: auth.RoleOperator, MFA: true}
+		cfg := gameservers.DefaultConfig()
+		tickets := NewTicketStore(cfg.Console)
+		opener := &fakeOpener{st: newFakeStream()}
+		al := &memAudit{failFor: "gameserver.console.start"}
+		var h *WSHandler
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
+		defer srv.Close()
+		var err error
+		h, err = NewWSHandler(WSOptions{Config: cfg, PublicURL: srv.URL, Tickets: tickets, Auth: fakeSessions{p: p}, Opener: opener, Audit: al})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tk, _, _ := tickets.Issue(ConsoleClaims{UserID: user, Username: "alice", Role: auth.RoleOperator, ServerID: uuid.New(),
+			InstanceID: uuid.New(), InstanceName: "mc1", SessionHash: HashSession("sess"), ClientIP: "127.0.0.1"})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		hdr := http.Header{"Origin": {srv.URL}, "Cookie": {auth.SessionCookie + "=sess"}}
+		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+ConsolePath+"?ticket="+tk, &websocket.DialOptions{HTTPHeader: hdr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.CloseNow()
+		_, _, err = c.Read(ctx)
+		if websocket.CloseStatus(err) != websocket.StatusInternalError {
+			t.Fatalf("close = %v, want %d", err, websocket.StatusInternalError)
+		}
+		if opener.claims.InstanceName != "" {
+			t.Fatal("console opener called despite failed start audit")
+		}
+		h.Wait()
+	})
+
+	t.Run("input audit failure fails closed before forwarding command", func(t *testing.T) {
+		user := uuid.New()
+		p := auth.Principal{UserID: user, Username: "alice", Role: auth.RoleOperator, MFA: true}
+		cfg := gameservers.DefaultConfig()
+		tickets := NewTicketStore(cfg.Console)
+		opener := &fakeOpener{st: newFakeStream()}
+		al := &memAudit{failFor: "gameserver.console.input"}
+		var h *WSHandler
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
+		defer srv.Close()
+		var err error
+		h, err = NewWSHandler(WSOptions{Config: cfg, PublicURL: srv.URL, Tickets: tickets, Auth: fakeSessions{p: p}, Opener: opener, Audit: al})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tk, _, _ := tickets.Issue(ConsoleClaims{UserID: user, Username: "alice", Role: auth.RoleOperator, ServerID: uuid.New(),
+			InstanceID: uuid.New(), InstanceName: "mc1", SessionHash: HashSession("sess"), ClientIP: "127.0.0.1"})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		hdr := http.Header{"Origin": {srv.URL}, "Cookie": {auth.SessionCookie + "=sess"}}
+		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+ConsolePath+"?ticket="+tk, &websocket.DialOptions{HTTPHeader: hdr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.CloseNow()
+		if _, _, err := c.Read(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Write(ctx, websocket.MessageText, []byte(`{"type":"input","data":"stop"}`)); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = c.Read(ctx)
+		if websocket.CloseStatus(err) != websocket.StatusInternalError {
+			t.Fatalf("close = %v, want %d", err, websocket.StatusInternalError)
+		}
+		h.Wait()
+		select {
+		case got := <-opener.st.sent:
+			t.Fatalf("command %q forwarded despite failed audit", got)
+		default:
+		}
+	})
+
+	t.Run("active stream cap enforced", func(t *testing.T) {
+		user := uuid.New()
+		p := auth.Principal{UserID: user, Username: "alice", Role: auth.RoleOperator, MFA: true}
+		cfg := gameservers.DefaultConfig()
+		tickets := NewTicketStore(cfg.Console)
+		opener := &fakeOpener{st: newFakeStream()}
+		var h *WSHandler
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
+		defer srv.Close()
+		var err error
+		h, err = NewWSHandler(WSOptions{Config: cfg, PublicURL: srv.URL, Tickets: tickets, Auth: fakeSessions{p: p}, Opener: opener, Audit: &memAudit{}, MaxActive: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		issue := func() string {
+			tk, _, err := tickets.Issue(ConsoleClaims{UserID: user, Username: "alice", Role: auth.RoleOperator, ServerID: uuid.New(),
+				InstanceID: uuid.New(), InstanceName: "mc1", SessionHash: HashSession("sess"), ClientIP: "127.0.0.1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return tk
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		hdr := http.Header{"Origin": {srv.URL}, "Cookie": {auth.SessionCookie + "=sess"}}
+		c1, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+ConsolePath+"?ticket="+issue(), &websocket.DialOptions{HTTPHeader: hdr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+ConsolePath+"?ticket="+issue(), &websocket.DialOptions{HTTPHeader: hdr})
+		if err == nil || resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("second dial = %v %v, want 429", resp, err)
+		}
+		_ = c1.Close(websocket.StatusNormalClosure, "")
+		h.Wait()
+	})
+
+	t.Run("shutdown closes active and rejects new without WaitGroup race", func(t *testing.T) {
+		user := uuid.New()
+		p := auth.Principal{UserID: user, Username: "alice", Role: auth.RoleOperator, MFA: true}
+		cfg := gameservers.DefaultConfig()
+		cfg.Console.MaxTickets = 100
+		cfg.Console.MaxTicketsPerUser = 100
+		tickets := NewTicketStore(cfg.Console)
+		var h *WSHandler
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
+		defer srv.Close()
+		var err error
+		h, err = NewWSHandler(WSOptions{Config: cfg, PublicURL: srv.URL, Tickets: tickets, Auth: fakeSessions{p: p},
+			Opener: &fakeOpener{}, Audit: &memAudit{}, MaxActive: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		issue := func() string {
+			tk, _, err := tickets.Issue(ConsoleClaims{UserID: user, Username: "alice", Role: auth.RoleOperator, ServerID: uuid.New(),
+				InstanceID: uuid.New(), InstanceName: "mc1", SessionHash: HashSession("sess"), ClientIP: "127.0.0.1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return tk
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		hdr := http.Header{"Origin": {srv.URL}, "Cookie": {auth.SessionCookie + "=sess"}}
+		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+ConsolePath+"?ticket="+issue(), &websocket.DialOptions{HTTPHeader: hdr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.CloseNow()
+		_, _, _ = c.Read(ctx)
+		readErr := make(chan error, 1)
+		go func() {
+			for {
+				if _, _, err := c.Read(ctx); err != nil {
+					readErr <- err
+					return
+				}
+			}
+		}()
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				cc, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+ConsolePath+"?ticket="+issue(), &websocket.DialOptions{HTTPHeader: hdr})
+				if err == nil {
+					_ = cc.Close(websocket.StatusNormalClosure, "")
+				}
+			}()
+		}
+		time.Sleep(5 * time.Millisecond)
+		if err := h.Shutdown(ctx); err != nil {
+			t.Fatalf("shutdown: %v", err)
+		}
+		wg.Wait()
+		if err := <-readErr; websocket.CloseStatus(err) != closeShutdown {
+			t.Fatalf("active console close = %v, want %d", err, closeShutdown)
+		}
+		_, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+ConsolePath+"?ticket="+issue(), &websocket.DialOptions{HTTPHeader: hdr})
+		if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("dial after shutdown = %v %v, want 503", resp, err)
+		}
+	})
+
+	t.Run("audit strips NUL bytes", func(t *testing.T) {
+		user := uuid.New()
+		p := auth.Principal{UserID: user, Username: "al\x00ice", Role: auth.RoleOperator, MFA: true}
+		cfg := gameservers.DefaultConfig()
+		tickets := NewTicketStore(cfg.Console)
+		al := &memAudit{}
+		var h *WSHandler
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
+		defer srv.Close()
+		var err error
+		h, err = NewWSHandler(WSOptions{Config: cfg, PublicURL: srv.URL, Tickets: tickets, Auth: fakeSessions{p: p},
+			Opener: &fakeOpener{st: newFakeStream()}, Audit: al})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tk, _, _ := tickets.Issue(ConsoleClaims{UserID: user, Username: "al\x00ice", Role: auth.RoleOperator, ServerID: uuid.New(),
+			InstanceID: uuid.New(), InstanceName: "mc\x001", SessionHash: HashSession("sess"), ClientIP: "127.0.0.1"})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		hdr := http.Header{"Origin": {srv.URL}, "Cookie": {auth.SessionCookie + "=sess"}}
+		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+ConsolePath+"?ticket="+tk, &websocket.DialOptions{HTTPHeader: hdr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, _ = c.Read(ctx)
+		_ = c.Close(websocket.StatusNormalClosure, "")
+		h.Wait()
+		al.mu.Lock()
+		defer al.mu.Unlock()
+		if len(al.e) == 0 || strings.ContainsRune(al.e[0].Actor, 0) || strings.ContainsRune(al.e[0].Details["name"].(string), 0) {
+			t.Fatalf("NUL byte leaked to audit: %+v", al.e)
+		}
+	})
 }

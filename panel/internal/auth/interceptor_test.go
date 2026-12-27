@@ -1,11 +1,13 @@
 package auth
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 )
 
 func TestDecide(t *testing.T) {
@@ -65,5 +67,73 @@ func TestSessionCookieHeader(t *testing.T) {
 	h.Add("Cookie", SessionCookie+"=tok; other=1")
 	if v := cookieValue(h, SessionCookie); v != "tok" {
 		t.Fatalf("cookieValue = %q", v)
+	}
+}
+
+type staticSessions struct {
+	p   Principal
+	err error
+}
+
+func (s staticSessions) Authenticate(context.Context, string) (Principal, error) {
+	return s.p, s.err
+}
+
+func (s staticSessions) Revalidate(context.Context, string) (Principal, error) {
+	return s.p, s.err
+}
+
+func TestInterceptorDeniedHook(t *testing.T) {
+	policy := map[string]Access{
+		"/test.v1.Svc/AdminOnly": {MinRole: RoleAdmin},
+	}
+	viewer := Principal{UserID: uuid.New(), Username: "viewer", Role: RoleReadonly, MFA: true}
+	tests := []struct {
+		name       string
+		procedure  string
+		sess       staticSessions
+		wantCode   connect.Code
+		wantDenied int
+		wantUser   string
+	}{
+		{
+			name:       "unauthenticated unknown procedure does not fire hook",
+			procedure:  "/test.v1.Svc/Unknown",
+			sess:       staticSessions{err: ErrUnauthenticated},
+			wantCode:   connect.CodePermissionDenied,
+			wantDenied: 0,
+		},
+		{
+			name:       "unauthenticated known procedure does not fire hook",
+			procedure:  "/test.v1.Svc/AdminOnly",
+			sess:       staticSessions{err: ErrUnauthenticated},
+			wantCode:   connect.CodeUnauthenticated,
+			wantDenied: 0,
+		},
+		{
+			name:       "authenticated insufficient role fires hook",
+			procedure:  "/test.v1.Svc/AdminOnly",
+			sess:       staticSessions{p: viewer},
+			wantCode:   connect.CodePermissionDenied,
+			wantDenied: 1,
+			wantUser:   "viewer",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls int
+			var gotUser string
+			ic := newInterceptor(tt.sess, policy, WithDeniedHook(func(_ context.Context, _ string, p Principal, _ error) {
+				calls++
+				gotUser = p.Username
+			}))
+			_, err := ic.authorize(context.Background(), tt.procedure, http.Header{})
+			if connect.CodeOf(err) != tt.wantCode {
+				t.Fatalf("code = %v (%v), want %v", connect.CodeOf(err), err, tt.wantCode)
+			}
+			if calls != tt.wantDenied || gotUser != tt.wantUser {
+				t.Fatalf("denied calls=%d user=%q, want calls=%d user=%q", calls, gotUser, tt.wantDenied, tt.wantUser)
+			}
+		})
 	}
 }

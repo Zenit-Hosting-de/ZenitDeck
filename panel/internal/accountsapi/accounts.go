@@ -120,9 +120,10 @@ func (h *AccountHandler) userChange(ctx context.Context, e *audit.Entry, needMFA
 	p, _ := auth.PrincipalFrom(ctx)
 	auditID := uuid.NewString()
 	e.Details["audit_id"] = auditID
-	if needMFA && !freshMFA(p, h.now(), h.cfg.FreshMFAWindow.Duration) {
+	if needMFA && !freshMFACtx(ctx, p, h.now(), h.cfg.FreshMFAWindow.Duration) {
 		e.Result, e.Error = audit.ResultDenied, "fresh second factor required"
 		if err := h.writeAudit(ctx, *e); err != nil {
+			h.log.Error("audit write", "action", e.Action, "err", err)
 			return connect.NewError(connect.CodeInternal, errors.New("audit failed"))
 		}
 		return auth.FreshMFAError()
@@ -378,6 +379,16 @@ func (h *AccountHandler) ListAuthorizedKeys(ctx context.Context, req *connect.Re
 // effective keys (audited by accounts.Library).
 func (h *AccountHandler) SetAuthorizedKeys(ctx context.Context, req *connect.Request[apiv1.SetAuthorizedKeysRequest]) (*connect.Response[apiv1.SetAuthorizedKeysResponse], error) {
 	m := req.Msg
+	if err := authorizeAdminFreshMFA(ctx, h.now(), h.cfg.FreshMFAWindow.Duration); err != nil {
+		e := actorEntry(ctx, accounts.AuditAuthorizedSet)
+		e.TargetKind, e.TargetID = "server", validIDOrEmpty(m.GetServerId())
+		e.Result, e.Error = audit.ResultDenied, errorMessage(err)
+		if aerr := h.writeAudit(ctx, e); aerr != nil {
+			h.log.Error("audit write", "action", e.Action, "err", aerr)
+			return nil, connect.NewError(connect.CodeInternal, errors.New("audit failed"))
+		}
+		return nil, err
+	}
 	id, err := parseID(m.GetServerId(), "server id")
 	if err != nil {
 		return nil, err

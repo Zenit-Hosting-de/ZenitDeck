@@ -20,6 +20,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/rollout"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // ErrConflict means: duplicate name, built-in playbook changed, plan not runnable.
@@ -104,13 +105,14 @@ func (s *Service) Limits() Limits { return s.lim }
 func entry(a Actor, action, kind, id string) audit.Entry {
 	return audit.Entry{
 		ActorUserID: uuid.NullUUID{UUID: a.UserID, Valid: a.UserID != uuid.Nil},
-		Actor:       a.Name, IP: a.IP, Action: action, TargetKind: kind, TargetID: id,
+		Actor:       textutil.Clean(a.Name, 256), IP: textutil.Clean(a.IP, 256), Action: action, TargetKind: kind, TargetID: id,
 		Details: map[string]any{}, Result: audit.ResultOK,
 	}
 }
 
-// auditResult writes e with the result of err (outside a transaction).
-func (s *Service) auditResult(ctx context.Context, e audit.Entry, err error) {
+// auditResult writes e with the result of err (outside a transaction) and
+// returns any audit write error so callers can fail closed.
+func (s *Service) auditResult(ctx context.Context, e audit.Entry, err error) error {
 	if err != nil {
 		e.Result, e.Error = audit.ResultError, truncate(err.Error(), 500)
 		if errors.Is(err, ErrInvalid) || errors.Is(err, ErrConflict) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrForbidden) ||
@@ -121,8 +123,10 @@ func (s *Service) auditResult(ctx context.Context, e audit.Entry, err error) {
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if aerr := s.Audit.Write(actx, e); aerr != nil {
-		s.Log.Error("audit", "action", e.Action, "err", aerr)
+		s.Log.Error("audit", "action", e.Action, "target_id", e.TargetID, "err", aerr)
+		return aerr
 	}
+	return nil
 }
 
 func fromRow(r sqlc.Playbook, lim Limits) (Playbook, error) {
@@ -194,7 +198,15 @@ func uniqueViolation(err error) bool {
 // Create stores a new user defined playbook.
 func (s *Service) Create(ctx context.Context, a Actor, raw []byte) (p Playbook, err error) {
 	e := entry(a, "playbook.create", "playbook", "")
-	defer func() { s.auditResult(ctx, e, err) }()
+	audited, auditFailed := false, false
+	defer func() {
+		if audited || auditFailed {
+			return
+		}
+		if aerr := s.auditResult(ctx, e, err); aerr != nil && err == nil {
+			p, err = Playbook{}, aerr
+		}
+	}()
 	d, err := Parse(raw, s.lim)
 	if err != nil {
 		return Playbook{}, err
@@ -202,13 +214,6 @@ func (s *Service) Create(ctx context.Context, a Actor, raw []byte) (p Playbook, 
 	e.Details["name"] = d.Name
 	if s.isBuiltinName(d.Name) {
 		return Playbook{}, fmt.Errorf("%w: %q is the name of a built-in playbook", ErrConflict, d.Name)
-	}
-	n, err := s.q.CountPlaybooks(ctx)
-	if err != nil {
-		return Playbook{}, err
-	}
-	if int(n) >= s.cfg.MaxPlaybooks {
-		return Playbook{}, fmt.Errorf("%w: at most %d playbooks", ErrConflict, s.cfg.MaxPlaybooks)
 	}
 	def, err := canonical(d)
 	if err != nil {
@@ -220,21 +225,53 @@ func (s *Service) Create(ctx context.Context, a Actor, raw []byte) (p Playbook, 
 	}
 	e.TargetID = id.String()
 	e.Details["definition"] = string(def)
-	r, err := s.q.CreatePlaybook(ctx, sqlc.CreatePlaybookParams{ID: id, Name: d.Name, Title: d.Title, Description: d.Description,
-		Destructive: d.Destructive, Definition: def, CreatedBy: a.Name})
-	if uniqueViolation(err) {
-		return Playbook{}, fmt.Errorf("%w: a playbook named %q exists", ErrConflict, d.Name)
-	}
+	actorName := textutil.Clean(a.Name, 256)
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		n, err := q.CountPlaybooks(ctx)
+		if err != nil {
+			return err
+		}
+		if int(n) >= s.cfg.MaxPlaybooks {
+			return fmt.Errorf("%w: at most %d playbooks", ErrConflict, s.cfg.MaxPlaybooks)
+		}
+		r, err := q.CreatePlaybook(ctx, sqlc.CreatePlaybookParams{ID: id, Name: d.Name, Title: d.Title, Description: d.Description,
+			Destructive: d.Destructive, Definition: def, CreatedBy: actorName})
+		if uniqueViolation(err) {
+			return fmt.Errorf("%w: a playbook named %q exists", ErrConflict, d.Name)
+		}
+		if err != nil {
+			return err
+		}
+		p, err = fromRow(r, s.lim)
+		if err != nil {
+			return err
+		}
+		if aerr := s.Audit.WriteTx(ctx, tx, e); aerr != nil {
+			auditFailed = true
+			return aerr
+		}
+		return nil
+	})
 	if err != nil {
 		return Playbook{}, err
 	}
-	return fromRow(r, s.lim)
+	audited = true
+	return p, nil
 }
 
 // Update replaces the definition of a user defined playbook.
 func (s *Service) Update(ctx context.Context, a Actor, id uuid.UUID, raw []byte) (p Playbook, err error) {
 	e := entry(a, "playbook.update", "playbook", id.String())
-	defer func() { s.auditResult(ctx, e, err) }()
+	audited, auditFailed := false, false
+	defer func() {
+		if audited || auditFailed {
+			return
+		}
+		if aerr := s.auditResult(ctx, e, err); aerr != nil && err == nil {
+			p, err = Playbook{}, aerr
+		}
+	}()
 	old, err := s.Get(ctx, id)
 	if err != nil {
 		return Playbook{}, err
@@ -256,24 +293,49 @@ func (s *Service) Update(ctx context.Context, a Actor, id uuid.UUID, raw []byte)
 	e.Details["name"] = d.Name
 	e.Details["definition"] = string(def)
 	e.Details["previous_definition"] = string(old.Raw)
-	r, err := s.q.UpdatePlaybook(ctx, sqlc.UpdatePlaybookParams{ID: id, Name: d.Name, Title: d.Title, Description: d.Description,
-		Destructive: d.Destructive, Definition: def, UpdatedBy: a.Name})
-	if uniqueViolation(err) {
-		return Playbook{}, fmt.Errorf("%w: a playbook named %q exists", ErrConflict, d.Name)
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Playbook{}, fmt.Errorf("%w: playbook", ErrNotFound)
-	}
+	actorName := textutil.Clean(a.Name, 256)
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		r, err := q.UpdatePlaybook(ctx, sqlc.UpdatePlaybookParams{ID: id, Name: d.Name, Title: d.Title, Description: d.Description,
+			Destructive: d.Destructive, Definition: def, UpdatedBy: actorName})
+		if uniqueViolation(err) {
+			return fmt.Errorf("%w: a playbook named %q exists", ErrConflict, d.Name)
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: playbook", ErrNotFound)
+		}
+		if err != nil {
+			return err
+		}
+		p, err = fromRow(r, s.lim)
+		if err != nil {
+			return err
+		}
+		if aerr := s.Audit.WriteTx(ctx, tx, e); aerr != nil {
+			auditFailed = true
+			return aerr
+		}
+		return nil
+	})
 	if err != nil {
 		return Playbook{}, err
 	}
-	return fromRow(r, s.lim)
+	audited = true
+	return p, nil
 }
 
 // Delete deletes a user defined playbook (its run history stays).
 func (s *Service) Delete(ctx context.Context, a Actor, id uuid.UUID) (err error) {
 	e := entry(a, "playbook.delete", "playbook", id.String())
-	defer func() { s.auditResult(ctx, e, err) }()
+	audited, auditFailed := false, false
+	defer func() {
+		if audited || auditFailed {
+			return
+		}
+		if aerr := s.auditResult(ctx, e, err); aerr != nil && err == nil {
+			err = aerr
+		}
+	}()
 	old, err := s.Get(ctx, id)
 	if err != nil {
 		return err
@@ -283,13 +345,24 @@ func (s *Service) Delete(ctx context.Context, a Actor, id uuid.UUID) (err error)
 	}
 	e.Details["name"] = old.Definition.Name
 	e.Details["definition"] = string(old.Raw)
-	n, err := s.q.DeletePlaybook(ctx, id)
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		n, err := s.q.WithTx(tx).DeletePlaybook(ctx, id)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("%w: playbook", ErrNotFound)
+		}
+		if aerr := s.Audit.WriteTx(ctx, tx, e); aerr != nil {
+			auditFailed = true
+			return aerr
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if n == 0 {
-		return fmt.Errorf("%w: playbook", ErrNotFound)
-	}
+	audited = true
 	return nil
 }
 
@@ -320,7 +393,15 @@ func (s *Service) planner() *Planner {
 // Plan renders and stores a plan.
 func (s *Service) Plan(ctx context.Context, a Actor, playbookID uuid.UUID, paramsJSON []byte, t rollout.Target, includeMaintenance bool) (v RunView, err error) {
 	e := entry(a, "playbook.plan", "playbook", playbookID.String())
-	defer func() { s.auditResult(ctx, e, err) }()
+	audited, auditFailed := false, false
+	defer func() {
+		if audited || auditFailed {
+			return
+		}
+		if aerr := s.auditResult(ctx, e, err); aerr != nil && err == nil {
+			v, err = RunView{}, aerr
+		}
+	}()
 	if len(paramsJSON) > s.lim.MaxDefinitionBytes {
 		return RunView{}, invalidf("params too large")
 	}
@@ -345,16 +426,32 @@ func (s *Service) Plan(ctx context.Context, a Actor, playbookID uuid.UUID, param
 	}
 	e.Details["plan_id"] = id.String()
 	e.Details["servers"] = len(plan.RunServers())
-	row, err := s.q.CreatePlaybookRun(ctx, sqlc.CreatePlaybookRunParams{
-		ID: id, PlaybookID: pb.ID, PlaybookName: pb.Definition.Name, Builtin: pb.Builtin, Destructive: pb.Definition.Destructive,
-		Definition: pb.Raw, Params: params, Target: mustJSON(t), IncludeMaintenance: includeMaintenance, Plan: mustJSON(plan),
-		ServerCount: int32(len(plan.RunServers())), ExpiresAt: s.now().Add(s.cfg.PlanTTL.Duration),
-		CreatedBy: a.Name, CreatedByUserID: uuid.NullUUID{UUID: a.UserID, Valid: a.UserID != uuid.Nil},
+	actorName := textutil.Clean(a.Name, 256)
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		row, err := s.q.WithTx(tx).CreatePlaybookRun(ctx, sqlc.CreatePlaybookRunParams{
+			ID: id, PlaybookID: pb.ID, PlaybookName: pb.Definition.Name, Builtin: pb.Builtin, Destructive: pb.Definition.Destructive,
+			Definition: pb.Raw, Params: params, Target: mustJSON(t), IncludeMaintenance: includeMaintenance, Plan: mustJSON(plan),
+			ServerCount: int32(len(plan.RunServers())), ExpiresAt: s.now().Add(s.cfg.PlanTTL.Duration),
+			CreatedBy: actorName, CreatedByUserID: uuid.NullUUID{UUID: a.UserID, Valid: a.UserID != uuid.Nil},
+		})
+		if err != nil {
+			return err
+		}
+		v, err = decodeRun(row)
+		if err != nil {
+			return err
+		}
+		if aerr := s.Audit.WriteTx(ctx, tx, e); aerr != nil {
+			auditFailed = true
+			return aerr
+		}
+		return nil
 	})
 	if err != nil {
 		return RunView{}, err
 	}
-	return decodeRun(row)
+	audited = true
+	return v, nil
 }
 
 // RunRequest starts a stored plan.
@@ -373,7 +470,11 @@ type RunRequest struct {
 func (s *Service) Run(ctx context.Context, a Actor, req RunRequest) (rolloutID uuid.UUID, err error) {
 	e := entry(a, "playbook.run", "playbook_run", req.PlanID.String())
 	e.Details["strategy"] = req.Strategy
-	defer func() { s.auditResult(ctx, e, err) }()
+	defer func() {
+		if aerr := s.auditResult(ctx, e, err); aerr != nil && err == nil {
+			rolloutID, err = uuid.Nil, aerr
+		}
+	}()
 	row, err := s.q.GetPlaybookRun(ctx, req.PlanID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, fmt.Errorf("%w: plan", ErrNotFound)
@@ -397,8 +498,12 @@ func (s *Service) Run(ctx context.Context, a Actor, req RunRequest) (rolloutID u
 		return uuid.Nil, err
 	}
 	reqm := RequirementFor(v.Plan.kinds())
+	if row.Destructive {
+		reqm.FreshMFA = true
+	}
 	e.Details["min_role"] = reqm.MinRole.String()
 	e.Details["fresh_mfa"] = reqm.FreshMFA
+	e.Details["destructive"] = row.Destructive
 	if req.Authorize == nil {
 		return uuid.Nil, fmt.Errorf("%w: no authorization check", ErrForbidden)
 	}
@@ -431,7 +536,7 @@ func (s *Service) Run(ctx context.Context, a Actor, req RunRequest) (rolloutID u
 					status = StepSkipped
 				}
 				if err := q.CreatePlaybookRunStep(ctx, sqlc.CreatePlaybookRunStepParams{
-					RunID: row.ID, ServerID: srv.ServerID, ServerName: srv.ServerName, Idx: int32(st.Index), StepID: st.StepID,
+					RunID: row.ID, ServerID: srv.ServerID, ServerName: textutil.Clean(srv.ServerName, 0), Idx: int32(st.Index), StepID: st.StepID,
 					Name: st.Name, Kind: string(st.Kind), Action: st.Action, ContinueOnError: st.ContinueOnError,
 					Status: status, Error: msg,
 				}); err != nil {
@@ -469,6 +574,12 @@ func (s *Service) Run(ctx context.Context, a Actor, req RunRequest) (rolloutID u
 	}
 	e.Details["rollout_id"] = rolloutID.String()
 	if err := s.q.SetPlaybookRunRollout(ctx, sqlc.SetPlaybookRunRolloutParams{ID: row.ID, RolloutID: uuid.NullUUID{UUID: rolloutID, Valid: true}}); err != nil {
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		msg := truncate(fmt.Sprintf("failed to link rollout %s: %s", rolloutID, err), 1000)
+		if _, ferr := s.q.FinishPlaybookRun(fctx, sqlc.FinishPlaybookRunParams{ID: row.ID, Status: RunFailed, Error: msg}); ferr != nil {
+			s.Log.Error("mark playbook run failed", "run_id", row.ID, "rollout_id", rolloutID, "err", ferr)
+		}
 		return uuid.Nil, err
 	}
 	return rolloutID, nil

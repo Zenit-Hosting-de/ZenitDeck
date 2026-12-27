@@ -89,17 +89,19 @@ func ClientIPMiddleware(trusted []string, next http.Handler) http.Handler {
 		if ip, ok := parseIP(host); ok {
 			client = ip.String()
 			if isTrusted(ip) {
-				if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-					parts := strings.Split(xff, ",")
+				xffs := r.Header.Values("X-Forwarded-For")
+			walk:
+				for h := len(xffs) - 1; h >= 0; h-- {
+					parts := strings.Split(xffs[h], ",")
 					// Walk from the right, skipping trusted proxies.
 					for i := len(parts) - 1; i >= 0; i-- {
 						cip, ok := parseIP(parts[i])
 						if !ok {
-							break
+							break walk
 						}
 						client = cip.String()
 						if !isTrusted(cip) {
-							break
+							break walk
 						}
 					}
 				}

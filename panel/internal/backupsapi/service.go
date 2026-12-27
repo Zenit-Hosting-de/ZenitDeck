@@ -35,6 +35,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/backups"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/velero"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
 	"github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1/apiv1connect"
@@ -159,7 +160,7 @@ func (s *Service) toConnect(err error) error {
 		return connect.NewError(connect.CodeAlreadyExists, err)
 	case errors.Is(err, backups.ErrInUse), errors.Is(err, backups.ErrBusy), errors.Is(err, velero.ErrNotInstalled):
 		return connect.NewError(connect.CodeFailedPrecondition, err)
-	case errors.Is(err, velero.ErrForbidden):
+	case errors.Is(err, backups.ErrForbidden), errors.Is(err, velero.ErrForbidden):
 		return connect.NewError(connect.CodePermissionDenied, err)
 	case errors.Is(err, backups.ErrNotConnected):
 		return connect.NewError(connect.CodeUnavailable, err)
@@ -185,20 +186,27 @@ func (s *Service) fail(ctx context.Context, e audit.Entry, err error) error {
 	if ce != nil && ce.Code() == connect.CodePermissionDenied {
 		e.Result = audit.ResultDenied
 	}
-	s.write(ctx, e)
+	_ = s.write(ctx, e)
 	return cerr
 }
 
-// ok audits a successful request.
-func (s *Service) ok(ctx context.Context, e audit.Entry) {
+// ok audits a successful request and fails closed if the audit write fails.
+func (s *Service) ok(ctx context.Context, e audit.Entry) error {
 	e.Result = audit.ResultOK
-	s.write(ctx, e)
+	if err := s.write(ctx, e); err != nil {
+		return connect.NewError(connect.CodeInternal, errors.New("audit failed"))
+	}
+	return nil
 }
 
-func (s *Service) write(ctx context.Context, e audit.Entry) {
-	if err := s.o.Audit.Write(ctx, e); err != nil {
+func (s *Service) write(ctx context.Context, e audit.Entry) error {
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.o.Audit.Write(actx, e); err != nil {
 		s.o.Log.Error("audit failed", "action", e.Action, "err", err)
+		return err
 	}
+	return nil
 }
 
 func (s *Service) internal(what string, err error) error {
@@ -244,9 +252,14 @@ func principal(ctx context.Context) auth.Principal {
 	return p
 }
 
-func actor(ctx context.Context) backups.Actor {
+func (s *Service) actor(ctx context.Context) backups.Actor {
 	p := principal(ctx)
-	return backups.Actor{Name: p.Username, ID: p.UserID}
+	return backups.Actor{
+		Name:     textutil.Clean(p.Username, 256),
+		ID:       p.UserID,
+		IsAdmin:  p.Role >= auth.RoleAdmin,
+		FreshMFA: p.FreshMFA(s.now(), s.o.FreshMFAWindow),
+	}
 }
 
 func veleroActor(ctx context.Context) velero.Actor {

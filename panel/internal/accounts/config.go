@@ -28,7 +28,8 @@ type Config struct {
 	MaxListAssignments int `json:"max_list_assignments"`
 
 	// ProtectedUsers cannot be created, modified, locked or deleted and get no
-	// managed sudo rule through ZenitDeck (keys may still be managed).
+	// managed sudo rule or SSH keys through ZenitDeck (aligned with the agent's
+	// checkTarget policy; "root" is always protected).
 	ProtectedUsers []string `json:"protected_users"`
 	// ProtectedGroups cannot be added to or removed from.
 	ProtectedGroups []string `json:"protected_groups"`
@@ -180,8 +181,11 @@ func (c Config) Validate() error {
 	return errors.Join(errs...)
 }
 
-// IsProtectedUser reports whether name is in ProtectedUsers.
-func (c Config) IsProtectedUser(name string) bool { return slices.Contains(c.ProtectedUsers, name) }
+// IsProtectedUser reports whether name is protected ("root" or in ProtectedUsers,
+// matching the agent's checkTarget protection rule).
+func (c Config) IsProtectedUser(name string) bool {
+	return name == "root" || slices.Contains(c.ProtectedUsers, name)
+}
 
 // IsProtectedGroup reports whether name is in ProtectedGroups.
 func (c Config) IsProtectedGroup(name string) bool { return slices.Contains(c.ProtectedGroups, name) }

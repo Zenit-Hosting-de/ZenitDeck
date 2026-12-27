@@ -122,7 +122,7 @@ func portsFromCatalog(ps []gamecatalog.ResolvedPort) []Port {
 func portsFromAgent(ps []*agentv1.GameserverPort) []Port {
 	out := make([]Port, 0, len(ps))
 	for _, p := range ps {
-		out = append(out, Port{Name: p.GetName(), Protocol: p.GetProtocol(), Port: p.GetPort()})
+		out = append(out, Port{Name: stripNUL(p.GetName()), Protocol: stripNUL(p.GetProtocol()), Port: p.GetPort()})
 	}
 	return out
 }
@@ -161,13 +161,13 @@ func publicFromAgent(t *gamecatalog.Template, a *agentv1.GameserverInstance) (ma
 	pub := map[string]string{}
 	for k, v := range a.GetSettings() {
 		if s, ok := t.Setting(k); ok && s.Type != gamecatalog.TypeSecret {
-			pub[k] = v
+			pub[stripNUL(k)] = stripNUL(v)
 		}
 	}
 	var keys []string
 	for _, k := range a.GetSecretKeys() {
 		if s, ok := t.Setting(k); ok && s.Type == gamecatalog.TypeSecret {
-			keys = append(keys, k)
+			keys = append(keys, stripNUL(k))
 		}
 	}
 	sort.Strings(keys)

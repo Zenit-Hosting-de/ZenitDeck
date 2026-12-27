@@ -68,9 +68,13 @@ func Services() []protoreflect.ServiceDescriptor {
 // every procedure of the served services (Services) has an entry.
 //
 // Some handlers check more than the minimum role: InstallUpdates with a reboot
-// policy and RebootServer need admin plus a fresh second factor, the terminal
-// handlers enforce the configurable terminal.min_role and a fresh second
-// factor, DeleteCluster and reboot rollouts need a fresh second factor.
+// policy and RebootServer need admin plus a fresh second factor, CancelJob
+// needs admin plus a fresh second factor (and a dangerous API token) for
+// privileged, destructive, or unknown job kinds, SetAuthorizedKeys and
+// SSHKeyLibraryService mutations need admin plus a fresh second factor (and a
+// dangerous API token), the terminal handlers enforce the configurable
+// terminal.min_role and a fresh second factor, DeleteCluster and reboot
+// rollouts need a fresh second factor.
 func Policy() map[string]auth.Access {
 	m := map[string]auth.Access{
 		// AuthService
@@ -110,6 +114,9 @@ func Policy() map[string]auth.Access {
 		apiv1connect.UpdateServiceRebootServerProcedure:   {MinRole: auth.RoleAdmin},
 		apiv1connect.UpdateServiceListJobsProcedure:       {MinRole: auth.RoleReadonly},
 		apiv1connect.UpdateServiceGetJobProcedure:         {MinRole: auth.RoleReadonly},
+		// Canceling privileged, destructive, or unknown job kinds also requires
+		// admin + a fresh second factor (and a dangerous API token); checked by
+		// UpdateService.CancelJob.
 		apiv1connect.UpdateServiceCancelJobProcedure:      {MinRole: auth.RoleOperator},
 		apiv1connect.UpdateServiceWatchJobProcedure:       {MinRole: auth.RoleReadonly},
 		// Agent self-update; a downgrade also needs a fresh second factor

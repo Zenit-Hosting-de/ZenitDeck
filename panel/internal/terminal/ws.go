@@ -136,7 +136,7 @@ type WSHandler struct {
 	active   map[uuid.UUID]*session
 	wg       sync.WaitGroup
 	shutdown chan struct{}
-	stopOnce sync.Once
+	closing  bool
 }
 
 // NewWSHandler validates the options and returns the handler.
@@ -185,7 +185,12 @@ func (h *WSHandler) Active() int {
 // "panel_shutdown") and waits until they are finished or ctx ends. New
 // connections are rejected afterwards.
 func (h *WSHandler) Shutdown(ctx context.Context) error {
-	h.stopOnce.Do(func() { close(h.shutdown) })
+	h.mu.Lock()
+	if !h.closing {
+		h.closing = true
+		close(h.shutdown)
+	}
+	h.mu.Unlock()
 	done := make(chan struct{})
 	go func() { h.wg.Wait(); close(done) }()
 	select {
@@ -194,6 +199,18 @@ func (h *WSHandler) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// enterSession registers an incoming session in h.wg unless Shutdown has
+// already started, preventing wg.Add from racing with wg.Wait.
+func (h *WSHandler) enterSession() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closing {
+		return false
+	}
+	h.wg.Add(1)
+	return true
 }
 
 func (h *WSHandler) shuttingDown() bool {
@@ -256,6 +273,11 @@ func (h *WSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "insufficient role", http.StatusForbidden)
 		return
 	}
+	if !h.enterSession() {
+		http.Error(w, "panel is shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	defer h.wg.Done()
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		// Origin was checked exactly above; this keeps the library check
 		// consistent behind reverse proxies that rewrite Host.
@@ -268,8 +290,6 @@ func (h *WSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(int64(h.o.Config.MaxMessageBytes))
 
-	h.wg.Add(1)
-	defer h.wg.Done()
 	// r.Context() must not be used after the upgrade (hijacked connection).
 	h.run(context.WithoutCancel(ctx), conn, p, claims, ip, token)
 }

@@ -63,12 +63,19 @@ type Options struct {
 	Log    *slog.Logger
 }
 
+type instanceLock struct {
+	ch   chan struct{}
+	refs int
+}
+
 // Service is the gameserver registry and the agent operations.
 type Service struct {
-	o       Options
-	cfg     Config
-	q       *sqlc.Queries
-	catalog *gamecatalog.Catalog
+	o         Options
+	cfg       Config
+	q         *sqlc.Queries
+	catalog   *gamecatalog.Catalog
+	lockMu    sync.Mutex
+	instLocks map[uuid.UUID]*instanceLock
 }
 
 // New returns the Service. The template catalog is loaded from the
@@ -409,7 +416,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput, by Actor, audit fu
 		row, err := q.InsertGameserverInstance(ctx, sqlc.InsertGameserverInstanceParams{
 			ID: id, ServerID: in.ServerID, Name: in.Name, TemplateID: t.ID, GameVersion: version,
 			Settings: settingsJSON(pub), SecretKeys: secretKeys, Ports: portsJSON(ports),
-			JobID: uuid.NullUUID{UUID: jobID, Valid: true}, CreatedBy: by.Name, CreatedByUserID: by.nullID(),
+			JobID: uuid.NullUUID{UUID: jobID, Valid: true}, CreatedBy: stripNUL(by.Name), CreatedByUserID: by.nullID(),
 		})
 		if err != nil {
 			return mapDBErr(err)
@@ -418,7 +425,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput, by Actor, audit fu
 			return err
 		}
 		job, err = s.o.Jobs.Enqueue(ctx, tx, JobInstall, payload, jobs.EnqueueOptions{
-			ID: jobID, TargetKind: "gameserver", TargetID: id.String(), CreatedBy: by.Name, CreatedByID: by.UserID,
+			ID: jobID, TargetKind: "gameserver", TargetID: id.String(), CreatedBy: stripNUL(by.Name), CreatedByID: by.UserID,
 			DedupeKey: "gameservers:" + id.String(),
 		})
 		if err != nil {
@@ -448,22 +455,80 @@ type UpdateInput struct {
 	Restart         bool
 }
 
-// UpdateSettings applies settings on the agent and stores the result. The
-// row is locked for the duration of the agent call (bounded by
-// action_timeout) so concurrent changes cannot interleave.
+func (s *Service) lockInstance(ctx context.Context, id uuid.UUID) (func(), error) {
+	s.lockMu.Lock()
+	if s.instLocks == nil {
+		s.instLocks = map[uuid.UUID]*instanceLock{}
+	}
+	l, ok := s.instLocks[id]
+	if !ok {
+		l = &instanceLock{ch: make(chan struct{}, 1)}
+		s.instLocks[id] = l
+	}
+	l.refs++
+	s.lockMu.Unlock()
+
+	select {
+	case l.ch <- struct{}{}:
+		return func() {
+			<-l.ch
+			s.lockMu.Lock()
+			l.refs--
+			if l.refs == 0 {
+				delete(s.instLocks, id)
+			}
+			s.lockMu.Unlock()
+		}, nil
+	case <-ctx.Done():
+		s.lockMu.Lock()
+		l.refs--
+		if l.refs == 0 {
+			delete(s.instLocks, id)
+		}
+		s.lockMu.Unlock()
+		return nil, ctx.Err()
+	}
+}
+
+// UpdateSettings applies settings on the agent and stores the result. It
+// validates in a short transaction, calls the agent with no database
+// transaction or advisory lock held (serialized per instance in memory), and
+// commits the result with optimistic locking in a second short transaction.
 func (s *Service) UpdateSettings(ctx context.Context, in UpdateInput, c Call, audit func(tx pgx.Tx, inst Instance) error) (Instance, error) {
 	if len(in.Settings)+len(in.ResetKeys) == 0 {
 		return Instance{}, fmt.Errorf("%w: nothing to change", ErrInvalid)
 	}
 	s.recoverStale(ctx)
-	var out Instance
-	err := pgx.BeginFunc(ctx, s.o.DB, func(tx pgx.Tx) error {
+
+	unlock, err := s.lockInstance(ctx, in.ID)
+	if err != nil {
+		return Instance{}, err
+	}
+	defer unlock()
+
+	// Phase 1: validate and check ports under the per-server lock, then
+	// release the DB transaction before calling the agent.
+	var (
+		cur      Instance
+		t        *gamecatalog.Template
+		newPorts []Port
+	)
+	err = pgx.BeginFunc(ctx, s.o.DB, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
+		// Read without a row lock first so lockServer is always acquired
+		// before the row lock (matching Create and avoiding deadlocks).
+		initRow, err := q.GetGameserverInstance(ctx, in.ID)
+		if err != nil {
+			return mapDBErr(err)
+		}
+		if err := lockServer(ctx, tx, initRow.ServerID); err != nil {
+			return err
+		}
 		row, err := q.GetGameserverInstanceForUpdate(ctx, in.ID)
 		if err != nil {
 			return mapDBErr(err)
 		}
-		cur, err := decodeInstance(row)
+		cur, err = decodeInstance(row)
 		if err != nil {
 			return err
 		}
@@ -473,7 +538,7 @@ func (s *Service) UpdateSettings(ctx context.Context, in UpdateInput, c Call, au
 		if !cur.Operable() {
 			return fmt.Errorf("%w: instance is %s", ErrState, cur.State)
 		}
-		t, err := s.Template(cur.TemplateID)
+		t, err = s.Template(cur.TemplateID)
 		if err != nil {
 			return err
 		}
@@ -497,38 +562,66 @@ func (s *Service) UpdateSettings(ctx context.Context, in UpdateInput, c Call, au
 		if err != nil {
 			return invalidErr(err)
 		}
-		// Same per-server lock as Create: without it a concurrent create
-		// (or settings change of another instance) could take the same
-		// port between this check and the commit.
-		if err := lockServer(ctx, tx, cur.ServerID); err != nil {
-			return err
-		}
-		if err := checkPorts(ctx, q, cur.ServerID, cur.ID, portsFromCatalog(ports)); err != nil {
+		newPorts = portsFromCatalog(ports)
+		if err := checkPorts(ctx, q, cur.ServerID, cur.ID, newPorts); err != nil {
 			return err
 		}
 		if !s.o.Agent.IsConnected(cur.ServerID) {
 			return fmt.Errorf("%w: server is not connected", ErrNotConnected)
 		}
-		actx, cancel := context.WithTimeout(ctx, s.cfg.ActionTimeout.Duration)
-		defer cancel()
-		c.ServerID = cur.ServerID
-		res, err := s.o.Agent.Do(actx, c, &agentv1.GameserverAction{Op: &agentv1.GameserverAction_Configure{Configure: &agentv1.GameserverConfigure{
-			InstanceId: cur.Name, Set: in.Settings, Unset: in.ResetKeys, Restart: in.Restart}}})
-		if err != nil {
+		return nil
+	})
+	if err != nil {
+		return Instance{}, err
+	}
+
+	// Phase 2: invoke the agent without holding any DB transaction or lock.
+	actx, cancel := context.WithTimeout(ctx, s.cfg.ActionTimeout.Duration)
+	defer cancel()
+	c.ServerID = cur.ServerID
+	res, err := s.o.Agent.Do(actx, c, &agentv1.GameserverAction{Op: &agentv1.GameserverAction_Configure{Configure: &agentv1.GameserverConfigure{
+		InstanceId: cur.Name, Set: in.Settings, Unset: in.ResetKeys, Restart: in.Restart}}})
+	if err != nil {
+		return Instance{}, err
+	}
+	a := res.GetGameserverInstance()
+	pub, keys := publicFromAgent(t, a)
+	on, mx := playersOf(a)
+
+	// Phase 3: re-verify version, state and ports, then commit atomically
+	// with the audit record.
+	var out Instance
+	err = pgx.BeginFunc(ctx, s.o.DB, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		if err := lockServer(ctx, tx, cur.ServerID); err != nil {
 			return err
 		}
-		a := res.GetGameserverInstance()
-		pub, keys := publicFromAgent(t, a)
-		_, err = q.UpdateGameserverInstanceSettings(ctx, sqlc.UpdateGameserverInstanceSettingsParams{
-			ID: cur.ID, ExpectedVersion: cur.Version, Settings: settingsJSON(pub), SecretKeys: keys, Ports: portsJSON(portsFromAgent(a.GetPorts())),
-		})
+		latestRow, err := q.GetGameserverInstanceForUpdate(ctx, cur.ID)
 		if err != nil {
 			return mapDBErr(err)
 		}
-		on, mx := playersOf(a)
-		if row, err = q.SetGameserverInstanceStatus(ctx, sqlc.SetGameserverInstanceStatusParams{
-			ID: cur.ID, Status: StatusOf(a.GetState()), PlayersOnline: on, PlayersMax: mx, InstalledBuild: truncate(a.GetInstalledBuild(), 64),
+		latest, err := decodeInstance(latestRow)
+		if err != nil {
+			return err
+		}
+		if latest.Version != cur.Version {
+			return fmt.Errorf("%w: the instance was changed meanwhile (version %d, expected %d)", ErrStale, latest.Version, cur.Version)
+		}
+		if !latest.Operable() {
+			return fmt.Errorf("%w: instance is %s", ErrState, latest.State)
+		}
+		if err := checkPorts(ctx, q, cur.ServerID, cur.ID, newPorts); err != nil {
+			return err
+		}
+		if _, err := q.UpdateGameserverInstanceSettings(ctx, sqlc.UpdateGameserverInstanceSettingsParams{
+			ID: cur.ID, ExpectedVersion: cur.Version, Settings: settingsJSON(pub), SecretKeys: keys, Ports: portsJSON(portsFromAgent(a.GetPorts())),
 		}); err != nil {
+			return mapDBErr(err)
+		}
+		row, err := q.SetGameserverInstanceStatus(ctx, sqlc.SetGameserverInstanceStatusParams{
+			ID: cur.ID, Status: StatusOf(a.GetState()), PlayersOnline: on, PlayersMax: mx, InstalledBuild: truncate(a.GetInstalledBuild(), 64),
+		})
+		if err != nil {
 			return err
 		}
 		if out, err = decodeInstance(row); err != nil {
@@ -696,7 +789,7 @@ func (s *Service) queue(ctx context.Context, id uuid.UUID, by Actor, state, kind
 			return err
 		}
 		job, err = s.o.Jobs.Enqueue(ctx, tx, kind, p, jobs.EnqueueOptions{
-			ID: jobID, TargetKind: "gameserver", TargetID: id.String(), CreatedBy: by.Name, CreatedByID: by.UserID,
+			ID: jobID, TargetKind: "gameserver", TargetID: id.String(), CreatedBy: stripNUL(by.Name), CreatedByID: by.UserID,
 			DedupeKey: "gameservers:" + id.String(),
 		})
 		var dup *jobs.DuplicateError
@@ -738,7 +831,7 @@ func (s *Service) QueueUpdateCheck(ctx context.Context, serverID uuid.UUID, by A
 	err := pgx.BeginFunc(ctx, s.o.DB, func(tx pgx.Tx) error {
 		var err error
 		job, err = s.o.Jobs.Enqueue(ctx, tx, JobUpdateCheck, p, jobs.EnqueueOptions{
-			TargetKind: "gameservers", TargetID: serverID.String(), CreatedBy: by.Name, CreatedByID: by.UserID, DedupeKey: dedupe,
+			TargetKind: "gameservers", TargetID: serverID.String(), CreatedBy: stripNUL(by.Name), CreatedByID: by.UserID, DedupeKey: dedupe,
 		})
 		existing := false
 		var dup *jobs.DuplicateError

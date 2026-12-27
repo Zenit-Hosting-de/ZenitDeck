@@ -21,6 +21,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/crypto"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/migrations"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/dbconn"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/keystore"
 )
 
@@ -42,22 +43,7 @@ func NewLogger(cfg config.LogConfig, w io.Writer) (*slog.Logger, error) {
 
 // OpenPool connects to PostgreSQL and verifies the connection.
 func OpenPool(ctx context.Context, cfg config.DBConfig) (*pgxpool.Pool, error) {
-	pc, err := pgxpool.ParseConfig(cfg.URL)
-	if err != nil {
-		return nil, fmt.Errorf("parse database url: %w", err)
-	}
-	if cfg.MaxConns > 0 {
-		pc.MaxConns = cfg.MaxConns
-	}
-	pool, err := pgxpool.NewWithConfig(ctx, pc)
-	if err != nil {
-		return nil, fmt.Errorf("connect database: %w", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("connect database: %w", err)
-	}
-	return pool, nil
+	return dbconn.Open(ctx, cfg.URL, cfg.MaxConns)
 }
 
 // Migrate applies all pending embedded goose migrations.
@@ -119,6 +105,7 @@ func OpenDeps(ctx context.Context, cfg config.Config, log *slog.Logger) (*Deps, 
 		LockoutBase:       cfg.Auth.LockoutBase.Duration,
 		Argon2:            auth.Argon2Params{Memory: cfg.Auth.Argon2.MemoryKiB, Time: cfg.Auth.Argon2.Time, Threads: cfg.Auth.Argon2.Threads},
 		Issuer:            cfg.Auth.Issuer,
+		DB:                pool,
 	})
 	if err != nil {
 		pool.Close()

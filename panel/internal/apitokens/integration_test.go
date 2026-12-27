@@ -58,7 +58,7 @@ func TestIntegration(t *testing.T) {
 		sql   string
 		valid bool
 	}{
-		{"locked", "UPDATE users SET locked_until = now() + interval '1 hour' WHERE id = $1", false},
+		{"locked", "UPDATE users SET locked_until = now() + interval '1 hour' WHERE id = $1", true},
 		{"unlocked", "UPDATE users SET locked_until = NULL WHERE id = $1", true},
 		{"disabled", "UPDATE users SET disabled = true WHERE id = $1", false},
 		{"enabled", "UPDATE users SET disabled = false WHERE id = $1", true},

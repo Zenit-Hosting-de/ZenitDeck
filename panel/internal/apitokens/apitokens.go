@@ -7,8 +7,9 @@
 // constant time. A token is bound to a user and has a maximum role: the
 // effective role is the smaller of the token role and the user's current
 // role, so demoting a user also demotes the tokens. It is rejected when it is
-// revoked or expired (expiry is mandatory) and when its user is disabled,
-// locked (locked_until in the future) or deleted (ON DELETE CASCADE).
+// revoked or expired (expiry is mandatory) and when its user is disabled or
+// deleted (ON DELETE CASCADE). Password brute-force lockout (locked_until) does
+// not block valid API tokens so password guessing cannot DoS API clients.
 //
 // Fresh second factor: a token principal counts as having completed the
 // second factor (MFA=true) but with a zero MFAAt, so handler checks for a
@@ -61,8 +62,7 @@ const displayPrefixLen = len(Prefix) + 6
 // Errors.
 var (
 	// ErrInvalidToken covers unknown, malformed, revoked and expired tokens and
-	// tokens of disabled, locked or deleted users (callers see only
-	// "unauthenticated").
+	// tokens of disabled or deleted users (callers see only "unauthenticated").
 	ErrInvalidToken = errors.New("invalid api token")
 	// ErrNotFound: no such token (Revoke, Get).
 	ErrNotFound = errors.New("api token not found")
@@ -194,7 +194,6 @@ type tokenState struct {
 	expiresAt   time.Time
 	revokedAt   *time.Time
 	disabled    bool
-	lockedUntil *time.Time
 }
 
 // principal decides whether a token is valid at now and builds its principal.
@@ -206,8 +205,6 @@ func principal(t tokenState, now time.Time) (auth.Principal, error) {
 		return auth.Principal{}, fmt.Errorf("%w: expired", ErrInvalidToken)
 	case t.disabled:
 		return auth.Principal{}, fmt.Errorf("%w: user disabled", ErrInvalidToken)
-	case t.lockedUntil != nil && t.lockedUntil.After(now):
-		return auth.Principal{}, fmt.Errorf("%w: user locked", ErrInvalidToken)
 	}
 	tr, err := auth.ParseRole(t.role)
 	if err != nil {
@@ -248,7 +245,7 @@ func (s *Service) lookup(ctx context.Context, secret string) (sqlc.GetAPITokenAu
 		userID: row.UserID, username: row.Username, displayName: row.DisplayName,
 		role: row.Role, userRole: row.UserRole, dangerous: row.Dangerous,
 		expiresAt: row.ExpiresAt, revokedAt: row.RevokedAt,
-		disabled: row.Disabled, lockedUntil: row.LockedUntil,
+		disabled: row.Disabled,
 	}, s.now())
 	return row, p, err
 }

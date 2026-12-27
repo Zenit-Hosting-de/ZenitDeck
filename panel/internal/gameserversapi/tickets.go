@@ -199,7 +199,7 @@ func (s *Service) CreateConsoleTicket(ctx context.Context, req *connect.Request[
 	}
 	e.Result = audit.ResultOK
 	e.Details["expires_at"] = exp.UTC().Format(time.RFC3339)
-	if err := s.o.Audit.Write(ctx, e); err != nil {
+	if err := s.o.Audit.Write(ctx, cleanAuditEntry(e)); err != nil {
 		s.o.Tickets.Revoke(ticket) // no console without audit record
 		return nil, connect.NewError(connect.CodeInternal, errors.New("audit failed"))
 	}

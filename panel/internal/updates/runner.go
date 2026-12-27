@@ -382,7 +382,7 @@ func (r *Runner) install(ctx context.Context, t *task) (any, error) {
 		t.out.Progress("rebooting", 85)
 		if err := r.rebootSequence(ctx, t, p.ServerID, p.RequestedBy, r.cfg.RebootDelay.Duration); err != nil {
 			jobErr = fmt.Errorf("reboot: %w", err)
-			sum.Error = clean(jobErr.Error(), 1000)
+			sum.Status, sum.Error = StatusFailed, clean(jobErr.Error(), 1000)
 		} else {
 			sum.Rebooted = true
 			if info := r.refreshAfterChange(ctx, p.ServerID, t); info != nil {

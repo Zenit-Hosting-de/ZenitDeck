@@ -231,20 +231,25 @@ func (m *Manager) Start(ctx context.Context, a Actor, req StartRequest) (ro Roll
 	if req.DryRun {
 		return m.planView(req, plan), nil
 	}
-	active, err := m.q.ActiveWorkflowsForServers(ctx, runIDs)
-	if err != nil {
-		return Rollout{}, err
-	}
-	if len(active) > 0 {
-		return Rollout{}, fmt.Errorf("%w: rollout %q (%s) is still active on some of these servers", ErrConflict, active[0].Name, active[0].ID)
-	}
-	id, err := uuid.NewV7()
-	if err != nil {
-		return Rollout{}, err
-	}
-	e.TargetID = id.String()
+	var id uuid.UUID
 	err = pgx.BeginFunc(ctx, m.Pool, func(tx pgx.Tx) error {
+		// Serialize overlapping rollout checks and creation atomically.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('zenitdeck.rollout.start'))`); err != nil {
+			return err
+		}
 		q := m.q.WithTx(tx)
+		active, err := q.ActiveWorkflowsForServers(ctx, runIDs)
+		if err != nil {
+			return err
+		}
+		if len(active) > 0 {
+			return fmt.Errorf("%w: rollout %q (%s) is still active on some of these servers", ErrConflict, active[0].Name, active[0].ID)
+		}
+		id, err = uuid.NewV7()
+		if err != nil {
+			return err
+		}
+		e.TargetID = id.String()
 		var clusterID uuid.NullUUID
 		switch {
 		case req.Target.ClusterID != nil:

@@ -14,8 +14,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // DB is the database (a *pgxpool.Pool).
@@ -52,15 +54,18 @@ const (
 
 // Actor is the user (or "system") requesting a change.
 type Actor struct {
-	Name string
-	ID   uuid.UUID
+	Name     string
+	ID       uuid.UUID
+	IsAdmin  bool
+	FreshMFA bool
 }
 
 func (a Actor) name() string {
-	if a.Name == "" {
+	n := textutil.Clean(a.Name, 256)
+	if n == "" {
 		return "system"
 	}
-	return a.Name
+	return n
 }
 
 // Options are the dependencies of the Service.
@@ -411,10 +416,11 @@ type jobScope struct {
 
 // keepStoredPasswords copies the stored password of a database source into
 // pw when the update leaves it empty. A stored password is only kept while
-// the connection identity is unchanged (same kind, host, port and user, and
-// the job runs on the same server or cluster role); otherwise the stored
-// password could be sent to a host the caller chose (pg_dump/mysqldump would
-// authenticate there), so the password must be entered again.
+// the connection identity is unchanged (same kind, database name, host, port
+// and user, and the job runs on the same server or cluster role); otherwise
+// the stored password could be sent to a host or database the caller chose
+// (pg_dump/mysqldump would authenticate there), so the password must be
+// entered again.
 func keepStoredPasswords(pw, stored map[string]string, oldSources []Source, oldScope jobScope, newSources []Source, newScope jobScope) error {
 	prev := make(map[string]*DatabaseSource, len(oldSources))
 	for _, src := range oldSources {
@@ -428,12 +434,60 @@ func keepStoredPasswords(pw, stored map[string]string, oldSources []Source, oldS
 		}
 		o, ok := prev[src.Label]
 		d := src.Database
-		if !ok || o.Kind != d.Kind || o.Host != d.Host || o.Port != d.Port || o.Username != d.Username || oldScope != newScope {
-			return invalidf("source %q: the connection (kind, host, port, user, server or cluster) changed: enter the database password again", src.Label)
+		if !ok || o.Kind != d.Kind || o.Name != d.Name || o.Host != d.Host || o.Port != d.Port || o.Username != d.Username || oldScope != newScope {
+			return invalidf("source %q: the connection (kind, name, host, port, user, server or cluster) changed: enter the database password again", src.Label)
 		}
 		pw[src.Label] = stored[src.Label]
 	}
 	return nil
+}
+
+// requiresAdminUpdate reports whether updating cur to in mutates fields that
+// could redirect an active restore or repoint stored database credentials.
+func requiresAdminUpdate(cur sqlc.BackupJob, curSources []Source, stored map[string]string, in JobInput, pw map[string]string, activeRestores int) (bool, string) {
+	targetChanged := cur.TargetID != in.TargetID
+	scopeChanged := cur.ServerID != nullUUID(in.ServerID) || cur.ClusterID != nullUUID(in.ClusterID) || cur.ClusterRole != in.ClusterRole
+	oldDB := map[string]DatabaseSource{}
+	for _, src := range curSources {
+		if src.Database != nil {
+			d := *src.Database
+			d.Password = ""
+			oldDB[src.Label] = d
+		}
+	}
+	newDB := map[string]DatabaseSource{}
+	for _, src := range in.Sources {
+		if src.Database != nil {
+			d := *src.Database
+			d.Password = ""
+			newDB[src.Label] = d
+		}
+	}
+	existingDBChanged := false
+	for label, o := range oldDB {
+		if n, ok := newDB[label]; !ok || o != n {
+			existingDBChanged = true
+			break
+		}
+	}
+	for label := range stored {
+		n, ok := newDB[label]
+		if !ok {
+			continue
+		}
+		if o, wasDB := oldDB[label]; !wasDB || o != n {
+			existingDBChanged = true
+			break
+		}
+	}
+	anyDBChanged := existingDBChanged || len(oldDB) != len(newDB)
+	if activeRestores > 0 && (targetChanged || scopeChanged || anyDBChanged || len(pw) > 0) {
+		return true, "changing target, server/cluster scope, or database settings while a restore is queued or running requires the admin role and a fresh second factor"
+	}
+	if len(stored) > 0 && (targetChanged || scopeChanged || existingDBChanged) {
+		return true, "changing target, server/cluster scope, or database connection on a job with stored database credentials requires the admin role and a fresh second factor"
+	}
+	return false, ""
 }
 
 func (s *Service) sealSecrets(id uuid.UUID, pw map[string]string) ([]byte, error) {
@@ -561,9 +615,6 @@ func (s *Service) UpdateJob(ctx context.Context, id uuid.UUID, version int32, in
 	if cur.Version != version {
 		return Job{}, fmt.Errorf("%w: the job was changed concurrently (version %d is outdated)", ErrConflict, version)
 	}
-	if err := s.checkTarget(ctx, q, in); err != nil {
-		return Job{}, err
-	}
 	old, err := s.openSecrets(cur)
 	if err != nil {
 		return Job{}, err
@@ -575,6 +626,22 @@ func (s *Service) UpdateJob(ctx context.Context, id uuid.UUID, version int32, in
 	var curSources []Source
 	if err := json.Unmarshal(cur.Sources, &curSources); err != nil {
 		return Job{}, fmt.Errorf("decode sources of job %s: %w", cur.Name, err)
+	}
+	var activeRestores int
+	if err := tx.QueryRow(ctx, `SELECT count(*)::int FROM backup_runs WHERE job_id = $1 AND kind = $2 AND status IN ($3, $4)`,
+		id, RunRestore, StatusQueued, StatusRunning).Scan(&activeRestores); err != nil {
+		return Job{}, err
+	}
+	if needAdmin, reason := requiresAdminUpdate(cur, curSources, old, in, pw, activeRestores); needAdmin {
+		if !a.IsAdmin {
+			return Job{}, fmt.Errorf("%w: %s", ErrForbidden, reason)
+		}
+		if !a.FreshMFA {
+			return Job{}, fmt.Errorf("%w: %s", ErrForbidden, auth.FreshMFAMessage)
+		}
+	}
+	if err := s.checkTarget(ctx, q, in); err != nil {
+		return Job{}, err
 	}
 	if err := keepStoredPasswords(pw, old, curSources, jobScope{cur.ServerID, cur.ClusterID, cur.ClusterRole},
 		in.Sources, jobScope{nullUUID(in.ServerID), nullUUID(in.ClusterID), in.ClusterRole}); err != nil {

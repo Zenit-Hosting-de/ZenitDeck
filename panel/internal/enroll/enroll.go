@@ -198,20 +198,29 @@ func (s *Service) CreateToken(ctx context.Context, q *sqlc.Queries, r TokenReque
 	return tok, nil
 }
 
-// InstallCommand returns the one-liner shown to the admin.
+// InstallCommand returns the one-liner shown to the admin. The token is read
+// silently into ZENITDECK_ENROLL_TOKEN instead of being passed on argv.
 func (s *Service) InstallCommand(token string) string {
-	return fmt.Sprintf("curl -fsSL %s/install.sh | sudo bash -s -- --token %s --ca %s", s.opts.PublicURL, token, s.ca.Fingerprint())
+	_ = token
+	return fmt.Sprintf("read -r -s -p 'Enroll token: ' ZENITDECK_ENROLL_TOKEN && echo && "+
+		"curl -fsSL %s/install.sh | ZENITDECK_ENROLL_TOKEN=\"$ZENITDECK_ENROLL_TOKEN\" sudo --preserve-env=ZENITDECK_ENROLL_TOKEN bash -s -- --ca %s ; "+
+		"unset ZENITDECK_ENROLL_TOKEN",
+		s.opts.PublicURL, s.ca.Fingerprint())
 }
 
 // VerifiedInstallCommand returns the alternative to the one-liner (SECURITY.md
 // 4.10, docs/RELEASES.md): install.sh is saved to a file, the fingerprint of
 // the release key it verifies the agent with is printed for comparison with
-// releaseKeyFP, and the script is run with the token in the environment.
+// releaseKeyFP, and the token is read into ZENITDECK_ENROLL_TOKEN instead of
+// being passed on argv.
 func (s *Service) VerifiedInstallCommand(token, releaseKeyFP string) string {
+	_ = token
 	return fmt.Sprintf("curl -fsSL -o install.sh %s/install.sh\n"+
 		"bash install.sh --show-key   # must print %s\n"+
-		"sudo env ZENITDECK_ENROLL_TOKEN=%s bash install.sh --ca %s",
-		s.opts.PublicURL, releaseKeyFP, token, s.ca.Fingerprint())
+		"read -r -s -p 'Enroll token: ' ZENITDECK_ENROLL_TOKEN && echo\n"+
+		"ZENITDECK_ENROLL_TOKEN=\"$ZENITDECK_ENROLL_TOKEN\" sudo --preserve-env=ZENITDECK_ENROLL_TOKEN bash install.sh --ca %s\n"+
+		"unset ZENITDECK_ENROLL_TOKEN",
+		s.opts.PublicURL, releaseKeyFP, s.ca.Fingerprint())
 }
 
 // OpenToken is an enrollment token that can still be used.

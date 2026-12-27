@@ -520,7 +520,7 @@ func TestPanelIntegration(t *testing.T) {
 	}
 	token := tokRes.Msg.GetToken()
 	install := tokRes.Msg.GetInstallCommand()
-	if !strings.Contains(install, "--token "+token) || !strings.Contains(install, "--ca "+app.CA.Fingerprint()) {
+	if strings.Contains(install, token) || !strings.Contains(install, "ZENITDECK_ENROLL_TOKEN") || !strings.Contains(install, "--ca "+app.CA.Fingerprint()) {
 		t.Fatalf("unexpected install command %q", install)
 	}
 

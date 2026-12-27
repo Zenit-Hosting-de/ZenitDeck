@@ -27,6 +27,8 @@ type srv struct {
 type fakeStore struct {
 	mu      sync.Mutex
 	servers map[uuid.UUID]*srv
+	setErr  error
+	onList  func()
 }
 
 func (f *fakeStore) get(id uuid.UUID) (*srv, error) {
@@ -40,6 +42,9 @@ func (f *fakeStore) get(id uuid.UUID) (*srv, error) {
 func (f *fakeStore) SetServerMaintenance(_ context.Context, p sqlc.SetServerMaintenanceParams) (sqlc.SetServerMaintenanceRow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.setErr != nil {
+		return sqlc.SetServerMaintenanceRow{}, f.setErr
+	}
 	s, err := f.get(p.ID)
 	if err != nil {
 		return sqlc.SetServerMaintenanceRow{}, err
@@ -83,12 +88,16 @@ func (f *fakeStore) ListServersInMaintenance(_ context.Context, at time.Time) ([
 
 func (f *fakeStore) ListExpiredMaintenance(_ context.Context, at time.Time) ([]sqlc.ListExpiredMaintenanceRow, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	var out []sqlc.ListExpiredMaintenanceRow
 	for id, s := range f.servers {
 		if s.until != nil && !s.until.After(at) {
 			out = append(out, sqlc.ListExpiredMaintenanceRow{ID: id, Name: s.name, MaintenanceUntil: s.until})
 		}
+	}
+	cb := f.onList
+	f.mu.Unlock()
+	if cb != nil {
+		cb()
 	}
 	return out, nil
 }
@@ -244,6 +253,83 @@ func TestExpire(t *testing.T) {
 	if e := al.last(); e.Action != "server.maintenance.expire" || e.Actor != "system" {
 		t.Fatalf("audit = %+v", e)
 	}
+}
+
+func TestSetRollbackHooksOnDBError(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dbErr  error
+		wantIs error
+	}{
+		{"db error", errors.New("db down"), nil},
+		{"row deleted", pgx.ErrNoRows, ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, st, al, h1, id := newService(t)
+			h2 := &recHook{}
+			s.AddHook(h2)
+			st.setErr = tc.dbErr
+			_, err := s.Set(context.Background(), Actor{Name: "alice"}, id, now.Add(time.Hour), "patching")
+			if err == nil || (tc.wantIs != nil && !errors.Is(err, tc.wantIs)) {
+				t.Fatalf("err = %v, want %v", err, tc.wantIs)
+			}
+			if got := strings.Join(h1.calls, ","); got != "enter,exit" {
+				t.Fatalf("hook1 calls = %s, want enter,exit", got)
+			}
+			if got := strings.Join(h2.calls, ","); got != "enter,exit" {
+				t.Fatalf("hook2 calls = %s, want enter,exit", got)
+			}
+			if e := al.last(); e.Result != audit.ResultError {
+				t.Fatalf("audit = %+v", e)
+			}
+		})
+	}
+}
+
+func TestExpireDoesNotWipeExtendedOrLockedWindow(t *testing.T) {
+	ctx := context.Background()
+	t.Run("extended after listing", func(t *testing.T) {
+		s, st, al, h, id := newService(t)
+		past := now.Add(-time.Minute)
+		extended := now.Add(time.Hour)
+		st.servers[id].until = &past
+		st.onList = func() {
+			st.mu.Lock()
+			st.servers[id].until = &extended
+			st.mu.Unlock()
+		}
+		n, err := s.ExpireOnce(ctx)
+		if err != nil || n != 0 {
+			t.Fatalf("expired %d, %v, want 0", n, err)
+		}
+		if st.servers[id].until == nil || !st.servers[id].until.Equal(extended) {
+			t.Fatalf("extended window wiped: %v", st.servers[id].until)
+		}
+		if len(h.calls) != 0 || len(al.entries) != 0 {
+			t.Fatalf("unexpected hooks=%v audit=%v", h.calls, al.entries)
+		}
+	})
+
+	t.Run("skipped while server locked by Set", func(t *testing.T) {
+		s, st, al, h, id := newService(t)
+		past := now.Add(-time.Minute)
+		st.servers[id].until = &past
+		unlock, err := s.lockServer(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+		n, err := s.ExpireOnce(ctx)
+		if err != nil || n != 0 {
+			t.Fatalf("expired %d, %v, want 0", n, err)
+		}
+		if st.servers[id].until == nil || !st.servers[id].until.Equal(past) {
+			t.Fatalf("locked window modified: %v", st.servers[id].until)
+		}
+		if len(h.calls) != 0 || len(al.entries) != 0 {
+			t.Fatalf("unexpected hooks=%v audit=%v", h.calls, al.entries)
+		}
+	})
 }
 
 func TestConfigValidate(t *testing.T) {

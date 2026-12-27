@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -135,6 +136,9 @@ type Service struct {
 	cfg   Config
 	log   *slog.Logger
 	now   func() time.Time
+	// locks serializes Set, Clear and ExpireOnce per server in-process so an
+	// expiry pass cannot wipe an active or concurrently extended window.
+	locks sync.Map
 }
 
 // New returns the service.
@@ -208,6 +212,11 @@ func (s *Service) Set(ctx context.Context, a Actor, serverID uuid.UUID, until ti
 	if until.Sub(now) > s.cfg.MaxDuration.Duration {
 		return Window{}, fmt.Errorf("%w: maintenance window longer than %s", ErrInvalid, s.cfg.MaxDuration.Duration)
 	}
+	unlock, err := s.lockServer(ctx, serverID)
+	if err != nil {
+		return Window{}, err
+	}
+	defer unlock()
 	cur, err := s.store.GetServerMaintenance(ctx, serverID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Window{}, ErrNotFound
@@ -218,31 +227,70 @@ func (s *Service) Set(ctx context.Context, a Actor, serverID uuid.UUID, until ti
 	e.Details["name"] = cur.Name
 	active := cur.MaintenanceUntil != nil && cur.MaintenanceUntil.After(now)
 	e.Details["extended"] = active
+	entered := false
 	if !active {
 		for i, h := range s.hooks {
 			if herr := s.callHook(ctx, h.Enter, serverID); herr != nil {
 				// Undo the hooks that already entered (e.g. uncordon).
-				for j := i - 1; j >= 0; j-- {
-					if xerr := s.callHook(ctx, s.hooks[j].Exit, serverID); xerr != nil {
-						s.log.Error("maintenance exit hook after failed enter", "server_id", serverID, "err", xerr)
-					}
-				}
+				s.rollbackEnterHooks(ctx, i-1, serverID, "after failed enter")
 				return Window{}, fmt.Errorf("%w: %w", ErrHook, herr)
 			}
 		}
+		entered = true
 	}
 	u := until.UTC()
 	row, err := s.store.SetServerMaintenance(ctx, sqlc.SetServerMaintenanceParams{
 		ID: serverID, MaintenanceUntil: &u, MaintenanceReason: reason, MaintenanceSetBy: a.Name,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
+		if entered {
+			s.rollbackEnterHooks(ctx, len(s.hooks)-1, serverID, "after missing server on set")
+		}
 		return Window{}, ErrNotFound
 	}
 	if err != nil {
+		if entered {
+			s.rollbackEnterHooks(ctx, len(s.hooks)-1, serverID, "after failed db write")
+		}
 		return Window{}, err
 	}
 	return Window{ServerID: row.ID, ServerName: row.Name, Until: deref(row.MaintenanceUntil), Reason: row.MaintenanceReason,
 		SetBy: row.MaintenanceSetBy}, nil
+}
+
+func (s *Service) rollbackEnterHooks(ctx context.Context, lastIdx int, serverID uuid.UUID, reason string) {
+	rctx := context.WithoutCancel(ctx)
+	for j := lastIdx; j >= 0; j-- {
+		if xerr := s.callHook(rctx, s.hooks[j].Exit, serverID); xerr != nil {
+			s.log.Error("maintenance exit hook "+reason, "server_id", serverID, "err", xerr)
+		}
+	}
+}
+
+func (s *Service) serverLock(id uuid.UUID) chan struct{} {
+	ch := make(chan struct{}, 1)
+	actual, _ := s.locks.LoadOrStore(id, ch)
+	return actual.(chan struct{})
+}
+
+func (s *Service) lockServer(ctx context.Context, id uuid.UUID) (func(), error) {
+	ch := s.serverLock(id)
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *Service) tryLockServer(id uuid.UUID) (func(), bool) {
+	ch := s.serverLock(id)
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, true
+	default:
+		return nil, false
+	}
 }
 
 // Clear ends the maintenance window of a server and runs the Exit hooks
@@ -250,6 +298,11 @@ func (s *Service) Set(ctx context.Context, a Actor, serverID uuid.UUID, until ti
 func (s *Service) Clear(ctx context.Context, a Actor, serverID uuid.UUID) (err error) {
 	e := s.entry(a, "server.maintenance.clear", serverID)
 	defer func() { s.write(ctx, e, err) }()
+	unlock, err := s.lockServer(ctx, serverID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	cur, err := s.store.GetServerMaintenance(ctx, serverID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
@@ -328,14 +381,32 @@ func (s *Service) ExpireOnce(ctx context.Context) (int, error) {
 		if ctx.Err() != nil {
 			return n, ctx.Err()
 		}
-		e := s.entry(Actor{Name: "system"}, "server.maintenance.expire", r.ID)
-		e.Details["name"] = r.Name
-		e.Details["until"] = deref(r.MaintenanceUntil).UTC().Format(time.RFC3339)
-		cerr := s.clear(ctx, r.ID, true, e.Details)
-		s.write(ctx, e, cerr)
-		if cerr == nil || errors.Is(cerr, ErrHook) {
-			n++
+		unlock, ok := s.tryLockServer(r.ID)
+		if !ok {
+			continue // Set or Clear is currently running for this server; retry next tick.
 		}
+		func() {
+			defer unlock()
+			cur, err := s.store.GetServerMaintenance(ctx, r.ID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return
+			}
+			if err != nil {
+				s.log.Warn("re-check expired maintenance window", "server_id", r.ID, "err", err)
+				return
+			}
+			if cur.MaintenanceUntil == nil || cur.MaintenanceUntil.After(s.now()) {
+				return // cleared or extended since ListExpiredMaintenance
+			}
+			e := s.entry(Actor{Name: "system"}, "server.maintenance.expire", r.ID)
+			e.Details["name"] = cur.Name
+			e.Details["until"] = deref(cur.MaintenanceUntil).UTC().Format(time.RFC3339)
+			cerr := s.clear(ctx, r.ID, true, e.Details)
+			s.write(ctx, e, cerr)
+			if cerr == nil || errors.Is(cerr, ErrHook) {
+				n++
+			}
+		}()
 	}
 	return n, nil
 }

@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -680,10 +682,16 @@ func (e *Evaluator) HandleEvent(ctx context.Context, ev AgentEvent) error {
 		var o observation
 		switch c := r.Condition; {
 		case c.UnitFailed != nil && ev.Kind == EventUnitFailed && unit != "" && c.UnitFailed.MatchUnit(unit):
-			o = observation{fingerprint: fingerprint(r.ID, sv.id, "unit="+unit),
-				details: map[string]string{"unit": unit, "message": ev.Message}}
+			details := eventDetails(ev)
+			details["unit"] = unit
+			o = observation{fingerprint: fingerprint(r.ID, sv.id, "unit="+unit), details: details}
 		case c.AgentEvent != nil && ev.Kind == c.AgentEvent.Kind:
-			o = observation{fingerprint: fingerprint(r.ID, sv.id, ""), details: map[string]string{"message": ev.Message}}
+			details := eventDetails(ev)
+			fpKey := ""
+			if ev.Kind != EventRebootRequired {
+				fpKey = eventFingerprintKey(details)
+			}
+			o = observation{fingerprint: fingerprint(r.ID, sv.id, fpKey), details: details}
 		default:
 			continue
 		}
@@ -696,6 +704,71 @@ func (e *Evaluator) HandleEvent(ctx context.Context, ev AgentEvent) error {
 		}
 	}
 	return nil
+}
+
+// volatileEventAttrs change between repeated occurrences of the same alert
+// (for example consecutive backup failures or container restart cycles), so
+// they are kept in alert details but excluded from the alert fingerprint.
+var volatileEventAttrs = map[string]bool{
+	"message":        true,
+	"run_id":         true,
+	"snapshot_id":    true,
+	"trigger":        true,
+	"restarts":       true,
+	"window_seconds": true,
+	"exit_code":      true,
+	"truncated":      true,
+	"server_name":    true,
+}
+
+func eventDetails(ev AgentEvent) map[string]string {
+	d := make(map[string]string, len(ev.Attributes)+1)
+	for k, v := range ev.Attributes {
+		ck := sanitize(k, false)
+		if ck == "" {
+			continue
+		}
+		d[ck] = sanitize(v, false)
+	}
+	d["message"] = sanitize(ev.Message, false)
+	return d
+}
+
+// eventFingerprintKey builds a deterministic, unambiguous key from sorted
+// discriminating attributes so distinct events do not collide on one alert.
+func eventFingerprintKey(attrs map[string]string) string {
+	skipJobName := attrs["job_id"] != ""
+	skipContainerName := attrs["container_id"] != ""
+	keys := make([]string, 0, len(attrs))
+	for k := range attrs {
+		if volatileEventAttrs[k] {
+			continue
+		}
+		if skipJobName && k == "job_name" {
+			continue
+		}
+		if skipContainerName && k == "container_name" {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	if len(keys) == 0 {
+		return ""
+	}
+	slices.Sort(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		v := attrs[k]
+		b.WriteString(strconv.Itoa(len(k)))
+		b.WriteByte(':')
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(strconv.Itoa(len(v)))
+		b.WriteByte(':')
+		b.WriteString(v)
+		b.WriteByte(';')
+	}
+	return b.String()
 }
 
 func detail(a *sqlc.Alert, key string) string {

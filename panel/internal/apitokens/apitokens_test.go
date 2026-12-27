@@ -185,7 +185,7 @@ func TestAuthenticate(t *testing.T) {
 		{name: "expired", user: &fakeUser{role: "admin"}, role: "admin", expires: t0, wantErr: true},
 		{name: "revoked", user: &fakeUser{role: "admin"}, role: "admin", expires: future, revoked: true, wantErr: true},
 		{name: "user disabled", user: &fakeUser{role: "admin", disabled: true}, role: "admin", expires: future, wantErr: true},
-		{name: "user locked", user: &fakeUser{role: "admin", lockedUntil: &future}, role: "admin", expires: future, wantErr: true},
+		{name: "user locked still authenticates", user: &fakeUser{role: "admin", lockedUntil: &future}, role: "admin", expires: future, wantRole: auth.RoleAdmin},
 		{name: "lock over", user: &fakeUser{role: "admin", lockedUntil: &past}, role: "admin", expires: future, wantRole: auth.RoleAdmin},
 		{name: "user deleted", user: nil, role: "admin", expires: future, wantErr: true},
 		{name: "unknown secret", user: &fakeUser{role: "admin"}, role: "admin", expires: future, mangle: true, wantErr: true},

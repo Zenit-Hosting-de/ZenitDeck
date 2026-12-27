@@ -533,6 +533,19 @@ func TestIntegrationExpiry(t *testing.T) {
 	}
 }
 
+func TestIntegrationProtectedUserRejectedForKeys(t *testing.T) {
+	it := newInteg(t)
+	ctx := context.Background()
+	s1 := it.server(t, "s1", false)
+	k := it.createKey(t, "k-prot "+s1.String()[:8], uniqueKey(t, "prot"), nil)
+	if _, _, err := it.lib.Assign(ctx, it.actor, k.ID, Target{TargetServer, s1}, "root", true); !errors.Is(err, ErrPrecondition) || !errors.Is(err, ErrProtected) {
+		t.Fatalf("assign root: %v, want ErrPrecondition+ErrProtected", err)
+	}
+	if _, err := it.lib.SetServerKeys(ctx, it.actor, s1, "root", []uuid.UUID{k.ID}, nil); !errors.Is(err, ErrPrecondition) || !errors.Is(err, ErrProtected) {
+		t.Fatalf("set server keys root: %v, want ErrPrecondition+ErrProtected", err)
+	}
+}
+
 func containsKey(list []KeyView, id uuid.UUID) bool {
 	for _, k := range list {
 		if k.ID == id {

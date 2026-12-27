@@ -182,7 +182,7 @@ func TestInit(t *testing.T) {
 	if err := os.Chmod(filepath.Join(dir, "etc", "master.key"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Init(o); err == nil || !strings.Contains(err.Error(), "all users") {
+	if _, err := Init(o); err == nil || (!strings.Contains(err.Error(), "all users") && !strings.Contains(err.Error(), "unsafe permissions")) {
 		t.Fatalf("err = %v, want unsafe mode error", err)
 	}
 }

@@ -56,12 +56,14 @@ func TestRenewCertificateDB(t *testing.T) {
 		// age of the newest agent_certs row of the agent
 		lastIssuedAge time.Duration
 		otherKey      bool
+		revoked       bool
 		wantResult    string
 	}{
-		{"not due", 24 * time.Hour, 24 * time.Hour, false, telemetry.RenewalNotDue},
-		{"different key", 70 * 24 * time.Hour, 70 * 24 * time.Hour, true, telemetry.RenewalKeyMismatch},
-		{"too frequent", 70 * 24 * time.Hour, 10 * time.Minute, false, telemetry.RenewalTooFrequent},
-		{"valid", 70 * 24 * time.Hour, 70 * 24 * time.Hour, false, telemetry.RenewalIssued},
+		{"not due", 24 * time.Hour, 24 * time.Hour, false, false, telemetry.RenewalNotDue},
+		{"different key", 70 * 24 * time.Hour, 70 * 24 * time.Hour, true, false, telemetry.RenewalKeyMismatch},
+		{"too frequent", 70 * 24 * time.Hour, 10 * time.Minute, false, false, telemetry.RenewalTooFrequent},
+		{"revoked certificate", 70 * 24 * time.Hour, 70 * 24 * time.Hour, false, true, telemetry.RenewalError},
+		{"valid", 70 * 24 * time.Hour, 70 * 24 * time.Hour, false, false, telemetry.RenewalIssued},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -82,6 +84,11 @@ func TestRenewCertificateDB(t *testing.T) {
 			}
 			if _, err := pool.Exec(ctx, "UPDATE agent_certs SET created_at = $2 WHERE serial = $1", serial, now.Add(-tt.lastIssuedAge)); err != nil {
 				t.Fatal(err)
+			}
+			if tt.revoked {
+				if _, err := pool.Exec(ctx, "UPDATE agent_certs SET revoked_at = now() WHERE serial = $1", serial); err != nil {
+					t.Fatal(err)
+				}
 			}
 			c, cancel := g.testConn(agentID, cert)
 			defer cancel(nil)

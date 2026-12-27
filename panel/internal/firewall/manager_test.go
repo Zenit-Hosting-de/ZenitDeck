@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/updates"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
@@ -343,5 +344,133 @@ func TestPlanMergesAgentAndKubernetes(t *testing.T) {
 	p = m.Plan(context.Background(), server, webRuleset(t))
 	if p.CurrentKnown || p.ObserveError == "" || p.Diff.Unchanged {
 		t.Fatalf("offline plan %+v", p)
+	}
+}
+
+type orphanFakeStore struct {
+	*fakeStore
+}
+
+func (s *orphanFakeStore) ListUnfinishedFirewallApplies(_ context.Context) ([]sqlc.FirewallApply, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []sqlc.FirewallApply
+	for _, a := range s.applies {
+		if a.State == string(StatePlanned) || a.State == string(StateApplied) {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+type orphanFakeJobs struct {
+	*fakeJobs
+	byID map[uuid.UUID]jobs.Record
+}
+
+func (f *orphanFakeJobs) Get(_ context.Context, id uuid.UUID) (jobs.Record, error) {
+	rec, ok := f.byID[id]
+	if !ok {
+		return jobs.Record{}, jobs.ErrNotFound
+	}
+	return rec, nil
+}
+
+func TestRecoverOrphanedApplies(t *testing.T) {
+	server := uuid.New()
+	st := &orphanFakeStore{fakeStore: newFakeStore()}
+	fj := &orphanFakeJobs{fakeJobs: &fakeJobs{}, byID: map[uuid.UUID]jobs.Record{}}
+	ag := newFakeAgent(server, nil)
+	old := oldRuleset(t)
+	ag.managed = &old
+	ev := &fakeEvents{}
+	m := testManager(t, st, ag, nil, ev)
+	m.d.Store = st
+	m.d.Jobs = fj
+
+	rs := webRuleset(t)
+	addWithJob := func(state ApplyState, jobState jobs.State, jobErr string, missing, nilJob bool) sqlc.FirewallApply {
+		a := plannedApply(server, rs, 60)
+		a.State = string(state)
+		if !nilJob {
+			jid := uuid.New()
+			a.JobID = uuid.NullUUID{UUID: jid, Valid: true}
+			if !missing {
+				fj.byID[jid] = jobs.Record{ID: jid, State: string(jobState), Error: jobErr}
+			}
+		}
+		st.add(a)
+		return a
+	}
+
+	canceled := addWithJob(StatePlanned, jobs.StateCanceled, "", false, false)
+	failed := addWithJob(StatePlanned, jobs.StateFailed, "lease expired", false, false)
+	succeeded := addWithJob(StatePlanned, jobs.StateSucceeded, "", false, false)
+	missing := addWithJob(StatePlanned, "", "", true, false)
+	nilJob := addWithJob(StatePlanned, "", "", false, true)
+	appliedFailed := addWithJob(StateApplied, jobs.StateFailed, "panel crashed", false, false)
+	appliedRunning := addWithJob(StateApplied, jobs.StateRunning, "", false, false)
+
+	n, err := m.RecoverOrphanedApplies(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 6 {
+		t.Fatalf("recovered = %d, want 6", n)
+	}
+	for _, tc := range []struct {
+		id      uuid.UUID
+		want    string
+		contain string
+	}{
+		{canceled.ID, string(StateFailed), "job canceled"},
+		{failed.ID, string(StateFailed), "lease expired"},
+		{succeeded.ID, string(StateFailed), "job succeeded"},
+		{missing.ID, string(StateFailed), "no longer exists"},
+		{nilJob.ID, string(StateFailed), "no job"},
+		{appliedFailed.ID, string(StateFailed), unverifiedPrefix},
+		{appliedRunning.ID, string(StateApplied), ""},
+	} {
+		got := st.get(tc.id)
+		if got.State != tc.want || (tc.contain != "" && !strings.Contains(got.Error, tc.contain)) {
+			t.Fatalf("apply %s: state=%s error=%q, want state=%s contain=%q", tc.id, got.State, got.Error, tc.want, tc.contain)
+		}
+	}
+
+	// Observe recovers an orphaned applied apply and resolves it via the agent state.
+	obsServer := uuid.New()
+	obsApply := plannedApply(obsServer, rs, 60)
+	obsApply.State = string(StateApplied)
+	obsApply.PreviousRuleset = old.JSON()
+	oj := uuid.New()
+	obsApply.JobID = uuid.NullUUID{UUID: oj, Valid: true}
+	fj.byID[oj] = jobs.Record{ID: oj, State: string(jobs.StateFailed), Error: "crash"}
+	st.add(obsApply)
+	ag.server = obsServer
+	o, err := m.Observe(context.Background(), obsServer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Latest == nil || o.Latest.ID != obsApply.ID || o.Latest.State != string(StateRolledBack) {
+		t.Fatalf("Observe latest = %+v, want rolled_back", o.Latest)
+	}
+}
+
+func TestTruncateAndCanonicalizeStripNUL(t *testing.T) {
+	if got := truncate("a\x00b\x00c", 5); got != "abc" {
+		t.Fatalf("truncate = %q, want abc", got)
+	}
+	if got := truncate("ääää", 3); got != "ä…" {
+		t.Fatalf("truncate utf8 = %q, want ä…", got)
+	}
+	rs := Canonicalize(Ruleset{
+		InputPolicy: PolicyAccept,
+		Rules: []Rule{{
+			Direction: DirectionIn, Action: VerdictAccept, Protocol: ProtocolTCP,
+			Sources: []string{"10.0.0.1\x00"}, Comment: "allow\x00ssh",
+		}},
+	})
+	if rs.Rules[0].Comment != "allowssh" || rs.Rules[0].Sources[0] != "10.0.0.1" {
+		t.Fatalf("canonicalized = %+v", rs.Rules[0])
 	}
 }

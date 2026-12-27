@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clustertypes/kubedist"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
@@ -19,12 +20,13 @@ type sweepPayload struct{}
 
 // SweepResult is the result of one sweep.
 type SweepResult struct {
-	ExpiredPlans   int64    `json:"expired_plans"`
-	OrphanedRuns   int64    `json:"orphaned_runs"`
-	SyncedClusters int      `json:"synced_clusters"`
-	Snapshots      int      `json:"snapshots"`
-	Pruned         int64    `json:"pruned"`
-	Errors         []string `json:"errors,omitempty"`
+	ExpiredPlans      int64    `json:"expired_plans"`
+	OrphanedRuns      int64    `json:"orphaned_runs"`
+	RecoveredClusters int64    `json:"recovered_clusters,omitempty"`
+	SyncedClusters    int      `json:"synced_clusters"`
+	Snapshots         int      `json:"snapshots"`
+	Pruned            int64    `json:"pruned"`
+	Errors            []string `json:"errors,omitempty"`
 }
 
 // handleSweep is the job handler of KindSweep.
@@ -36,16 +38,17 @@ func (m *Manager) handleSweep(ctx context.Context, j *jobs.Job) (any, error) {
 	return m.Sweep(ctx)
 }
 
-// Sweep expires old plans, fails runs whose job ended without finishing
-// them, and syncs the etcd snapshots of active clusters that were not synced
-// for Config.SnapshotSyncInterval (at most MaxSyncsPerSweep clusters).
+// Sweep expires old plans, fails runs whose job ended or disappeared without
+// finishing them (skipping open steps and recovering wedged cluster states),
+// and syncs the etcd snapshots of active clusters that were not synced for
+// Config.SnapshotSyncInterval (at most MaxSyncsPerSweep clusters).
 func (m *Manager) Sweep(ctx context.Context) (SweepResult, error) {
 	var res SweepResult
 	var err error
 	if res.ExpiredPlans, err = m.q.ProvExpireRuns(ctx); err != nil {
 		return res, err
 	}
-	if res.OrphanedRuns, err = m.q.ProvFailOrphanedRuns(ctx); err != nil {
+	if res.OrphanedRuns, res.RecoveredClusters, err = m.recoverOrphaned(ctx); err != nil {
 		return res, err
 	}
 	before := m.now().Add(-m.cfg.SnapshotSyncInterval.Duration)
@@ -68,6 +71,98 @@ func (m *Manager) Sweep(ctx context.Context) (SweepResult, error) {
 		res.SyncedClusters++
 	}
 	return res, nil
+}
+
+// recoverOrphaned marks queued/running provisioning runs terminal when their
+// job ended or disappeared, skips any open steps left behind by terminal runs,
+// and moves k8s_provisioning rows out of transitional states when no active run
+// exists for the cluster.
+func (m *Manager) recoverOrphaned(ctx context.Context) (int64, int64, error) {
+	var runs, clusters int64
+	err := pgx.BeginFunc(ctx, m.d.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			UPDATE k8s_provisioning_runs AS r
+			SET status = CASE WHEN j.state = 'canceled' THEN 'canceled' ELSE 'failed' END,
+			    error = CASE
+			        WHEN r.error <> '' THEN r.error
+			        WHEN j.job_row_id IS NULL THEN 'job missing or removed'
+			        ELSE 'job ' || j.state || CASE WHEN COALESCE(j.error, '') <> '' THEN ': ' || left(j.error, 500) ELSE '' END
+			    END,
+			    finished_at = now(),
+			    secrets_enc = NULL
+			FROM (
+			    SELECT r2.id, j2.id AS job_row_id, j2.state, j2.error
+			    FROM k8s_provisioning_runs AS r2
+			    LEFT JOIN jobs AS j2 ON j2.id = r2.job_id
+			    WHERE r2.status IN ('queued', 'running')
+			      AND (j2.id IS NULL OR j2.state IN ('succeeded', 'failed', 'canceled'))
+			    FOR UPDATE OF r2
+			) AS j
+			WHERE r.id = j.id AND r.status IN ('queued', 'running')`)
+		if err != nil {
+			return err
+		}
+		runs = tag.RowsAffected()
+
+		if _, err := tx.Exec(ctx, `
+			UPDATE k8s_provisioning_steps AS s
+			SET status = 'skipped', finished_at = now()
+			FROM k8s_provisioning_runs AS r
+			WHERE s.run_id = r.id
+			  AND r.status IN ('failed', 'canceled', 'expired')
+			  AND s.status IN ('pending', 'running')`); err != nil {
+			return err
+		}
+
+		ctag, err := tx.Exec(ctx, `
+			UPDATE k8s_provisioning AS p
+			SET state = CASE
+			        WHEN COALESCE((
+			            SELECT r.status
+			            FROM k8s_provisioning_runs AS r
+			            WHERE r.cluster_id = p.cluster_id AND r.status NOT IN ('planned', 'expired')
+			            ORDER BY r.id DESC
+			            LIMIT 1
+			        ), '') = 'succeeded' THEN 'active'
+			        WHEN p.state IN ('provisioning', 'restoring') THEN 'failed'
+			        ELSE 'active'
+			    END,
+			    error = CASE
+			        WHEN COALESCE((
+			            SELECT r.status
+			            FROM k8s_provisioning_runs AS r
+			            WHERE r.cluster_id = p.cluster_id AND r.status NOT IN ('planned', 'expired')
+			            ORDER BY r.id DESC
+			            LIMIT 1
+			        ), '') = 'succeeded' THEN ''
+			        WHEN p.error <> '' THEN p.error
+			        ELSE left(COALESCE(NULLIF((
+			            SELECT r.operation || ' run ' || r.id::text || ': ' || r.error
+			            FROM k8s_provisioning_runs AS r
+			            WHERE r.cluster_id = p.cluster_id AND r.status IN ('failed', 'canceled')
+			            ORDER BY r.id DESC
+			            LIMIT 1
+			        ), ''), 'recovered orphaned ' || p.state || ' state (no active provisioning run)'), 2000)
+			    END,
+			    updated_at = now()
+			WHERE p.state IN ('provisioning', 'changing', 'upgrading', 'restoring')
+			  AND NOT EXISTS (
+			      SELECT 1 FROM k8s_provisioning_runs AS r
+			      WHERE r.cluster_id = p.cluster_id AND r.status IN ('queued', 'running')
+			  )`)
+		if err != nil {
+			return err
+		}
+		clusters = ctag.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	if runs > 0 || clusters > 0 {
+		m.d.Log.Warn("recovered orphaned provisioning state", "runs", runs, "clusters", clusters)
+	}
+	return runs, clusters, nil
 }
 
 // snapshotKind classifies a listed snapshot by its name prefix.

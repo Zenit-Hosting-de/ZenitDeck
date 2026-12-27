@@ -120,13 +120,18 @@ func New(pool *pgxpool.Pool, log *slog.Logger) *Logger {
 }
 
 // CountFailures makes the logger increment c for every failed Write or
-// WriteTx (zenitdeck_audit_write_failures_total).
+// WriteTx (zenitdeck_audit_write_failures_total). Passing nil disables
+// counting.
 func (l *Logger) CountFailures(c FailureCounter) {
+	if c == nil {
+		l.failures.Store(nil)
+		return
+	}
 	l.failures.Store(&c)
 }
 
 func (l *Logger) failed(e Entry, err error) error {
-	if c := l.failures.Load(); c != nil {
+	if c := l.failures.Load(); c != nil && *c != nil {
 		(*c).Inc()
 	}
 	l.log.Error("audit write failed", "action", e.Action, "err", err)

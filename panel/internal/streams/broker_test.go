@@ -571,3 +571,127 @@ func TestDurationJSON(t *testing.T) {
 		t.Fatalf("%s", b)
 	}
 }
+
+func TestCloseAgentDuringRecvFirst(t *testing.T) {
+	agent := uuid.New()
+	h := newHarness(t, testConfig())
+	h.setOnline(agent)
+
+	dialed := make(chan struct{})
+	release := make(chan struct{})
+	agentErr := make(chan error, 1)
+	h.setOnOpen(func(id uuid.UUID, o *agentv1.OpenStream) {
+		cs := h.dial(context.Background(), id)
+		close(dialed)
+		<-release
+		_ = cs.Send(hello(o))
+		_, err := cs.Recv()
+		agentErr <- err
+	})
+
+	openErr := make(chan error, 1)
+	go func() {
+		_, err := h.b.Open(context.Background(), openReq(agent, "u1"))
+		openErr <- err
+	}()
+	select {
+	case <-dialed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("agent did not connect")
+	}
+	// CloseAgent runs while HandleStream is blocked inside recvFirst.
+	h.b.CloseAgent(agent)
+	select {
+	case err := <-openErr:
+		if !errors.Is(err, ErrAgentGone) {
+			t.Fatalf("Open err = %v, want ErrAgentGone", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Open did not fail after CloseAgent")
+	}
+	close(release)
+	select {
+	case err := <-agentErr:
+		if err == nil || (status.Code(err) != codes.Aborted && status.Code(err) != codes.PermissionDenied && status.Code(err) != codes.DeadlineExceeded) {
+			t.Fatalf("agent stream err = %v, want rejection", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("agent stream did not terminate")
+	}
+	waitCounts(t, h.b, 0, 0)
+}
+
+func TestHandleStreamReidentifiesAfterHello(t *testing.T) {
+	agent := uuid.New()
+	h := newHarness(t, testConfig())
+	h.setOnline(agent)
+
+	var mu sync.Mutex
+	calls := 0
+	h.b.identify = func(ctx context.Context) (uuid.UUID, error) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n > 1 {
+			return uuid.Nil, errors.New("revoked")
+		}
+		return fakeIdentify(ctx)
+	}
+
+	agentErr := make(chan error, 1)
+	h.setOnOpen(func(id uuid.UUID, o *agentv1.OpenStream) {
+		cs := h.dial(context.Background(), id)
+		_ = cs.Send(hello(o))
+		_, err := cs.Recv()
+		agentErr <- err
+	})
+	_, err := h.b.Open(context.Background(), openReq(agent, "u1"))
+	if !errors.Is(err, ErrOpenTimeout) {
+		t.Fatalf("Open err = %v, want ErrOpenTimeout", err)
+	}
+	select {
+	case err := <-agentErr:
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("agent stream err = %v, want PermissionDenied", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("agent stream did not terminate")
+	}
+	waitCounts(t, h.b, 0, 0)
+}
+
+func TestCloseAgentConcurrentWithHandleStream(t *testing.T) {
+	h := newHarness(t, testConfig())
+	for range 50 {
+		agent := uuid.New()
+		h.setOnline(agent)
+		h.setOnOpen(autoAgent(h))
+		var wg sync.WaitGroup
+		wg.Add(2)
+		var opened *Stream
+		go func() {
+			defer wg.Done()
+			s, err := h.b.Open(context.Background(), openReq(agent, "u1"))
+			if err == nil {
+				opened = s
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			time.Sleep(time.Millisecond)
+			h.b.CloseAgent(agent)
+		}()
+		wg.Wait()
+		if opened != nil {
+			h.b.CloseAgent(agent)
+			select {
+			case <-opened.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatal("stream remained open after CloseAgent")
+			}
+		}
+		waitCounts(t, h.b, 0, 0)
+	}
+}
+

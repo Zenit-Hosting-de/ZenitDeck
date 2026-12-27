@@ -34,9 +34,15 @@ const (
 	dbPassword = "db-password-777"
 )
 
-type fakeAudit struct{ entries []audit.Entry }
+type fakeAudit struct {
+	entries   []audit.Entry
+	failWrite error
+}
 
 func (f *fakeAudit) Write(_ context.Context, e audit.Entry) error {
+	if f.failWrite != nil {
+		return f.failWrite
+	}
 	f.entries = append(f.entries, e)
 	return nil
 }
@@ -328,6 +334,7 @@ func TestErrorMapping(t *testing.T) {
 		{backups.ErrBusy, connect.CodeFailedPrecondition},
 		{backups.ErrNotConnected, connect.CodeUnavailable},
 		{backups.ErrRejected, connect.CodeFailedPrecondition},
+		{backups.ErrForbidden, connect.CodePermissionDenied},
 		{velero.ErrNotInstalled, connect.CodeFailedPrecondition},
 		{velero.ErrForbidden, connect.CodePermissionDenied},
 		{velero.ErrConflict, connect.CodeAlreadyExists},
@@ -382,5 +389,64 @@ func TestRunToProto(t *testing.T) {
 	if p.GetKind() != apiv1.BackupRunKind_BACKUP_RUN_KIND_RESTORE || p.GetStatus() != apiv1.BackupRunStatus_BACKUP_RUN_STATUS_FAILED ||
 		p.GetTargetPath() != "/x/y" || p.GetDatabases()[0] != "copy" || p.GetWarnings()[0] != "w1" || p.GetChecks()[0].GetOk() {
 		t.Fatalf("run = %v", p)
+	}
+}
+
+func TestAuditFailClosedAndActor(t *testing.T) {
+	auditErr := errors.New("audit down")
+	ctx := ctxWith(auth.RoleAdmin, time.Minute)
+	tests := []struct {
+		name string
+		call func(s *Service, fb *fakeBackups) error
+	}{
+		{"DeleteTarget", func(s *Service, fb *fakeBackups) error {
+			_, err := s.DeleteTarget(ctx, connect.NewRequest(&apiv1.DeleteBackupTargetRequest{Id: fb.target.ID.String(), ConfirmName: "s3"}))
+			return err
+		}},
+		{"DeleteJob", func(s *Service, fb *fakeBackups) error {
+			_, err := s.DeleteJob(ctx, connect.NewRequest(&apiv1.DeleteBackupJobRequest{Id: fb.job.ID.String(), ConfirmName: "web-files"}))
+			return err
+		}},
+		{"Restore", func(s *Service, fb *fakeBackups) error {
+			_, err := s.Restore(ctx, connect.NewRequest(&apiv1.RestoreBackupRequest{JobId: fb.job.ID.String(),
+				SnapshotId: "0193a5f0-7c1e-7000-8000-000000000001", TargetPath: "/var/restore/x", ConfirmName: "web-files"}))
+			return err
+		}},
+		{"VeleroRestore", func(s *Service, _ *fakeBackups) error {
+			_, err := s.Velero().Restore(ctx, connect.NewRequest(&apiv1.VeleroRestoreRequest{
+				ClusterId: uuid.NewString(), BackupName: "nightly", ConfirmName: "nightly"}))
+			return err
+		}},
+		{"UpdateJob", func(s *Service, fb *fakeBackups) error {
+			_, err := s.UpdateJob(ctx, connect.NewRequest(&apiv1.UpdateBackupJobRequest{Id: fb.job.ID.String(), Version: 1,
+				Job: &apiv1.BackupJobSpec{Name: "web-files", TargetId: fb.target.ID.String(), ServerId: uuid.NewString()}}))
+			return err
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s, fb, _, fa := newTest(t)
+			fa.failWrite = auditErr
+			if err := tc.call(s, fb); code(err) != connect.CodeInternal {
+				t.Fatalf("code = %v (%v), want Internal", code(err), err)
+			}
+		})
+	}
+
+	s, _, _, _ := newTest(t)
+	opCtx := auth.WithPrincipal(context.Background(), auth.Principal{
+		UserID: uuid.New(), Username: "op\x00user", Role: auth.RoleOperator, MFA: true, MFAAt: s.now(),
+	})
+	a := s.actor(opCtx)
+	if a.Name != "opuser" || a.IsAdmin || !a.FreshMFA {
+		t.Fatalf("operator actor = %+v", a)
+	}
+	ad := s.actor(ctxWith(auth.RoleAdmin, time.Minute))
+	if !ad.IsAdmin || !ad.FreshMFA {
+		t.Fatalf("admin actor = %+v", ad)
+	}
+	stale := s.actor(ctxWith(auth.RoleAdmin, time.Hour))
+	if !stale.IsAdmin || stale.FreshMFA {
+		t.Fatalf("stale admin actor = %+v", stale)
 	}
 }

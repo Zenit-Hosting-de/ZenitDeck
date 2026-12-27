@@ -13,6 +13,7 @@ import (
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -55,8 +56,8 @@ func (s *Service) handle(ctx context.Context, j *jobs.Job) (any, error) {
 	if err := j.Decode(&p); err != nil {
 		return nil, err
 	}
-	status, err := s.Execute(ctx, p.RunID, "job:"+j.ID.String(), j.Progress)
-	if status == StatusCanceled {
+	status, deleted, err := s.execute(ctx, p.RunID, "job:"+j.ID.String(), j.Progress)
+	if deleted {
 		// The run row is gone (job deleted); the queue kind tells its kind.
 		s.m.runFinished(runKindFor(j.Kind), StatusCanceled)
 	}
@@ -67,40 +68,52 @@ func (s *Service) handle(ctx context.Context, j *jobs.Job) (any, error) {
 }
 
 // Execute runs a queued run synchronously and stores its outcome. It
-// returns the final status; the error is non-nil when the run failed.
+// returns the final status; the error is non-nil when the run failed or was
+// canceled.
 func (s *Service) Execute(ctx context.Context, runID uuid.UUID, auditID string, progress func(string, int)) (string, error) {
+	status, _, err := s.execute(ctx, runID, auditID, progress)
+	return status, err
+}
+
+func (s *Service) execute(ctx context.Context, runID uuid.UUID, auditID string, progress func(string, int)) (string, bool, error) {
 	if progress == nil {
 		progress = func(string, int) {}
 	}
 	run, err := s.q.GetBackupRun(ctx, runID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return StatusCanceled, nil // job deleted with its runs
+		return StatusCanceled, true, nil // job deleted with its runs
 	}
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if n, err := s.q.StartBackupRun(ctx, runID); err != nil {
-		return "", err
+		return "", false, err
 	} else if n == 0 {
-		return run.Status, nil // already finished
+		return run.Status, false, nil // already finished
 	}
 	job, err := s.q.GetBackupJob(ctx, run.JobID)
 	if err != nil {
-		return "", s.finishFailed(ctx, run, "", fmt.Errorf("load job: %w", err))
+		st, ferr := s.finishFailed(ctx, run, "", fmt.Errorf("load job: %w", err))
+		return st, false, ferr
 	}
 	if !run.ServerID.Valid {
-		return "", s.finishFailed(ctx, run, job.Name, errors.New("the server was deleted"))
+		st, ferr := s.finishFailed(ctx, run, job.Name, errors.New("the server was deleted"))
+		return st, false, ferr
 	}
 	call := Call{ServerID: run.ServerID.UUID, RequestedBy: run.RequestedBy, AuditID: auditID}
 	switch run.Kind {
 	case RunBackup:
-		return s.execBackup(ctx, run, job, call, progress)
+		st, rerr := s.execBackup(ctx, run, job, call, progress)
+		return st, false, rerr
 	case RunRestore:
-		return s.execRestore(ctx, run, job, call, progress)
+		st, rerr := s.execRestore(ctx, run, job, call, progress)
+		return st, false, rerr
 	case RunRestoreTest:
-		return s.execRestoreTest(ctx, run, job, call, progress)
+		st, rerr := s.execRestoreTest(ctx, run, job, call, progress)
+		return st, false, rerr
 	}
-	return "", s.finishFailed(ctx, run, job.Name, fmt.Errorf("unknown run kind %q", run.Kind))
+	st, ferr := s.finishFailed(ctx, run, job.Name, fmt.Errorf("unknown run kind %q", run.Kind))
+	return st, false, ferr
 }
 
 type finish struct {
@@ -118,14 +131,18 @@ func clampInt64(v uint64) int64 {
 }
 
 func (s *Service) store(ctx context.Context, run sqlc.BackupRun, status string, f finish, runErr error) error {
-	if f.warnings == nil {
-		f.warnings = []string{}
+	warnings := make([]string, 0, len(f.warnings))
+	for _, w := range f.warnings {
+		warnings = append(warnings, textutil.Clean(w, 2000))
 	}
-	if f.checks == nil {
-		f.checks = []Check{}
+	checks := make([]Check, 0, len(f.checks))
+	for _, c := range f.checks {
+		c.Label = textutil.Clean(c.Label, 128)
+		c.Message = textutil.Clean(c.Message, 2000)
+		checks = append(checks, c)
 	}
-	w, _ := json.Marshal(f.warnings)
-	c, _ := json.Marshal(f.checks)
+	w, _ := json.Marshal(warnings)
+	c, _ := json.Marshal(checks)
 	msg := ""
 	if runErr != nil {
 		msg = errorMessage(runErr)
@@ -133,9 +150,10 @@ func (s *Service) store(ctx context.Context, run sqlc.BackupRun, status string, 
 	if f.snapshot == "" {
 		f.snapshot = run.SnapshotID
 	}
+	f.snapshot = textutil.Clean(f.snapshot, 128)
 	s.m.runFinished(run.Kind, status)
 	return s.q.FinishBackupRun(context.WithoutCancel(ctx), sqlc.FinishBackupRunParams{ID: run.ID, Status: status, SnapshotID: f.snapshot,
-		Engine: f.engine, Files: clampInt64(f.files), Bytes: clampInt64(f.bytes), StoredBytes: clampInt64(f.store),
+		Engine: textutil.Clean(f.engine, 64), Files: clampInt64(f.files), Bytes: clampInt64(f.bytes), StoredBytes: clampInt64(f.store),
 		Warnings: w, Checks: c, Error: msg})
 }
 
@@ -143,9 +161,10 @@ func (s *Service) publish(run sqlc.BackupRun, jobName, kind, msg string) {
 	if s.pub == nil || !run.ServerID.Valid {
 		return
 	}
-	s.pub.Publish(run.ServerID.UUID, kind, msg, map[string]string{
-		"job_id": run.JobID.String(), "job_name": jobName, "run_id": run.ID.String(), "server_name": run.ServerName,
-		"trigger": run.Trigger, "snapshot_id": run.SnapshotID,
+	s.pub.Publish(run.ServerID.UUID, kind, textutil.Clean(msg, 2000), map[string]string{
+		"job_id": run.JobID.String(), "job_name": textutil.Clean(jobName, 256), "run_id": run.ID.String(),
+		"server_name": textutil.Clean(run.ServerName, 256), "trigger": textutil.Clean(run.Trigger, 64),
+		"snapshot_id": textutil.Clean(run.SnapshotID, 128),
 	})
 }
 
@@ -159,34 +178,44 @@ func eventKind(runKind string) string {
 	return EventBackupFailed
 }
 
-func (s *Service) finishFailedWith(ctx context.Context, run sqlc.BackupRun, jobName string, f finish, runErr error) error {
+func isCanceled(ctx context.Context, err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
+}
+
+func (s *Service) finishFailedWith(ctx context.Context, run sqlc.BackupRun, jobName string, f finish, runErr error) (string, error) {
+	if isCanceled(ctx, runErr) {
+		if err := s.store(ctx, run, StatusCanceled, f, runErr); err != nil {
+			s.log.Error("backups: store canceled run", "run", run.ID, "err", err)
+		}
+		return StatusCanceled, runErr
+	}
 	if err := s.store(ctx, run, StatusFailed, f, runErr); err != nil {
 		s.log.Error("backups: store run", "run", run.ID, "err", err)
 	}
 	s.publish(run, jobName, eventKind(run.Kind), fmt.Sprintf("%s of %s on %s failed: %s", strings.ReplaceAll(run.Kind, "_", " "),
 		jobName, run.ServerName, errorMessage(runErr)))
-	return runErr
+	return StatusFailed, runErr
 }
 
-func (s *Service) finishFailed(ctx context.Context, run sqlc.BackupRun, jobName string, runErr error) error {
+func (s *Service) finishFailed(ctx context.Context, run sqlc.BackupRun, jobName string, runErr error) (string, error) {
 	return s.finishFailedWith(ctx, run, jobName, finish{}, runErr)
 }
 
 func (s *Service) execBackup(ctx context.Context, run sqlc.BackupRun, job sqlc.BackupJob, call Call, progress func(string, int)) (string, error) {
 	repo, err := s.repository(ctx, job, call.ServerID)
 	if err != nil {
-		return "", s.finishFailed(ctx, run, job.Name, err)
+		return s.finishFailed(ctx, run, job.Name, err)
 	}
 	if repo.Engine == agentv1.BackupEngine_BACKUP_ENGINE_AUTO {
 		repo.Engine = engineProto(job.Engine)
 	}
 	sources, _, err := s.sourcesProto(job)
 	if err != nil {
-		return "", s.finishFailed(ctx, run, job.Name, err)
+		return s.finishFailed(ctx, run, job.Name, err)
 	}
 	snap, err := uuid.NewV7()
 	if err != nil {
-		return "", s.finishFailed(ctx, run, job.Name, err)
+		return s.finishFailed(ctx, run, job.Name, err)
 	}
 	progress(fmt.Sprintf("backup of %s on %s (%d sources)", job.Name, run.ServerName, len(sources)), 5)
 	actx, cancel := context.WithTimeout(ctx, s.cfg.BackupTimeout.Duration)
@@ -194,7 +223,7 @@ func (s *Service) execBackup(ctx context.Context, run sqlc.BackupRun, job sqlc.B
 		Repository: repo, Sources: sources, SnapshotId: snap.String()}}})
 	cancel()
 	if err != nil {
-		return "", s.finishFailed(ctx, run, job.Name, err)
+		return s.finishFailed(ctx, run, job.Name, err)
 	}
 	r := res.GetBackupRun()
 	eng := engineName(r.GetEngine())
@@ -262,21 +291,21 @@ func (s *Service) latestSnapshot(ctx context.Context, call Call, repo *agentv1.B
 func (s *Service) execRestoreTest(ctx context.Context, run sqlc.BackupRun, job sqlc.BackupJob, call Call, progress func(string, int)) (string, error) {
 	repo, err := s.repository(ctx, job, call.ServerID)
 	if err != nil {
-		return "", s.finishFailed(ctx, run, job.Name, err)
+		return s.finishFailed(ctx, run, job.Name, err)
 	}
 	if repo.Engine == agentv1.BackupEngine_BACKUP_ENGINE_AUTO {
-		return "", s.finishFailed(ctx, run, job.Name, errors.New("no backup has been made on this server yet"))
+		return s.finishFailed(ctx, run, job.Name, errors.New("no backup has been made on this server yet"))
 	}
 	snap := run.SnapshotID
 	if snap == "" {
 		if snap, err = s.latestSnapshot(ctx, call, repo); err != nil {
-			return "", s.finishFailed(ctx, run, job.Name, err)
+			return s.finishFailed(ctx, run, job.Name, err)
 		}
 		run.SnapshotID = snap
 	}
 	_, dbs, err := s.sourcesProto(job)
 	if err != nil {
-		return "", s.finishFailed(ctx, run, job.Name, err)
+		return s.finishFailed(ctx, run, job.Name, err)
 	}
 	var restores []*agentv1.BackupDatabaseRestore
 	if s.cfg.RestoreTestDatabases {
@@ -290,7 +319,7 @@ func (s *Service) execRestoreTest(ctx context.Context, run sqlc.BackupRun, job s
 		Repository: repo, SnapshotId: snap, Databases: restores}}})
 	cancel()
 	if err != nil {
-		return "", s.finishFailed(ctx, run, job.Name, err)
+		return s.finishFailed(ctx, run, job.Name, err)
 	}
 	r := res.GetBackupRestoreTest()
 	f := finish{snapshot: snap, engine: engineName(repo.Engine), files: r.GetFilesVerified(), bytes: r.GetBytesVerified()}
@@ -306,7 +335,7 @@ func (s *Service) execRestoreTest(ctx context.Context, run sqlc.BackupRun, job s
 		if len(failed) > 0 {
 			msg += ": " + strings.Join(failed, ", ")
 		}
-		return "", s.finishFailedWith(ctx, run, job.Name, f, errors.New(msg))
+		return s.finishFailedWith(ctx, run, job.Name, f, errors.New(msg))
 	}
 	if err := s.store(ctx, run, StatusSucceeded, f, nil); err != nil {
 		return "", err
@@ -318,25 +347,25 @@ func (s *Service) execRestoreTest(ctx context.Context, run sqlc.BackupRun, job s
 func (s *Service) execRestore(ctx context.Context, run sqlc.BackupRun, job sqlc.BackupJob, call Call, progress func(string, int)) (string, error) {
 	var p RestoreParams
 	if err := json.Unmarshal(run.Params, &p); err != nil {
-		return "", s.finishFailed(ctx, run, job.Name, fmt.Errorf("decode restore parameters: %w", err))
+		return s.finishFailed(ctx, run, job.Name, fmt.Errorf("decode restore parameters: %w", err))
 	}
 	repo, err := s.repository(ctx, job, call.ServerID)
 	if err != nil {
-		return "", s.finishFailed(ctx, run, job.Name, err)
+		return s.finishFailed(ctx, run, job.Name, err)
 	}
 	if repo.Engine == agentv1.BackupEngine_BACKUP_ENGINE_AUTO {
-		return "", s.finishFailed(ctx, run, job.Name, errors.New("no backup has been made on this server yet"))
+		return s.finishFailed(ctx, run, job.Name, errors.New("no backup has been made on this server yet"))
 	}
 	_, dbs, err := s.sourcesProto(job)
 	if err != nil {
-		return "", s.finishFailed(ctx, run, job.Name, err)
+		return s.finishFailed(ctx, run, job.Name, err)
 	}
 	req := &agentv1.RestoreBackup{Repository: repo, SnapshotId: run.SnapshotID, TargetPath: p.TargetPath, Overwrite: p.Overwrite,
 		SourceLabels: p.SourceLabels}
 	for _, d := range p.Databases {
 		src, ok := dbs[d.SourceLabel]
 		if !ok {
-			return "", s.finishFailed(ctx, run, job.Name, fmt.Errorf("database source %q no longer exists in the job", d.SourceLabel))
+			return s.finishFailed(ctx, run, job.Name, fmt.Errorf("database source %q no longer exists in the job", d.SourceLabel))
 		}
 		t := src
 		t.Name = d.TargetName
@@ -347,7 +376,7 @@ func (s *Service) execRestore(ctx context.Context, run sqlc.BackupRun, job sqlc.
 	res, err := s.agent.Do(actx, call, &agentv1.BackupAction{Op: &agentv1.BackupAction_Restore{Restore: req}})
 	cancel()
 	if err != nil {
-		return "", s.finishFailed(ctx, run, job.Name, err)
+		return s.finishFailed(ctx, run, job.Name, err)
 	}
 	r := res.GetBackupRestore()
 	f := finish{snapshot: run.SnapshotID, engine: engineName(repo.Engine), files: r.GetFiles(), bytes: r.GetBytes(), warnings: r.GetWarnings()}

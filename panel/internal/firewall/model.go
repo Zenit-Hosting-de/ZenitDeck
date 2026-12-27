@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Policy is a default policy. The empty policy is only valid for
@@ -175,7 +176,7 @@ func Canonicalize(rs Ruleset) Ruleset {
 		r.Ports = mergePorts(r.Ports)
 		r.Sources = canonicalAddrsLenient(r.Sources)
 		r.Destinations = canonicalAddrsLenient(r.Destinations)
-		r.Comment = strings.TrimSpace(r.Comment)
+		r.Comment = strings.TrimSpace(stripNUL(r.Comment))
 		out.Rules[i] = r
 	}
 	return out
@@ -187,6 +188,7 @@ func canonicalAddrsLenient(in []string) []string {
 	}
 	out := make([]string, 0, len(in))
 	for _, a := range in {
+		a = stripNUL(a)
 		if p, err := parseAddr(a, false); err == nil {
 			out = append(out, formatPrefix(p))
 		} else {
@@ -278,9 +280,20 @@ func sortedUnique(in []string) []string {
 	return slices.Compact(out)
 }
 
+func stripNUL(s string) string {
+	if strings.IndexByte(s, 0) < 0 {
+		return s
+	}
+	return strings.ReplaceAll(s, "\x00", "")
+}
+
 func truncate(s string, n int) string {
+	s = stripNUL(s)
 	if len(s) <= n {
 		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
 	}
 	return s[:n] + "…"
 }

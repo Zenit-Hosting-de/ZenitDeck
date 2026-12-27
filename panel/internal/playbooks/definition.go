@@ -32,6 +32,7 @@ import (
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/accounts"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/firewall"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // SchemaJSON is the JSON schema of a playbook definition (for editors; the Go
@@ -266,6 +267,9 @@ func (p *Parameter) validate(lim Limits) error {
 		if len(p.Pattern) > 256 {
 			return invalidf("parameter %s: pattern too long", p.Name)
 		}
+		if !textutil.IsClean(p.Pattern) {
+			return invalidf("parameter %s: pattern must be valid UTF-8 without NUL characters", p.Name)
+		}
 		if _, err := regexp.Compile(p.Pattern); err != nil {
 			return invalidf("parameter %s: invalid pattern", p.Name)
 		}
@@ -353,6 +357,9 @@ func (s *Step) validate(params map[string]Parameter, lim Limits) error {
 				if v == "" || len(v) > 64 {
 					return invalidf("fact %s: empty or too long value", f)
 				}
+				if !textutil.IsClean(v) {
+					return invalidf("fact %s: value must be valid UTF-8 without NUL characters", f)
+				}
 			}
 		}
 		if w.Param != "" {
@@ -393,8 +400,9 @@ func (s *Step) validate(params map[string]Parameter, lim Limits) error {
 }
 
 func truncate(s string, n int) string {
+	s = textutil.Clean(s, 0)
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return textutil.Truncate(s, n) + "…"
 }
