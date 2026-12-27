@@ -157,7 +157,7 @@ func isUpgradePath(apiPath string) bool {
 }
 
 func isAllowedUpgrade(r *http.Request, apiPath string) bool {
-	return headerHasTokenCI(r.Header, "Connection", "upgrade") && hasNonEmptyHeaderCI(r.Header, "Upgrade") && isUpgradePath(apiPath)
+	return headerHasTokenCI(r.Header, "Connection", "upgrade") && hasCanonicalSingleUpgrade(r.Header) && isUpgradePath(apiPath)
 }
 
 // splitPath returns the cluster id and the API path (escaped and unescaped).
@@ -496,7 +496,7 @@ func stripHopByHopHeaders(out, in http.Header, allowUpgrade bool) {
 	collect(in)
 	collect(out)
 
-	keepUpgrade := allowUpgrade && strings.TrimSpace(out.Get("Upgrade")) != ""
+	keepUpgrade := allowUpgrade && hasCanonicalSingleUpgrade(out)
 	for k := range out {
 		lk := strings.ToLower(k)
 		switch {
@@ -547,11 +547,10 @@ func checkUpgradeResponse(resp *http.Response, origReq *http.Request, allowedUpg
 	if req == nil {
 		req = origReq
 	}
-	reqUp := req.Header.Get("Upgrade")
-	resUp := resp.Header.Get("Upgrade")
+	reqUp, reqOK := singleUpgradeValue(req.Header)
+	resUp, resOK := singleUpgradeValue(resp.Header)
 	if !allowedUpgrade || !headerHasTokenCI(resp.Header, "Connection", "upgrade") ||
-		strings.TrimSpace(resUp) == "" || !isPrintableASCII(reqUp) || !isPrintableASCII(resUp) ||
-		!strings.EqualFold(reqUp, resUp) {
+		!reqOK || !resOK || !strings.EqualFold(reqUp, resUp) {
 		_ = resp.Body.Close()
 		return errors.New("unexpected protocol upgrade response")
 	}
@@ -646,6 +645,23 @@ func hasNonEmptyHeaderCI(h http.Header, name string) bool {
 		}
 	}
 	return false
+}
+
+func singleUpgradeValue(h http.Header) (string, bool) {
+	vals := headerValuesCI(h, "Upgrade")
+	if len(vals) != 1 {
+		return "", false
+	}
+	v := vals[0]
+	if strings.TrimSpace(v) == "" || strings.Contains(v, ",") || !isPrintableASCII(v) {
+		return "", false
+	}
+	return v, true
+}
+
+func hasCanonicalSingleUpgrade(h http.Header) bool {
+	up, ok := singleUpgradeValue(h)
+	return ok && len(h["Upgrade"]) == 1 && h["Upgrade"][0] == up
 }
 
 func isUpgrade(r *http.Request) bool {

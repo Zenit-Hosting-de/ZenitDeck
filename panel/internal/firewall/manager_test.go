@@ -474,3 +474,148 @@ func TestTruncateAndCanonicalizeStripNUL(t *testing.T) {
 		t.Fatalf("canonicalized = %+v", rs.Rules[0])
 	}
 }
+
+func TestRecoverOrphanedAppliesGraceWindowAndPending(t *testing.T) {
+	server := uuid.New()
+	st := &orphanFakeStore{fakeStore: newFakeStore()}
+	fj := &orphanFakeJobs{fakeJobs: &fakeJobs{}, byID: map[uuid.UUID]jobs.Record{}}
+	ag := newFakeAgent(server, nil)
+	old := oldRuleset(t)
+	ag.managed = &old
+	m := testManager(t, st, ag, nil, &fakeEvents{})
+	m.d.Store = st
+	m.d.Jobs = fj
+
+	base := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return base }
+	m.cfg.ApplyTimeout.Duration = 30 * time.Second
+	m.cfg.ConfirmMargin.Duration = 10 * time.Second
+
+	rs := webRuleset(t)
+	add := func(state ApplyState, jobState jobs.State, jobErr string, finishedAt, rollbackDeadline *time.Time) sqlc.FirewallApply {
+		a := plannedApply(server, rs, 60)
+		a.State = string(state)
+		a.RollbackDeadline = rollbackDeadline
+		jid := uuid.New()
+		a.JobID = uuid.NullUUID{UUID: jid, Valid: true}
+		fj.byID[jid] = jobs.Record{ID: jid, State: string(jobState), Error: jobErr, FinishedAt: finishedAt}
+		st.add(a)
+		return a
+	}
+
+	recent := base.Add(-5 * time.Second)
+	laterDeadline := base.Add(60 * time.Second)
+	canceled := add(StatePlanned, jobs.StateCanceled, "", &recent, nil)
+	leaseExpired := add(StatePlanned, jobs.StateFailed, "lease expired (panel instance stopped while running); outcome unknown", &recent, nil)
+	appliedCanceled := add(StateApplied, jobs.StateCanceled, "", &recent, &laterDeadline)
+
+	n, err := m.RecoverOrphanedApplies(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("prematurely recovered %d applies", n)
+	}
+	for _, id := range []uuid.UUID{canceled.ID, leaseExpired.ID, appliedCanceled.ID} {
+		if got := st.get(id); got.State == string(StateFailed) {
+			t.Fatalf("apply %s recovered prematurely: %+v", id, got)
+		}
+	}
+
+	// After ApplyTimeout + ConfirmMargin, planned rows recover, but appliedCanceled
+	// still waits until RollbackDeadline + ConfirmMargin.
+	m.now = func() time.Time { return base.Add(40 * time.Second) }
+	n, err = m.RecoverOrphanedApplies(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("recovered = %d, want 2", n)
+	}
+	if got := st.get(canceled.ID); got.State != string(StateFailed) {
+		t.Fatalf("canceled apply state = %s, want failed", got.State)
+	}
+	if got := st.get(leaseExpired.ID); got.State != string(StateFailed) {
+		t.Fatalf("leaseExpired apply state = %s, want failed", got.State)
+	}
+	if got := st.get(appliedCanceled.ID); got.State != string(StateApplied) {
+		t.Fatalf("appliedCanceled apply state = %s, want applied before rollback deadline + margin", got.State)
+	}
+
+	// Observe must also skip recovery while the agent reports the apply as pending.
+	pendingServer := uuid.New()
+	pendingApply := plannedApply(pendingServer, rs, 60)
+	pendingApply.State = string(StateApplied)
+	pj := uuid.New()
+	pendingApply.JobID = uuid.NullUUID{UUID: pj, Valid: true}
+	fj.byID[pj] = jobs.Record{ID: pj, State: string(jobs.StateFailed), Error: "crash"}
+	st.add(pendingApply)
+	ag.server = pendingServer
+	ag.pending = pendingApply.ID.String()
+	o, err := m.Observe(context.Background(), pendingServer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Latest == nil || o.Latest.State != string(StateApplied) {
+		t.Fatalf("Observe recovered apply still pending on agent: %+v", o.Latest)
+	}
+
+	// Once RollbackDeadline + ConfirmMargin has elapsed, appliedCanceled recovers.
+	m.now = func() time.Time { return laterDeadline.Add(m.cfg.ConfirmMargin.Duration) }
+	n, err = m.RecoverOrphanedApplies(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("recovered = %d, want 2 (appliedCanceled + pendingApply)", n)
+	}
+	if got := st.get(appliedCanceled.ID); got.State != string(StateFailed) || !strings.Contains(got.Error, unverifiedPrefix) {
+		t.Fatalf("appliedCanceled after grace = %+v", got)
+	}
+}
+
+type concurrentConfirmStore struct {
+	*fakeStore
+	flipped bool
+}
+
+func (s *concurrentConfirmStore) FinishFirewallApply(ctx context.Context, arg sqlc.FinishFirewallApplyParams) (int64, error) {
+	if arg.State == string(StateConfirmed) && !s.flipped {
+		s.flipped = true
+		// Simulate a concurrent transition (e.g. rollback) before confirmation is persisted.
+		_, _ = s.fakeStore.FinishFirewallApply(ctx, sqlc.FinishFirewallApplyParams{
+			State: string(StateRolledBack), Error: "concurrent rollback", ID: arg.ID, FromStates: arg.FromStates,
+		})
+	}
+	return s.fakeStore.FinishFirewallApply(ctx, arg)
+}
+
+func TestRunApplyConfirmConcurrentTransition(t *testing.T) {
+	server := uuid.New()
+	base := newFakeStore()
+	st := &concurrentConfirmStore{fakeStore: base}
+	conns := updates.NewConnections()
+	ag := newFakeAgent(server, conns)
+	old := oldRuleset(t)
+	ag.managed = &old
+	m := testManager(t, st, ag, conns, &fakeEvents{})
+	rs := webRuleset(t)
+	rec := plannedApply(server, rs, 30)
+	base.add(rec)
+
+	rep := &reporter{}
+	res, err := m.runApply(context.Background(), applyPayload{ApplyID: rec.ID}, rep)
+	if err != nil {
+		t.Fatalf("runApply err = %v", err)
+	}
+	out, ok := res.(ApplyOutcome)
+	if !ok {
+		t.Fatalf("unexpected outcome type %T", res)
+	}
+	if out.State != StateRolledBack || out.Message != "concurrent rollback" {
+		t.Fatalf("outcome = %+v, want rolled_back/concurrent rollback", out)
+	}
+	if !strings.Contains(strings.Join(rep.lines, "\n"), "transitioned concurrently") {
+		t.Fatalf("expected concurrent transition log line, got %q", rep.lines)
+	}
+}

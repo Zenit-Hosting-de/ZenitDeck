@@ -61,13 +61,18 @@ app.kubernetes.io/component: panel
 {{- last $parts }}
 {{- end }}
 
-{{/* Runtime environment for the panel container (never includes migration credentials). */}}
-{{- define "zenitdeck.env" -}}
+{{/* Database URL environment variable shared by the panel and migrate containers. */}}
+{{- define "zenitdeck.dbEnv" -}}
 - name: ZENITDECK_DATABASE_URL
   valueFrom:
     secretKeyRef:
       name: {{ required "existingSecret.name is required" .Values.existingSecret.name }}
       key: {{ .Values.existingSecret.databaseUrlKey }}
+{{- end }}
+
+{{/* Runtime environment for the panel container (never includes migration credentials). */}}
+{{- define "zenitdeck.env" -}}
+{{- include "zenitdeck.dbEnv" . }}
 {{- if .Values.existingSecret.masterKeyAsFile }}
 - name: ZENITDECK_MASTER_KEY_FILE
   value: /run/secrets/zenitdeck/master-key
@@ -83,17 +88,17 @@ app.kubernetes.io/component: panel
 {{- end }}
 {{- end }}
 
-{{/* Environment for the migrate init container (adds ZENITDECK_MIGRATION_DATABASE_URL when configured). */}}
+{{/* Environment for the migrate init container (database URLs only; never receives the master key). */}}
 {{- define "zenitdeck.migrateEnv" -}}
-{{- include "zenitdeck.env" . }}
+{{- include "zenitdeck.dbEnv" . }}
 {{- if and .Values.migrationExistingSecret .Values.migrationExistingSecret.name }}
-{{- "\n" }}- name: ZENITDECK_MIGRATION_DATABASE_URL
+- name: ZENITDECK_MIGRATION_DATABASE_URL
   valueFrom:
     secretKeyRef:
       name: {{ .Values.migrationExistingSecret.name }}
       key: {{ .Values.migrationExistingSecret.databaseUrlKey | default "migration-database-url" }}
 {{- else if .Values.existingSecret.migrationDatabaseUrlKey }}
-{{- "\n" }}- name: ZENITDECK_MIGRATION_DATABASE_URL
+- name: ZENITDECK_MIGRATION_DATABASE_URL
   valueFrom:
     secretKeyRef:
       name: {{ required "existingSecret.name is required" .Values.existingSecret.name }}

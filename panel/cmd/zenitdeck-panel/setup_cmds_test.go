@@ -221,3 +221,44 @@ func TestCheckAndCheckRolesScrubDBErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestScrubDBErrorSpecialPasswordChars(t *testing.T) {
+	cases := []struct {
+		name string
+		url  string
+		err  string
+		leak []string
+	}{
+		{
+			name: "whitespace quote and paren in password",
+			url:  "postgres://zenitdeck_app:pa%29ss%20%27word%22@db.internal:5432/zd",
+			err:  "dial postgres://zenitdeck_app:pa)ss 'word\"@db.internal:5432/zd failed: pa%29ss%20%27word%22 and pa%29ss+%27word%22",
+			leak: []string{"pa)ss 'word\"", "pa%29ss%20%27word%22", "pa%29ss+%27word%22", "'word\""},
+		},
+		{
+			name: "path escaped password variant",
+			url:  "postgres://zenitdeck_app:my%20secret%29pass@db.internal:5432/zd",
+			err:  "auth failed for my%20secret%29pass and my secret)pass",
+			leak: []string{"my%20secret%29pass", "my secret)pass"},
+		},
+		{
+			name: "password with paren inside parens",
+			url:  "postgres://zenitdeck_app:sec)ret99@db.internal:5432/zd",
+			err:  "connect (postgres://zenitdeck_app:sec)ret99@db.internal:5432/zd) password=sec)ret99",
+			leak: []string{"sec)ret99", "ret99"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := scrubDBError(errors.New(tc.err), tc.url)
+			for _, l := range tc.leak {
+				if strings.Contains(got, l) {
+					t.Errorf("scrubDBError leaked %q: %q", l, got)
+				}
+			}
+			if !strings.Contains(got, "[redacted]") {
+				t.Errorf("expected [redacted] in %q", got)
+			}
+		})
+	}
+}

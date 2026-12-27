@@ -211,6 +211,36 @@ data:
 			forbidden: []string{"weird-scalar-secret"},
 			contains:  []string{"[REDACTED]"},
 		},
+		{
+			name: "case-variant Secret keys and duplicate data fields",
+			manifest: `apiVersion: v1
+Kind: Secret
+Metadata:
+  name: case-secret
+  Annotations:
+    example.com/password: case-ann-secret
+Data:
+  token: upper-data-secret
+data:
+  token: lower-data-secret
+StringData:
+  pw: upper-stringdata-secret
+`,
+			forbidden: []string{"case-ann-secret", "upper-data-secret", "lower-data-secret", "upper-stringdata-secret"},
+			contains:  []string{"[REDACTED]"},
+		},
+		{
+			name: "case-variant List with Items containing Secret",
+			manifest: `apiVersion: v1
+Kind: List
+Items:
+  - Kind: Secret
+    Data:
+      apiKey: nested-case-secret
+`,
+			forbidden: []string{"nested-case-secret"},
+			contains:  []string{"[REDACTED]"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

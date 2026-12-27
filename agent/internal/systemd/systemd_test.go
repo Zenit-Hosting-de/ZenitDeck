@@ -404,8 +404,10 @@ func TestControlUnitProtectedAliases(t *testing.T) {
 			protected: []string{"ssh.service"}, bus: sshAlias, wantCall: "start/replace sshd.service"},
 		{name: "resolution error refused", unit: "nginx.service", op: stop, protected: []string{"ssh.service"},
 			bus: func(b *fakeBus) { b.propsErr = map[string]error{"nginx.service": errors.New("dbus timeout")} }, wantErr: ErrUnresolved},
-		{name: "no protected units skips resolution", unit: "nginx.service", op: stop, protected: []string{},
-			bus: func(b *fakeBus) { b.propsErr = map[string]error{"nginx.service": errors.New("dbus timeout")} }, wantErr: nil, wantCall: "stop/replace nginx.service"},
+		{name: "service resolution failure fails closed with no protected units", unit: "nginx.service", op: stop, protected: []string{},
+			bus: func(b *fakeBus) { b.propsErr = map[string]error{"nginx.service": errors.New("dbus timeout")} }, wantErr: ErrUnresolved},
+		{name: "no protected units skips non-target non-service resolution", unit: "logrotate.timer", op: stop, protected: []string{},
+			bus: func(b *fakeBus) { b.propsErr = map[string]error{"logrotate.timer": errors.New("dbus timeout")} }, wantErr: nil, wantCall: "stop/replace logrotate.timer"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -649,6 +651,17 @@ func TestBlockedTargets(t *testing.T) {
 		"hybrid-sleep.target",
 		"suspend-then-hibernate.target",
 		"sleep.target",
+		"systemd-poweroff.service",
+		"systemd-halt.service",
+		"systemd-reboot.service",
+		"systemd-kexec.service",
+		"systemd-soft-reboot.service",
+		"systemd-suspend.service",
+		"systemd-hibernate.service",
+		"systemd-hybrid-sleep.service",
+		"systemd-suspend-then-hibernate.service",
+		"rescue.service",
+		"emergency.service",
 	}
 	ops := []agentv1.UnitOperation{
 		agentv1.UnitOperation_UNIT_OPERATION_START,
@@ -665,7 +678,7 @@ func TestBlockedTargets(t *testing.T) {
 		if !IsBlockedTarget(strings.ToUpper(target)) {
 			t.Errorf("IsBlockedTarget(%q) = false, want true", strings.ToUpper(target))
 		}
-		bare := strings.TrimSuffix(target, ".target")
+		bare := strings.TrimSuffix(strings.TrimSuffix(target, ".target"), ".service")
 		if !IsBlockedTarget(bare) {
 			t.Errorf("IsBlockedTarget(%q) = false, want true", bare)
 		}
@@ -737,6 +750,33 @@ func TestControlUnitBlockedTargetAliases(t *testing.T) {
 		}
 		m := newManager(t, bus, Config{ProtectedUnits: []string{}})
 		if _, err := m.ControlUnit(context.Background(), "custom.target", agentv1.UnitOperation_UNIT_OPERATION_START); !errors.Is(err, ErrProtected) {
+			t.Fatalf("err = %v, want ErrProtected", err)
+		}
+	})
+	t.Run("alias Id systemd-poweroff.service", func(t *testing.T) {
+		for _, op := range ops {
+			bus := newFake()
+			bus.props["custom.service"] = map[string]any{
+				"Id": "systemd-poweroff.service", "Names": []string{"custom.service", "systemd-poweroff.service"},
+				"LoadState": "loaded", "ActiveState": "inactive", "SubState": "dead",
+			}
+			m := newManager(t, bus, Config{ProtectedUnits: []string{}})
+			if _, err := m.ControlUnit(context.Background(), "custom.service", op); !errors.Is(err, ErrProtected) {
+				t.Errorf("op %v: err = %v, want ErrProtected", op, err)
+			}
+			if len(bus.calls) != 0 {
+				t.Fatalf("op %v executed despite service alias block: %v", op, bus.calls)
+			}
+		}
+	})
+	t.Run("alias in Names systemd-reboot.service", func(t *testing.T) {
+		bus := newFake()
+		bus.props["helper.service"] = map[string]any{
+			"Id": "helper.service", "Names": []string{"helper.service", "SYSTEMD-REBOOT.SERVICE"},
+			"LoadState": "loaded", "ActiveState": "inactive", "SubState": "dead",
+		}
+		m := newManager(t, bus, Config{ProtectedUnits: []string{}})
+		if _, err := m.ControlUnit(context.Background(), "helper.service", agentv1.UnitOperation_UNIT_OPERATION_START); !errors.Is(err, ErrProtected) {
 			t.Fatalf("err = %v, want ErrProtected", err)
 		}
 	})

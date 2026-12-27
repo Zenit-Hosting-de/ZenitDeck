@@ -73,10 +73,6 @@ spec:
           args: ["migrate", "--config", "/etc/zenitdeck/panel.json"]
           env:
             {{- include "zenitdeck.migrateEnv" . | nindent 12 }}
-          {{- with .Values.extraEnvFrom }}
-          envFrom:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
           {{- with .Values.migrations.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
@@ -87,11 +83,6 @@ spec:
             - name: config
               mountPath: /etc/zenitdeck
               readOnly: true
-            {{- if .Values.existingSecret.masterKeyAsFile }}
-            - name: master-key
-              mountPath: /run/secrets/zenitdeck
-              readOnly: true
-            {{- end }}
       {{- end }}
       containers:
         - name: panel

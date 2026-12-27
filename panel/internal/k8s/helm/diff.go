@@ -83,20 +83,45 @@ func isSensitiveAnnotation(key string, isSecret bool) bool {
 // inside List, SecretList, or any object with an items slice) and strips
 // sensitive annotations such as kubectl.kubernetes.io/last-applied-configuration.
 func redactObject(m map[string]any, forceSecret bool) {
-	kind := ""
-	if k, ok := m["kind"].(string); ok {
-		kind = strings.TrimSpace(k)
+	isSecret := forceSecret
+	isSecretList := false
+	isList := false
+	for k, v := range m {
+		if !strings.EqualFold(k, "kind") {
+			continue
+		}
+		kind, ok := v.(string)
+		if !ok {
+			continue
+		}
+		lk := strings.ToLower(strings.TrimSpace(kind))
+		if lk == "secret" {
+			isSecret = true
+		}
+		if lk == "secretlist" {
+			isSecretList = true
+		}
+		if lk == "list" || strings.HasSuffix(lk, "list") {
+			isList = true
+		}
 	}
-	lk := strings.ToLower(kind)
-	isSecret := forceSecret || lk == "secret"
-	isSecretList := lk == "secretlist"
-	isList := lk == "list" || strings.HasSuffix(lk, "list")
-	items, hasItems := m["items"].([]any)
+	hasItems := false
+	for k, v := range m {
+		if !strings.EqualFold(k, "items") {
+			continue
+		}
+		if _, ok := v.([]any); ok {
+			hasItems = true
+			break
+		}
+	}
 
 	if isSecret {
-		for _, f := range []string{"data", "stringData"} {
-			val, exists := m[f]
-			if !exists || val == nil {
+		for k, val := range m {
+			if !strings.EqualFold(k, "data") && !strings.EqualFold(k, "stringData") {
+				continue
+			}
+			if val == nil {
 				continue
 			}
 			if data, ok := val.(map[string]any); ok {
@@ -104,27 +129,48 @@ func redactObject(m map[string]any, forceSecret bool) {
 					data[dk] = redactedValue()
 				}
 			} else {
-				m[f] = redactedValue()
+				m[k] = redactedValue()
 			}
 		}
 	}
 	if isSecret || isList || hasItems {
-		if md, ok := m["metadata"].(map[string]any); ok {
-			if ann, ok := md["annotations"].(map[string]any); ok {
-				for ak := range ann {
-					if isSensitiveAnnotation(ak, isSecret) {
-						ann[ak] = redactedValue()
-					}
+		for k, v := range m {
+			if !strings.EqualFold(k, "metadata") {
+				continue
+			}
+			md, ok := v.(map[string]any)
+			if !ok {
+				continue
+			}
+			for mk, mv := range md {
+				if !strings.EqualFold(mk, "annotations") {
+					continue
 				}
-			} else if isSecret && md["annotations"] != nil {
-				md["annotations"] = redactedValue()
+				if ann, ok := mv.(map[string]any); ok {
+					for ak := range ann {
+						if isSensitiveAnnotation(ak, isSecret) {
+							ann[ak] = redactedValue()
+						}
+					}
+				} else if isSecret && mv != nil {
+					md[mk] = redactedValue()
+				}
 			}
 		}
 	}
 	if hasItems {
-		for _, it := range items {
-			if item, ok := it.(map[string]any); ok {
-				redactObject(item, forceSecret || isSecretList)
+		for k, v := range m {
+			if !strings.EqualFold(k, "items") {
+				continue
+			}
+			items, ok := v.([]any)
+			if !ok {
+				continue
+			}
+			for _, it := range items {
+				if item, ok := it.(map[string]any); ok {
+					redactObject(item, forceSecret || isSecretList)
+				}
 			}
 		}
 	}

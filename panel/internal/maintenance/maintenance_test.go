@@ -670,3 +670,167 @@ func TestStorePanicStillAuditsError(t *testing.T) {
 		_, _ = s.ExpireOnce(context.Background())
 	})
 }
+
+type expiringFakeStore struct {
+	*fakeStore
+	onBeforeExpire func(id uuid.UUID)
+	expireCalls    int
+	lastAt         time.Time
+}
+
+func (f *expiringFakeStore) ExpireServerMaintenance(_ context.Context, id uuid.UUID, at time.Time) (sqlc.ClearServerMaintenanceRow, error) {
+	if f.onBeforeExpire != nil {
+		f.onBeforeExpire(id)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.expireCalls++
+	f.lastAt = at
+	s, err := f.get(id)
+	if err != nil {
+		return sqlc.ClearServerMaintenanceRow{}, err
+	}
+	if s.until == nil || s.until.After(at) {
+		return sqlc.ClearServerMaintenanceRow{}, pgx.ErrNoRows
+	}
+	s.until, s.reason, s.by = nil, "", ""
+	return sqlc.ClearServerMaintenanceRow{ID: id, Name: s.name}, nil
+}
+
+func TestExpireServerConditionalTOCTOU(t *testing.T) {
+	id := uuid.New()
+	past := now.Add(-time.Minute)
+	extended := now.Add(time.Hour)
+	base := &fakeStore{servers: map[uuid.UUID]*srv{id: {name: "web1", until: &past, reason: "old"}}}
+	st := &expiringFakeStore{
+		fakeStore: base,
+		onBeforeExpire: func(sid uuid.UUID) {
+			// Another panel instance extends the window between GetServerMaintenance and expire.
+			base.mu.Lock()
+			base.servers[sid].until = &extended
+			base.servers[sid].reason = "extended"
+			base.mu.Unlock()
+		},
+	}
+	al := &fakeAudit{}
+	exitCalls := 0
+	s, err := New(st, al, DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.now = func() time.Time { return now }
+	s.AddHook(fnHook{exit: func(context.Context, uuid.UUID) error {
+		exitCalls++
+		return nil
+	}})
+
+	n, err := s.ExpireOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 || exitCalls != 0 || st.expireCalls != 1 || !st.lastAt.Equal(now) {
+		t.Fatalf("n=%d exitCalls=%d expireCalls=%d lastAt=%v", n, exitCalls, st.expireCalls, st.lastAt)
+	}
+	if base.servers[id].until == nil || !base.servers[id].until.Equal(extended) {
+		t.Fatalf("extended window wiped: %+v", base.servers[id])
+	}
+	if len(al.entries) != 0 {
+		t.Fatalf("unexpected audit written for skipped expire: %+v", al.entries)
+	}
+}
+
+type fakeDBRow struct {
+	scan func(dest ...any) error
+}
+
+func (r fakeDBRow) Scan(dest ...any) error { return r.scan(dest...) }
+
+type fakeDBTX struct {
+	sqlc.DBTX
+	gotSQL  string
+	gotArgs []any
+	rowErr  error
+}
+
+func (d *fakeDBTX) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	d.gotSQL = sql
+	d.gotArgs = args
+	return fakeDBRow{scan: func(dest ...any) error {
+		return d.rowErr
+	}}
+}
+
+func TestExpireServerSetDBConditionalQuery(t *testing.T) {
+	id := uuid.New()
+	past := now.Add(-time.Minute)
+	st := &fakeStore{servers: map[uuid.UUID]*srv{id: {name: "web1", until: &past}}}
+	al := &fakeAudit{}
+	s, err := New(st, al, DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.now = func() time.Time { return now }
+	fdb := &fakeDBTX{rowErr: pgx.ErrNoRows}
+	s.SetDB(fdb)
+
+	n, err := s.ExpireOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("n = %d, want 0", n)
+	}
+	if !strings.Contains(fdb.gotSQL, "maintenance_until <= $2") {
+		t.Fatalf("unexpected SQL: %s", fdb.gotSQL)
+	}
+	if len(fdb.gotArgs) != 2 || fdb.gotArgs[0] != id || fdb.gotArgs[1] != now {
+		t.Fatalf("unexpected args: %+v", fdb.gotArgs)
+	}
+	if len(al.entries) != 0 {
+		t.Fatalf("unexpected audit written: %+v", al.entries)
+	}
+}
+
+func TestLockMapCleanupAndConcurrency(t *testing.T) {
+	st := &fakeStore{servers: map[uuid.UUID]*srv{}}
+	al := &fakeAudit{}
+	s, err := New(st, al, DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.now = func() time.Time { return now }
+
+	ids := make([]uuid.UUID, 20)
+	for i := range ids {
+		ids[i] = uuid.New()
+		st.servers[ids[i]] = &srv{name: "srv"}
+	}
+
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Add(2)
+		go func(serverID uuid.UUID) {
+			defer wg.Done()
+			_, _ = s.Set(context.Background(), Actor{Name: "alice"}, serverID, now.Add(time.Hour), "patching")
+		}(id)
+		go func(serverID uuid.UUID) {
+			defer wg.Done()
+			_ = s.Clear(context.Background(), Actor{Name: "bob"}, serverID)
+		}(id)
+	}
+	wg.Wait()
+
+	// Canceled lock wait must also release its refcount.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.Set(canceled, Actor{Name: "alice"}, uuid.New(), now.Add(time.Hour), "patching"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	s.lockMu.Lock()
+	remaining := len(s.locks)
+	s.lockMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("lock map leaked %d entries", remaining)
+	}
+}

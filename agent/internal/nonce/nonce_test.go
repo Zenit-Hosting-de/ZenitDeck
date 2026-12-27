@@ -601,6 +601,84 @@ func TestLegacyJSONMigration(t *testing.T) {
 	}
 }
 
+func TestLegacyHexNormalizationAndValidation(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	exp1 := now.Add(5 * time.Minute).Unix()
+	exp2 := now.Add(10 * time.Minute).Unix()
+
+	t.Run("uppercase hex migrates cleanly to lowercase v2 journal", func(t *testing.T) {
+		raw, err := json.Marshal(fileFormat{
+			Version: 1,
+			Entries: []entry{
+				{Nonce: "AABBCC", Expires: exp1},
+				{Nonce: "aabbcc", Expires: exp2},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), DefaultFile)
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Open(path)
+		if err != nil {
+			t.Fatalf("Open uppercase legacy failed: %v", err)
+		}
+		if c.Len() != 1 {
+			t.Fatalf("len = %d, want 1 after merging case variants", c.Len())
+		}
+		nonceBytes, _ := hex.DecodeString("aabbcc")
+		if err := c.Use(nonceBytes, time.Unix(exp2, 0), now); !errors.Is(err, ErrReplay) {
+			t.Fatalf("uppercase legacy replay = %v, want ErrReplay", err)
+		}
+		// Trigger migration to v2 journal.
+		if err := c.Use([]byte("next"), now.Add(6*time.Minute), now); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "AABBCC") || !strings.Contains(string(data), `"aabbcc"`) {
+			t.Fatalf("migrated journal did not normalize nonce to lowercase: %q", string(data))
+		}
+		r, err := Open(path)
+		if err != nil {
+			t.Fatalf("reopen after uppercase legacy migration failed: %v", err)
+		}
+		if err := r.Use(nonceBytes, time.Unix(exp2, 0), now); !errors.Is(err, ErrReplay) {
+			t.Fatalf("replay after reopen = %v, want ErrReplay", err)
+		}
+	})
+
+	for _, bad := range []struct {
+		name  string
+		nonce string
+	}{
+		{"non-hex", "zz11"},
+		{"odd-length", "abc"},
+		{"empty", ""},
+	} {
+		t.Run("invalid legacy rejected/"+bad.name, func(t *testing.T) {
+			raw, err := json.Marshal(fileFormat{
+				Version: 1,
+				Entries: []entry{{Nonce: bad.nonce, Expires: exp1}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), DefaultFile)
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Open(path); err == nil {
+				t.Fatalf("expected invalid legacy nonce %q to be rejected", bad.nonce)
+			}
+		})
+	}
+}
+
 func TestCacheConcurrentUse(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	path := filepath.Join(t.TempDir(), DefaultFile)

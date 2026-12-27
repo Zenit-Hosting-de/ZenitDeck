@@ -74,23 +74,48 @@ var blockedTargets = map[string]struct{}{
 	"sleep.target":                  {},
 }
 
-// IsBlockedTarget reports whether name refers to a dangerous systemd target
-// unit that must never be controlled through the agent. Comparison is
-// case-insensitive and treats bare names without a suffix as ".target".
+// blockedServices are backing systemd service units that power off, reboot,
+// halt, sleep or drop the host into a rescue/emergency shell. Control
+// operations on these units are always refused regardless of protected_units.
+var blockedServices = map[string]struct{}{
+	"systemd-poweroff.service":               {},
+	"systemd-halt.service":                   {},
+	"systemd-reboot.service":                 {},
+	"systemd-kexec.service":                  {},
+	"systemd-soft-reboot.service":            {},
+	"systemd-suspend.service":                {},
+	"systemd-hibernate.service":              {},
+	"systemd-hybrid-sleep.service":           {},
+	"systemd-suspend-then-hibernate.service": {},
+	"rescue.service":                         {},
+	"emergency.service":                      {},
+}
+
+// IsBlockedTarget reports whether name refers to a dangerous systemd target or
+// backing service unit that must never be controlled through the agent.
+// Comparison is case-insensitive and treats bare names without a suffix as
+// ".target" (or ".service" when matching a blocked service name).
 func IsBlockedTarget(name string) bool {
 	n := strings.ToLower(strings.TrimSpace(name))
 	if n == "" {
 		return false
 	}
 	if !strings.Contains(n, ".") {
+		if _, ok := blockedServices[n+".service"]; ok {
+			return true
+		}
 		n += ".target"
 	}
-	_, ok := blockedTargets[n]
+	if _, ok := blockedTargets[n]; ok {
+		return true
+	}
+	_, ok := blockedServices[n]
 	return ok
 }
 
-func isTargetUnit(name string) bool {
-	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(name)), ".target")
+func isTargetOrServiceUnit(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	return strings.HasSuffix(n, ".target") || strings.HasSuffix(n, ".service")
 }
 
 // ValidatePatterns checks ListUnits glob patterns.

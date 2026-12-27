@@ -379,4 +379,45 @@ func TestHTTPClientCheckRedirect(t *testing.T) {
 			t.Fatal("expected https->http downgrade from intermediate https hop to be rejected")
 		}
 	})
+
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(status)+" cross-origin POST blocked", func(t *testing.T) {
+			hitTarget := false
+			postTarget := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hitTarget = true
+				w.WriteHeader(http.StatusOK)
+			}))
+			postTarget.TLS = &tls.Config{Certificates: []tls.Certificate{srvCert}}
+			postTarget.StartTLS()
+			defer postTarget.Close()
+
+			postRedir := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, postTarget.URL+"/steal", status)
+			}))
+			postRedir.TLS = &tls.Config{Certificates: []tls.Certificate{srvCert}}
+			postRedir.StartTLS()
+			defer postRedir.Close()
+
+			pc, err := NewHTTPClient(postRedir.URL, ca.Fingerprint(), ca.Pool())
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := http.NewRequest(http.MethodPost, postRedir.URL+"/register", strings.NewReader(`{"token":"zdt_secret"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := pc.Do(req)
+			if err == nil {
+				resp.Body.Close()
+				t.Fatalf("expected cross-origin %d POST redirect to be rejected", status)
+			}
+			if !strings.Contains(err.Error(), "non-idempotent") {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if hitTarget {
+				t.Fatalf("cross-origin target was contacted on %d POST redirect", status)
+			}
+		})
+	}
 }

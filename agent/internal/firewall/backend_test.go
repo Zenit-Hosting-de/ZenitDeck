@@ -253,6 +253,132 @@ func TestUFWBackend(t *testing.T) {
 			t.Errorf("commands (-want +got):\n%s", d)
 		}
 	})
+	t.Run("apply reorders inverted rules and updates stale tags", func(t *testing.T) {
+		r, u := setup(t)
+		type simRule struct {
+			key     string
+			tuple   string
+			comment string
+		}
+		var state []simRule
+		writeState := func() {
+			var b strings.Builder
+			b.WriteString("*filter\n")
+			for _, sr := range state {
+				b.WriteString(sr.tuple)
+				if sr.comment != "" {
+					b.WriteString(" comment=")
+					for _, ch := range []byte(sr.comment) {
+						b.WriteByte("0123456789abcdef"[ch>>4])
+						b.WriteByte("0123456789abcdef"[ch&0xf])
+					}
+				}
+				b.WriteByte('\n')
+			}
+			b.WriteString("COMMIT\n")
+			writeFile(t, u.h.sys.Root, "/etc/ufw/user.rules", b.String(), 0o640)
+		}
+		// Start with [deny, allow] and stale comment on allow rule.
+		denyTuple := "### tuple ### deny tcp 8080 0.0.0.0/0 any 203.0.113.7 in"
+		allowTuple := "### tuple ### allow tcp 8080 0.0.0.0/0 any 0.0.0.0/0 in"
+		denySpec := []string{"deny", "in", "proto", "tcp", "from", "203.0.113.7", "to", "any", "port", "8080"}
+		allowSpec := []string{"allow", "in", "proto", "tcp", "from", "any", "to", "any", "port", "8080"}
+		denyKey := ufwSpecKey(denySpec)
+		allowKey := ufwSpecKey(allowSpec)
+		state = []simRule{
+			{key: denyKey, tuple: denyTuple, comment: "zenitdeck:denyold"},
+			{key: allowKey, tuple: allowTuple, comment: "zenitdeck:allowold"},
+		}
+		writeState()
+		writeFile(t, u.h.sys.Root, "/etc/ufw/user6.rules", "*filter\nCOMMIT\n", 0o640)
+
+		r.fn = func(_ string, c pkgmgr.Command) (pkgmgr.Result, bool) {
+			if len(c.Args) >= 1 && c.Args[0] == "default" {
+				return ok("Default changed"), true
+			}
+			if len(c.Args) >= 3 && c.Args[0] == "--force" && c.Args[1] == "delete" {
+				key := ufwSpecKey(c.Args[2:])
+				var next []simRule
+				removed := false
+				for _, sr := range state {
+					if !removed && sr.key == key {
+						removed = true
+						continue
+					}
+					next = append(next, sr)
+				}
+				state = next
+				writeState()
+				if !removed {
+					return ok("Could not delete non-existent rule"), true
+				}
+				return ok("Rule deleted"), true
+			}
+			if len(c.Args) >= 4 && c.Args[0] == "prepend" && c.Args[len(c.Args)-2] == "comment" {
+				key := ufwSpecKey(c.Args[1 : len(c.Args)-2])
+				cmt := c.Args[len(c.Args)-1]
+				for _, sr := range state {
+					if sr.key == key {
+						return ok("Skipping inserting existing rule"), true
+					}
+				}
+				tpl := allowTuple
+				if key == denyKey {
+					tpl = denyTuple
+				}
+				state = append([]simRule{{key: key, tuple: tpl, comment: cmt}}, state...)
+				writeState()
+				return ok("Rule inserted"), true
+			}
+			return pkgmgr.Result{}, false
+		}
+
+		// Target order is [allow, deny] with updated rule IDs and comments.
+		allowRule := &agentv1.FirewallRule{
+			Id: "allownew", Direction: in, Action: accept, Protocol: tcp,
+			Ports: ports(8080, 0), Comment: "Allow web",
+		}
+		denyRule := &agentv1.FirewallRule{
+			Id: "denynew", Direction: in, Action: drop, Protocol: tcp,
+			Sources: []string{"203.0.113.7"}, Ports: ports(8080, 0), Comment: "Deny bad",
+		}
+		rs := Normalize(&agentv1.FirewallRuleset{
+			InputPolicy: pDrop,
+			Rules:       []*agentv1.FirewallRule{allowRule, denyRule},
+		})
+		if err := u.Apply(ctx, rs); err != nil {
+			t.Fatal(err)
+		}
+		if len(state) != 2 {
+			t.Fatalf("final rules = %+v, want 2", state)
+		}
+		if state[0].key != allowKey || state[0].comment != "zenitdeck:allownew Allow web" {
+			t.Fatalf("first rule = %+v, want allow with updated comment", state[0])
+		}
+		if state[1].key != denyKey || state[1].comment != "zenitdeck:denynew Deny bad" {
+			t.Fatalf("second rule = %+v, want deny with updated comment", state[1])
+		}
+	})
+	t.Run("apply fails if rule order remains inverted", func(t *testing.T) {
+		r, u := setup(t)
+		existing := "*filter\n" +
+			"### tuple ### deny tcp 8080 0.0.0.0/0 any 203.0.113.7 in comment=7a656e69746465636b3a64656e79\n" +
+			"### tuple ### allow tcp 8080 0.0.0.0/0 any 0.0.0.0/0 in comment=7a656e69746465636b3a616c6c6f77\n" +
+			"COMMIT\n"
+		writeFile(t, u.h.sys.Root, "/etc/ufw/user.rules", existing, 0o640)
+		writeFile(t, u.h.sys.Root, "/etc/ufw/user6.rules", "*filter\nCOMMIT\n", 0o640)
+		r.fn = func(string, pkgmgr.Command) (pkgmgr.Result, bool) { return ok("ok"), true }
+		rs := Normalize(&agentv1.FirewallRuleset{
+			InputPolicy: pDrop,
+			Rules: []*agentv1.FirewallRule{
+				{Id: "allow", Direction: in, Action: accept, Protocol: tcp, Ports: ports(8080, 0)},
+				{Id: "deny", Direction: in, Action: drop, Protocol: tcp, Sources: []string{"203.0.113.7"}, Ports: ports(8080, 0)},
+			},
+		})
+		if err := u.Apply(ctx, rs); err == nil || !strings.Contains(err.Error(), "out of order") {
+			t.Fatalf("expected out of order verification error, got %v", err)
+		}
+	})
 	t.Run("apply refuses IPv6 rules when ufw IPv6 is off", func(t *testing.T) {
 		r, u := setup(t)
 		writeFile(t, u.h.sys.Root, "/etc/default/ufw", "IPV6=no\n", 0o644)

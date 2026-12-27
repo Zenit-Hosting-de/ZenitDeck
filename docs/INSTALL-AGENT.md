@@ -180,7 +180,7 @@ Ein erneuter Aufruf des Installationsbefehls auf einem registrierten Host bricht
 
 ### 4.5 Panel und Agent auf demselben Host
 
-Agent und Panel nutzen beide `/etc/zenitdeck` und `/var/lib/zenitdeck`. Der Agent legt `/var/lib/zenitdeck` mit `0700 root` an; das Panel (Benutzer `zenitdeck`) kann dann `releases_dir` unterhalb davon nicht mehr lesen. Auf einem gemeinsamen Host `releases_dir` des Panels nach `/var/lib/zenitdeck-panel/releases` legen (`releases_dir` in `panel.json`, `StateDirectory=zenitdeck-panel/releases` und `ReadWritePaths=/var/lib/zenitdeck-panel` in einem Drop-in für `zenitdeck-panel.service`) und den Import dorthin wiederholen. `install.sh --uninstall --purge` lässt ein Verzeichnis `releases` unter `/var/lib/zenitdeck` und `/etc/zenitdeck/panel.json` in jedem Fall stehen.
+Agent und Panel nutzen beide `/etc/zenitdeck` und `/var/lib/zenitdeck`. Der Agent legt `/var/lib/zenitdeck` mit `0700 root` an; das Panel (Benutzer `zenitdeck`) kann dann `releases_dir` unterhalb davon nicht mehr lesen. Auf einem gemeinsamen Host `releases_dir` des Panels nach `/var/lib/zenitdeck-panel/releases` legen (`releases_dir` in `panel.json`, `StateDirectory=zenitdeck-panel/releases` und `ReadWritePaths=/var/lib/zenitdeck-panel/releases` in einem Drop-in für `zenitdeck-panel.service`) und den Import dorthin wiederholen. `install.sh --uninstall --purge` lässt ein Verzeichnis `releases` unter `/var/lib/zenitdeck` und `/etc/zenitdeck/panel.json` in jedem Fall stehen.
 
 ## 5. Agent aktualisieren
 

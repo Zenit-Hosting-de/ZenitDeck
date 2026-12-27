@@ -150,7 +150,9 @@ if [ -e panel.env ]; then
 			write_migrate_env "$mig_line"
 		fi
 		if grep -Eq '^[[:space:]]*ZENITDECK_MIGRATION_DATABASE_URL=' migrate.env; then
-			grep -Ev '^[[:space:]]*ZENITDECK_MIGRATION_DATABASE_URL=' panel.env >panel.env.tmp || true
+			rc=0
+			grep -Ev '^[[:space:]]*ZENITDECK_MIGRATION_DATABASE_URL=' panel.env >panel.env.tmp || rc=$?
+			[ "$rc" -le 1 ] || { rm -f -- panel.env.tmp; die "failed to rewrite panel.env"; }
 			chmod 0600 panel.env.tmp
 			mv -- panel.env.tmp panel.env
 			say "moved ZENITDECK_MIGRATION_DATABASE_URL from panel.env to migrate.env"

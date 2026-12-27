@@ -611,3 +611,67 @@ func TestCanceledWatchAndExecStreams(t *testing.T) {
 		t.Fatal("upstream exec handler did not exit after client close")
 	}
 }
+
+func TestMultiValueAndNonCanonicalUpgradeRejected(t *testing.T) {
+	target, _ := url.Parse("https://kubernetes.default.svc")
+	for _, tc := range []struct {
+		name string
+		hdr  http.Header
+	}{
+		{
+			name: "multi-value Upgrade headers",
+			hdr: http.Header{
+				"Connection": {"Upgrade"},
+				"Upgrade":    {"websocket", "h2c"},
+			},
+		},
+		{
+			name: "canonical and non-canonical Upgrade headers",
+			hdr: http.Header{
+				"Connection": {"Upgrade"},
+				"Upgrade":    {"websocket"},
+				"upgrade":    {"h2c"},
+			},
+		},
+		{
+			name: "non-canonical upgrade header only",
+			hdr: http.Header{
+				"Connection": {"Upgrade"},
+				"upgrade":    {"websocket"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tcBody := &trackingCloser{Reader: strings.NewReader("")}
+			var forwarded http.Header
+			p, err := New(Options{Target: target, Token: staticToken("t"),
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					forwarded = r.Header.Clone()
+					return &http.Response{
+						StatusCode: http.StatusSwitchingProtocols,
+						Header:     http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}},
+						Body:       tcBody,
+						Request:    r,
+					}, nil
+				}),
+				Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/namespaces/default/pods/p/exec", nil)
+			r.Header = tc.hdr.Clone()
+			r = r.WithContext(tunnelauth.WithGrant(r.Context(), userGrant))
+			w := httptest.NewRecorder()
+			p.ServeHTTP(w, r)
+			if w.Code != http.StatusBadGateway {
+				t.Fatalf("status %d, want 502", w.Code)
+			}
+			if forwarded.Get("Upgrade") != "" || forwarded.Get("upgrade") != "" || strings.Contains(strings.ToLower(forwarded.Get("Connection")), "upgrade") {
+				t.Fatalf("upgrade headers forwarded: %v", forwarded)
+			}
+			if !tcBody.closed.Load() {
+				t.Fatal("rejected 101 response body was not closed")
+			}
+		})
+	}
+}

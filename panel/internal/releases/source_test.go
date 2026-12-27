@@ -607,3 +607,12 @@ func TestHelpersConcurrentRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestNewSafeTransportDisablesProxy(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:8888")
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:8888")
+	tr := newSafeTransport()
+	if tr.Proxy != nil {
+		t.Fatal("newSafeTransport must set Proxy to nil so env proxies cannot bypass safeDialContext")
+	}
+}

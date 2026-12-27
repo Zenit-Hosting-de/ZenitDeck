@@ -266,6 +266,9 @@ func NewHTTPClient(panelURL, fingerprint string, systemRoots *x509.CertPool) (*h
 				return fmt.Errorf("refusing redirect to non-https scheme %q", reqScheme)
 			}
 			if !sameOrigin(origURL, req.URL) || !sameOrigin(prevURL, req.URL) {
+				if req.Method != http.MethodGet && req.Method != http.MethodHead {
+					return errors.New("refusing cross-origin redirect for non-idempotent request")
+				}
 				stripSensitiveHeaders(req.Header)
 			}
 			return nil

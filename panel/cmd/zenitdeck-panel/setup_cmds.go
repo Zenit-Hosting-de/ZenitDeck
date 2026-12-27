@@ -295,10 +295,6 @@ func scrubDBError(err error, urls ...string) string {
 		return ""
 	}
 	s := err.Error()
-	s = postgresURLRe.ReplaceAllString(s, "${1}[redacted]")
-	s = urlUserinfoRe.ReplaceAllString(s, "${1}[redacted]@")
-	s = urlQuerySecretRe.ReplaceAllString(s, "${1}${2}=[redacted]")
-	s = kvSecretRe.ReplaceAllString(s, "${1}${2}[redacted]")
 	for _, raw := range urls {
 		if raw == "" {
 			continue
@@ -309,12 +305,19 @@ func scrubDBError(err error, urls ...string) string {
 			continue
 		}
 		if pw, ok := u.User.Password(); ok && len(pw) >= minBareSecretLen {
-			s = strings.ReplaceAll(s, pw, "[redacted]")
 			if esc := url.QueryEscape(pw); esc != pw {
 				s = strings.ReplaceAll(s, esc, "[redacted]")
 			}
+			if esc := url.PathEscape(pw); esc != pw {
+				s = strings.ReplaceAll(s, esc, "[redacted]")
+			}
+			s = strings.ReplaceAll(s, pw, "[redacted]")
 		}
 	}
+	s = postgresURLRe.ReplaceAllString(s, "${1}[redacted]")
+	s = urlUserinfoRe.ReplaceAllString(s, "${1}[redacted]@")
+	s = urlQuerySecretRe.ReplaceAllString(s, "${1}${2}=[redacted]")
+	s = kvSecretRe.ReplaceAllString(s, "${1}${2}[redacted]")
 	return s
 }
 

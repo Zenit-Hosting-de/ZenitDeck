@@ -58,6 +58,22 @@ type Store interface {
 
 var _ Store = (*sqlc.Queries)(nil)
 
+// conditionalExpirer is an optional Store capability that clears a server's
+// maintenance window only when it is still expired at the given timestamp.
+type conditionalExpirer interface {
+	ExpireServerMaintenance(ctx context.Context, id uuid.UUID, at time.Time) (sqlc.ClearServerMaintenanceRow, error)
+}
+
+const expireServerMaintenanceSQL = `UPDATE servers
+SET maintenance_until = NULL, maintenance_reason = '', maintenance_set_by = ''
+WHERE id = $1 AND maintenance_until IS NOT NULL AND maintenance_until <= $2::timestamptz
+RETURNING id, name, maintenance_until, maintenance_reason, maintenance_set_by`
+
+type serverLock struct {
+	ch   chan struct{}
+	refs int
+}
+
 // Auditor writes audit entries (*audit.Logger).
 type Auditor interface {
 	Write(ctx context.Context, e audit.Entry) error
@@ -134,6 +150,7 @@ var (
 // Service sets and clears maintenance windows.
 type Service struct {
 	store Store
+	db    sqlc.DBTX
 	audit Auditor
 	hooks []Hook
 	cfg   Config
@@ -141,7 +158,9 @@ type Service struct {
 	now   func() time.Time
 	// locks serializes Set, Clear and ExpireOnce per server in-process so an
 	// expiry pass cannot wipe an active or concurrently extended window.
-	locks sync.Map
+	// Entries are refcounted and deleted when idle.
+	lockMu sync.Mutex
+	locks  map[uuid.UUID]*serverLock
 }
 
 // New returns the service.
@@ -152,7 +171,20 @@ func New(store Store, al Auditor, cfg Config, log *slog.Logger) (*Service, error
 	if store == nil || al == nil || log == nil {
 		return nil, errors.New("maintenance: missing dependency")
 	}
-	return &Service{store: store, audit: al, cfg: cfg, log: log.With("component", "maintenance"), now: time.Now}, nil
+	return &Service{
+		store: store,
+		audit: al,
+		cfg:   cfg,
+		log:   log.With("component", "maintenance"),
+		now:   time.Now,
+		locks: map[uuid.UUID]*serverLock{},
+	}, nil
+}
+
+// SetDB configures the database handle used for conditional cross-instance
+// expiry updates when store does not implement conditionalExpirer.
+func (s *Service) SetDB(db sqlc.DBTX) {
+	s.db = db
 }
 
 // AddHook registers a hook (before the service is used).
@@ -297,31 +329,57 @@ func (s *Service) rollbackEnterHooks(ctx context.Context, lastIdx int, serverID 
 	}
 }
 
-func (s *Service) serverLock(id uuid.UUID) chan struct{} {
-	ch := make(chan struct{}, 1)
-	actual, _ := s.locks.LoadOrStore(id, ch)
-	return actual.(chan struct{})
+func (s *Service) acquireLockEntry(id uuid.UUID) *serverLock {
+	s.lockMu.Lock()
+	defer s.lockMu.Unlock()
+	if s.locks == nil {
+		s.locks = map[uuid.UUID]*serverLock{}
+	}
+	l, ok := s.locks[id]
+	if !ok {
+		l = &serverLock{ch: make(chan struct{}, 1)}
+		s.locks[id] = l
+	}
+	l.refs++
+	return l
+}
+
+func (s *Service) releaseLockEntry(id uuid.UUID, l *serverLock) {
+	s.lockMu.Lock()
+	l.refs--
+	if l.refs == 0 {
+		delete(s.locks, id)
+	}
+	s.lockMu.Unlock()
 }
 
 func (s *Service) lockServer(ctx context.Context, id uuid.UUID) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	ch := s.serverLock(id)
+	l := s.acquireLockEntry(id)
 	select {
-	case ch <- struct{}{}:
-		return func() { <-ch }, nil
+	case l.ch <- struct{}{}:
+		return func() {
+			<-l.ch
+			s.releaseLockEntry(id, l)
+		}, nil
 	case <-ctx.Done():
+		s.releaseLockEntry(id, l)
 		return nil, ctx.Err()
 	}
 }
 
 func (s *Service) tryLockServer(id uuid.UUID) (func(), bool) {
-	ch := s.serverLock(id)
+	l := s.acquireLockEntry(id)
 	select {
-	case ch <- struct{}{}:
-		return func() { <-ch }, true
+	case l.ch <- struct{}{}:
+		return func() {
+			<-l.ch
+			s.releaseLockEntry(id, l)
+		}, true
 	default:
+		s.releaseLockEntry(id, l)
 		return nil, false
 	}
 }
@@ -364,6 +422,37 @@ func (s *Service) clear(ctx context.Context, serverID uuid.UUID, hadWindow bool,
 		details["was_active"] = false
 		return nil
 	}
+	return s.runExitHooks(ctx, serverID)
+}
+
+func (s *Service) expireClear(ctx context.Context, serverID uuid.UUID, at time.Time) (bool, error) {
+	var err error
+	if ce, ok := s.store.(conditionalExpirer); ok {
+		_, err = ce.ExpireServerMaintenance(ctx, serverID, at)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+	} else if s.db != nil {
+		var row sqlc.ClearServerMaintenanceRow
+		err = s.db.QueryRow(ctx, expireServerMaintenanceSQL, serverID, at).Scan(
+			&row.ID, &row.Name, &row.MaintenanceUntil, &row.MaintenanceReason, &row.MaintenanceSetBy,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+	} else {
+		_, err = s.store.ClearServerMaintenance(ctx, serverID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, ErrNotFound
+		}
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, s.runExitHooks(ctx, serverID)
+}
+
+func (s *Service) runExitHooks(ctx context.Context, serverID uuid.UUID) error {
 	var hookErrs []error
 	for i := len(s.hooks) - 1; i >= 0; i-- {
 		if cerr := ctx.Err(); cerr != nil {
@@ -465,21 +554,33 @@ func (s *Service) expireServer(ctx context.Context, id uuid.UUID) (expired bool)
 		s.log.Warn("re-check expired maintenance window", "server_id", id, "err", err)
 		return false
 	}
-	if cur.MaintenanceUntil == nil || cur.MaintenanceUntil.After(s.now()) {
+	now := s.now()
+	if cur.MaintenanceUntil == nil || cur.MaintenanceUntil.After(now) {
 		return false // cleared or extended since ListExpiredMaintenance
 	}
 	e := s.entry(Actor{Name: "system"}, "server.maintenance.expire", id)
 	e.Details["name"] = cur.Name
 	e.Details["until"] = deref(cur.MaintenanceUntil).UTC().Format(time.RFC3339)
-	var cerr error
+	var (
+		cerr    error
+		skipped bool
+	)
 	defer func() {
 		if r := recover(); r != nil {
 			s.write(ctx, e, fmt.Errorf("panic: %s", textutil.Clean(fmt.Sprint(r), 500)))
 			panic(r)
 		}
+		if skipped {
+			return
+		}
 		s.write(ctx, e, cerr)
 	}()
-	cerr = s.clear(ctx, id, true, e.Details)
+	var cleared bool
+	cleared, cerr = s.expireClear(ctx, id, now)
+	if !cleared && cerr == nil {
+		skipped = true
+		return false // cleared or extended concurrently on another instance
+	}
 	return cerr == nil || errors.Is(cerr, ErrHook)
 }
 

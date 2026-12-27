@@ -33,6 +33,7 @@ import (
 	"regexp/syntax"
 	"sort"
 	"strings"
+	"syscall"
 	"unicode"
 )
 
@@ -306,7 +307,7 @@ func Load(dir string) (*Catalog, error) {
 }
 
 func readRegularTemplate(f string, lst os.FileInfo) ([]byte, error) {
-	fh, err := os.Open(f)
+	fh, err := os.OpenFile(f, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0) // #nosec G304 -- caller reads configured template_dir
 	if err != nil {
 		return nil, err
 	}

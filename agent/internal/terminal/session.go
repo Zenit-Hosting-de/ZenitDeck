@@ -274,9 +274,10 @@ func (s *session) terminate() {
 			case <-s.shellExited:
 				timer.Stop()
 			case <-timer.C:
-				s.signalGroup(syscall.SIGKILL)
 			}
 		}
+		// Child is still an unreaped zombie here, so PID/SID reuse cannot occur.
+		s.signalGroup(syscall.SIGKILL)
 		_ = s.ptmx.Close()
 		s.reap()
 		<-s.waitDone

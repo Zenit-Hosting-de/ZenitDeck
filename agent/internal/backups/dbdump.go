@@ -336,8 +336,9 @@ const (
 )
 
 type pgSetConfigFrame struct {
-	depth int
-	arg   int
+	depth  int
+	arg    int
+	sawLit bool
 }
 
 type sqlFilterReader struct {
@@ -376,6 +377,11 @@ type sqlFilterReader struct {
 	pgDollarTag         []byte
 	pgStdStringsOK      bool
 	pgSetState          int
+	pgSetIsLocal        bool
+	pgSetSawU           bool
+	pgPrevU             bool
+	pgPrevUAmp          bool
+	pgInUIdent          bool
 	pgLastIdent         string
 	pgSetConfigStack    []pgSetConfigFrame
 	pgLitForSetStd      bool
@@ -386,7 +392,9 @@ type sqlFilterReader struct {
 	myLineStart         bool
 	myStmtFirst         bool
 	myStmtIsSet         bool
-	myStmtSawSQLMode    bool
+	mySetPhase          int // 0=LHS, 1=saw sql_mode wait '=', 2=expect single literal, 3=after literal, 4=other LHS
+	mySetSawColon       bool
+	myParenDepth        int
 	myInCondVersion     bool
 	myPrevIdentChar     bool
 	myInLongIdent       bool
@@ -524,6 +532,14 @@ func (f *sqlFilterReader) captureLit(b byte) {
 	}
 }
 
+func (f *sqlFilterReader) inPGSetConfigArg0() bool {
+	if n := len(f.pgSetConfigStack); n > 0 {
+		top := f.pgSetConfigStack[n-1]
+		return top.arg == 0 && f.pgParenDepth == top.depth
+	}
+	return false
+}
+
 func (f *sqlFilterReader) onPGWord(word string) error {
 	lw := strings.ToLower(word)
 	if f.pgStmtFirst {
@@ -531,12 +547,16 @@ func (f *sqlFilterReader) onPGWord(word string) error {
 		f.pgStmtIsCopy = lw == "copy"
 		f.pgPrevFrom = false
 		f.pgCopyFromStdin = false
+		f.pgSetIsLocal = false
+		f.pgSetSawU = false
 		switch lw {
 		case "set":
 			f.pgSetState = 1
-		case "reset", "discard":
+		case "reset", "discard", "rollback", "abort":
 			f.pgStdStringsOK = false
 			f.pgSetState = 0
+		case "do", "execute", "prepare":
+			return fmt.Errorf("SQL restore rejected: %s statement is not allowed", strings.ToUpper(lw))
 		default:
 			f.pgSetState = 0
 		}
@@ -551,10 +571,17 @@ func (f *sqlFilterReader) onPGWord(word string) error {
 		}
 		switch f.pgSetState {
 		case 1:
-			if lw == "local" || lw == "session" {
+			if f.pgSetSawU {
+				f.pgSetSawU = false
+				f.pgSetState = 0
+			} else if lw == "local" {
+				f.pgSetIsLocal = true
+			} else if lw == "session" {
 				// stay in state 1
 			} else if lw == "standard_conforming_strings" {
 				f.pgSetState = 2
+			} else if lw == "u" {
+				f.pgSetSawU = true
 			} else {
 				f.pgSetState = 0
 			}
@@ -566,14 +593,20 @@ func (f *sqlFilterReader) onPGWord(word string) error {
 			}
 		case 3:
 			if lw == "on" || lw == "true" {
-				f.pgStdStringsOK = true
-				f.pgSetState = 0
+				if !f.pgSetIsLocal {
+					f.pgStdStringsOK = true
+				}
+				f.pgSetState = 4
 			} else {
 				return errors.New("SQL restore rejected: standard_conforming_strings must remain on")
 			}
+		case 4:
+			return errors.New("SQL restore rejected: unexpected token after standard_conforming_strings value")
 		}
 	}
 	f.pgLastIdent = lw
+	f.pgPrevU = lw == "u"
+	f.pgPrevUAmp = false
 	return nil
 }
 
@@ -596,33 +629,53 @@ func (f *sqlFilterReader) processPG() error {
 			case '\\':
 				return errors.New("SQL restore rejected: psql meta-command is not allowed")
 			case '\'':
+				if f.pgSetState == 4 {
+					return errors.New("SQL restore rejected: unexpected token after standard_conforming_strings value")
+				}
 				f.escapeStr = false
 				f.escaped = false
 				f.trailingBS = 0
 				f.litBuf = f.litBuf[:0]
 				f.litTruncated = false
 				f.pgLitForSetStd = f.pgSetState == 3
-				f.pgLitForSetCfg = len(f.pgSetConfigStack) > 0 && f.pgSetConfigStack[len(f.pgSetConfigStack)-1].arg == 0
+				f.pgLitForSetCfg = f.inPGSetConfigArg0()
+				if f.pgLitForSetCfg {
+					top := &f.pgSetConfigStack[len(f.pgSetConfigStack)-1]
+					if top.sawLit {
+						return errors.New("SQL restore rejected: set_config first argument must be a single string literal")
+					}
+					top.sawLit = true
+				}
 				f.pgLitBadCfg = f.pgLitForSetCfg && f.pgPrevAmp
 				f.pgStmtFirst = false
 				f.pgPrevFrom = false
 				f.pgLastIdent = ""
 				f.pgPrevIdentChar = false
 				f.pgPrevAmp = false
+				f.pgSetSawU = false
+				f.pgPrevU = false
+				f.pgPrevUAmp = false
 				f.state = pgSingleQuote
 				f.emit(b)
 			case '"':
+				if f.inPGSetConfigArg0() {
+					return errors.New("SQL restore rejected: dynamic set_config first argument is not allowed")
+				}
+				if f.pgSetState == 1 {
+					f.pgStdStringsOK = false
+					f.pgSetState = 0
+				} else if f.pgSetState == 3 || f.pgSetState == 4 {
+					return errors.New("SQL restore rejected: invalid standard_conforming_strings value")
+				}
+				f.pgInUIdent = f.pgPrevUAmp
 				f.pgStmtFirst = false
 				f.pgPrevFrom = false
 				f.pgLastIdent = ""
 				f.pgPrevIdentChar = false
 				f.pgPrevAmp = false
-				if f.pgSetState == 1 {
-					f.pgStdStringsOK = false
-					f.pgSetState = 0
-				} else if f.pgSetState == 3 {
-					return errors.New("SQL restore rejected: invalid standard_conforming_strings value")
-				}
+				f.pgSetSawU = false
+				f.pgPrevU = false
+				f.pgPrevUAmp = false
 				f.litBuf = f.litBuf[:0]
 				f.litTruncated = false
 				f.state = pgDoubleQuote
@@ -634,16 +687,27 @@ func (f *sqlFilterReader) processPG() error {
 				if len(avail) >= 2 && avail[1] == '-' {
 					f.pgPrevIdentChar = false
 					f.pgPrevAmp = false
+					f.pgPrevU = false
+					f.pgPrevUAmp = false
 					f.pgReturnPendingCopy = false
 					f.state = pgLineComment
 					f.emitN(2)
 					continue
+				}
+				if f.inPGSetConfigArg0() {
+					return errors.New("SQL restore rejected: dynamic set_config first argument is not allowed")
+				}
+				if f.pgSetState == 3 || f.pgSetState == 4 {
+					return errors.New("SQL restore rejected: invalid standard_conforming_strings value")
 				}
 				f.pgStmtFirst = false
 				f.pgPrevFrom = false
 				f.pgLastIdent = ""
 				f.pgPrevIdentChar = false
 				f.pgPrevAmp = false
+				f.pgSetSawU = false
+				f.pgPrevU = false
+				f.pgPrevUAmp = false
 				f.emit(b)
 			case '/':
 				if len(avail) < 2 && !f.eof {
@@ -652,19 +716,36 @@ func (f *sqlFilterReader) processPG() error {
 				if len(avail) >= 2 && avail[1] == '*' {
 					f.pgPrevIdentChar = false
 					f.pgPrevAmp = false
+					f.pgPrevU = false
+					f.pgPrevUAmp = false
 					f.pgBlockDepth = 1
 					f.pgReturnPendingCopy = false
 					f.state = pgBlockComment
 					f.emitN(2)
 					continue
 				}
+				if f.inPGSetConfigArg0() {
+					return errors.New("SQL restore rejected: dynamic set_config first argument is not allowed")
+				}
+				if f.pgSetState == 3 || f.pgSetState == 4 {
+					return errors.New("SQL restore rejected: invalid standard_conforming_strings value")
+				}
 				f.pgStmtFirst = false
 				f.pgPrevFrom = false
 				f.pgLastIdent = ""
 				f.pgPrevIdentChar = false
 				f.pgPrevAmp = false
+				f.pgSetSawU = false
+				f.pgPrevU = false
+				f.pgPrevUAmp = false
 				f.emit(b)
 			case '$':
+				if f.inPGSetConfigArg0() {
+					return errors.New("SQL restore rejected: dynamic set_config first argument is not allowed")
+				}
+				if f.pgSetState == 3 || f.pgSetState == 4 {
+					return errors.New("SQL restore rejected: invalid standard_conforming_strings value")
+				}
 				if !f.pgPrevIdentChar {
 					tagLen, needMore := matchDollarTag(avail)
 					if needMore && !f.eof {
@@ -677,6 +758,9 @@ func (f *sqlFilterReader) processPG() error {
 						f.pgLastIdent = ""
 						f.pgPrevIdentChar = false
 						f.pgPrevAmp = false
+						f.pgSetSawU = false
+						f.pgPrevU = false
+						f.pgPrevUAmp = false
 						f.state = pgDollarQuote
 						f.emitN(tagLen)
 						continue
@@ -687,8 +771,17 @@ func (f *sqlFilterReader) processPG() error {
 				f.pgLastIdent = ""
 				f.pgPrevIdentChar = true
 				f.pgPrevAmp = false
+				f.pgSetSawU = false
+				f.pgPrevU = false
+				f.pgPrevUAmp = false
 				f.emit(b)
 			case '(':
+				if f.inPGSetConfigArg0() {
+					return errors.New("SQL restore rejected: dynamic set_config first argument is not allowed")
+				}
+				if f.pgSetState == 3 || f.pgSetState == 4 {
+					return errors.New("SQL restore rejected: invalid standard_conforming_strings value")
+				}
 				f.pgParenDepth++
 				if f.pgLastIdent == "set_config" {
 					f.pgSetConfigStack = append(f.pgSetConfigStack, pgSetConfigFrame{depth: f.pgParenDepth})
@@ -698,9 +791,18 @@ func (f *sqlFilterReader) processPG() error {
 				f.pgLastIdent = ""
 				f.pgPrevIdentChar = false
 				f.pgPrevAmp = false
+				f.pgSetSawU = false
+				f.pgPrevU = false
+				f.pgPrevUAmp = false
 				f.emit(b)
 			case ')':
+				if f.pgSetState == 3 || f.pgSetState == 4 {
+					return errors.New("SQL restore rejected: invalid standard_conforming_strings value")
+				}
 				if n := len(f.pgSetConfigStack); n > 0 && f.pgParenDepth == f.pgSetConfigStack[n-1].depth {
+					if f.pgSetConfigStack[n-1].arg == 0 && !f.pgSetConfigStack[n-1].sawLit {
+						return errors.New("SQL restore rejected: set_config first argument must be a string literal")
+					}
 					f.pgSetConfigStack = f.pgSetConfigStack[:n-1]
 				}
 				if f.pgParenDepth > 0 {
@@ -711,9 +813,18 @@ func (f *sqlFilterReader) processPG() error {
 				f.pgLastIdent = ""
 				f.pgPrevIdentChar = false
 				f.pgPrevAmp = false
+				f.pgSetSawU = false
+				f.pgPrevU = false
+				f.pgPrevUAmp = false
 				f.emit(b)
 			case ',':
+				if f.pgSetState == 3 || f.pgSetState == 4 {
+					return errors.New("SQL restore rejected: invalid standard_conforming_strings value")
+				}
 				if n := len(f.pgSetConfigStack); n > 0 && f.pgParenDepth == f.pgSetConfigStack[n-1].depth {
+					if f.pgSetConfigStack[n-1].arg == 0 && !f.pgSetConfigStack[n-1].sawLit {
+						return errors.New("SQL restore rejected: set_config first argument must be a string literal")
+					}
 					f.pgSetConfigStack[n-1].arg++
 				}
 				f.pgStmtFirst = false
@@ -721,8 +832,17 @@ func (f *sqlFilterReader) processPG() error {
 				f.pgLastIdent = ""
 				f.pgPrevIdentChar = false
 				f.pgPrevAmp = false
+				f.pgSetSawU = false
+				f.pgPrevU = false
+				f.pgPrevUAmp = false
 				f.emit(b)
 			case '=':
+				if f.inPGSetConfigArg0() {
+					return errors.New("SQL restore rejected: dynamic set_config first argument is not allowed")
+				}
+				if f.pgSetState == 3 || f.pgSetState == 4 {
+					return errors.New("SQL restore rejected: invalid standard_conforming_strings value")
+				}
 				if f.pgSetState == 2 {
 					f.pgSetState = 3
 				} else if f.pgSetState != 0 {
@@ -733,8 +853,17 @@ func (f *sqlFilterReader) processPG() error {
 				f.pgLastIdent = ""
 				f.pgPrevIdentChar = false
 				f.pgPrevAmp = false
+				f.pgSetSawU = false
+				f.pgPrevU = false
+				f.pgPrevUAmp = false
 				f.emit(b)
 			case ';':
+				if f.inPGSetConfigArg0() {
+					return errors.New("SQL restore rejected: dynamic set_config first argument is not allowed")
+				}
+				if f.pgSetState == 3 {
+					return errors.New("SQL restore rejected: invalid standard_conforming_strings value")
+				}
 				enterCopy := f.pgParenDepth == 0 && f.pgStmtIsCopy && f.pgCopyFromStdin
 				if f.pgParenDepth == 0 {
 					f.pgStmtFirst = true
@@ -742,11 +871,15 @@ func (f *sqlFilterReader) processPG() error {
 					f.pgPrevFrom = false
 					f.pgCopyFromStdin = false
 					f.pgSetState = 0
+					f.pgSetIsLocal = false
+					f.pgSetSawU = false
 					f.pgSetConfigStack = f.pgSetConfigStack[:0]
 				}
 				f.pgLastIdent = ""
 				f.pgPrevIdentChar = false
 				f.pgPrevAmp = false
+				f.pgPrevU = false
+				f.pgPrevUAmp = false
 				if enterCopy {
 					f.state = pgPendingCopy
 				}
@@ -754,8 +887,23 @@ func (f *sqlFilterReader) processPG() error {
 			case ' ', '\t', '\r', '\n', '\f', '\v':
 				f.pgPrevIdentChar = false
 				f.pgPrevAmp = false
+				f.pgPrevU = false
+				f.pgPrevUAmp = false
 				f.emit(b)
 			case '&':
+				if f.inPGSetConfigArg0() {
+					return errors.New("SQL restore rejected: dynamic set_config first argument is not allowed")
+				}
+				if f.pgSetState == 3 || f.pgSetState == 4 {
+					return errors.New("SQL restore rejected: invalid standard_conforming_strings value")
+				}
+				if f.pgSetSawU {
+					f.pgStdStringsOK = false
+					f.pgSetState = 0
+					f.pgSetSawU = false
+				}
+				f.pgPrevUAmp = f.pgPrevU
+				f.pgPrevU = false
 				f.pgStmtFirst = false
 				f.pgPrevFrom = false
 				f.pgLastIdent = ""
@@ -763,25 +911,37 @@ func (f *sqlFilterReader) processPG() error {
 				f.pgPrevAmp = true
 				f.emit(b)
 			default:
+				if f.inPGSetConfigArg0() {
+					return errors.New("SQL restore rejected: dynamic set_config first argument is not allowed")
+				}
+				if f.pgSetState == 4 {
+					return errors.New("SQL restore rejected: unexpected token after standard_conforming_strings value")
+				}
 				if !f.pgPrevIdentChar && isPGIdentStart(b) {
 					if b == 'E' || b == 'e' {
 						if len(avail) < 2 && !f.eof {
 							return nil
 						}
 						if len(avail) >= 2 && avail[1] == '\'' {
+							if f.pgSetState == 3 {
+								return errors.New("SQL restore rejected: invalid standard_conforming_strings value")
+							}
 							f.escapeStr = true
 							f.escaped = false
 							f.trailingBS = 0
 							f.litBuf = f.litBuf[:0]
 							f.litTruncated = false
-							f.pgLitForSetStd = f.pgSetState == 3
-							f.pgLitForSetCfg = len(f.pgSetConfigStack) > 0 && f.pgSetConfigStack[len(f.pgSetConfigStack)-1].arg == 0
-							f.pgLitBadCfg = f.pgLitForSetCfg
+							f.pgLitForSetStd = false
+							f.pgLitForSetCfg = false
+							f.pgLitBadCfg = false
 							f.pgStmtFirst = false
 							f.pgPrevFrom = false
 							f.pgLastIdent = ""
 							f.pgPrevIdentChar = false
 							f.pgPrevAmp = false
+							f.pgSetSawU = false
+							f.pgPrevU = false
+							f.pgPrevUAmp = false
 							f.state = pgSingleQuote
 							f.emitN(2)
 							continue
@@ -795,10 +955,16 @@ func (f *sqlFilterReader) processPG() error {
 						return nil
 					}
 					if n == maxPGWordLen && n < len(avail) && isPGIdentCont(avail[n]) {
+						if f.pgSetState == 3 {
+							return errors.New("SQL restore rejected: invalid standard_conforming_strings value")
+						}
 						f.pgStmtFirst = false
 						f.pgPrevFrom = false
 						f.pgLastIdent = ""
 						f.pgSetState = 0
+						f.pgSetSawU = false
+						f.pgPrevU = false
+						f.pgPrevUAmp = false
 						f.pgInLongIdent = true
 						f.pgPrevAmp = false
 						f.emitN(n)
@@ -813,11 +979,17 @@ func (f *sqlFilterReader) processPG() error {
 					f.emitN(n)
 					continue
 				}
+				if f.pgSetState == 3 {
+					return errors.New("SQL restore rejected: invalid standard_conforming_strings value")
+				}
 				f.pgStmtFirst = false
 				f.pgPrevFrom = false
 				f.pgLastIdent = ""
 				f.pgPrevIdentChar = isPGIdentCont(b)
 				f.pgPrevAmp = false
+				f.pgSetSawU = false
+				f.pgPrevU = false
+				f.pgPrevUAmp = false
 				f.emit(b)
 			}
 
@@ -896,8 +1068,10 @@ func (f *sqlFilterReader) processPG() error {
 					if !f.litTruncated {
 						lit := string(f.litBuf)
 						if strings.EqualFold(lit, "on") || strings.EqualFold(lit, "true") {
-							f.pgStdStringsOK = true
-							f.pgSetState = 0
+							if !f.pgSetIsLocal {
+								f.pgStdStringsOK = true
+							}
+							f.pgSetState = 4
 						} else {
 							return errors.New("SQL restore rejected: standard_conforming_strings must remain on")
 						}
@@ -906,7 +1080,7 @@ func (f *sqlFilterReader) processPG() error {
 					}
 				}
 				if f.pgLitForSetCfg {
-					if f.pgLitBadCfg || (!f.litTruncated && strings.EqualFold(string(f.litBuf), "standard_conforming_strings")) {
+					if f.pgLitBadCfg || f.litTruncated || strings.EqualFold(string(f.litBuf), "standard_conforming_strings") {
 						return errors.New("SQL restore rejected: modifying standard_conforming_strings via set_config is not allowed")
 					}
 				}
@@ -936,9 +1110,10 @@ func (f *sqlFilterReader) processPG() error {
 					f.emitN(2)
 					continue
 				}
-				if !f.litTruncated && strings.EqualFold(string(f.litBuf), "set_config") {
+				if f.pgInUIdent || (!f.litTruncated && strings.EqualFold(string(f.litBuf), "set_config")) {
 					f.pgLastIdent = "set_config"
 				}
+				f.pgInUIdent = false
 				f.state = pgNormal
 				f.emit(b)
 				continue
@@ -1072,6 +1247,11 @@ func (f *sqlFilterReader) resetPGAfterCopy() {
 	f.pgCopyFromStdin = false
 	f.pgParenDepth = 0
 	f.pgSetState = 0
+	f.pgSetIsLocal = false
+	f.pgSetSawU = false
+	f.pgPrevU = false
+	f.pgPrevUAmp = false
+	f.pgInUIdent = false
 	f.pgSetConfigStack = f.pgSetConfigStack[:0]
 	f.pgPrevIdentChar = false
 	f.pgPrevAmp = false
@@ -1114,15 +1294,61 @@ func isForbiddenMySQLCommand(word string) bool {
 	}
 }
 
-func (f *sqlFilterReader) onMyWord(word string) {
+func (f *sqlFilterReader) onMyWord(word string) error {
 	lw := strings.ToLower(word)
 	if f.myStmtFirst {
 		f.myStmtFirst = false
 		f.myStmtIsSet = lw == "set"
-		f.myStmtSawSQLMode = false
-	} else if f.myStmtIsSet && lw == "sql_mode" {
-		f.myStmtSawSQLMode = true
+		f.mySetPhase = 0
+		f.mySetSawColon = false
+		switch lw {
+		case "prepare", "execute":
+			return fmt.Errorf("SQL restore rejected: %s statement is not allowed", strings.ToUpper(lw))
+		}
+		return nil
 	}
+	if !f.myStmtIsSet {
+		return nil
+	}
+	switch f.mySetPhase {
+	case 0:
+		switch lw {
+		case "session", "global", "local", "persist", "persist_only":
+			// stay in phase 0
+		case "sql_mode":
+			f.mySetPhase = 1
+			f.mySetSawColon = false
+		default:
+			f.mySetPhase = 4
+		}
+	case 1:
+		return errors.New("SQL restore rejected: invalid sql_mode assignment")
+	case 2:
+		return errors.New("SQL restore rejected: dynamic sql_mode assignment is not allowed")
+	case 3:
+		return errors.New("SQL restore rejected: unexpected token after sql_mode literal")
+	}
+	return nil
+}
+
+func (f *sqlFilterReader) checkMySetNonLiteral() error {
+	if !f.myStmtIsSet {
+		return nil
+	}
+	if f.mySetSawColon {
+		return errors.New("SQL restore rejected: invalid sql_mode assignment")
+	}
+	switch f.mySetPhase {
+	case 0:
+		f.mySetPhase = 4
+	case 1:
+		return errors.New("SQL restore rejected: invalid sql_mode assignment")
+	case 2:
+		return errors.New("SQL restore rejected: dynamic sql_mode assignment is not allowed")
+	case 3:
+		return errors.New("SQL restore rejected: unexpected token after sql_mode literal")
+	}
+	return nil
 }
 
 func (f *sqlFilterReader) noteMySQLLiteralModes() {
@@ -1167,11 +1393,22 @@ func (f *sqlFilterReader) processMySQL() error {
 				}
 				return errors.New("SQL restore rejected: mysql client command is not allowed")
 			case '\'':
+				if f.myStmtIsSet {
+					if f.mySetSawColon || f.mySetPhase == 1 {
+						return errors.New("SQL restore rejected: invalid sql_mode assignment")
+					}
+					if f.mySetPhase == 3 {
+						return errors.New("SQL restore rejected: unexpected token after sql_mode literal")
+					}
+					if f.mySetPhase == 0 {
+						f.mySetPhase = 4
+					}
+				}
 				f.escaped = false
 				f.trailingBS = 0
 				f.litBuf = f.litBuf[:0]
 				f.litTruncated = false
-				f.myLitForSQLMode = f.myStmtIsSet && f.myStmtSawSQLMode
+				f.myLitForSQLMode = f.myStmtIsSet && f.mySetPhase == 2
 				f.myLineStart = false
 				f.myStmtFirst = false
 				f.myInCondVersion = false
@@ -1179,11 +1416,22 @@ func (f *sqlFilterReader) processMySQL() error {
 				f.state = mySingleQuote
 				f.emit(b)
 			case '"':
+				if f.myStmtIsSet {
+					if f.mySetSawColon || f.mySetPhase == 1 {
+						return errors.New("SQL restore rejected: invalid sql_mode assignment")
+					}
+					if f.mySetPhase == 3 {
+						return errors.New("SQL restore rejected: unexpected token after sql_mode literal")
+					}
+					if f.mySetPhase == 0 {
+						f.mySetPhase = 4
+					}
+				}
 				f.escaped = false
 				f.trailingBS = 0
 				f.litBuf = f.litBuf[:0]
 				f.litTruncated = false
-				f.myLitForSQLMode = f.myStmtIsSet && f.myStmtSawSQLMode
+				f.myLitForSQLMode = f.myStmtIsSet && f.mySetPhase == 2
 				f.myLineStart = false
 				f.myStmtFirst = false
 				f.myInCondVersion = false
@@ -1191,6 +1439,9 @@ func (f *sqlFilterReader) processMySQL() error {
 				f.state = myDoubleQuote
 				f.emit(b)
 			case '`':
+				if f.myStmtIsSet && f.mySetPhase != 0 && f.mySetPhase != 4 {
+					return errors.New("SQL restore rejected: invalid sql_mode assignment")
+				}
 				f.litBuf = f.litBuf[:0]
 				f.litTruncated = false
 				f.myLineStart = false
@@ -1200,6 +1451,9 @@ func (f *sqlFilterReader) processMySQL() error {
 				f.state = myBacktick
 				f.emit(b)
 			case '#':
+				if f.mySetSawColon {
+					return errors.New("SQL restore rejected: invalid sql_mode assignment")
+				}
 				f.myLineStart = false
 				f.myInCondVersion = false
 				f.myPrevIdentChar = false
@@ -1210,12 +1464,18 @@ func (f *sqlFilterReader) processMySQL() error {
 					return nil
 				}
 				if len(avail) >= 2 && avail[1] == '-' && (len(avail) == 2 || isMySpace(avail[2])) {
+					if f.mySetSawColon {
+						return errors.New("SQL restore rejected: invalid sql_mode assignment")
+					}
 					f.myLineStart = false
 					f.myInCondVersion = false
 					f.myPrevIdentChar = false
 					f.state = myLineComment
 					f.emitN(2)
 					continue
+				}
+				if err := f.checkMySetNonLiteral(); err != nil {
+					return err
 				}
 				f.myLineStart = false
 				f.myStmtFirst = false
@@ -1227,6 +1487,9 @@ func (f *sqlFilterReader) processMySQL() error {
 					return nil
 				}
 				if len(avail) >= 2 && avail[1] == '*' {
+					if f.mySetSawColon {
+						return errors.New("SQL restore rejected: invalid sql_mode assignment")
+					}
 					if len(avail) >= 3 && avail[2] == '!' {
 						f.myLineStart = false
 						f.myInCondVersion = true
@@ -1247,30 +1510,167 @@ func (f *sqlFilterReader) processMySQL() error {
 					f.emitN(2)
 					continue
 				}
+				if err := f.checkMySetNonLiteral(); err != nil {
+					return err
+				}
 				f.myLineStart = false
 				f.myStmtFirst = false
 				f.myInCondVersion = false
 				f.myPrevIdentChar = false
 				f.emit(b)
 			case ' ', '\t', '\f', '\v':
+				if f.mySetSawColon {
+					return errors.New("SQL restore rejected: invalid sql_mode assignment")
+				}
 				f.myInCondVersion = false
 				f.myPrevIdentChar = false
 				f.emit(b)
 			case '\r', '\n':
+				if f.mySetSawColon {
+					return errors.New("SQL restore rejected: invalid sql_mode assignment")
+				}
 				f.myLineStart = true
 				f.myInCondVersion = false
 				f.myPrevIdentChar = false
 				f.emit(b)
+			case '(':
+				if err := f.checkMySetNonLiteral(); err != nil {
+					return err
+				}
+				f.myParenDepth++
+				f.myLineStart = false
+				f.myStmtFirst = false
+				f.myInCondVersion = false
+				f.myPrevIdentChar = false
+				f.emit(b)
+			case ')':
+				if err := f.checkMySetNonLiteral(); err != nil {
+					return err
+				}
+				if f.myParenDepth > 0 {
+					f.myParenDepth--
+				}
+				f.myLineStart = false
+				f.myStmtFirst = false
+				f.myInCondVersion = false
+				f.myPrevIdentChar = false
+				f.emit(b)
+			case ',':
+				if f.myStmtIsSet && f.myParenDepth == 0 {
+					if f.mySetSawColon || f.mySetPhase == 1 || f.mySetPhase == 2 {
+						return errors.New("SQL restore rejected: invalid sql_mode assignment")
+					}
+					f.mySetPhase = 0
+					f.mySetSawColon = false
+				}
+				f.myLineStart = false
+				f.myStmtFirst = false
+				f.myInCondVersion = false
+				f.myPrevIdentChar = false
+				f.emit(b)
+			case '=':
+				if f.myStmtIsSet {
+					switch f.mySetPhase {
+					case 0:
+						f.mySetPhase = 4
+					case 1:
+						f.mySetPhase = 2
+						f.mySetSawColon = false
+					case 2:
+						return errors.New("SQL restore rejected: dynamic sql_mode assignment is not allowed")
+					case 3:
+						return errors.New("SQL restore rejected: unexpected token after sql_mode literal")
+					}
+				}
+				f.myLineStart = false
+				f.myStmtFirst = false
+				f.myInCondVersion = false
+				f.myPrevIdentChar = false
+				f.emit(b)
+			case ':':
+				if f.myStmtIsSet {
+					if f.mySetPhase == 1 && !f.mySetSawColon {
+						f.mySetSawColon = true
+					} else if err := f.checkMySetNonLiteral(); err != nil {
+						return err
+					}
+				}
+				f.myLineStart = false
+				f.myStmtFirst = false
+				f.myInCondVersion = false
+				f.myPrevIdentChar = false
+				f.emit(b)
+			case '@':
+				if f.myStmtIsSet && f.mySetPhase == 0 {
+					if len(avail) < 2 && !f.eof {
+						return nil
+					}
+					if len(avail) >= 2 && avail[1] == '@' {
+						f.myLineStart = false
+						f.myStmtFirst = false
+						f.myInCondVersion = false
+						f.myPrevIdentChar = false
+						f.emitN(2)
+						continue
+					}
+				}
+				if err := f.checkMySetNonLiteral(); err != nil {
+					return err
+				}
+				f.myLineStart = false
+				f.myStmtFirst = false
+				f.myInCondVersion = false
+				f.myPrevIdentChar = false
+				f.emit(b)
+			case '.':
+				if f.myStmtIsSet && f.mySetPhase != 0 && f.mySetPhase != 4 {
+					return errors.New("SQL restore rejected: invalid sql_mode assignment")
+				}
+				f.myLineStart = false
+				f.myStmtFirst = false
+				f.myInCondVersion = false
+				f.myPrevIdentChar = false
+				f.emit(b)
+			case '*':
+				if f.myStmtIsSet && f.mySetPhase == 3 {
+					if len(avail) < 2 && !f.eof {
+						return nil
+					}
+					if len(avail) >= 2 && avail[1] == '/' {
+						f.myLineStart = false
+						f.myStmtFirst = false
+						f.myInCondVersion = false
+						f.myPrevIdentChar = false
+						f.emitN(2)
+						continue
+					}
+				}
+				if err := f.checkMySetNonLiteral(); err != nil {
+					return err
+				}
+				f.myLineStart = false
+				f.myStmtFirst = false
+				f.myInCondVersion = false
+				f.myPrevIdentChar = false
+				f.emit(b)
 			case ';':
+				if f.myStmtIsSet && (f.mySetSawColon || f.mySetPhase == 1 || f.mySetPhase == 2) {
+					return errors.New("SQL restore rejected: invalid sql_mode assignment")
+				}
 				f.myLineStart = true
 				f.myStmtFirst = true
 				f.myStmtIsSet = false
-				f.myStmtSawSQLMode = false
+				f.mySetPhase = 0
+				f.mySetSawColon = false
+				f.myParenDepth = 0
 				f.myInCondVersion = false
 				f.myPrevIdentChar = false
 				f.emit(b)
 			default:
 				if (f.myLineStart || f.myStmtFirst || f.myStmtIsSet) && !f.myPrevIdentChar && isMyIdentStart(b) {
+					if f.mySetSawColon {
+						return errors.New("SQL restore rejected: invalid sql_mode assignment")
+					}
 					n := 1
 					for n < len(avail) && n < maxMyWordLen && isMyIdentCont(avail[n]) {
 						n++
@@ -1279,6 +1679,9 @@ func (f *sqlFilterReader) processMySQL() error {
 						return nil
 					}
 					if n == maxMyWordLen && n < len(avail) && isMyIdentCont(avail[n]) {
+						if err := f.checkMySetNonLiteral(); err != nil {
+							return err
+						}
 						f.myLineStart = false
 						f.myStmtFirst = false
 						f.myInCondVersion = false
@@ -1296,7 +1699,9 @@ func (f *sqlFilterReader) processMySQL() error {
 							return fmt.Errorf("SQL restore rejected: mysql client command %q is not allowed", strings.ToLower(word))
 						}
 					}
-					f.onMyWord(word)
+					if err := f.onMyWord(word); err != nil {
+						return err
+					}
 					f.myLineStart = false
 					f.myInCondVersion = false
 					f.myPrevIdentChar = true
@@ -1308,6 +1713,9 @@ func (f *sqlFilterReader) processMySQL() error {
 					f.myPrevIdentChar = false
 					f.emit(b)
 					continue
+				}
+				if err := f.checkMySetNonLiteral(); err != nil {
+					return err
 				}
 				f.myLineStart = false
 				f.myStmtFirst = false
@@ -1385,6 +1793,7 @@ func (f *sqlFilterReader) processMySQL() error {
 				if f.myLitForSQLMode {
 					f.noteMySQLLiteralModes()
 					f.myLitForSQLMode = false
+					f.mySetPhase = 3
 				}
 				f.state = myNormal
 				f.emit(b)
@@ -1438,6 +1847,7 @@ func (f *sqlFilterReader) processMySQL() error {
 				if f.myLitForSQLMode {
 					f.noteMySQLLiteralModes()
 					f.myLitForSQLMode = false
+					f.mySetPhase = 3
 				}
 				f.state = myNormal
 				f.emit(b)
@@ -1462,8 +1872,13 @@ func (f *sqlFilterReader) processMySQL() error {
 					f.emitN(2)
 					continue
 				}
-				if f.myStmtIsSet && !f.litTruncated && strings.EqualFold(string(f.litBuf), "sql_mode") {
-					f.myStmtSawSQLMode = true
+				if f.myStmtIsSet && f.mySetPhase == 0 {
+					if !f.litTruncated && strings.EqualFold(string(f.litBuf), "sql_mode") {
+						f.mySetPhase = 1
+						f.mySetSawColon = false
+					} else {
+						f.mySetPhase = 4
+					}
 				}
 				f.state = myNormal
 				f.emit(b)

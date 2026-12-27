@@ -514,11 +514,23 @@ func TestSignalGroupSkippedAfterReapAndExit(t *testing.T) {
 		t.Fatal("shell did not exit")
 	}
 	s.terminate()
+	mu.Lock()
+	var sawGroupKill bool
+	for _, sig := range sigs {
+		if sig == syscall.SIGKILL {
+			sawGroupKill = true
+		}
+	}
+	before := len(sigs)
+	mu.Unlock()
+	if !sawGroupKill {
+		t.Fatalf("expected SIGKILL to process group before reaping, got %v", sigs)
+	}
 	// Calling signalGroup after Wait/reap must be a no-op (prevents PID reuse kill).
 	s.signalGroup(syscall.SIGKILL)
 	mu.Lock()
 	defer mu.Unlock()
-	if len(sigs) != 0 {
-		t.Fatalf("unexpected signals sent after exit/reap: %v", sigs)
+	if len(sigs) != before {
+		t.Fatalf("unexpected signals sent after reap: %v", sigs[before:])
 	}
 }

@@ -177,7 +177,7 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	pr.Out.Host = ""
 	auth := authFrom(pr.In)
 	allowUpgrade := auth != nil && !auth.grant.Background && !p.opts.ReadOnlyMode &&
-		headerHasToken(pr.In.Header, "Connection", "upgrade") && hasNonEmptyHeader(pr.In.Header, "Upgrade")
+		headerHasToken(pr.In.Header, "Connection", "upgrade") && hasCanonicalSingleUpgrade(pr.In.Header)
 	stripHopByHopHeaders(pr.Out.Header, pr.In.Header, allowUpgrade)
 	StripIdentityHeaders(pr.Out.Header)
 	if auth == nil { // cannot happen: ServeHTTP always sets it
@@ -203,13 +203,13 @@ func (p *Proxy) modifyResponse(resp *http.Response) error {
 		return errors.New("unexpected protocol upgrade response")
 	}
 	auth := authFrom(req)
+	reqUp, reqOK := singleUpgradeValue(req.Header)
+	resUp, resOK := singleUpgradeValue(resp.Header)
 	allowUpgrade := auth != nil && !auth.grant.Background && !p.opts.ReadOnlyMode &&
-		headerHasToken(req.Header, "Connection", "upgrade") && hasNonEmptyHeader(req.Header, "Upgrade")
-	reqUp := req.Header.Get("Upgrade")
-	resUp := resp.Header.Get("Upgrade")
+		headerHasToken(req.Header, "Connection", "upgrade") && reqOK &&
+		len(req.Header["Upgrade"]) == 1 && req.Header["Upgrade"][0] == reqUp
 	if !allowUpgrade || !headerHasToken(resp.Header, "Connection", "upgrade") ||
-		strings.TrimSpace(resUp) == "" || !isPrintableASCII(reqUp) || !isPrintableASCII(resUp) ||
-		!strings.EqualFold(reqUp, resUp) {
+		!resOK || !strings.EqualFold(reqUp, resUp) {
 		_ = resp.Body.Close()
 		return errors.New("unexpected protocol upgrade response")
 	}
@@ -275,7 +275,7 @@ func stripHopByHopHeaders(out, in http.Header, allowUpgrade bool) {
 	collect(in)
 	collect(out)
 
-	keepUpgrade := allowUpgrade && strings.TrimSpace(out.Get("Upgrade")) != ""
+	keepUpgrade := allowUpgrade && hasCanonicalSingleUpgrade(out)
 	for k := range out {
 		lk := strings.ToLower(k)
 		switch {
@@ -441,13 +441,21 @@ func hasHeader(h http.Header, name string) bool {
 	return false
 }
 
-func hasNonEmptyHeader(h http.Header, name string) bool {
-	for _, v := range headerValues(h, name) {
-		if strings.TrimSpace(v) != "" {
-			return true
-		}
+func singleUpgradeValue(h http.Header) (string, bool) {
+	vals := headerValues(h, "Upgrade")
+	if len(vals) != 1 {
+		return "", false
 	}
-	return false
+	v := vals[0]
+	if strings.TrimSpace(v) == "" || strings.Contains(v, ",") || !isPrintableASCII(v) {
+		return "", false
+	}
+	return v, true
+}
+
+func hasCanonicalSingleUpgrade(h http.Header) bool {
+	up, ok := singleUpgradeValue(h)
+	return ok && len(h["Upgrade"]) == 1 && h["Upgrade"][0] == up
 }
 
 func headerHasToken(h http.Header, name, token string) bool {

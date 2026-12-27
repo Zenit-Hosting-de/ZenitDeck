@@ -6,11 +6,15 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
 )
 
@@ -147,5 +151,86 @@ func TestRunOperationAbortsForStaleActor(t *testing.T) {
 				t.Fatalf("unexpected audit entries: %+v", aud.entries)
 			}
 		})
+	}
+}
+
+type fakeUserRow struct {
+	user sqlc.User
+	err  error
+}
+
+func (r fakeUserRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	*dest[0].(*uuid.UUID) = r.user.ID
+	*dest[1].(*string) = r.user.Username
+	*dest[2].(*string) = r.user.DisplayName
+	*dest[3].(*string) = r.user.PasswordHash
+	*dest[4].(*string) = r.user.Role
+	*dest[5].(*bool) = r.user.Disabled
+	*dest[6].(*int32) = r.user.FailedLogins
+	*dest[7].(**time.Time) = r.user.LockedUntil
+	*dest[8].(*time.Time) = r.user.CreatedAt
+	*dest[9].(**time.Time) = r.user.LastLoginAt
+	return nil
+}
+
+type fakeUserDB struct {
+	sqlc.DBTX
+	byID   map[uuid.UUID]sqlc.User
+	byName map[string]sqlc.User
+	lastSQL string
+}
+
+func (d *fakeUserDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	d.lastSQL = sql
+	if strings.Contains(sql, "WHERE id = $1") {
+		if u, ok := d.byID[args[0].(uuid.UUID)]; ok {
+			return fakeUserRow{user: u}
+		}
+		return fakeUserRow{err: pgx.ErrNoRows}
+	}
+	if strings.Contains(sql, "WHERE username = $1") {
+		if u, ok := d.byName[args[0].(string)]; ok {
+			return fakeUserRow{user: u}
+		}
+		return fakeUserRow{err: pgx.ErrNoRows}
+	}
+	return fakeUserRow{err: errors.New("unexpected query: " + sql)}
+}
+
+func TestDBUserResolverLockedUntil(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	future := now.Add(5 * time.Minute)
+	past := now.Add(-5 * time.Minute)
+	uid := uuid.New()
+	db := &fakeUserDB{
+		byID: map[uuid.UUID]sqlc.User{
+			uid: {ID: uid, Username: "alice", Role: "admin", LockedUntil: &future},
+		},
+		byName: map[string]sqlc.User{
+			"locked":   {ID: uuid.New(), Username: "locked", Role: "operator", LockedUntil: &future},
+			"unlocked": {ID: uuid.New(), Username: "unlocked", Role: "operator", LockedUntil: &past},
+			"disabled": {ID: uuid.New(), Username: "disabled", Role: "admin", Disabled: true},
+		},
+	}
+	res := dbUserResolver{db: db, now: func() time.Time { return now }}
+
+	if _, err := res.ResolveActor(context.Background(), uuid.NullUUID{UUID: uid, Valid: true}, "alice"); !errors.Is(err, ErrActorDisabled) {
+		t.Fatalf("locked user by ID: err = %v, want ErrActorDisabled", err)
+	}
+	if !strings.Contains(db.lastSQL, "locked_until") {
+		t.Fatalf("expected GetUser query selecting locked_until, got %q", db.lastSQL)
+	}
+	if _, err := res.ResolveActor(context.Background(), uuid.NullUUID{}, "locked"); !errors.Is(err, ErrActorDisabled) {
+		t.Fatalf("locked user by username: err = %v, want ErrActorDisabled", err)
+	}
+	if _, err := res.ResolveActor(context.Background(), uuid.NullUUID{}, "disabled"); !errors.Is(err, ErrActorDisabled) {
+		t.Fatalf("disabled user: err = %v, want ErrActorDisabled", err)
+	}
+	u, err := res.ResolveActor(context.Background(), uuid.NullUUID{}, "unlocked")
+	if err != nil || u.Name != "unlocked" || u.Role != "operator" {
+		t.Fatalf("expired lock user: got (%+v, %v), want unlocked/operator", u, err)
 	}
 }

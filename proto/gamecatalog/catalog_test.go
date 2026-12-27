@@ -871,6 +871,13 @@ func TestInvalidPathsAndLoadDirSecurity(t *testing.T) {
 	if _, err := Load(symDir); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Fatalf("Load symlink = %v", err)
 	}
+	targetInfo, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRegularTemplate(filepath.Join(symDir, "sym.json"), targetInfo); err == nil {
+		t.Fatal("readRegularTemplate followed symlink despite O_NOFOLLOW")
+	}
 
 	// Directory ending in .json rejected.
 	subDir := t.TempDir()

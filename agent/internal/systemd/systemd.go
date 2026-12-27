@@ -228,7 +228,7 @@ func (m *Manager) protectedName(names []string) (string, bool) {
 // when any of them is blocked or protected, or when the names cannot be read.
 func (m *Manager) checkResolved(ctx context.Context, bus Bus, unit string, op agentv1.UnitOperation) error {
 	checkProtected := protectedOp(op) && len(m.cfg.ProtectedUnits) > 0
-	checkTarget := isTargetUnit(unit)
+	checkTarget := isTargetOrServiceUnit(unit)
 	if !checkProtected && !checkTarget {
 		return nil
 	}

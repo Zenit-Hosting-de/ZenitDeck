@@ -143,3 +143,93 @@ func TestIsReadRequestNonCanonicalConnectionUpgrade(t *testing.T) {
 		t.Fatal("non-canonical connection: upgrade must not be treated as a read request")
 	}
 }
+
+func TestIsReadRequestUpgradeHeader(t *testing.T) {
+	req, err := http.NewRequest(http.MethodGet, "http://example.invalid/api/v1/namespaces", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header["upgrade"] = []string{"websocket"}
+	if IsReadRequest(req) {
+		t.Fatal("non-canonical Upgrade header must not be treated as a read request")
+	}
+}
+
+func TestTransportUpgradeValidation(t *testing.T) {
+	cases := []struct {
+		name     string
+		reqHdr   http.Header
+		response string
+		wantErr  bool
+		wantConn string
+	}{
+		{
+			name:     "valid matching websocket upgrade",
+			reqHdr:   http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}},
+			response: "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+			wantErr:  false,
+		},
+		{
+			name:     "mismatched 101 upgrade rejected",
+			reqHdr:   http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}},
+			response: "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n",
+			wantErr:  true,
+		},
+		{
+			name:     "101 missing Connection upgrade rejected",
+			reqHdr:   http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}},
+			response: "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n",
+			wantErr:  true,
+		},
+		{
+			name:     "multi-value request Upgrade rejected",
+			reqHdr:   http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket", "h2c"}},
+			response: "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+			wantErr:  true,
+		},
+		{
+			name:     "Connection upgrade without Upgrade closes request",
+			reqHdr:   http.Header{"Connection": {"Upgrade"}},
+			response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+			wantErr:  false,
+			wantConn: "connection: close",
+		},
+		{
+			name:     "multi-value 101 response Upgrade rejected",
+			reqHdr:   http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}},
+			response: "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nUpgrade: h2c\r\n\r\n",
+			wantErr:  true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := newCaptureFrameStream(tc.response)
+			tr := &Transport{
+				Dialer:    captureDialer{stream: stream},
+				ClusterID: uuid.New(),
+				Identity:  Identity{User: "alice"},
+			}
+			req, err := http.NewRequest(http.MethodGet, "http://example.invalid/api/v1/namespaces/default/pods/p/exec", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header = tc.reqHdr.Clone()
+			resp, err := tr.RoundTrip(req)
+			if tc.wantErr {
+				if err == nil {
+					_ = resp.Body.Close()
+					t.Fatal("expected error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("RoundTrip: %v", err)
+			}
+			_ = resp.Body.Close()
+			if tc.wantConn != "" && !strings.Contains(strings.ToLower(stream.raw()), tc.wantConn) {
+				t.Fatalf("expected %q on wire:\n%s", tc.wantConn, stream.raw())
+			}
+		})
+	}
+}

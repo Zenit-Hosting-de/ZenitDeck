@@ -59,19 +59,20 @@ func sequentialIDs(n int) []int64 {
 }
 
 type recordedCall struct {
-	afterID int64
-	limit   int
+	hasCursor bool
+	afterID   int64
+	limit     int
 }
 
 func sliceFetcher(rows []sqlc.AuditLog, calls *[]recordedCall, hook func(callNum int)) auditBatchFetcher {
-	return func(ctx context.Context, afterID int64, limit int) ([]sqlc.AuditLog, error) {
-		*calls = append(*calls, recordedCall{afterID: afterID, limit: limit})
+	return func(ctx context.Context, hasCursor bool, afterID int64, limit int) ([]sqlc.AuditLog, error) {
+		*calls = append(*calls, recordedCall{hasCursor: hasCursor, afterID: afterID, limit: limit})
 		if hook != nil {
 			hook(len(*calls))
 		}
 		var out []sqlc.AuditLog
 		for _, r := range rows {
-			if r.ID <= afterID {
+			if hasCursor && r.ID <= afterID {
 				continue
 			}
 			out = append(out, r)
@@ -94,52 +95,52 @@ func TestVerifyChainPagination(t *testing.T) {
 			name:      "empty table",
 			ids:       nil,
 			batchSize: 3,
-			wantCalls: []recordedCall{{0, 3}},
+			wantCalls: []recordedCall{{false, 0, 3}},
 		},
 		{
 			name:      "single partial batch",
 			ids:       []int64{1, 2},
 			batchSize: 3,
-			wantCalls: []recordedCall{{0, 3}},
+			wantCalls: []recordedCall{{false, 0, 3}},
 		},
 		{
 			name:      "exact single batch multiple",
 			ids:       []int64{1, 2, 3},
 			batchSize: 3,
-			wantCalls: []recordedCall{{0, 3}, {3, 3}},
+			wantCalls: []recordedCall{{false, 0, 3}, {true, 3, 3}},
 		},
 		{
 			name:      "exact multi-batch multiple",
 			ids:       []int64{1, 2, 3, 4, 5, 6},
 			batchSize: 3,
-			wantCalls: []recordedCall{{0, 3}, {3, 3}, {6, 3}},
+			wantCalls: []recordedCall{{false, 0, 3}, {true, 3, 3}, {true, 6, 3}},
 		},
 		{
 			name:      "multiple full batches plus partial tail",
 			ids:       []int64{1, 2, 3, 4, 5, 6, 7, 8},
 			batchSize: 3,
-			wantCalls: []recordedCall{{0, 3}, {3, 3}, {6, 3}},
+			wantCalls: []recordedCall{{false, 0, 3}, {true, 3, 3}, {true, 6, 3}},
 		},
 		{
 			name:      "non-contiguous ids across batches",
 			ids:       []int64{10, 20, 30, 40, 50},
 			batchSize: 2,
-			wantCalls: []recordedCall{{0, 2}, {20, 2}, {40, 2}},
+			wantCalls: []recordedCall{{false, 0, 2}, {true, 20, 2}, {true, 40, 2}},
 		},
 		{
 			name:      "default batch size when non-positive",
 			ids:       sequentialIDs(verifyBatchSize + 5),
 			batchSize: 0,
-			wantCalls: []recordedCall{{0, verifyBatchSize}, {verifyBatchSize, verifyBatchSize}},
+			wantCalls: []recordedCall{{false, 0, verifyBatchSize}, {true, verifyBatchSize, verifyBatchSize}},
 		},
 		{
 			name:      "multiple verifyBatchSize batches",
 			ids:       sequentialIDs(2*verifyBatchSize + 5),
 			batchSize: verifyBatchSize,
 			wantCalls: []recordedCall{
-				{0, verifyBatchSize},
-				{verifyBatchSize, verifyBatchSize},
-				{2 * verifyBatchSize, verifyBatchSize},
+				{false, 0, verifyBatchSize},
+				{true, verifyBatchSize, verifyBatchSize},
+				{true, 2 * verifyBatchSize, verifyBatchSize},
 			},
 		},
 	}
@@ -180,7 +181,7 @@ func TestVerifyChainDetectsTampering(t *testing.T) {
 				return rows
 			},
 			wantID:    1,
-			wantCalls: []recordedCall{{0, 3}},
+			wantCalls: []recordedCall{{false, 0, 3}},
 		},
 		{
 			name:      "tampered hash on last entry of batch 1",
@@ -191,7 +192,7 @@ func TestVerifyChainDetectsTampering(t *testing.T) {
 				return rows
 			},
 			wantID:    3,
-			wantCalls: []recordedCall{{0, 3}},
+			wantCalls: []recordedCall{{false, 0, 3}},
 		},
 		{
 			name:      "broken prev_hash at batch boundary",
@@ -211,7 +212,7 @@ func TestVerifyChainDetectsTampering(t *testing.T) {
 				return rows
 			},
 			wantID:    4,
-			wantCalls: []recordedCall{{0, 3}, {3, 3}},
+			wantCalls: []recordedCall{{false, 0, 3}, {true, 3, 3}},
 		},
 		{
 			name:      "broken entry inside batch 2 stops before batch 3",
@@ -222,7 +223,7 @@ func TestVerifyChainDetectsTampering(t *testing.T) {
 				return rows
 			},
 			wantID:    5,
-			wantCalls: []recordedCall{{0, 3}, {3, 3}},
+			wantCalls: []recordedCall{{false, 0, 3}, {true, 3, 3}},
 		},
 		{
 			name:      "deleted row at batch boundary",
@@ -232,7 +233,7 @@ func TestVerifyChainDetectsTampering(t *testing.T) {
 				return append(rows[:2], rows[3:]...)
 			},
 			wantID:    4,
-			wantCalls: []recordedCall{{0, 2}, {2, 2}},
+			wantCalls: []recordedCall{{false, 0, 2}, {true, 2, 2}},
 		},
 		{
 			name:      "broken prev_hash at verifyBatchSize boundary",
@@ -243,7 +244,7 @@ func TestVerifyChainDetectsTampering(t *testing.T) {
 				return rows
 			},
 			wantID:    verifyBatchSize + 1,
-			wantCalls: []recordedCall{{0, verifyBatchSize}, {verifyBatchSize, verifyBatchSize}},
+			wantCalls: []recordedCall{{false, 0, verifyBatchSize}, {true, verifyBatchSize, verifyBatchSize}},
 		},
 	}
 
@@ -297,7 +298,7 @@ func TestVerifyChainContextAndErrors(t *testing.T) {
 		if broken != 0 {
 			t.Fatalf("broken = %d, want 0", broken)
 		}
-		if want := []recordedCall{{0, 3}}; !reflect.DeepEqual(calls, want) {
+		if want := []recordedCall{{false, 0, 3}}; !reflect.DeepEqual(calls, want) {
 			t.Fatalf("fetch calls = %v, want %v", calls, want)
 		}
 	})
@@ -306,8 +307,8 @@ func TestVerifyChainContextAndErrors(t *testing.T) {
 		wantErr := errors.New("boom")
 		rows := buildTestChain(t, 1, 2, 3, 4)
 		var calls []recordedCall
-		fetch := func(ctx context.Context, afterID int64, limit int) ([]sqlc.AuditLog, error) {
-			calls = append(calls, recordedCall{afterID: afterID, limit: limit})
+		fetch := func(ctx context.Context, hasCursor bool, afterID int64, limit int) ([]sqlc.AuditLog, error) {
+			calls = append(calls, recordedCall{hasCursor: hasCursor, afterID: afterID, limit: limit})
 			if len(calls) == 2 {
 				return nil, wantErr
 			}
@@ -334,4 +335,21 @@ func TestVerifyChainContextAndErrors(t *testing.T) {
 			t.Fatalf("broken = %d, want 0", broken)
 		}
 	})
+
+	for _, badID := range []int64{0, -1} {
+		t.Run(fmt.Sprintf("non-positive id %d rejected", badID), func(t *testing.T) {
+			rows := buildTestChain(t, badID, 1)
+			var calls []recordedCall
+			broken, err := verifyChain(context.Background(), 3, sliceFetcher(rows, &calls, nil))
+			if err == nil {
+				t.Fatalf("expected error for id %d, got broken=%d", badID, broken)
+			}
+			if broken != 0 {
+				t.Fatalf("broken = %d, want 0 on error", broken)
+			}
+			if want := []recordedCall{{false, 0, 3}}; !reflect.DeepEqual(calls, want) {
+				t.Fatalf("fetch calls = %v, want %v", calls, want)
+			}
+		})
+	}
 }

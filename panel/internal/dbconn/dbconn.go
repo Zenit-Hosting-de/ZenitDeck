@@ -52,7 +52,7 @@ const (
 )
 
 var (
-	urlCredRe    = regexp.MustCompile(`(?i)(postgres(?:ql)?://[^/\s:@]*:)[^\s@]+@`)
+	urlCredRe    = regexp.MustCompile(`(?i)(postgres(?:ql)?://[^/\s:@]*:)[^\s/?#'"]+@`)
 	kvPasswordRe = regexp.MustCompile(`(?i)\b((?:ssl)?password\s*=\s*)('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^\s&;),]+)`)
 )
 
@@ -424,6 +424,11 @@ func (s secretSet) scrub(msg string) string {
 	}
 	for _, u := range s.urls {
 		msg = strings.ReplaceAll(msg, u, redactedPlaceholder)
+	}
+	for _, sec := range s.secrets {
+		if strings.ContainsAny(sec, "@&;),") {
+			msg = strings.ReplaceAll(msg, sec, redactedPlaceholder)
+		}
 	}
 	msg = urlCredRe.ReplaceAllString(msg, "${1}"+redactedPlaceholder+"@")
 	msg = kvPasswordRe.ReplaceAllString(msg, "${1}"+redactedPlaceholder)

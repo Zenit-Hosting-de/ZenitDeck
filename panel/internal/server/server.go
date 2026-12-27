@@ -361,6 +361,7 @@ func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRoute
 	if a.Maintenance, err = maintenance.New(d.Q, d.Audit, cfg.Maintenance, d.Log.With("component", "maintenance")); err != nil {
 		return fmt.Errorf("maintenance: %w", err)
 	}
+	a.Maintenance.SetDB(d.Pool)
 	// Kubernetes; provisioning registers the k3s and RKE2 cluster types.
 	clusterTypes := clustertypes.DefaultRegistry()
 	if err := a.buildKubernetes(clusterTypes); err != nil {

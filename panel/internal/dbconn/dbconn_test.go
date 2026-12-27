@@ -442,3 +442,68 @@ func TestScrubErrorURLAndKVForms(t *testing.T) {
 		t.Fatalf("short bare secret unexpectedly altered clean error: %v", got)
 	}
 }
+
+func TestScrubDelimiterBearingPasswords(t *testing.T) {
+	cases := []struct {
+		name  string
+		pw    string
+		input string
+	}{
+		{
+			name:  "password with @ in URL",
+			pw:    "p@ss@word9",
+			input: "connect postgres://alice:p@ss@word9@otherhost:5432/zd failed: p@ss@word9",
+		},
+		{
+			name:  "password with & in DSN",
+			pw:    "pa&ss&word9",
+			input: "connect user=alice password=pa&ss&word9 host=db failed",
+		},
+		{
+			name:  "password with ; in DSN",
+			pw:    "pa;ss;word9",
+			input: "connect user=alice password=pa;ss;word9 host=db failed",
+		},
+		{
+			name:  "password with ) in DSN",
+			pw:    "pa)ss)word9",
+			input: "connect (password=pa)ss)word9) failed",
+		},
+		{
+			name:  "password with , in DSN",
+			pw:    "pa,ss,word9",
+			input: "connect password=pa,ss,word9,host=db failed",
+		},
+		{
+			name:  "urlCredRe stops at path/query/fragment/quote",
+			pw:    "notconfigured",
+			input: `dial postgres://alice:InlineSecret@db/zd?next=foo@bar`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var sc secretSet
+			if tc.name == "urlCredRe stops at path/query/fragment/quote" {
+				got := sc.scrub(tc.input)
+				if strings.Contains(got, "InlineSecret") {
+					t.Fatalf("urlCredRe leaked InlineSecret: %q", got)
+				}
+				if !strings.Contains(got, "next=foo@bar") {
+					t.Fatalf("urlCredRe over-matched past query delimiter: %q", got)
+				}
+				return
+			}
+			sc.addPassword(tc.pw)
+			sc = sc.finalize()
+			got := sc.scrub(tc.input)
+			if strings.Contains(got, tc.pw) {
+				t.Fatalf("scrub leaked %q: %q", tc.pw, got)
+			}
+			if strings.Contains(got, "ss&word9") || strings.Contains(got, "ss;word9") ||
+				strings.Contains(got, "ss)word9") || strings.Contains(got, "ss,word9") ||
+				strings.Contains(got, "ss@word9") {
+				t.Fatalf("scrub left trailing password fragment: %q", got)
+			}
+		})
+	}
+}

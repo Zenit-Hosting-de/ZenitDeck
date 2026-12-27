@@ -158,8 +158,6 @@ function isAtBottom(el: HTMLElement): boolean {
       gap: var(--space-2);
       align-items: baseline;
       padding-block: calc(var(--space-1) / 2);
-      content-visibility: auto;
-      contain-intrinsic-size: auto none auto 1.5rem;
     }
     .ph-log__line--no-unit {
       grid-template-columns: auto auto minmax(0, 1fr);

@@ -325,7 +325,8 @@ func cleanURL(u *url.URL) string {
 func newSafeTransport() *http.Transport {
 	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		// Do not honor HTTP(S)_PROXY: proxying bypasses safeDialContext SSRF checks.
+		Proxy:                 nil,
 		DialContext:           safeDialContext(dialer, net.DefaultResolver.LookupNetIP),
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout:   10 * time.Second,

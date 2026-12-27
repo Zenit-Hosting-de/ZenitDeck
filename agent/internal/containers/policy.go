@@ -558,7 +558,7 @@ func (c *checker) volumeDevice(name, driver string, opts map[string]any) {
 		case "lowerdir", "upperdir", "workdir", "datadir", "device", "source":
 			c.fail("%s.o: option %q is not allowed", where, k)
 			return
-		case "credentials":
+		case "credentials", "cred":
 			if hasVal {
 				c.fail("%s.o: option %q is not allowed", where, k)
 				return

@@ -104,6 +104,7 @@ func TestCheckComposePolicy(t *testing.T) {
 		{"driver_opts o device", `{"services":{"x":{"image":"alpine"}},"volumes":{"h":{"driver_opts":{"o":"bind,device=/etc"}}}}`, permissive, `option "device" is not allowed`},
 		{"driver_opts o source", `{"services":{"x":{"image":"alpine"}},"volumes":{"h":{"driver_opts":{"o":"source=/etc"}}}}`, permissive, `option "source" is not allowed`},
 		{"driver_opts o credentials", `{"services":{"x":{"image":"alpine"}},"volumes":{"h":{"driver_opts":{"type":"cifs","o":"credentials=/etc/shadow","device":"10.0.0.1:/share"}}}}`, permissive, `option "credentials" is not allowed`},
+		{"driver_opts o cred", `{"services":{"x":{"image":"alpine"}},"volumes":{"h":{"driver_opts":{"type":"cifs","o":"cred=/etc/shadow","device":"10.0.0.1:/share"}}}}`, permissive, `option "cred" is not allowed`},
 		{"driver_opts o newline", `{"services":{"x":{"image":"alpine"}},"volumes":{"h":{"driver_opts":{"o":"ro\nlowerdir=/etc"}}}}`, def, "newlines"},
 		{"driver_opts non-local driver device path", `{"services":{"x":{"image":"alpine"}},"volumes":{"h":{"driver":"custom","driver_opts":{"device":"/etc"}}}}`, permissive, "protected host path"},
 		{"driver_opts non-local driver relative device path", `{"services":{"x":{"image":"alpine"}},"volumes":{"h":{"driver":"custom","driver_opts":{"device":"dir/../../etc"}}}}`, def, "leaves the project directory"},

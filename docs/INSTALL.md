@@ -325,7 +325,7 @@ Ein Node-Agent auf der Panel-VM legt seinen privaten Schlüssel in `/var/lib/zen
 StateDirectory=
 StateDirectory=zenitdeck-panel/releases
 ReadWritePaths=
-ReadWritePaths=/var/lib/zenitdeck-panel
+ReadWritePaths=/var/lib/zenitdeck-panel/releases
 ```
 
 ## 5. TLS

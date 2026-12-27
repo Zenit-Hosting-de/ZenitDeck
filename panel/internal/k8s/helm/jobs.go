@@ -49,34 +49,43 @@ type UserResolver interface {
 	ResolveActor(ctx context.Context, userID uuid.NullUUID, username string) (User, error)
 }
 
-type dbUserResolver struct{ db sqlc.DBTX }
+type dbUserResolver struct {
+	db  sqlc.DBTX
+	now func() time.Time
+}
+
+func (d dbUserResolver) isUnavailable(u sqlc.User) bool {
+	if u.Disabled {
+		return true
+	}
+	now := time.Now()
+	if d.now != nil {
+		now = d.now()
+	}
+	return u.LockedUntil != nil && u.LockedUntil.After(now)
+}
 
 func (d dbUserResolver) ResolveActor(ctx context.Context, userID uuid.NullUUID, username string) (User, error) {
 	q := sqlc.New(d.db)
+	var (
+		u   sqlc.User
+		err error
+	)
 	if userID.Valid {
-		u, err := q.GetUserForKubeconfig(ctx, userID.UUID)
-		if errors.Is(err, pgx.ErrNoRows) {
+		u, err = q.GetUser(ctx, userID.UUID)
+	} else {
+		if username == "" {
 			return User{}, ErrActorDisabled
 		}
-		if err != nil {
-			return User{}, err
-		}
-		if u.Disabled {
-			return User{}, ErrActorDisabled
-		}
-		return User{Name: u.Username, Role: u.Role}, nil
+		u, err = q.GetUserByUsername(ctx, username)
 	}
-	if username == "" {
-		return User{}, ErrActorDisabled
-	}
-	u, err := q.GetUserByUsernameForK8s(ctx, username)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, ErrActorDisabled
 	}
 	if err != nil {
 		return User{}, err
 	}
-	if u.Disabled {
+	if d.isUnavailable(u) {
 		return User{}, ErrActorDisabled
 	}
 	return User{Name: u.Username, Role: u.Role}, nil

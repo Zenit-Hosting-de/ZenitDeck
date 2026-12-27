@@ -223,11 +223,8 @@ func (c *Cache) applyJournalLineLocked(line []byte) error {
 	if rec.Expires == nil {
 		return errors.New("journal entry missing expiry")
 	}
-	if rec.Nonce != strings.ToLower(rec.Nonce) {
-		return errors.New("journal nonce must be lowercase hex")
-	}
-	if _, err := hex.DecodeString(rec.Nonce); err != nil {
-		return fmt.Errorf("invalid journal nonce hex: %w", err)
+	if err := validateNonceHex(rec.Nonce, "journal"); err != nil {
+		return err
 	}
 	if rec.PrunedUntil > 0 {
 		c.advanceFloorLocked(rec.PrunedUntil)
@@ -272,9 +269,16 @@ func (c *Cache) loadLegacy(data []byte) error {
 		return errors.New("negative pruned_until")
 	}
 	for _, e := range f.Entries {
+		if e.Nonce == "" {
+			return errors.New("legacy nonce is empty")
+		}
+		key := strings.ToLower(e.Nonce)
+		if err := validateNonceHex(key, "legacy"); err != nil {
+			return err
+		}
 		exp := time.Unix(e.Expires, 0)
-		if prev, ok := c.entries[e.Nonce]; !ok || exp.After(prev) {
-			c.entries[e.Nonce] = exp
+		if prev, ok := c.entries[key]; !ok || exp.After(prev) {
+			c.entries[key] = exp
 		}
 	}
 	if f.PrunedUntil > 0 {
@@ -283,6 +287,16 @@ func (c *Cache) loadLegacy(data []byte) error {
 	}
 	// Migrate legacy single-object JSON atomically on the next write.
 	c.needsCompact = true
+	return nil
+}
+
+func validateNonceHex(s, kind string) error {
+	if s != strings.ToLower(s) {
+		return fmt.Errorf("%s nonce must be lowercase hex", kind)
+	}
+	if _, err := hex.DecodeString(s); err != nil {
+		return fmt.Errorf("invalid %s nonce hex: %w", kind, err)
+	}
 	return nil
 }
 

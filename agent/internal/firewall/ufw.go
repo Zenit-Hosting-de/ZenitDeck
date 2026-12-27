@@ -549,6 +549,151 @@ func (u *UFW) Apply(ctx context.Context, rs *agentv1.FirewallRuleset) error {
 			return fmt.Errorf("ufw delete %s: exit code %d: %s", key, res.ExitCode, firstLine(res.Stderr+res.Stdout))
 		}
 	}
+	if err := u.reconcileOrderAndTags(ctx, ruleCmds); err != nil {
+		return err
+	}
+	return nil
+}
+
+type ufwTargetRule struct {
+	key     string
+	spec    []string
+	comment string
+	cmd     []string
+}
+
+func ufwTargetRules(ruleCmds [][]string) []ufwTargetRule {
+	out := make([]ufwTargetRule, 0, len(ruleCmds))
+	seen := make(map[string]bool, len(ruleCmds))
+	// ruleCmds is reversed for "ufw prepend"; iterate backwards for target order.
+	for i := len(ruleCmds) - 1; i >= 0; i-- {
+		c := ruleCmds[i]
+		if len(c) < 3 || c[len(c)-2] != "comment" {
+			continue
+		}
+		spec := append([]string(nil), c[1:len(c)-2]...)
+		key := ufwSpecKey(spec)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, ufwTargetRule{
+			key:     key,
+			spec:    spec,
+			comment: c[len(c)-1],
+			cmd:     c,
+		})
+	}
+	return out
+}
+
+// ufwMaxMismatchedIndex returns the highest target index that must be deleted
+// and re-prepended (together with all earlier target rules) so managed rules
+// match target order and comments in both IPv4 and IPv6 rule files, or -1 if
+// all matching target rules already satisfy order and comment invariants.
+func ufwMaxMismatchedIndex(targets []ufwTargetRule, tuples []ufwTuple) (int, string) {
+	idxByKey := make(map[string]int, len(targets))
+	for i, tr := range targets {
+		idxByKey[tr.key] = i
+	}
+	maxBad := -1
+	reason := ""
+	noteBad := func(idx int, msg string) {
+		if idx > maxBad {
+			maxBad = idx
+			reason = msg
+		}
+	}
+	for _, v6 := range []bool{false, true} {
+		type seenTuple struct {
+			pos     int
+			comment string
+		}
+		byKey := map[string][]seenTuple{}
+		pos := 0
+		for _, t := range tuples {
+			if t.V6 != v6 || t.Action == "" {
+				continue
+			}
+			if _, _, ok := parseTag(t.Comment); !ok {
+				continue
+			}
+			key := ufwSpecKey(t.deleteSpec())
+			if _, want := idxByKey[key]; !want {
+				continue
+			}
+			byKey[key] = append(byKey[key], seenTuple{pos: pos, comment: t.Comment})
+			pos++
+		}
+		famName := "v4"
+		if v6 {
+			famName = "v6"
+		}
+		lastPos := pos
+		for i := len(targets) - 1; i >= 0; i-- {
+			tr := targets[i]
+			hits := byKey[tr.key]
+			if len(hits) == 0 {
+				continue
+			}
+			if len(hits) > 1 {
+				noteBad(i, fmt.Sprintf("%s duplicate managed rule %q", famName, tr.key))
+				lastPos = -1
+				continue
+			}
+			h := hits[0]
+			if h.comment != tr.comment {
+				noteBad(i, fmt.Sprintf("%s rule %q comment %q != %q", famName, tr.key, h.comment, tr.comment))
+				lastPos = -1
+				continue
+			}
+			if h.pos >= lastPos {
+				noteBad(i, fmt.Sprintf("%s rule %q out of order", famName, tr.key))
+				lastPos = -1
+				continue
+			}
+			lastPos = h.pos
+		}
+	}
+	return maxBad, reason
+}
+
+func (u *UFW) reconcileOrderAndTags(ctx context.Context, ruleCmds [][]string) error {
+	targets := ufwTargetRules(ruleCmds)
+	if len(targets) == 0 {
+		return nil
+	}
+	after, err := u.readTuples()
+	if err != nil {
+		return err
+	}
+	maxBad, reason := ufwMaxMismatchedIndex(targets, after)
+	if maxBad < 0 {
+		return nil
+	}
+	// Delete and re-prepend targets[0..maxBad] from bottom to top so they land
+	// at the top of the ruleset in target order with refreshed comments while
+	// leaving already-ordered suffix rules untouched.
+	for i := maxBad; i >= 0; i-- {
+		tr := targets[i]
+		res, err := u.h.run(ctx, true, "ufw", append([]string{"--force", "delete"}, tr.spec...)...)
+		if err != nil {
+			return fmt.Errorf("ufw replace delete %s: %w", tr.key, err)
+		}
+		if res.ExitCode != 0 && !strings.Contains(res.Stdout+res.Stderr, "non-existent") {
+			return fmt.Errorf("ufw replace delete %s: exit code %d: %s", tr.key, res.ExitCode, firstLine(res.Stderr+res.Stdout))
+		}
+		if _, err := u.h.runOK(ctx, true, "ufw", tr.cmd...); err != nil {
+			return err
+		}
+	}
+	verified, err := u.readTuples()
+	if err != nil {
+		return err
+	}
+	if bad, msg := ufwMaxMismatchedIndex(targets, verified); bad >= 0 {
+		return fmt.Errorf("ufw: ruleset verification failed after apply (%s; initial: %s)", msg, reason)
+	}
 	return nil
 }
 

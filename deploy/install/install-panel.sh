@@ -689,7 +689,9 @@ set_env_url() { # write ZENITDECK_DATABASE_URL into an existing panel.env that l
 	(
 		umask 077
 		{
-			grep -v '^ZENITDECK_DATABASE_URL=' "$f" || true
+			rc=0
+			grep -v '^ZENITDECK_DATABASE_URL=' "$f" || rc=$?
+			[ "$rc" -le 1 ] || return 1
 			printf 'ZENITDECK_DATABASE_URL=%s\n' "$db_url"
 		} >"$f.new"
 	) && chown root:"$SVC_USER" "$f.new" && chmod 0640 "$f.new" && mv -f -- "$f.new" "$f" || {

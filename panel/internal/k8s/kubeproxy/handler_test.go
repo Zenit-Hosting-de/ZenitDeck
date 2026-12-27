@@ -1070,3 +1070,64 @@ func TestCanceledWatchStream(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestMultiValueAndNonCanonicalUpgradeRejected(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") != "" || strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade") {
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(up.Close)
+	dial, host := tunneltest.HTTPUpstream(up.URL)
+	tun := tunneltest.Start(t, tunneltest.Options{Upstream: dial, UpstreamHost: host})
+	st := &fakeStore{tokens: map[string]kubeproxy.Auth{}}
+	auth := kubeproxy.Auth{
+		TokenID: uuid.New(), UserID: uuid.New(), ClusterID: tun.ClusterID, ExpiresAt: time.Now().Add(time.Hour),
+		Username: "alice", Role: "admin", ClusterName: "prod", AgentMode: "full",
+	}
+	tok := st.add(auth)
+	h := kubeproxy.New(st, tun.Gateway, &fakeAudit{}, slog.New(slog.NewTextHandler(io.Discard, nil)), k8sconfig.Default())
+
+	for _, tc := range []struct {
+		name string
+		hdr  http.Header
+	}{
+		{
+			name: "multi-value Upgrade headers",
+			hdr: http.Header{
+				"Authorization": {"Bearer " + tok},
+				"Connection":    {"Upgrade"},
+				"Upgrade":       {"websocket", "h2c"},
+			},
+		},
+		{
+			name: "canonical and non-canonical Upgrade headers",
+			hdr: http.Header{
+				"Authorization": {"Bearer " + tok},
+				"Connection":    {"Upgrade"},
+				"Upgrade":       {"websocket"},
+				"upgrade":       {"h2c"},
+			},
+		},
+		{
+			name: "non-canonical upgrade header only",
+			hdr: http.Header{
+				"Authorization": {"Bearer " + tok},
+				"Connection":    {"Upgrade"},
+				"upgrade":       {"websocket"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, kubeproxy.PathPrefix+tun.ClusterID.String()+"/api/v1/namespaces/default/pods/p/exec", nil)
+			req.Header = tc.hdr.Clone()
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, req)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status %d, want 200 (upgrade headers must be stripped)", rr.Code)
+			}
+		})
+	}
+}

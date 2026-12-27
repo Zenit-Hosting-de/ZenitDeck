@@ -207,10 +207,11 @@ func Hash(prev []byte, e Entry, details []byte) []byte {
 
 const (
 	verifyBatchSize     = 1000
+	listAuditChainFirst = `SELECT id, ts, actor_user_id, actor, ip, action, target_kind, target_id, details, result, error, prev_hash, hash FROM audit_log ORDER BY id ASC LIMIT $1`
 	listAuditChainBatch = `SELECT id, ts, actor_user_id, actor, ip, action, target_kind, target_id, details, result, error, prev_hash, hash FROM audit_log WHERE id > $1 ORDER BY id ASC LIMIT $2`
 )
 
-type auditBatchFetcher func(ctx context.Context, afterID int64, limit int) ([]sqlc.AuditLog, error)
+type auditBatchFetcher func(ctx context.Context, hasCursor bool, afterID int64, limit int) ([]sqlc.AuditLog, error)
 
 // Verify walks the whole chain in bounded keyset batches and returns the id of
 // the first broken entry, or 0.
@@ -218,8 +219,16 @@ func (l *Logger) Verify(ctx context.Context) (int64, error) {
 	return verifyChain(ctx, verifyBatchSize, l.fetchAuditChainBatch)
 }
 
-func (l *Logger) fetchAuditChainBatch(ctx context.Context, afterID int64, limit int) ([]sqlc.AuditLog, error) {
-	rows, err := l.pool.Query(ctx, listAuditChainBatch, afterID, limit)
+func (l *Logger) fetchAuditChainBatch(ctx context.Context, hasCursor bool, afterID int64, limit int) ([]sqlc.AuditLog, error) {
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if !hasCursor {
+		rows, err = l.pool.Query(ctx, listAuditChainFirst, limit)
+	} else {
+		rows, err = l.pool.Query(ctx, listAuditChainBatch, afterID, limit)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -259,11 +268,12 @@ func verifyChain(ctx context.Context, batchSize int, fetch auditBatchFetcher) (i
 	}
 	prev := genesis
 	var afterID int64
+	hasCursor := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		batch, err := fetch(ctx, afterID, batchSize)
+		batch, err := fetch(ctx, hasCursor, afterID, batchSize)
 		if err != nil {
 			return 0, err
 		}
@@ -271,6 +281,9 @@ func verifyChain(ctx context.Context, batchSize int, fetch auditBatchFetcher) (i
 			return 0, nil
 		}
 		for _, r := range batch {
+			if r.ID <= 0 {
+				return 0, fmt.Errorf("audit: non-positive log id %d", r.ID)
+			}
 			e := Entry{
 				Time: r.Ts, ActorUserID: r.ActorUserID, Actor: r.Actor, IP: r.Ip, Action: r.Action,
 				TargetKind: r.TargetKind, TargetID: r.TargetID, Result: r.Result, Error: r.Error,
@@ -280,6 +293,7 @@ func verifyChain(ctx context.Context, batchSize int, fetch auditBatchFetcher) (i
 			}
 			prev = r.Hash
 			afterID = r.ID
+			hasCursor = true
 		}
 		if len(batch) < batchSize {
 			return 0, nil

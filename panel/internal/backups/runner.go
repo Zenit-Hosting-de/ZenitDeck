@@ -179,7 +179,11 @@ func eventKind(runKind string) string {
 }
 
 func isCanceled(ctx context.Context, err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
+	cause := context.Cause(ctx)
+	if errors.Is(cause, jobs.ErrShutdown) || errors.Is(cause, jobs.ErrLeaseLost) {
+		return false
+	}
+	return errors.Is(cause, jobs.ErrCanceled) || errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
 }
 
 func (s *Service) finishFailedWith(ctx context.Context, run sqlc.BackupRun, jobName string, f finish, runErr error) (string, error) {
