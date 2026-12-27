@@ -182,3 +182,69 @@ func TestRunStopsWhileBackingOff(t *testing.T) {
 		t.Fatal("Run did not stop after cancel")
 	}
 }
+
+func TestRenewalCSRUsesClockAndMonotonicCooldown(t *testing.T) {
+	ca := testpki.NewCA(t)
+	base := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	localNow := base
+	key, _ := identity.NewKey()
+	// Certificate valid for 3h: renewal is due at base+2h.
+	material := &identity.Material{
+		Key:     key,
+		CAPEM:   ca.PEM,
+		CertPEM: ca.Issue(t, key.Public(), testAgentID, nil, base, base.Add(3*time.Hour)),
+		Identity: identity.Identity{
+			AgentID: testAgentID, ClusterID: testClusterID, GatewayEndpoint: "127.0.0.1:8443",
+			SigningKeys: []identity.SigningKey{{KeyID: "k1", PublicKey: make([]byte, ed25519.PublicKeySize)}},
+		},
+	}
+	cfg := config.Default()
+	cfg.CAFingerprint, cfg.ClusterID = ca.Fingerprint(), testClusterID
+	verifier, err := security.NewVerifier(material.Identity.Proto())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk := clock.New(10*time.Minute, func() time.Time { return localNow })
+	auth, err := tunnelauth.New(tunnelauth.Options{
+		AgentID: testAgentID, ClusterID: testClusterID, Verifier: verifier, Clock: clk,
+		Start: base, Skew: 30 * time.Second, MaxTTL: time.Minute, NonceMax: 100,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(Options{
+		Config: cfg, Material: material, Store: &memStore{}, Verifier: verifier, Authorizer: auth, Clock: clk,
+		Health: health.New(fake.NewClientset(), time.Second, nil),
+		Deliver: func(context.Context, net.Conn) error { return nil },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Local clock is 5m before the 2/3 mark; corrected panel clock is +8m past it.
+	localNow = base.Add(2*time.Hour - 5*time.Minute)
+	if !clk.Observe(localNow.Add(8*time.Minute), localNow) {
+		t.Fatal("expected +8m offset to be applied")
+	}
+	if csr := c.renewalCSR(); len(csr) == 0 {
+		t.Fatal("expected renewal CSR when corrected clock is past 2/3 lifetime")
+	}
+
+	// Immediately calling again is suppressed by RenewalRetry.
+	localNow = localNow.Add(RenewalRetry - time.Second)
+	if csr := c.renewalCSR(); csr != nil {
+		t.Fatal("expected renewal CSR to be rate-limited within RenewalRetry")
+	}
+
+	// After RenewalRetry local time elapses, a backward offset shift from +8m
+	// to -2m must NOT block the retry cooldown (lastCSR tracks local clock).
+	localNow = localNow.Add(time.Second)
+	if !clk.Observe(localNow.Add(-2*time.Minute), localNow) {
+		t.Fatal("expected -2m offset to be applied")
+	}
+	// Still past the 2/3 mark on corrected clock: 2h - 5m + 10m - 2m = 2h + 3m.
+	if csr := c.renewalCSR(); len(csr) == 0 {
+		t.Fatal("expected renewal CSR retry after RenewalRetry despite offset shifting backwards")
+	}
+}

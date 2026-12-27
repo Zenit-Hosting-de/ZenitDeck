@@ -3,14 +3,23 @@ package k8sresourcesapi
 import (
 	"bytes"
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/informers"
 
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
@@ -139,6 +148,228 @@ func TestWatchEndsWhenAccessRevoked(t *testing.T) {
 	}
 	if code(st.Err()) != connect.CodePermissionDenied {
 		t.Fatalf("err = %v", st.Err())
+	}
+}
+
+type fakeRevalidator struct {
+	mu sync.Mutex
+	fn func(auth.Principal) (auth.Principal, error)
+}
+
+func (f *fakeRevalidator) RevalidatePrincipal(_ context.Context, p auth.Principal) (auth.Principal, error) {
+	f.mu.Lock()
+	fn := f.fn
+	f.mu.Unlock()
+	if fn == nil {
+		return p, nil
+	}
+	return fn(p)
+}
+
+func TestWatchEndsOnPrincipalChange(t *testing.T) {
+	tests := []struct {
+		name     string
+		change   func(auth.Principal) (auth.Principal, error)
+		wantCode connect.Code
+		noLeak   string
+	}{
+		{"role downgrade", func(p auth.Principal) (auth.Principal, error) {
+			p.Role = auth.RoleReadonly
+			return p, nil
+		}, connect.CodePermissionDenied, ""},
+		{"disabled", func(auth.Principal) (auth.Principal, error) {
+			return auth.Principal{}, auth.ErrUnauthenticated
+		}, connect.CodeUnauthenticated, ""},
+		{"transient error fails closed without leaking", func(auth.Principal) (auth.Principal, error) {
+			return auth.Principal{}, errors.New("secret-db-dsn")
+		}, connect.CodeUnauthenticated, "secret-db-dsn"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, envOpts{cfg: func(c *Config) { c.WatchAccessRecheck = D(5 * time.Second) }})
+			e.svc.cfg.WatchAccessRecheck = D(30 * time.Millisecond)
+			rev := &fakeRevalidator{}
+			e.svc.d.PrincipalRevalidator = rev
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			st, err := e.client(t).WatchResources(ctx, as("admin", &apiv1.WatchK8SResourcesRequest{
+				ClusterId: e.cluster.String(),
+				Gvr:       &apiv1.K8SGroupVersionResource{Version: "v1", Resource: "configmaps"},
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			if !st.Receive() || st.Msg().Type != apiv1.K8SWatchEventType_K8S_WATCH_EVENT_TYPE_SYNCED {
+				t.Fatalf("no SYNCED: %v", st.Err())
+			}
+			rev.mu.Lock()
+			rev.fn = tc.change
+			rev.mu.Unlock()
+			for st.Receive() {
+			}
+			if code(st.Err()) != tc.wantCode {
+				t.Fatalf("code = %v (%v), want %v", code(st.Err()), st.Err(), tc.wantCode)
+			}
+			if tc.noLeak != "" && strings.Contains(st.Err().Error(), tc.noLeak) {
+				t.Fatalf("error leaked internal details: %v", st.Err())
+			}
+		})
+	}
+}
+
+type streamLogClients struct {
+	base *userClients
+	host string
+}
+
+func (s *streamLogClients) UserKube(_ uuid.UUID, u informers.User) (kubernetes.Interface, error) {
+	s.base.record(u)
+	return kubernetes.NewForConfig(&rest.Config{Host: s.host})
+}
+
+func (s *streamLogClients) UserDynamic(id uuid.UUID, u informers.User) (dynamic.Interface, error) {
+	return s.base.UserDynamic(id, u)
+}
+
+func (s *streamLogClients) UserREST(id uuid.UUID, u informers.User) (*rest.Config, error) {
+	return s.base.UserREST(id, u)
+}
+
+func TestGetPodLogsFollowRecheck(t *testing.T) {
+	tests := []struct {
+		name      string
+		cluster   string
+		role      string
+		revoke    func(rev *fakeRevalidator, acc *fakeAccess, probeDeny *bool, mu *sync.Mutex)
+		wantCode  connect.Code
+		checkCall bool
+	}{
+		{
+			name:    "full cluster RBAC revoked",
+			cluster: "full",
+			role:    "readonly",
+			revoke: func(_ *fakeRevalidator, acc *fakeAccess, _ *bool, _ *sync.Mutex) {
+				acc.mu.Lock()
+				acc.deny = func(r informers.AccessRequest) bool {
+					return r.Subresource == "log" && r.Verb == "get" && r.Namespace == "team" && r.Name == "web"
+				}
+				acc.mu.Unlock()
+			},
+			wantCode:  connect.CodePermissionDenied,
+			checkCall: true,
+		},
+		{
+			name:    "principal downgraded",
+			cluster: "full",
+			role:    "admin",
+			revoke: func(rev *fakeRevalidator, _ *fakeAccess, _ *bool, _ *sync.Mutex) {
+				rev.mu.Lock()
+				rev.fn = func(p auth.Principal) (auth.Principal, error) {
+					p.Role = auth.RoleReadonly
+					return p, nil
+				}
+				rev.mu.Unlock()
+			},
+			wantCode: connect.CodePermissionDenied,
+		},
+		{
+			name:    "principal disabled",
+			cluster: "full",
+			role:    "readonly",
+			revoke: func(rev *fakeRevalidator, _ *fakeAccess, _ *bool, _ *sync.Mutex) {
+				rev.mu.Lock()
+				rev.fn = func(auth.Principal) (auth.Principal, error) {
+					return auth.Principal{}, auth.ErrUnauthenticated
+				}
+				rev.mu.Unlock()
+			},
+			wantCode: connect.CodeUnauthenticated,
+		},
+		{
+			name:    "readonly cluster probes pods/log",
+			cluster: "ro",
+			role:    "readonly",
+			revoke: func(_ *fakeRevalidator, _ *fakeAccess, probeDeny *bool, mu *sync.Mutex) {
+				mu.Lock()
+				*probeDeny = true
+				mu.Unlock()
+			},
+			wantCode: connect.CodePermissionDenied,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var probeMu sync.Mutex
+			probeDeny := false
+			logSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("follow") != "true" {
+					probeMu.Lock()
+					deny := probeDeny
+					probeMu.Unlock()
+					if deny {
+						http.Error(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`, http.StatusForbidden)
+						return
+					}
+					_, _ = w.Write([]byte("x"))
+					return
+				}
+				fl, _ := w.(http.Flusher)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("line1\n"))
+				if fl != nil {
+					fl.Flush()
+				}
+				<-r.Context().Done()
+			}))
+			defer logSrv.Close()
+
+			e := newEnv(t, envOpts{})
+			e.svc.cfg.WatchAccessRecheck = D(30 * time.Millisecond)
+			e.svc.d.Clients = &streamLogClients{base: e.user, host: logSrv.URL}
+			rev := &fakeRevalidator{}
+			e.svc.d.PrincipalRevalidator = rev
+			cid := e.cluster
+			if tc.cluster == "ro" {
+				cid = e.roCluster
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			st, err := e.client(t).GetPodLogs(ctx, as(tc.role, &apiv1.GetK8SPodLogsRequest{
+				ClusterId: cid.String(), Namespace: "team", Pod: "web", Follow: true,
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			if !st.Receive() || st.Msg().Data != "line1\n" {
+				t.Fatalf("first chunk = %q err = %v", st.Msg().GetData(), st.Err())
+			}
+			tc.revoke(rev, e.access, &probeDeny, &probeMu)
+			for st.Receive() {
+			}
+			if code(st.Err()) != tc.wantCode {
+				t.Fatalf("code = %v (%v), want %v", code(st.Err()), st.Err(), tc.wantCode)
+			}
+			if tc.cluster == "ro" {
+				e.access.mu.Lock()
+				calls := len(e.access.calls)
+				e.access.mu.Unlock()
+				if calls != 0 {
+					t.Fatalf("readonly cluster used SSAR AccessChecker (%d calls) instead of GetLogs probe", calls)
+				}
+			}
+			if tc.checkCall {
+				e.access.mu.Lock()
+				calls := append([]informers.AccessRequest(nil), e.access.calls...)
+				e.access.mu.Unlock()
+				if len(calls) == 0 || calls[0].Subresource != "log" || calls[0].Verb != "get" {
+					t.Fatalf("unexpected access calls: %+v", calls)
+				}
+			}
+		})
 	}
 }
 

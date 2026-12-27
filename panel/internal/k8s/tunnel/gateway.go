@@ -52,6 +52,10 @@ import (
 // waits for the reader to consume the remaining frames.
 const tunnelDrainTimeout = 30 * time.Second
 
+// defaultStreamCloseGrace bounds how long Gateway.Tunnel waits for writer and
+// pump goroutines to exit stream.Send/stream.Recv before returning to gRPC.
+const defaultStreamCloseGrace = 2 * time.Second
+
 // Errors of Dial.
 var (
 	ErrNotConnected   = errors.New("cluster agent not connected")
@@ -169,14 +173,18 @@ func (o *Options) setDefaults() {
 type Gateway struct {
 	clusteragentv1.UnimplementedClusterAgentGatewayServiceServer
 
-	store   Store
-	signer  Signer
-	sink    StatusSink
-	renewer Renewer
-	log     *slog.Logger
-	opts    Options
-	now     func() time.Time
-	m       *metrics
+	store         Store
+	signer        Signer
+	sink          StatusSink
+	renewer       Renewer
+	log           *slog.Logger
+	opts          Options
+	now           func() time.Time
+	closeGrace    time.Duration
+	identBurst    int
+	identRefill   time.Duration
+	identCooldown time.Duration
+	m             *metrics
 
 	mu      sync.RWMutex
 	byClust map[uuid.UUID]*agentConn
@@ -198,6 +206,8 @@ func New(store Store, signer Signer, sink StatusSink, renewer Renewer, log *slog
 		log = slog.Default()
 	}
 	return &Gateway{store: store, signer: signer, sink: sink, renewer: renewer, log: log, opts: opts, now: time.Now,
+		closeGrace: defaultStreamCloseGrace, identBurst: defaultIdentifyBurst,
+		identRefill: defaultIdentifyRefillInterval, identCooldown: defaultIdentifyErrorCooldown,
 		m: newMetrics(), byClust: map[uuid.UUID]*agentConn{}, byAgent: map[uuid.UUID]*agentConn{},
 		sessions: map[uuid.UUID]*agentSession{}, warns: logthrottle.New(time.Minute, 10)}
 }
@@ -236,9 +246,49 @@ type tunnelStream struct {
 	notAfter time.Time
 	ended    chan struct{}
 	once     sync.Once
+
+	mu         sync.Mutex
+	conn       *Conn
+	onDone     func()
+	closed     bool
+	attached   chan struct{}
+	attachOnce sync.Once
+	doneOnce   sync.Once
 }
 
-func (t *tunnelStream) end() { t.once.Do(func() { close(t.ended) }) }
+func (t *tunnelStream) attachConn(c *Conn, onDone func()) bool {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return false
+	}
+	t.conn = c
+	t.onDone = onDone
+	t.mu.Unlock()
+	if t.attached != nil {
+		t.attachOnce.Do(func() { close(t.attached) })
+	}
+	return true
+}
+
+func (t *tunnelStream) end() {
+	t.mu.Lock()
+	t.closed = true
+	t.mu.Unlock()
+	if t.attached != nil {
+		t.attachOnce.Do(func() { close(t.attached) })
+	}
+	t.once.Do(func() { close(t.ended) })
+}
+
+func (t *tunnelStream) finish() {
+	t.mu.Lock()
+	fn := t.onDone
+	t.mu.Unlock()
+	if fn != nil {
+		t.doneOnce.Do(fn)
+	}
+}
 
 // IsConnected reports whether the agent of the cluster is connected.
 func (g *Gateway) IsConnected(clusterID uuid.UUID) bool {
@@ -398,10 +448,6 @@ func (g *Gateway) identify(ctx context.Context) (identity, sqlc.ClusterAgent, er
 		g.log.Warn("cluster agent connection rejected", "err", err)
 		return status.Error(codes.PermissionDenied, "certificate not accepted")
 	}
-	unavailable := func(err error) error {
-		g.log.Error("cluster agent identity check failed", "err", err)
-		return status.Error(codes.Unavailable, "panel temporarily unavailable, retry later")
-	}
 	cert, err := peerCert(ctx)
 	if err != nil {
 		return identity{}, sqlc.ClusterAgent{}, denied(err)
@@ -410,32 +456,126 @@ func (g *Gateway) identify(ctx context.Context) (identity, sqlc.ClusterAgent, er
 	if err != nil {
 		return identity{}, sqlc.ClusterAgent{}, denied(err)
 	}
+	agent, err := g.identifyIdentity(ctx, id)
+	if err != nil {
+		return identity{}, sqlc.ClusterAgent{}, err
+	}
+	return id, agent, nil
+}
+
+func (g *Gateway) identifyIdentity(ctx context.Context, id identity) (sqlc.ClusterAgent, error) {
+	denied := func(err error) error {
+		g.m.rejected.Inc()
+		g.log.Warn("cluster agent connection rejected", "err", err)
+		return status.Error(codes.PermissionDenied, "certificate not accepted")
+	}
+	unavailable := func(err error) error {
+		g.log.Error("cluster agent identity check failed", "err", err)
+		return status.Error(codes.Unavailable, "panel temporarily unavailable, retry later")
+	}
 	dctx, cancel := context.WithTimeout(ctx, g.opts.DBTimeout)
 	defer cancel()
 	rec, err := g.store.GetAgentCert(dctx, id.serial)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return identity{}, sqlc.ClusterAgent{}, denied(fmt.Errorf("unknown certificate %s", id.serial))
+		return sqlc.ClusterAgent{}, denied(fmt.Errorf("unknown certificate %s", id.serial))
 	case err != nil:
-		return identity{}, sqlc.ClusterAgent{}, unavailable(err)
+		return sqlc.ClusterAgent{}, unavailable(err)
 	}
 	if rec.RevokedAt != nil {
-		return identity{}, sqlc.ClusterAgent{}, denied(fmt.Errorf("certificate %s revoked", id.serial))
+		return sqlc.ClusterAgent{}, denied(fmt.Errorf("certificate %s revoked", id.serial))
 	}
 	if rec.AgentID != id.agentID || rec.AgentKind != pki.KindCluster {
-		return identity{}, sqlc.ClusterAgent{}, denied(errors.New("certificate does not match record"))
+		return sqlc.ClusterAgent{}, denied(errors.New("certificate does not match record"))
 	}
 	agent, err := g.store.GetClusterAgent(dctx, id.agentID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return identity{}, sqlc.ClusterAgent{}, denied(fmt.Errorf("cluster agent %s not found", id.agentID))
+		return sqlc.ClusterAgent{}, denied(fmt.Errorf("cluster agent %s not found", id.agentID))
 	case err != nil:
-		return identity{}, sqlc.ClusterAgent{}, unavailable(err)
+		return sqlc.ClusterAgent{}, unavailable(err)
 	}
 	if agent.RetiredAt != nil {
-		return identity{}, sqlc.ClusterAgent{}, denied(fmt.Errorf("cluster agent %s retired", id.agentID))
+		return sqlc.ClusterAgent{}, denied(fmt.Errorf("cluster agent %s retired", id.agentID))
 	}
-	return id, agent, nil
+	return agent, nil
+}
+
+// verifyPreviousSerial re-checks a non-current session certificate against the
+// database with per-serial in-flight coalescing, DB-error backoff, and rate
+// limiting so repeated tunnel attempts cannot amplify DB load.
+func (g *Gateway) verifyPreviousSerial(ctx context.Context, s *agentSession, id identity, keepSerials []string) error {
+	if s.ctx.Err() != nil {
+		return status.Error(codes.Unavailable, "cluster agent disconnected")
+	}
+	now := g.now()
+	s.imu.Lock()
+	for k := range s.identifies {
+		if !slices.Contains(keepSerials, k) {
+			delete(s.identifies, k)
+		}
+	}
+	st := s.identifies[id.serial]
+	if st == nil {
+		st = &serialIdentify{}
+		s.identifies[id.serial] = st
+	}
+	if st.inflight != nil {
+		call := st.inflight
+		s.imu.Unlock()
+		select {
+		case <-call.done:
+			return call.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if now.Before(st.errUntil) && st.lastErr != nil {
+		err := st.lastErr
+		s.imu.Unlock()
+		return err
+	}
+	if !st.allow(now, g.identBurst, g.identRefill) {
+		s.imu.Unlock()
+		return status.Error(codes.ResourceExhausted, "certificate check rate limited, retry later")
+	}
+	call := &identifyCall{done: make(chan struct{})}
+	st.inflight = call
+	s.imu.Unlock()
+
+	err := func() (identErr error) {
+		identErr = status.Error(codes.Internal, "internal error")
+		defer func() {
+			if status.Code(identErr) == codes.PermissionDenied {
+				// Not accepted any more (revoked, retired): forget the serial
+				// before clearing inflight so later streams are refused without
+				// a database lookup.
+				g.mu.Lock()
+				s.serials = slices.DeleteFunc(s.serials, func(v string) bool { return v == id.serial })
+				g.mu.Unlock()
+			}
+			s.imu.Lock()
+			if cur := s.identifies[id.serial]; cur == st {
+				cur.inflight = nil
+				switch {
+				case status.Code(identErr) == codes.PermissionDenied:
+					delete(s.identifies, id.serial)
+				case identErr != nil && s.ctx.Err() == nil:
+					cur.lastErr = identErr
+					cur.errUntil = g.now().Add(g.identCooldown)
+				case identErr == nil:
+					cur.lastErr = nil
+					cur.errUntil = time.Time{}
+				}
+			}
+			s.imu.Unlock()
+			call.err = identErr
+			close(call.done)
+		}()
+		_, identErr = g.identifyIdentity(s.ctx, id)
+		return identErr
+	}()
+	return err
 }
 
 // Control implements ClusterAgentGatewayServiceServer.
@@ -844,11 +984,16 @@ func (g *Gateway) Dial(ctx context.Context, clusterID uuid.UUID, id Identity) (*
 	case ts := <-p.ch:
 		g.m.tunnels.WithLabelValues(resultOK).Inc()
 		g.m.open.Inc()
-		conn := newConn(ts.stream, streamID, clusterID.String(), func() {
-			ts.end()
+		onDone := func() {
 			release()
 			g.m.open.Dec()
-		})
+		}
+		conn := newConn(ts.stream, streamID, clusterID.String(), ts.end)
+		if !ts.attachConn(conn, onDone) {
+			_ = conn.Close()
+			onDone()
+			return nil, ErrDisconnected
+		}
 		go g.watchTunnel(s, ts, conn)
 		return conn, nil
 	case reason := <-p.rejected:
@@ -915,9 +1060,13 @@ func (g *Gateway) Tunnel(stream clusteragentv1.ClusterAgentGatewayService_Tunnel
 	g.mu.RLock()
 	s := g.sessions[id.agentID]
 	var current, known bool
+	var serials []string
 	if s != nil {
 		current = s.ctrl != nil && s.ctrl.info.Serial == id.serial
 		known = slices.Contains(s.serials, id.serial)
+		if !current && known {
+			serials = slices.Clone(s.serials)
+		}
 	}
 	g.mu.RUnlock()
 	if s == nil || !known {
@@ -926,17 +1075,14 @@ func (g *Gateway) Tunnel(stream clusteragentv1.ClusterAgentGatewayService_Tunnel
 		return status.Error(codes.FailedPrecondition, "no control stream for this certificate")
 	}
 	if !current {
+		// During ReconnectGrace (or without any pending TunnelOpen) no stream
+		// can be claimed, so refuse without touching the database.
+		if !s.hasPending() {
+			return status.Error(codes.NotFound, "unknown or expired tunnel")
+		}
 		// Previous certificate: it must still be valid now (not revoked,
 		// e.g. retired after the renewal, agent not retired).
-		if _, _, err := g.identify(ctx); err != nil {
-			if status.Code(err) == codes.PermissionDenied {
-				// Not accepted any more (revoked, retired): forget the
-				// serial so later streams with it are refused without a
-				// database lookup.
-				g.mu.Lock()
-				s.serials = slices.DeleteFunc(s.serials, func(v string) bool { return v == id.serial })
-				g.mu.Unlock()
-			}
+		if err := g.verifyPreviousSerial(ctx, s, id, serials); err != nil {
 			return err
 		}
 	}
@@ -961,6 +1107,7 @@ func (g *Gateway) Tunnel(stream clusteragentv1.ClusterAgentGatewayService_Tunnel
 	case <-openTimer.C:
 		return status.Error(codes.DeadlineExceeded, "expected TunnelHello")
 	case <-ctx.Done():
+		<-ch
 		return ctx.Err()
 	case <-s.ctx.Done():
 		return status.Error(codes.Unavailable, "cluster agent disconnected")
@@ -969,19 +1116,49 @@ func (g *Gateway) Tunnel(stream clusteragentv1.ClusterAgentGatewayService_Tunnel
 	if hello == nil || hello.GetStreamId() == "" || (f.GetStreamId() != "" && f.GetStreamId() != hello.GetStreamId()) {
 		return status.Error(codes.InvalidArgument, "expected TunnelHello")
 	}
-	ts := &tunnelStream{stream: stream, notAfter: cert.NotAfter, ended: make(chan struct{})}
+	ts := &tunnelStream{stream: stream, notAfter: cert.NotAfter, ended: make(chan struct{}), attached: make(chan struct{})}
 	if !s.claim(hello.GetStreamId(), ts) {
 		if ok, sup, _ := g.warns.Allow(g.now(), 0); ok {
 			g.log.Info("cluster agent opened an unknown tunnel", "agent_id", id.agentID, "suppressed", sup)
 		}
 		return status.Error(codes.NotFound, "unknown or expired tunnel")
 	}
+	var retErr error
 	select {
 	case <-ts.ended:
-		return nil
 	case <-ctx.Done():
-		return nil
 	case <-s.ctx.Done():
-		return status.Error(codes.Unavailable, "cluster agent disconnected")
+		retErr = status.Error(codes.Unavailable, "cluster agent disconnected")
+	}
+	g.waitTunnelStream(ts, ctx.Done(), id.agentID, hello.GetStreamId())
+	ts.finish()
+	return retErr
+}
+
+// waitTunnelStream waits for the Conn writer and pump goroutines to exit
+// stream.Send and stream.Recv before Gateway.Tunnel returns to gRPC.
+func (g *Gateway) waitTunnelStream(ts *tunnelStream, ctxDone <-chan struct{}, agentID uuid.UUID, streamID string) {
+	<-ts.attached
+	ts.mu.Lock()
+	c := ts.conn
+	ts.mu.Unlock()
+	if c == nil {
+		return
+	}
+	select {
+	case <-ctxDone:
+		c.stopIO()
+	default:
+		_ = c.Close()
+	}
+	timer := time.NewTimer(g.closeGrace)
+	defer timer.Stop()
+	for _, ch := range []<-chan struct{}{c.writeDone, c.recvDone} {
+		select {
+		case <-ch:
+		case <-timer.C:
+			g.log.Debug("cluster agent tunnel stream did not drain before returning", "agent_id", agentID, "stream_id", streamID)
+			return
+		}
 	}
 }

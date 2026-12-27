@@ -208,19 +208,60 @@ func memberOp(op apiv1.PluginMemberOperation) (plugins.MemberOp, error) {
 	return "", invalid("operation must be JOIN or REMOVE")
 }
 
+// maxPlanMembers bounds membership plan requests before DB lookups or planning
+// (individual providers may enforce a lower cluster_plugins.max_members limit).
+const maxPlanMembers = 256
+
+func parsePlanMembers(in []*apiv1.PluginPlanMember) ([]payloadMember, error) {
+	if len(in) == 0 {
+		return nil, invalid("members must not be empty")
+	}
+	if len(in) > maxPlanMembers {
+		return nil, invalid(fmt.Sprintf("at most %d members", maxPlanMembers))
+	}
+	seen := make(map[uuid.UUID]struct{}, len(in))
+	out := make([]payloadMember, 0, len(in))
+	for _, m := range in {
+		rawID := m.GetServerId()
+		if hasNUL(rawID) || len(rawID) != 36 {
+			return nil, invalid("invalid server id")
+		}
+		id, err := uuid.Parse(rawID)
+		if err != nil || id == uuid.Nil {
+			return nil, invalid("invalid server id")
+		}
+		if _, dup := seen[id]; dup {
+			return nil, invalid("server " + id.String() + " is listed twice")
+		}
+		seen[id] = struct{}{}
+		roles, err := clustertypes.NormalizeRoles(m.GetRoles())
+		if err != nil {
+			return nil, invalid(err.Error())
+		}
+		out = append(out, payloadMember{ServerID: id.String(), Roles: roles})
+	}
+	return out, nil
+}
+
 // members resolves the request members: joining servers are read from the
 // server table, removed ones must be members of the cluster.
 func (s *Service) members(ctx context.Context, c clustertypes.Cluster, op plugins.MemberOp, in []payloadMember) ([]clustertypes.Member, error) {
 	if len(in) == 0 {
 		return nil, invalid("members must not be empty")
 	}
-	seen := map[uuid.UUID]bool{}
-	current := map[string]clustertypes.Member{}
+	if len(in) > maxPlanMembers {
+		return nil, invalid(fmt.Sprintf("at most %d members", maxPlanMembers))
+	}
+	seen := make(map[uuid.UUID]bool, len(in))
+	current := make(map[string]clustertypes.Member, len(c.Members))
 	for _, m := range c.Members {
 		current[m.ServerID] = m
 	}
 	out := make([]clustertypes.Member, 0, len(in))
 	for _, m := range in {
+		if hasNUL(m.ServerID) || len(m.ServerID) != 36 {
+			return nil, invalid("invalid server id")
+		}
 		id, err := uuid.Parse(m.ServerID)
 		if err != nil || id == uuid.Nil {
 			return nil, invalid("invalid server id")
@@ -229,6 +270,10 @@ func (s *Service) members(ctx context.Context, c clustertypes.Cluster, op plugin
 			return nil, invalid("server " + id.String() + " is listed twice")
 		}
 		seen[id] = true
+		roles, err := clustertypes.NormalizeRoles(m.Roles)
+		if err != nil {
+			return nil, invalid(err.Error())
+		}
 		cur, isMember := current[id.String()]
 		switch op {
 		case plugins.MemberRemove:
@@ -240,7 +285,7 @@ func (s *Service) members(ctx context.Context, c clustertypes.Cluster, op plugin
 			if isMember {
 				return nil, precondition("server " + id.String() + " is already a member of the cluster")
 			}
-			nm, err := s.d.Plans.Members.ServerMember(ctx, id, m.Roles)
+			nm, err := s.d.Plans.Members.ServerMember(ctx, id, roles)
 			if errors.Is(err, ErrServerNotFound) {
 				return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("server %s not found", id))
 			}
@@ -251,14 +296,6 @@ func (s *Service) members(ctx context.Context, c clustertypes.Cluster, op plugin
 		}
 	}
 	return out, nil
-}
-
-func protoMembers(in []*apiv1.PluginPlanMember) []payloadMember {
-	out := make([]payloadMember, 0, len(in))
-	for _, m := range in {
-		out = append(out, payloadMember{ServerID: m.GetServerId(), Roles: m.GetRoles()})
-	}
-	return out
 }
 
 // plan loads the cluster and builds the membership plan.
@@ -304,11 +341,21 @@ func (s *Service) PlanMembers(ctx context.Context, req *connect.Request[apiv1.Pl
 	if err := s.plansEnabled(); err != nil {
 		return nil, err
 	}
+	if principal(ctx).Role < auth.RoleOperator {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("operator role required"))
+	}
 	op, err := memberOp(req.Msg.GetOperation())
 	if err != nil {
 		return nil, err
 	}
-	_, pl, err := s.plan(ctx, req.Msg.GetClusterId(), op, protoMembers(req.Msg.GetMembers()))
+	if hasNUL(req.Msg.GetClusterId()) {
+		return nil, invalid("input must not contain NUL bytes")
+	}
+	in, err := parsePlanMembers(req.Msg.GetMembers())
+	if err != nil {
+		return nil, err
+	}
+	_, pl, err := s.plan(ctx, req.Msg.GetClusterId(), op, in)
 	if err != nil {
 		return nil, err
 	}
@@ -322,20 +369,31 @@ func (s *Service) ExecutePlan(ctx context.Context, req *connect.Request[apiv1.Ex
 	}
 	m := req.Msg
 	e := entryFor(ctx, ActionPlanExecute, m.GetClusterId(), "")
-	in := protoMembers(m.GetMembers())
-	ids := make([]string, 0, len(in))
-	for _, x := range in {
-		ids = append(ids, x.ServerID)
+	if principal(ctx).Role < auth.RoleOperator {
+		return nil, s.fail(ctx, e, connect.NewError(connect.CodePermissionDenied, errors.New("operator role required")))
 	}
-	e.Details["server_ids"] = ids
 	op, err := memberOp(m.GetOperation())
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
 	}
 	e.Details["operation"] = string(op)
+	if hasNUL(m.GetClusterId()) || hasNUL(m.GetConfirmName()) || hasNUL(m.GetPveRootPassword()) {
+		return nil, s.fail(ctx, e, invalid("input must not contain NUL bytes"))
+	}
+	in, err := parsePlanMembers(m.GetMembers())
+	if err != nil {
+		e.Details["member_count"] = len(m.GetMembers())
+		return nil, s.fail(ctx, e, err)
+	}
+	ids := make([]string, 0, len(in))
+	for _, x := range in {
+		ids = append(ids, x.ServerID)
+	}
+	e.Details["server_ids"] = ids
 	c, pl, err := s.plan(ctx, m.GetClusterId(), op, in)
 	if c.Name != "" {
-		e.Details["cluster_name"], e.Details["cluster_type"] = c.Name, c.Type
+		e.Details["cluster_name"] = clustertools.Sanitize(c.Name, 128)
+		e.Details["cluster_type"] = clustertools.Sanitize(c.Type, 64)
 	}
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
@@ -349,7 +407,7 @@ func (s *Service) ExecutePlan(ctx context.Context, req *connect.Request[apiv1.Ex
 			return nil, s.fail(ctx, e, connect.NewError(connect.CodePermissionDenied, errors.New("a destructive plan requires the role admin")))
 		case m.GetConfirmName() != c.Name:
 			return nil, s.fail(ctx, e, precondition("destructive plan: confirm_name must be the cluster name"))
-		case !p.FreshMFA(s.d.Now(), s.d.FreshMFAWindow):
+		case !s.freshMFA(ctx, p):
 			return nil, s.fail(ctx, e, auth.FreshMFAError())
 		}
 	}
@@ -412,7 +470,7 @@ func (s *Service) RegisterJobs(q JobQueue) error {
 func (s *Service) runPlan(ctx context.Context, jobID uuid.UUID, p planPayload, log func(string)) error {
 	secrets, _ := s.secrets.take(jobID, s.d.Now())
 	id, err := uuid.Parse(p.ClusterID)
-	if err != nil {
+	if err != nil || id == uuid.Nil || len(p.ClusterID) != 36 || hasNUL(p.ClusterID) {
 		return fmt.Errorf("invalid cluster id %q", p.ClusterID)
 	}
 	c, err := s.d.Clusters.LoadCluster(ctx, id)

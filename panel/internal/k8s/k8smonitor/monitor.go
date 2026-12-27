@@ -153,6 +153,9 @@ func (m *Monitor) Tick(ctx context.Context) error {
 	for id := range m.latest {
 		if !present[id] {
 			delete(m.latest, id)
+			// Do not close subscriber channels: k8smonitorapi.WatchClusterHealth
+			// selects without checking the ok flag, so closing would spin.
+			delete(m.subs, id)
 		}
 	}
 	m.mu.Unlock()
@@ -314,6 +317,15 @@ func (m *Monitor) Subscribe(id uuid.UUID) (<-chan Health, func()) {
 		}
 		m.mu.Unlock()
 	}
+}
+
+// ForgetCluster removes the cached health and subscriber map entry of a
+// deleted cluster.
+func (m *Monitor) ForgetCluster(id uuid.UUID) {
+	m.mu.Lock()
+	delete(m.latest, id)
+	delete(m.subs, id)
+	m.mu.Unlock()
 }
 
 // K8sClusterStates implements alerts.K8sSource: the problems of every

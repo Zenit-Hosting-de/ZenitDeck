@@ -6,6 +6,7 @@ import (
 
 	"connectrpc.com/connect"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/maintenance"
 
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
@@ -33,6 +34,9 @@ func (s *Service) maintenanceErr(what string, err error) error {
 func (s *Service) SetMaintenance(ctx context.Context, req *connect.Request[apiv1.SetMaintenanceRequest]) (*connect.Response[apiv1.SetMaintenanceResponse], error) {
 	m := req.Msg
 	e := actorEntry(ctx, "server.maintenance.set", "server", "")
+	if err := requireRole(ctx, auth.RoleOperator, "operator role required"); err != nil {
+		return nil, s.fail(ctx, e, err)
+	}
 	id, err := parseID(m.GetServerId(), "server id")
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
@@ -50,9 +54,13 @@ func (s *Service) SetMaintenance(ctx context.Context, req *connect.Request[apiv1
 
 // ClearMaintenance implements MaintenanceServiceHandler.
 func (s *Service) ClearMaintenance(ctx context.Context, req *connect.Request[apiv1.ClearMaintenanceRequest]) (*connect.Response[apiv1.ClearMaintenanceResponse], error) {
+	e := actorEntry(ctx, "server.maintenance.clear", "server", "")
+	if err := requireRole(ctx, auth.RoleOperator, "operator role required"); err != nil {
+		return nil, s.fail(ctx, e, err)
+	}
 	id, err := parseID(req.Msg.GetServerId(), "server id")
 	if err != nil {
-		return nil, s.fail(ctx, actorEntry(ctx, "server.maintenance.clear", "server", ""), err)
+		return nil, s.fail(ctx, e, err)
 	}
 	if err := s.d.Maintenance.Clear(ctx, maintenanceActor(ctx), id); err != nil {
 		return nil, s.maintenanceErr("clear maintenance", err)

@@ -54,6 +54,21 @@ func TestVerifyKeySet(t *testing.T) {
 			s.IssuedAt = nil
 			return sign(t, priv, "k1", s)
 		}, errAny, 0},
+		{"unprefixed signature", func(t *testing.T) *agentv1.SignedKeySet {
+			sk := sign(t, priv, "k1", rotated)
+			sk.Signature = ed25519.Sign(priv, sk.Payload)
+			return sk
+		}, ErrBadSignature, 0},
+		{"action domain signature", func(t *testing.T) *agentv1.SignedKeySet {
+			sk := sign(t, priv, "k1", rotated)
+			sk.Signature = ed25519.Sign(priv, domainSigningInput(actionDomain, sk.Payload))
+			return sk
+		}, ErrBadSignature, 0},
+		{"tunnel domain signature", func(t *testing.T) *agentv1.SignedKeySet {
+			sk := sign(t, priv, "k1", rotated)
+			sk.Signature = ed25519.Sign(priv, tunnelSigningInput(sk.Payload))
+			return sk
+		}, ErrBadSignature, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -74,6 +89,16 @@ func TestVerifyKeySet(t *testing.T) {
 				t.Fatalf("keys = %d, want %d", len(got.GetKeys()), tt.wantKeys)
 			}
 		})
+	}
+
+	// Cross-check: a key set signature must not verify as an action.
+	v, err := NewVerifier(trusted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk := sign(t, priv, "k1", rotated)
+	if _, err := v.Verify(&agentv1.SignedAction{Payload: sk.Payload, Signature: sk.Signature, KeyId: "k1"}); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("key set signature accepted as action: %v", err)
 	}
 }
 

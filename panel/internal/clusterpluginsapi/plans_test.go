@@ -3,6 +3,7 @@ package clusterpluginsapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -175,7 +176,7 @@ func apiToken(role auth.Role, dangerous bool) context.Context {
 	if dangerous {
 		p.MFAAt = now
 	}
-	return auth.WithPrincipal(context.Background(), p)
+	return auth.WithAPIToken(auth.WithPrincipal(context.Background(), p), auth.APITokenInfo{ID: uuid.New(), Dangerous: dangerous})
 }
 
 func TestExecutePlanProxmoxRemove(t *testing.T) {
@@ -411,4 +412,165 @@ func TestPlansDisabled(t *testing.T) {
 		Plans: &PlanDeps{}}); err == nil {
 		t.Fatal("incomplete plan deps accepted")
 	}
+}
+
+type countingLoader struct {
+	calls int
+}
+
+func (c *countingLoader) LoadCluster(context.Context, uuid.UUID) (clustertypes.Cluster, error) {
+	c.calls++
+	return clustertypes.Cluster{}, ErrClusterNotFound
+}
+
+type countingPlanner struct {
+	calls int
+}
+
+func (c *countingPlanner) BuildMembers(context.Context, clustertypes.Cluster, plugins.MemberOp, []clustertypes.Member) (clustertools.Plan, error) {
+	c.calls++
+	return clustertools.Plan{}, nil
+}
+
+type countingMembers struct {
+	calls int
+}
+
+func (c *countingMembers) ServerMember(context.Context, uuid.UUID, []string) (clustertypes.Member, error) {
+	c.calls++
+	return clustertypes.Member{}, ErrServerNotFound
+}
+
+func (c *countingMembers) UpsertMember(context.Context, uuid.UUID, uuid.UUID, []string) error {
+	return nil
+}
+
+func (c *countingMembers) DeleteMember(context.Context, uuid.UUID, uuid.UUID) error {
+	return nil
+}
+
+func TestPlanMembersBoundsAndValidation(t *testing.T) {
+	op := as(auth.RoleOperator, time.Hour)
+	cl, cp, cm, fa, fq := &countingLoader{}, &countingPlanner{}, &countingMembers{}, &fakeAudit{}, &fakeQueue{}
+	svc, err := New(Deps{
+		Clusters: cl, Plugins: &fakePlugins{}, Audit: fa, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		FreshMFAWindow: 10 * time.Minute, Now: func() time.Time { return now },
+		Plans: &PlanDeps{Planner: cp, Members: cm, Jobs: fq, JobsDB: noDB{}, Agent: ct.NewFake(), SecretTTL: time.Hour},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tooMany := make([]*apiv1.PluginPlanMember, maxPlanMembers+1)
+	tooManyPayload := make([]payloadMember, maxPlanMembers+1)
+	for i := range tooMany {
+		id := uuid.NewString()
+		tooMany[i] = &apiv1.PluginPlanMember{ServerId: id}
+		tooManyPayload[i] = payloadMember{ServerID: id}
+	}
+	dupID := uuid.NewString()
+	cases := []struct {
+		name    string
+		cluster string
+		members []*apiv1.PluginPlanMember
+		confirm string
+		pw      string
+	}{
+		{"too many members", pve3ID.String(), tooMany, "", ""},
+		{"duplicate members", pve3ID.String(), []*apiv1.PluginPlanMember{{ServerId: dupID}, {ServerId: dupID}}, "", ""},
+		{"NUL in cluster id", pve3ID.String() + "\x00", []*apiv1.PluginPlanMember{{ServerId: dupID}}, "", ""},
+		{"NUL in server id", pve3ID.String(), []*apiv1.PluginPlanMember{{ServerId: dupID + "\x00"}}, "", ""},
+		{"NUL in role", pve3ID.String(), []*apiv1.PluginPlanMember{{ServerId: dupID, Roles: []string{"mon\x00"}}}, "", ""},
+		{"NUL in confirm name", pve3ID.String(), []*apiv1.PluginPlanMember{{ServerId: dupID}}, "pve\x00", ""},
+		{"NUL in password", pve3ID.String(), []*apiv1.PluginPlanMember{{ServerId: dupID}}, "", "pw\x00"},
+		{"non-canonical server id", pve3ID.String(), []*apiv1.PluginPlanMember{{ServerId: "{" + dupID + "}"}}, "", ""},
+		{"invalid role", pve3ID.String(), []*apiv1.PluginPlanMember{{ServerId: dupID, Roles: []string{"Bad Role"}}}, "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.confirm == "" && tc.pw == "" {
+				_, err := svc.PlanMembers(op, connect.NewRequest(&apiv1.PlanPluginMembersRequest{
+					ClusterId: tc.cluster, Operation: apiv1.PluginMemberOperation_PLUGIN_MEMBER_OPERATION_JOIN, Members: tc.members,
+				}))
+				if code(err) != connect.CodeInvalidArgument {
+					t.Fatalf("PlanMembers: got %v, want InvalidArgument", err)
+				}
+			}
+			_, err := svc.ExecutePlan(op, connect.NewRequest(&apiv1.ExecutePluginPlanRequest{
+				ClusterId: tc.cluster, Operation: apiv1.PluginMemberOperation_PLUGIN_MEMBER_OPERATION_JOIN,
+				Members: tc.members, ConfirmName: tc.confirm, PveRootPassword: tc.pw,
+			}))
+			if code(err) != connect.CodeInvalidArgument {
+				t.Fatalf("ExecutePlan: got %v, want InvalidArgument", err)
+			}
+			e := fa.last(t)
+			if e.Result != audit.ResultDenied {
+				t.Fatalf("audit result %s", e.Result)
+			}
+			b, _ := json.Marshal(e)
+			if strings.Contains(string(b), `\u0000`) || strings.ContainsRune(e.TargetID, 0) {
+				t.Fatalf("NUL byte leaked into audit entry: %s", string(b))
+			}
+			if tc.pw != "" && strings.Contains(string(b), "pw") {
+				t.Fatalf("password leaked into audit entry: %s", string(b))
+			}
+		})
+	}
+	if cl.calls != 0 || cp.calls != 0 || cm.calls != 0 || len(fq.jobs) != 0 {
+		t.Fatalf("validation hit backend: loader=%d planner=%d members=%d jobs=%d", cl.calls, cp.calls, cm.calls, len(fq.jobs))
+	}
+
+	// s.members (called by runPlan) also enforces the member slice bound and roles.
+	if _, err := svc.members(context.Background(), clustertypes.Cluster{}, plugins.MemberJoin, tooManyPayload); code(err) != connect.CodeInvalidArgument {
+		t.Fatalf("s.members too many: %v", err)
+	}
+	if _, err := svc.members(context.Background(), clustertypes.Cluster{}, plugins.MemberJoin, []payloadMember{{ServerID: dupID, Roles: []string{"bad\x00"}}}); code(err) != connect.CodeInvalidArgument {
+		t.Fatalf("s.members NUL role: %v", err)
+	}
+	if cm.calls != 0 {
+		t.Fatalf("s.members hit store: %d", cm.calls)
+	}
+}
+
+func TestExecutePlanSecurityAndFailClosedAudit(t *testing.T) {
+	t.Run("non-dangerous admin token with fresh MFAAt is denied", func(t *testing.T) {
+		env := newPlanEnv(t, `{}`)
+		ctx := auth.WithAPIToken(as(auth.RoleAdmin, 0), auth.APITokenInfo{ID: uuid.New(), Dangerous: false})
+		_, err := env.svc.ExecutePlan(ctx, connect.NewRequest(removeReq("pve-lab")))
+		if code(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), auth.FreshMFAMessage) {
+			t.Fatalf("got %v, want FreshMFA error", err)
+		}
+		if len(env.queue.jobs) != 0 || env.audit.last(t).Result != audit.ResultDenied {
+			t.Fatalf("jobs=%d audit=%+v", len(env.queue.jobs), env.audit.last(t))
+		}
+	})
+
+	t.Run("readonly denied in PlanMembers and ExecutePlan", func(t *testing.T) {
+		env := newPlanEnv(t, `{}`)
+		ro := as(auth.RoleReadonly, 0)
+		if _, err := env.svc.PlanMembers(ro, connect.NewRequest(&apiv1.PlanPluginMembersRequest{
+			ClusterId: pve3ID.String(), Operation: apiv1.PluginMemberOperation_PLUGIN_MEMBER_OPERATION_REMOVE, Members: removeReq("pve-lab").Members,
+		})); code(err) != connect.CodePermissionDenied {
+			t.Fatalf("PlanMembers: %v", err)
+		}
+		if _, err := env.svc.ExecutePlan(ro, connect.NewRequest(removeReq("pve-lab"))); code(err) != connect.CodePermissionDenied {
+			t.Fatalf("ExecutePlan: %v", err)
+		}
+		if len(env.queue.jobs) != 0 || env.audit.last(t).Result != audit.ResultDenied {
+			t.Fatalf("jobs=%d audit=%+v", len(env.queue.jobs), env.audit.last(t))
+		}
+	})
+
+	t.Run("fail closed on audit error", func(t *testing.T) {
+		env := newPlanEnv(t, `{}`)
+		env.audit.err = errors.New("audit db down")
+		_, err := env.svc.ExecutePlan(as(auth.RoleAdmin, 0), connect.NewRequest(removeReq("pve-lab")))
+		if code(err) != connect.CodeInternal {
+			t.Fatalf("ok path: got %v, want Internal", err)
+		}
+		_, err = env.svc.ExecutePlan(as(auth.RoleOperator, 0), connect.NewRequest(removeReq("pve-lab")))
+		if code(err) != connect.CodeInternal {
+			t.Fatalf("denied path: got %v, want Internal", err)
+		}
+	})
 }

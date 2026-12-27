@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
 )
@@ -34,6 +35,71 @@ const (
 	TargetRelease           = "helm_release"
 	TargetRepository        = "helm_repository"
 )
+
+// Errors returned when a queued Helm operation's acting user can no longer
+// execute the operation.
+var (
+	ErrActorDisabled    = errors.New("the acting user no longer exists or is disabled")
+	ErrActorRoleRevoked = errors.New("the acting user no longer has the required role")
+)
+
+// UserResolver returns the current username and role of a ZenitDeck user so
+// async jobs never impersonate a deleted, disabled, or downgraded account.
+type UserResolver interface {
+	ResolveActor(ctx context.Context, userID uuid.NullUUID, username string) (User, error)
+}
+
+type dbUserResolver struct{ db sqlc.DBTX }
+
+func (d dbUserResolver) ResolveActor(ctx context.Context, userID uuid.NullUUID, username string) (User, error) {
+	q := sqlc.New(d.db)
+	if userID.Valid {
+		u, err := q.GetUserForKubeconfig(ctx, userID.UUID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return User{}, ErrActorDisabled
+		}
+		if err != nil {
+			return User{}, err
+		}
+		if u.Disabled {
+			return User{}, ErrActorDisabled
+		}
+		return User{Name: u.Username, Role: u.Role}, nil
+	}
+	if username == "" {
+		return User{}, ErrActorDisabled
+	}
+	u, err := q.GetUserByUsernameForK8s(ctx, username)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return User{}, ErrActorDisabled
+	}
+	if err != nil {
+		return User{}, err
+	}
+	if u.Disabled {
+		return User{}, ErrActorDisabled
+	}
+	return User{Name: u.Username, Role: u.Role}, nil
+}
+
+func (s *Service) resolveActor(ctx context.Context, userID uuid.NullUUID, username string) (User, error) {
+	resolver := s.users
+	if resolver == nil {
+		if s.db == nil {
+			return User{}, errors.New("helm: no user resolver configured")
+		}
+		resolver = dbUserResolver{db: s.db}
+	}
+	u, err := resolver.ResolveActor(ctx, userID, username)
+	if err != nil {
+		return User{}, fmt.Errorf("actor %s: %w", username, err)
+	}
+	role, err := auth.ParseRole(u.Role)
+	if err != nil || role < auth.RoleOperator {
+		return User{}, fmt.Errorf("actor %s: %w", u.Name, ErrActorRoleRevoked)
+	}
+	return User{Name: u.Name, Role: role.String()}, nil
+}
 
 // Engine is the part of *jobs.Engine used here.
 type Engine interface {
@@ -202,8 +268,11 @@ func (s *Service) runOperation(ctx context.Context, j *jobs.Job) (res any, err e
 	if err := j.Decode(&p); err != nil {
 		return nil, err
 	}
-	action := map[Op]string{OpInstall: ActionInstallFinished, OpUpgrade: ActionUpgradeFinished,
+	action, ok := map[Op]string{OpInstall: ActionInstallFinished, OpUpgrade: ActionUpgradeFinished,
 		OpRollback: ActionRollbackFinished, OpUninstall: ActionUninstallFinished}[p.Op]
+	if !ok {
+		return nil, invalidf("unknown operation %q", p.Op)
+	}
 	details := map[string]any{"job_id": j.ID.String(), "requested_by": p.User.Name, "cluster_id": p.Target.ClusterID.String(),
 		"namespace": p.Target.Namespace, "release": p.Target.Release}
 	defer func() {
@@ -220,6 +289,12 @@ func (s *Service) runOperation(ctx context.Context, j *jobs.Job) (res any, err e
 		}
 		s.auditJob(ctx, action, p.Target, details, err)
 	}()
+	actor, err := s.resolveActor(ctx, j.CreatedByID, p.User.Name)
+	if err != nil {
+		return nil, err
+	}
+	details["requested_by"] = actor.Name
+	details["actor_role"] = actor.Role
 	var lines atomic.Int32
 	log := func(format string, args ...any) {
 		if n := lines.Add(1); n <= maxHelmLogLines {
@@ -251,7 +326,7 @@ func (s *Service) runOperation(ctx context.Context, j *jobs.Job) (res any, err e
 		}
 		if p.Op == OpInstall {
 			j.Progress(fmt.Sprintf("installing %s into %s", p.Target.Release, p.Target.Namespace), 30)
-			rel, err := s.Releases.Install(ctx, InstallRequest{Target: p.Target, CreateNamespace: p.CreateNamespace}, lc, vals, p.User,
+			rel, err := s.Releases.Install(ctx, InstallRequest{Target: p.Target, CreateNamespace: p.CreateNamespace}, lc, vals, actor,
 				p.PlanDigest, opts, log)
 			if err != nil {
 				return nil, err
@@ -260,7 +335,7 @@ func (s *Service) runOperation(ctx context.Context, j *jobs.Job) (res any, err e
 			return OpResult{Revision: rel.Version, Status: rel.Info.Status.String()}, nil
 		}
 		j.Progress(fmt.Sprintf("upgrading %s in %s", p.Target.Release, p.Target.Namespace), 30)
-		rel, err := s.Releases.Upgrade(ctx, UpgradeRequest{Target: p.Target}, lc, vals, p.User, p.PlanDigest, opts, log)
+		rel, err := s.Releases.Upgrade(ctx, UpgradeRequest{Target: p.Target}, lc, vals, actor, p.PlanDigest, opts, log)
 		if err != nil {
 			return nil, err
 		}
@@ -269,7 +344,7 @@ func (s *Service) runOperation(ctx context.Context, j *jobs.Job) (res any, err e
 	case OpRollback:
 		details["to_revision"] = p.Revision
 		j.Progress(fmt.Sprintf("rolling %s back to revision %d", p.Target.Release, p.Revision), 20)
-		rel, err := s.Releases.Rollback(ctx, p.Target, p.Revision, p.User, opts, log)
+		rel, err := s.Releases.Rollback(ctx, p.Target, p.Revision, actor, opts, log)
 		if err != nil {
 			return nil, err
 		}
@@ -278,7 +353,7 @@ func (s *Service) runOperation(ctx context.Context, j *jobs.Job) (res any, err e
 	case OpUninstall:
 		details["keep_history"] = p.KeepHistory
 		j.Progress(fmt.Sprintf("uninstalling %s", p.Target.Release), 20)
-		resp, err := s.Releases.Uninstall(ctx, p.Target, p.KeepHistory, opts.Timeout, p.User, log)
+		resp, err := s.Releases.Uninstall(ctx, p.Target, p.KeepHistory, opts.Timeout, actor, log)
 		if err != nil {
 			return nil, err
 		}

@@ -151,6 +151,51 @@ var (
 	_ Auditor        = (*audit.Logger)(nil)
 )
 
+// PrincipalRevalidator optionally re-checks the acting user's current
+// ZenitDeck account status and role for long-lived streams (WatchResources,
+// GetPodLogs with follow=true).
+type PrincipalRevalidator interface {
+	RevalidatePrincipal(ctx context.Context, p auth.Principal) (auth.Principal, error)
+}
+
+// PGPrincipalRevalidator implements PrincipalRevalidator against the users table.
+type PGPrincipalRevalidator struct {
+	Pool *pgxpool.Pool
+	Now  func() time.Time
+}
+
+// RevalidatePrincipal implements PrincipalRevalidator.
+func (r PGPrincipalRevalidator) RevalidatePrincipal(ctx context.Context, p auth.Principal) (auth.Principal, error) {
+	if r.Pool == nil {
+		return auth.Principal{}, errors.New("principal revalidator pool is nil")
+	}
+	u, err := sqlc.New(r.Pool).GetUser(ctx, p.UserID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return auth.Principal{}, auth.ErrUnauthenticated
+	}
+	if err != nil {
+		return auth.Principal{}, err
+	}
+	now := time.Now()
+	if r.Now != nil {
+		now = r.Now()
+	}
+	if u.Disabled || (u.LockedUntil != nil && u.LockedUntil.After(now)) {
+		return auth.Principal{}, auth.ErrUnauthenticated
+	}
+	role, err := auth.ParseRole(u.Role)
+	if err != nil || role == auth.RoleNone {
+		return auth.Principal{}, auth.ErrUnauthenticated
+	}
+	return auth.Principal{
+		UserID:   u.ID,
+		Username: u.Username,
+		Role:     role,
+		MFA:      p.MFA,
+		MFAAt:    p.MFAAt,
+	}, nil
+}
+
 // Deps are the collaborators.
 type Deps struct {
 	Config    Config
@@ -164,6 +209,10 @@ type Deps struct {
 	Log       *slog.Logger
 	// FreshMFAWindow is auth.fresh_mfa_window.
 	FreshMFAWindow time.Duration
+	// PrincipalRevalidator optionally re-checks the ZenitDeck principal's
+	// current status and role on long-lived streams (WatchResources and
+	// GetPodLogs with follow=true).
+	PrincipalRevalidator PrincipalRevalidator
 	// ExecTickets is the ticket store of the exec WebSocket handler and
 	// ExecTargets the pending exec targets (shared with ExecOpener).
 	ExecTickets *terminal.TicketStore
@@ -221,6 +270,25 @@ func principal(ctx context.Context) auth.Principal {
 
 func kubeUser(p auth.Principal) informers.User {
 	return informers.User{Name: p.Username, Roles: []string{p.Role.String()}}
+}
+
+// recheckPrincipal verifies the ZenitDeck account is still active and has not
+// been downgraded since the stream started (when PrincipalRevalidator is wired).
+func (s *Service) recheckPrincipal(ctx context.Context, p auth.Principal) error {
+	if s.d.PrincipalRevalidator == nil {
+		return nil
+	}
+	cur, err := s.d.PrincipalRevalidator.RevalidatePrincipal(ctx, p)
+	if err != nil {
+		if !errors.Is(err, auth.ErrUnauthenticated) {
+			s.log.Warn("principal revalidation failed", "user", p.Username, "err", err)
+		}
+		return auth.ErrUnauthenticated
+	}
+	if cur.UserID != p.UserID || cur.Username != p.Username || cur.Role < p.Role {
+		return connect.NewError(connect.CodePermissionDenied, errors.New("account role or identity changed; reconnect"))
+	}
+	return nil
 }
 
 // target identifies the object of a request.
@@ -320,6 +388,8 @@ func (s *Service) connectErr(err error) *connect.Error {
 		code = connect.CodeDeadlineExceeded
 	case errors.Is(err, ErrClusterNotFound):
 		code = connect.CodeNotFound
+	case errors.Is(err, auth.ErrUnauthenticated):
+		code = connect.CodeUnauthenticated
 	case errors.Is(err, informers.ErrAccessDenied):
 		code = connect.CodePermissionDenied
 	case errors.Is(err, informers.ErrInvalidGVR), errors.Is(err, informers.ErrInvalidNamespace),

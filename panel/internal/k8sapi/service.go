@@ -8,7 +8,7 @@
 //   - ConfirmNodeLink, UnlinkNode: operator
 //   - CreateImport, SetRoleBinding, DeleteRoleBinding: admin (an import in
 //     mode full and role bindings are cluster-admin equivalent);
-//     SetRoleBinding additionally needs a fresh second factor
+//     SetRoleBinding and DeleteRoleBinding additionally need a fresh second factor
 //   - DeleteCluster: admin + confirm_name + fresh second factor
 //
 // Every state-changing call is audited with its result (denied/error
@@ -725,6 +725,16 @@ func (s *Service) DeleteRoleBinding(ctx context.Context, req *connect.Request[ap
 	id, err := parseID(req.Msg.GetId(), "binding id")
 	if err != nil {
 		return nil, s.fail(ctx, entry, err)
+	}
+	p := principal(ctx)
+	if p.Role < auth.RoleAdmin {
+		return nil, s.fail(ctx, entry, connect.NewError(connect.CodePermissionDenied, errors.New("deleting role bindings requires the admin role")))
+	}
+	if tok, isTok := auth.APITokenFrom(ctx); isTok && !tok.Dangerous {
+		return nil, s.fail(ctx, entry, auth.FreshMFAError())
+	}
+	if !p.FreshMFA(s.now(), s.d.FreshMFAWindow) {
+		return nil, s.fail(ctx, entry, auth.FreshMFAError())
 	}
 	var row sqlc.K8sRoleBinding
 	err = s.inTx(ctx, func(tx pgx.Tx, q *sqlc.Queries) error {

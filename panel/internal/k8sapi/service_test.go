@@ -189,6 +189,18 @@ func TestValidationBeforeDatabase(t *testing.T) {
 			_, err := s.SetRoleBinding(ctx, connect.NewRequest(&apiv1.SetK8SRoleBindingRequest{ClusterId: cid, SubjectKind: "role", Subject: "admin", ClusterRole: "edit"}))
 			return err
 		}, connect.CodePermissionDenied, ActionBindingSet},
+		{"delete binding requires admin", withPrincipal(auth.RoleOperator, 0), func(s *Service, ctx context.Context) error {
+			_, err := s.DeleteRoleBinding(ctx, connect.NewRequest(&apiv1.DeleteK8SRoleBindingRequest{Id: cid}))
+			return err
+		}, connect.CodePermissionDenied, ActionBindingDelete},
+		{"delete binding without fresh MFA", withPrincipal(auth.RoleAdmin, time.Hour), func(s *Service, ctx context.Context) error {
+			_, err := s.DeleteRoleBinding(ctx, connect.NewRequest(&apiv1.DeleteK8SRoleBindingRequest{Id: cid}))
+			return err
+		}, connect.CodePermissionDenied, ActionBindingDelete},
+		{"delete binding non-dangerous api token", auth.WithAPIToken(withPrincipal(auth.RoleAdmin, 0), auth.APITokenInfo{ID: uuid.New(), Dangerous: false}), func(s *Service, ctx context.Context) error {
+			_, err := s.DeleteRoleBinding(ctx, connect.NewRequest(&apiv1.DeleteK8SRoleBindingRequest{Id: cid}))
+			return err
+		}, connect.CodePermissionDenied, ActionBindingDelete},
 		{"kubeconfig ttl too long", withPrincipal(auth.RoleReadonly, 0), func(s *Service, ctx context.Context) error {
 			_, err := s.CreateKubeconfig(ctx, connect.NewRequest(&apiv1.CreateKubeconfigRequest{ClusterId: cid, TtlSeconds: 365 * 24 * 3600}))
 			return err

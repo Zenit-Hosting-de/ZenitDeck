@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -65,8 +66,9 @@ type Discovery struct {
 }
 
 type discoveryEntry struct {
-	mu     sync.Mutex // serializes fetches of one cluster
-	result *DiscoveryResult
+	mu          sync.Mutex // serializes fetches of one cluster
+	result      *DiscoveryResult
+	invalidated atomic.Bool
 }
 
 // NewDiscovery returns the cache (cfg must be valid).
@@ -91,7 +93,10 @@ func (d *Discovery) entry(clusterID uuid.UUID) *discoveryEntry {
 // Invalidate drops the cached data of a cluster.
 func (d *Discovery) Invalidate(clusterID uuid.UUID) {
 	d.mu.Lock()
-	delete(d.entries, clusterID)
+	if e := d.entries[clusterID]; e != nil {
+		e.invalidated.Store(true)
+		delete(d.entries, clusterID)
+	}
 	d.mu.Unlock()
 }
 
@@ -99,25 +104,45 @@ func (d *Discovery) Invalidate(clusterID uuid.UUID) {
 // refresh forces a new fetch unless the last one is younger than
 // DiscoveryMinRefresh.
 func (d *Discovery) Get(ctx context.Context, clusterID uuid.UUID, refresh bool) (*DiscoveryResult, error) {
-	e := d.entry(clusterID)
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	now := d.now()
-	if r := e.result; r != nil {
-		age := now.Sub(r.FetchedAt)
-		if age < d.ttl && (!refresh || age < d.minRef) {
-			return r, nil
+	for range 4 {
+		e := d.entry(clusterID)
+		e.mu.Lock()
+		if e.invalidated.Load() {
+			e.mu.Unlock()
+			continue
 		}
-	}
-	r, err := d.fetch(ctx, clusterID)
-	if err != nil {
-		if e.result != nil && refresh {
-			return e.result, nil // keep serving the last good data
+		now := d.now()
+		if r := e.result; r != nil {
+			age := now.Sub(r.FetchedAt)
+			if age < d.ttl && (!refresh || age < d.minRef) {
+				e.mu.Unlock()
+				return r, nil
+			}
 		}
-		return nil, err
+		r, err := d.fetch(ctx, clusterID)
+		if err != nil {
+			if e.result == nil {
+				d.mu.Lock()
+				if d.entries[clusterID] == e {
+					delete(d.entries, clusterID)
+				}
+				d.mu.Unlock()
+			}
+			prev := e.result
+			inv := e.invalidated.Load()
+			e.mu.Unlock()
+			if prev != nil && refresh && !inv {
+				return prev, nil // keep serving the last good data
+			}
+			return nil, err
+		}
+		if !e.invalidated.Load() {
+			e.result = r
+		}
+		e.mu.Unlock()
+		return r, nil
 	}
-	e.result = r
-	return r, nil
+	return d.fetch(ctx, clusterID)
 }
 
 func (d *Discovery) fetch(ctx context.Context, clusterID uuid.UUID) (*DiscoveryResult, error) {

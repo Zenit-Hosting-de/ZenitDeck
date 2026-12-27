@@ -10,6 +10,10 @@ import (
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clustertypes"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clustertypes/kubedist"
@@ -175,6 +179,92 @@ func TestListAndGetNodes(t *testing.T) {
 	if len(c.actors) != 0 {
 		t.Errorf("reads impersonated: %v", c.actors)
 	}
+}
+
+func TestListAndGetNodesForUser(t *testing.T) {
+	ctx := context.Background()
+	ro := Actor{Username: "rita", Role: "readonly"}
+	op := Actor{Username: "otto", Role: "operator"}
+
+	n := node("w-1", true, map[string]string{"env": "prod"})
+	n.Annotations = map[string]string{"secret-note": "internal"}
+	p := pod("other-ns", "db", "w-1", owned("StatefulSet"))
+
+	t.Run("missing actor fails closed", func(t *testing.T) {
+		c := newCluster(n, p)
+		s := newService(t, c, &fakeStore{mode: "full"}, true)
+		if _, err := s.ListNodesForUser(ctx, uuid.New(), Actor{}); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("ListNodesForUser err = %v, want ErrForbidden", err)
+		}
+		if _, err := s.GetNodeForUser(ctx, uuid.New(), Actor{Username: "rita"}, "w-1"); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("GetNodeForUser err = %v, want ErrForbidden", err)
+		}
+		if len(c.actors) != 0 {
+			t.Fatalf("unexpected client creation: %v", c.actors)
+		}
+	})
+
+	t.Run("node RBAC forbidden leaks nothing", func(t *testing.T) {
+		c := newCluster(n, p)
+		c.user.PrependReactor("list", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "nodes"}, "", errors.New("rbac"))
+		})
+		c.user.PrependReactor("get", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "nodes"}, "w-1", errors.New("rbac"))
+		})
+		s := newService(t, c, &fakeStore{mode: "readonly"}, true)
+		s.d.Metrics = fakeMetrics{body: []byte(`{"items":[{"metadata":{"name":"w-1"},"usage":{"cpu":"500m","memory":"1Gi"}}]}`)}
+		if _, err := s.ListNodesForUser(ctx, uuid.New(), ro); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("ListNodesForUser err = %v, want ErrForbidden", err)
+		}
+		if _, err := s.GetNodeForUser(ctx, uuid.New(), ro, "w-1"); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("GetNodeForUser err = %v, want ErrForbidden", err)
+		}
+		if len(c.actors) != 2 || c.actors[0] != ro || c.actors[1] != ro {
+			t.Fatalf("actors = %+v, want [%+v %+v]", c.actors, ro, ro)
+		}
+	})
+
+	t.Run("pod list forbidden omits pods without falling back to background", func(t *testing.T) {
+		c := newCluster(n, p)
+		c.user.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "", errors.New("rbac"))
+		})
+		s := newService(t, c, &fakeStore{mode: "readonly"}, true)
+		l, err := s.ListNodesForUser(ctx, uuid.New(), op)
+		if err != nil {
+			t.Fatalf("ListNodesForUser err = %v", err)
+		}
+		if len(l.Nodes) != 1 || l.Nodes[0].PodCount != 0 {
+			t.Fatalf("list = %+v, want 1 node with PodCount=0", l.Nodes)
+		}
+		d, err := s.GetNodeForUser(ctx, uuid.New(), op, "w-1")
+		if err != nil {
+			t.Fatalf("GetNodeForUser err = %v", err)
+		}
+		if len(d.Pods) != 0 || d.Node.PodCount != 0 || d.Node.Annotations["secret-note"] != "internal" {
+			t.Fatalf("detail = %+v, want no pods and node annotations", d)
+		}
+		if len(c.bg.Actions()) != 0 {
+			t.Fatalf("background client used for user read: %v", c.bg.Actions())
+		}
+	})
+
+	t.Run("authorized user gets nodes and pods via impersonation", func(t *testing.T) {
+		c := newCluster(n, p)
+		s := newService(t, c, &fakeStore{mode: "readonly"}, true)
+		l, err := s.ListNodesForUser(ctx, uuid.New(), op)
+		if err != nil || len(l.Nodes) != 1 || l.Nodes[0].PodCount != 1 {
+			t.Fatalf("list = %+v err = %v", l.Nodes, err)
+		}
+		d, err := s.GetNodeForUser(ctx, uuid.New(), op, "w-1")
+		if err != nil || len(d.Pods) != 1 || d.Node.PodCount != 1 {
+			t.Fatalf("detail = %+v err = %v", d, err)
+		}
+		if len(c.bg.Actions()) != 0 || len(c.actors) != 2 {
+			t.Fatalf("bg=%d actors=%v", len(c.bg.Actions()), c.actors)
+		}
+	})
 }
 
 func TestWritesImpersonatedAndGuarded(t *testing.T) {

@@ -26,10 +26,13 @@ import (
 
 // fakeStore authenticates tokens from a map (hash -> Auth).
 type fakeStore struct {
-	mu      sync.Mutex
-	tokens  map[string]kubeproxy.Auth
-	touched int
-	fail    error
+	mu        sync.Mutex
+	tokens    map[string]kubeproxy.Auth
+	touched   int
+	authCalls int
+	fail      error
+	gate      chan struct{}
+	entered   chan struct{}
 }
 
 func (s *fakeStore) add(a kubeproxy.Auth) string {
@@ -48,6 +51,16 @@ func (s *fakeStore) revoke(tok string) {
 
 func (s *fakeStore) Authenticate(_ context.Context, hash []byte) (kubeproxy.Auth, error) {
 	s.mu.Lock()
+	s.authCalls++
+	gate, entered := s.gate, s.entered
+	s.mu.Unlock()
+	if entered != nil {
+		entered <- struct{}{}
+	}
+	if gate != nil {
+		<-gate
+	}
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.fail != nil {
 		return kubeproxy.Auth{}, s.fail
@@ -57,6 +70,12 @@ func (s *fakeStore) Authenticate(_ context.Context, hash []byte) (kubeproxy.Auth
 		return kubeproxy.Auth{}, kubeproxy.ErrUnauthenticated
 	}
 	return a, nil
+}
+
+func (s *fakeStore) calls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.authCalls
 }
 
 func (s *fakeStore) Touch(context.Context, uuid.UUID) error {
@@ -276,19 +295,80 @@ func TestAuthentication(t *testing.T) {
 
 func TestAuthRateLimit(t *testing.T) {
 	e := newEnv(t, func(c *k8sconfig.Config) { c.ProxyAuthRateLimit.Burst = 5 })
+	cfg := k8sconfig.Default()
+	cfg.ProxyAuthRateLimit.Burst = 5
+	cfg.ProxyAuthRateLimit.Every = k8sconfig.D(time.Hour)
+	h := kubeproxy.New(e.store, e.tun.Gateway, e.audit, nil, cfg)
+	send := func(ip, token string) int {
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, kubeproxy.PathPrefix+e.tun.ClusterID.String()+"/api", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req = req.WithContext(web.WithClientIP(req.Context(), ip))
+		h.ServeHTTP(rr, req)
+		return rr.Code
+	}
 	bad, _ := kubeproxy.NewToken()
 	var got []int
 	for i := 0; i < 7; i++ {
-		resp, _ := do(t, http.MethodGet, e.url("/api"), "Bearer "+bad, nil)
-		got = append(got, resp.StatusCode)
+		got = append(got, send("192.0.2.10", bad))
 	}
 	if got[0] != http.StatusUnauthorized || got[4] != http.StatusUnauthorized || got[5] != http.StatusTooManyRequests {
 		t.Fatalf("statuses %v", got)
 	}
-	// Valid tokens are not affected by the limiter.
+	if calls := e.store.calls(); calls != 5 {
+		t.Fatalf("store.Authenticate called %d times, want 5 (rate limit must precede DB lookup)", calls)
+	}
+	// An exhausted IP is rejected before Authenticate even for a valid token.
 	ok := e.store.add(e.auth)
-	if resp, body := do(t, http.MethodGet, e.url("/api"), "Bearer "+ok, nil); resp.StatusCode != http.StatusOK {
-		t.Fatalf("valid token: %d %s", resp.StatusCode, body)
+	if status := send("192.0.2.10", ok); status != http.StatusTooManyRequests {
+		t.Fatalf("valid token from exhausted IP: %d, want 429", status)
+	}
+	if calls := e.store.calls(); calls != 5 {
+		t.Fatalf("store.Authenticate called %d times after exhaustion, want 5", calls)
+	}
+	// Another IP on the same handler is unaffected.
+	if status := send("192.0.2.99", ok); status != http.StatusOK {
+		t.Fatalf("valid token from other IP: %d, want 200", status)
+	}
+}
+
+func TestAuthConcurrentFloodAndRemoteAddrPort(t *testing.T) {
+	e := newEnv(t, func(c *k8sconfig.Config) { c.ProxyAuthRateLimit.Burst = 2 })
+	cfg := k8sconfig.Default()
+	cfg.ProxyAuthRateLimit.Burst = 2
+	cfg.ProxyAuthRateLimit.Every = k8sconfig.D(time.Hour)
+	st := &fakeStore{tokens: map[string]kubeproxy.Auth{}, gate: make(chan struct{}), entered: make(chan struct{}, 10)}
+	h := kubeproxy.New(st, e.tun.Gateway, e.audit, nil, cfg)
+	bad, _ := kubeproxy.NewToken()
+
+	var wg sync.WaitGroup
+	// Two requests fill the in-flight DB lookup cap.
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(port int) {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, kubeproxy.PathPrefix+e.tun.ClusterID.String()+"/api", nil)
+			req.Header.Set("Authorization", "Bearer "+bad)
+			req.RemoteAddr = fmt.Sprintf("198.51.100.7:%d", port)
+			h.ServeHTTP(httptest.NewRecorder(), req)
+		}(40000 + i)
+	}
+	<-st.entered
+	<-st.entered
+	// A third concurrent request from a different source port on the same IP
+	// must be rejected before calling Authenticate.
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, kubeproxy.PathPrefix+e.tun.ClusterID.String()+"/api", nil)
+	req.Header.Set("Authorization", "Bearer "+bad)
+	req.RemoteAddr = "198.51.100.7:50000"
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("concurrent flood request: %d, want 429", rr.Code)
+	}
+	close(st.gate)
+	wg.Wait()
+	if calls := st.calls(); calls != 2 {
+		t.Fatalf("store.Authenticate called %d times, want 2", calls)
 	}
 }
 
@@ -361,6 +441,64 @@ func TestRequestBodyLimit(t *testing.T) {
 	}
 	if en := e.audit.all(); len(en) != 1 || en[0].Result == audit.ResultOK {
 		t.Errorf("audit %+v", en)
+	}
+}
+
+func TestUpgradeBypassBlocked(t *testing.T) {
+	e := newEnv(t, func(c *k8sconfig.Config) { c.ProxyMaxRequestBytes = 1024 })
+	tok := e.store.add(e.auth)
+
+	// Connection: upgrade on a non-upgrade path must NOT bypass ProxyMaxRequestBytes.
+	req, _ := http.NewRequest(http.MethodPost, e.url("/api/v1/namespaces"), strings.NewReader(strings.Repeat("x", 4096)))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Connection", "upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode < 400 {
+		t.Fatalf("oversized body with Connection: upgrade accepted: %d %s", resp.StatusCode, body)
+	}
+
+	// Small POST with Connection: keep-alive, upgrade on a normal path has upgrade headers stripped.
+	req2, _ := http.NewRequest(http.MethodPost, e.url("/api/v1/namespaces"), strings.NewReader(`{}`))
+	req2.Header.Set("Authorization", "Bearer "+tok)
+	req2.Header.Set("Connection", "keep-alive, upgrade")
+	req2.Header.Set("Upgrade", "websocket")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusCreated {
+		t.Fatalf("small POST with disallowed upgrade headers: %d, want 201", resp2.StatusCode)
+	}
+	r := e.api.last()
+	if r == nil {
+		t.Fatal("small POST did not reach upstream")
+	}
+	if r.Header.Get("Upgrade") != "" || strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade") {
+		t.Fatalf("disallowed upgrade headers forwarded: Connection=%q Upgrade=%q", r.Header.Get("Connection"), r.Header.Get("Upgrade"))
+	}
+
+	// Self-subject review with Connection: upgrade must NOT be treated as a read.
+	ro := e.auth
+	ro.AgentMode = "readonly"
+	roTok := e.store.add(ro)
+	req3, _ := http.NewRequest(http.MethodPost, e.url("/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"), strings.NewReader(`{}`))
+	req3.Header.Set("Authorization", "Bearer "+roTok)
+	req3.Header.Set("Connection", "upgrade")
+	req3.Header.Set("Upgrade", "websocket")
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp3.Body.Close()
+	if resp3.StatusCode != http.StatusForbidden {
+		t.Fatalf("SSAR with upgrade on readonly cluster: %d, want 403", resp3.StatusCode)
 	}
 }
 

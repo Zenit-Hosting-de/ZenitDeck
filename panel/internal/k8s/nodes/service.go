@@ -132,7 +132,9 @@ type List struct {
 	MetricsError     string
 }
 
-// ListNodes returns all nodes with linked servers and usage.
+// ListNodes returns all nodes with linked servers and usage using the
+// background identity. It is for internal panel callers only; user-facing
+// handlers must call ListNodesForUser.
 func (s *Service) ListNodes(ctx context.Context, clusterID uuid.UUID) (List, error) {
 	cl, err := s.cluster(ctx, clusterID, false)
 	if err != nil {
@@ -142,6 +144,21 @@ func (s *Service) ListNodes(ctx context.Context, clusterID uuid.UUID) (List, err
 	if err != nil {
 		return List{}, err
 	}
+	return s.listNodes(ctx, cl, cs, clusterID, "")
+}
+
+// ListNodesForUser returns the nodes a ZenitDeck user is allowed to list in
+// Kubernetes RBAC (impersonated as a). Pod counts are omitted when the user
+// lacks cluster-wide pod list permission.
+func (s *Service) ListNodesForUser(ctx context.Context, clusterID uuid.UUID, a Actor) (List, error) {
+	cl, cs, err := s.readUserClient(ctx, clusterID, a)
+	if err != nil {
+		return List{Cluster: cl}, err
+	}
+	return s.listNodes(ctx, cl, cs, clusterID, a.Username)
+}
+
+func (s *Service) listNodes(ctx context.Context, cl Cluster, cs kubernetes.Interface, clusterID uuid.UUID, user string) (List, error) {
 	rctx, cancel := s.reqCtx(ctx)
 	defer cancel()
 	l, err := cs.CoreV1().Nodes().List(rctx, metav1.ListOptions{Limit: 5000})
@@ -161,6 +178,8 @@ func (s *Service) ListNodes(ctx context.Context, clusterID uuid.UUID) (List, err
 		for i := range out.Nodes {
 			out.Nodes[i].PodCount = counts[out.Nodes[i].Name]
 		}
+	} else if apierrors.IsForbidden(err) && user != "" {
+		s.d.Log.Debug("k8s nodes: user denied cluster-wide pod list", "cluster", clusterID, "user", user)
 	}
 	return out, nil
 }
@@ -234,7 +253,9 @@ type Detail struct {
 	Pods    []PodView
 }
 
-// GetNode returns a node with its pods.
+// GetNode returns a node with its pods using the background identity. It is
+// for internal panel callers only; user-facing handlers must call
+// GetNodeForUser.
 func (s *Service) GetNode(ctx context.Context, clusterID uuid.UUID, name string) (Detail, error) {
 	if err := ValidateNodeName(name); err != nil {
 		return Detail{}, err
@@ -247,6 +268,25 @@ func (s *Service) GetNode(ctx context.Context, clusterID uuid.UUID, name string)
 	if err != nil {
 		return Detail{}, err
 	}
+	return s.getNode(ctx, cl, cs, clusterID, name, "")
+}
+
+// GetNodeForUser returns a node (including annotations) and its pods as a
+// ZenitDeck user (impersonated as a). If the user may read the node but lacks
+// cluster-wide pod list permission, pods are omitted rather than read with the
+// background identity.
+func (s *Service) GetNodeForUser(ctx context.Context, clusterID uuid.UUID, a Actor, name string) (Detail, error) {
+	if err := ValidateNodeName(name); err != nil {
+		return Detail{}, err
+	}
+	cl, cs, err := s.readUserClient(ctx, clusterID, a)
+	if err != nil {
+		return Detail{Cluster: cl}, err
+	}
+	return s.getNode(ctx, cl, cs, clusterID, name, a.Username)
+}
+
+func (s *Service) getNode(ctx context.Context, cl Cluster, cs kubernetes.Interface, clusterID uuid.UUID, name, user string) (Detail, error) {
 	rctx, cancel := s.reqCtx(ctx)
 	defer cancel()
 	n, err := cs.CoreV1().Nodes().Get(rctx, name, metav1.GetOptions{})
@@ -260,6 +300,10 @@ func (s *Service) GetNode(ctx context.Context, clusterID uuid.UUID, name string)
 	d.Node = views[0]
 	pods, err := NodePods(rctx, cs, name, s.cfg.MaxPods)
 	if err != nil {
+		if user != "" && apierrors.IsForbidden(err) {
+			s.d.Log.Debug("k8s nodes: user denied pod list on node", "cluster", clusterID, "node", name, "user", user)
+			return d, nil
+		}
 		return Detail{}, mapErr(err)
 	}
 	for i := range pods {
@@ -269,6 +313,22 @@ func (s *Service) GetNode(ctx context.Context, clusterID uuid.UUID, name string)
 		}
 	}
 	return d, nil
+}
+
+// readUserClient checks the cluster for reads and returns the impersonated client.
+func (s *Service) readUserClient(ctx context.Context, clusterID uuid.UUID, a Actor) (Cluster, kubernetes.Interface, error) {
+	if a.Username == "" || a.Role == "" {
+		return Cluster{}, nil, fmt.Errorf("%w: missing user identity", ErrForbidden)
+	}
+	cl, err := s.cluster(ctx, clusterID, false)
+	if err != nil {
+		return cl, nil, err
+	}
+	cs, err := s.d.Clients.ForUser(clusterID, a)
+	if err != nil {
+		return cl, nil, err
+	}
+	return cl, cs, nil
 }
 
 // userClient checks the cluster for writes and returns the impersonated client.

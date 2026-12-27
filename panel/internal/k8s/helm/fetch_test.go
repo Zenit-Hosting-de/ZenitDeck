@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -421,5 +423,307 @@ func TestChartCache(t *testing.T) {
 	c.drop(id + "/")
 	if _, _, ok := c.get(id + "/b"); ok {
 		t.Fatal("drop did not remove entries")
+	}
+}
+
+func TestIsBlockedIP(t *testing.T) {
+	blocked := []string{
+		"127.0.0.1",
+		"127.255.255.254",
+		"::1",
+		"::ffff:127.0.0.1",
+		"::ffff:169.254.169.254",
+		"::ffff:10.0.0.1",
+		"::127.0.0.1",
+		"64:ff9b::127.0.0.1",
+		"64:ff9b::169.254.169.254",
+		"64:ff9b:1::1",
+		"169.254.169.254",
+		"169.254.0.1",
+		"fe80::1",
+		"fe80::1%eth0",
+		"10.0.0.1",
+		"172.16.0.1",
+		"172.31.255.254",
+		"192.168.1.1",
+		"fc00::1",
+		"fd12:3456::1",
+		"100.64.0.1",
+		"100.127.255.254",
+		"0.0.0.0",
+		"0.1.2.3",
+		"::",
+		"224.0.0.1",
+		"ff02::1",
+		"240.0.0.1",
+		"255.255.255.255",
+	}
+	for _, s := range blocked {
+		if !isBlockedIP(netip.MustParseAddr(s)) {
+			t.Errorf("isBlockedIP(%s) = false, want true", s)
+		}
+	}
+	if !isBlockedIP(netip.Addr{}) {
+		t.Error("isBlockedIP(invalid) = false, want true")
+	}
+
+	allowed := []string{
+		"1.1.1.1",
+		"8.8.8.8",
+		"100.63.255.255",
+		"100.128.0.1",
+		"172.15.255.255",
+		"172.32.0.1",
+		"2606:4700:4700::1111",
+		"64:ff9b::8.8.8.8",
+	}
+	for _, s := range allowed {
+		if isBlockedIP(netip.MustParseAddr(s)) {
+			t.Errorf("isBlockedIP(%s) = true, want false", s)
+		}
+	}
+}
+
+func TestSafeDialContext(t *testing.T) {
+	t.Run("blocks disallowed literals without calling dial", func(t *testing.T) {
+		dialed := false
+		dial := newSafeDialContext(
+			func(context.Context, string) ([]netip.Addr, error) {
+				t.Fatal("unexpected DNS lookup for IP literal")
+				return nil, nil
+			},
+			func(context.Context, string, string) (net.Conn, error) {
+				dialed = true
+				return nil, errors.New("should not dial")
+			},
+		)
+		for _, target := range []string{
+			"127.0.0.1:443", "[::1]:443", "[::ffff:127.0.0.1]:443",
+			"169.254.169.254:80", "10.0.0.1:443", "172.16.0.1:443",
+			"192.168.1.1:443", "100.64.0.1:443", "[fe80::1]:443", "[fc00::1]:443",
+		} {
+			if _, err := dial(context.Background(), "tcp", target); !errors.Is(err, ErrInvalid) {
+				t.Errorf("dial(%s) err = %v, want ErrInvalid", target, err)
+			} else if strings.Contains(err.Error(), "127.0.0.1") || strings.Contains(err.Error(), "169.254") {
+				t.Errorf("dial(%s) error leaks IP: %v", target, err)
+			}
+		}
+		if dialed {
+			t.Fatal("dialer was invoked for a blocked IP")
+		}
+	})
+
+	t.Run("rejects DNS with any blocked IP and dials verified IP directly", func(t *testing.T) {
+		var dialedAddrs []string
+		dial := newSafeDialContext(
+			func(_ context.Context, host string) ([]netip.Addr, error) {
+				switch host {
+				case "mixed.example":
+					return []netip.Addr{netip.MustParseAddr("93.184.216.34"), netip.MustParseAddr("127.0.0.1")}, nil
+				case "mapped.example":
+					return []netip.Addr{netip.MustParseAddr("::ffff:10.0.0.1")}, nil
+				case "public.example":
+					return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+				default:
+					return nil, nil
+				}
+			},
+			func(_ context.Context, _, addr string) (net.Conn, error) {
+				dialedAddrs = append(dialedAddrs, addr)
+				c1, c2 := net.Pipe()
+				_ = c2.Close()
+				return c1, nil
+			},
+		)
+		if _, err := dial(context.Background(), "tcp", "mixed.example:443"); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("mixed DNS err = %v, want ErrInvalid", err)
+		}
+		if _, err := dial(context.Background(), "tcp", "mapped.example:443"); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("mapped DNS err = %v, want ErrInvalid", err)
+		}
+		if _, err := dial(context.Background(), "tcp", "empty.example:443"); err == nil {
+			t.Fatal("empty DNS unexpectedly succeeded")
+		}
+		if len(dialedAddrs) != 0 {
+			t.Fatalf("dialed blocked/empty hosts: %v", dialedAddrs)
+		}
+		conn, err := dial(context.Background(), "tcp", "public.example:443")
+		if err != nil {
+			t.Fatalf("public DNS err = %v", err)
+		}
+		_ = conn.Close()
+		if len(dialedAddrs) != 1 || dialedAddrs[0] != "93.184.216.34:443" {
+			t.Fatalf("expected direct dial to resolved IP, got %v", dialedAddrs)
+		}
+	})
+
+	t.Run("default NewFetcher attaches safe dialer and disables proxy", func(t *testing.T) {
+		f := NewFetcher(DefaultConfig(), nil)
+		tr, ok := f.client.Transport.(*http.Transport)
+		if !ok {
+			t.Fatalf("transport type %T", f.client.Transport)
+		}
+		if tr.Proxy != nil {
+			t.Fatal("expected Proxy to be disabled on default SSRF-safe transport")
+		}
+		if _, err := tr.DialContext(context.Background(), "tcp", "127.0.0.1:443"); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("default DialContext allowed 127.0.0.1: %v", err)
+		}
+	})
+}
+
+func TestCheckedTransportAndOCIRealm(t *testing.T) {
+	t.Run("blocks http even when caller allows http for chart repos", func(t *testing.T) {
+		called := false
+		base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			called = true
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: http.Header{}}, nil
+		})
+		cfg := DefaultConfig()
+		cfg.AllowHTTP = false
+		tr := &checkedTransport{base: base, cfg: cfg, credOrigin: "https://registry.example.com"}
+
+		req, _ := http.NewRequest(http.MethodGet, "http://auth.example.com/token", nil)
+		if _, err := tr.RoundTrip(req); !errors.Is(err, ErrInvalid) || called {
+			t.Fatalf("http realm allowed: called=%v err=%v", called, err)
+		}
+	})
+
+	t.Run("strips Authorization across origins", func(t *testing.T) {
+		var seenAuth string
+		base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			seenAuth = req.Header.Get("Authorization")
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: http.Header{}}, nil
+		})
+		tr := &checkedTransport{base: base, cfg: DefaultConfig(), credOrigin: "https://registry.example.com"}
+
+		cross, _ := http.NewRequest(http.MethodGet, "https://other.example.com/token", nil)
+		cross.Header.Set("Authorization", "Basic c2VjcmV0")
+		if _, err := tr.RoundTrip(cross); err != nil {
+			t.Fatal(err)
+		}
+		if seenAuth != "" {
+			t.Fatalf("Authorization leaked cross-origin: %q", seenAuth)
+		}
+		if cross.Header.Get("Authorization") == "" {
+			t.Fatal("original request mutated")
+		}
+
+		sameDefaultPort, _ := http.NewRequest(http.MethodGet, "https://registry.example.com:443/v2/x", nil)
+		sameDefaultPort.Header.Set("Authorization", "Basic c2VjcmV0")
+		if _, err := tr.RoundTrip(sameDefaultPort); err != nil {
+			t.Fatal(err)
+		}
+		if seenAuth != "Basic c2VjcmV0" {
+			t.Fatalf("Authorization stripped on same origin with default port: %q", seenAuth)
+		}
+	})
+
+	t.Run("PullOCIChart rejects http WWW-Authenticate bearer realm even with AllowHTTP", func(t *testing.T) {
+		hitHTTP := false
+		httpRealm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hitHTTP = true
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token":"leaked"}`))
+		}))
+		defer httpRealm.Close()
+
+		reg := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Www-Authenticate", fmt.Sprintf(`Bearer realm="%s/token",service="reg",scope="repository:charts/demo:pull"`, httpRealm.URL))
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		defer reg.Close()
+
+		cfg := DefaultConfig()
+		cfg.AllowHTTP = true
+		repoURL := "oci://" + strings.TrimPrefix(reg.URL, "https://") + "/charts"
+		_, err := NewFetcher(cfg, reg.Client()).OCIVersions(context.Background(), repoURL, "demo", &Credentials{Username: "bot", Password: "pw"}, 10)
+		if err == nil {
+			t.Fatal("expected error for http:// bearer realm")
+		}
+		if hitHTTP {
+			t.Fatal("client contacted http:// bearer realm")
+		}
+	})
+
+	t.Run("PullOCIChart does not leak Basic credentials to cross-origin bearer realm", func(t *testing.T) {
+		var realmAuth string
+		tokenSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			realmAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token":"anon-token"}`))
+		}))
+		defer tokenSrv.Close()
+
+		reg := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") == "Bearer anon-token" {
+				_, _ = w.Write([]byte(`{"name":"charts/demo","tags":["1.0.0"]}`))
+				return
+			}
+			w.Header().Set("Www-Authenticate", fmt.Sprintf(`Bearer realm="%s/token",service="reg",scope="repository:charts/demo:pull"`, tokenSrv.URL))
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		defer reg.Close()
+
+		regRT := reg.Client().Transport
+		tokenRT := tokenSrv.Client().Transport
+		regHost := strings.TrimPrefix(reg.URL, "https://")
+		repoURL := "oci://" + regHost + "/charts"
+		client := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host == regHost {
+					return regRT.RoundTrip(req)
+				}
+				return tokenRT.RoundTrip(req)
+			}),
+		}
+		vs, err := NewFetcher(DefaultConfig(), client).OCIVersions(context.Background(), repoURL, "demo", &Credentials{Username: "bot", Password: "secret-pw"}, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(vs) != 1 || vs[0] != "1.0.0" {
+			t.Fatalf("versions %v", vs)
+		}
+		if realmAuth != "" {
+			t.Fatalf("registry Basic credentials leaked to cross-origin realm: %q", realmAuth)
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestSameOrigin(t *testing.T) {
+	tests := []struct {
+		a, b string
+		want bool
+	}{
+		{"https://example.com/a", "https://EXAMPLE.COM:443/b", true},
+		{"http://example.com/a", "http://example.com:80/b", true},
+		{"https://example.com/a", "https://example.com:8443/b", false},
+		{"https://example.com/a", "http://example.com/a", false},
+		{"https://example.com/a", "https://evil.example.com/a", false},
+	}
+	for _, tt := range tests {
+		if got := sameOrigin(tt.a, tt.b); got != tt.want {
+			t.Errorf("sameOrigin(%q, %q) = %v, want %v", tt.a, tt.b, got, tt.want)
+		}
+	}
+}
+
+func TestSanitizeIndexError(t *testing.T) {
+	rawDial := fmt.Errorf("download https://internal.corp:8443/index.yaml: %w", &net.OpError{
+		Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP("10.0.0.5"), Port: 8443}, Err: errors.New("connection refused"),
+	})
+	got := sanitizeIndexError(rawDial)
+	if strings.Contains(got, "10.0.0.5") || strings.Contains(got, "internal.corp") || strings.Contains(got, "8443") {
+		t.Fatalf("sanitized error leaked internals: %q", got)
+	}
+	if got := sanitizeIndexError(errors.New("download https://example.com/index.yaml: HTTP 404")); got != "upstream returned HTTP 404" {
+		t.Fatalf("got %q", got)
+	}
+	if got := sanitizeIndexError(errBlockedAddress); !strings.Contains(got, "disallowed address") {
+		t.Fatalf("got %q", got)
 	}
 }

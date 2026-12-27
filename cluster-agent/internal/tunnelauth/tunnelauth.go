@@ -119,7 +119,8 @@ func (a *Authorizer) Authorize(sh *clusteragentv1.SignedTunnelHeader, streamID s
 		return nil, fmt.Errorf("%w: missing issued_at or expires_at", ErrExpired)
 	}
 	issued, expires := h.GetIssuedAt().AsTime(), h.GetExpiresAt().AsTime()
-	now := a.opts.Clock.Now()
+	now := a.opts.Clock.ReplayNow()
+	startFloor := a.opts.Clock.StartFloor(a.opts.Start)
 	skew := a.opts.Skew
 	switch {
 	case !expires.After(issued) || expires.Sub(issued) > a.opts.MaxTTL:
@@ -128,7 +129,7 @@ func (a *Authorizer) Authorize(sh *clusteragentv1.SignedTunnelHeader, streamID s
 		return nil, fmt.Errorf("%w: issued in the future", ErrExpired)
 	case now.After(expires.Add(skew)):
 		return nil, fmt.Errorf("%w: expired", ErrExpired)
-	case issued.Before(a.opts.Start.Add(a.opts.Clock.Offset())):
+	case issued.Before(startFloor):
 		return nil, fmt.Errorf("%w: issued before agent start", ErrExpired)
 	}
 	if err := validateImpersonation(h); err != nil {
@@ -196,7 +197,7 @@ func (a *Authorizer) useNonce(nonce []byte, until, now time.Time) error {
 
 // Prune removes expired nonces. Called periodically by the agent.
 func (a *Authorizer) Prune() {
-	now := a.opts.Clock.Now()
+	now := a.opts.Clock.ReplayNow()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.pruneLocked(now)

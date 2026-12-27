@@ -24,6 +24,8 @@ func TestSignVerify(t *testing.T) {
 	}
 	tampered := &agentv1.SignedAction{Payload: append([]byte(nil), signed.Payload...), Signature: signed.Signature, KeyId: "k1"}
 	tampered.Payload[len(tampered.Payload)-1] ^= 0xff
+	unprefixed := &agentv1.SignedAction{Payload: signed.Payload, Signature: ed25519.Sign(priv, signed.Payload), KeyId: "k1"}
+	wrongDomain := &agentv1.SignedAction{Payload: signed.Payload, Signature: ed25519.Sign(priv, domainSigningInput(keySetDomain, signed.Payload)), KeyId: "k1"}
 
 	tests := []struct {
 		name    string
@@ -35,6 +37,8 @@ func TestSignVerify(t *testing.T) {
 		{"unknown key", []*agentv1.SigningKey{{KeyId: "k2", PublicKey: pub}}, signed, ErrUnknownKey},
 		{"wrong key", []*agentv1.SigningKey{{KeyId: "k1", PublicKey: otherPub}}, signed, ErrBadSignature},
 		{"tampered", []*agentv1.SigningKey{{KeyId: "k1", PublicKey: pub}}, tampered, ErrBadSignature},
+		{"unprefixed signature", []*agentv1.SigningKey{{KeyId: "k1", PublicKey: pub}}, unprefixed, ErrBadSignature},
+		{"keyset domain signature", []*agentv1.SigningKey{{KeyId: "k1", PublicKey: pub}}, wrongDomain, ErrBadSignature},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

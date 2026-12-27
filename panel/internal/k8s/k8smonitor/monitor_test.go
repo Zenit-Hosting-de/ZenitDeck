@@ -331,12 +331,33 @@ func TestMonitorTick(t *testing.T) {
 		}
 	}
 
-	// Removed clusters are dropped.
+	// Removed clusters are dropped (including subscriber map entries).
+	_, cancelC2 := m.Subscribe(c2)
 	st.clusters = st.clusters[:1]
 	_ = m.Tick(context.Background())
 	if _, ok := m.Health(c2); ok {
 		t.Fatal("removed cluster still present")
 	}
+	m.mu.RLock()
+	_, c2Sub := m.subs[c2]
+	m.mu.RUnlock()
+	if c2Sub {
+		t.Fatal("removed cluster subscriber entry leaked in m.subs")
+	}
+	cancelC2()
+
+	_, cancelC1 := m.Subscribe(cID)
+	m.ForgetCluster(cID)
+	if _, ok := m.Health(cID); ok {
+		t.Fatal("forgotten cluster still present")
+	}
+	m.mu.RLock()
+	_, c1Sub := m.subs[cID]
+	m.mu.RUnlock()
+	if c1Sub {
+		t.Fatal("forgotten cluster subscriber entry leaked in m.subs")
+	}
+	cancelC1()
 }
 
 func TestPlanStep(t *testing.T) {

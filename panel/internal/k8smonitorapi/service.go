@@ -209,7 +209,10 @@ func (s *Service) WatchClusterHealth(ctx context.Context, req *connect.Request[a
 		select {
 		case <-ctx.Done():
 			return nil
-		case h := <-ch:
+		case h, ok := <-ch:
+			if !ok {
+				return nil
+			}
 			h.ClusterName = name
 			if err := stream.Send(&apiv1.WatchK8SClusterHealthResponse{Health: HealthProto(h)}); err != nil {
 				return err

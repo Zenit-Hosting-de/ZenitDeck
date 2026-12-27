@@ -4,16 +4,22 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Masterminds/semver/v3"
@@ -46,19 +52,134 @@ type Fetcher struct {
 
 const maxRedirects = 5
 
-// NewFetcher returns a fetcher. base (optional) supplies the transport
-// (tests: an httptest TLS client); its CheckRedirect and Timeout are
-// replaced.
-func NewFetcher(cfg Config, base *http.Client) *Fetcher {
-	c := &http.Client{}
-	if base != nil && base.Transport != nil {
-		c.Transport = base.Transport
-	} else {
-		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.ResponseHeaderTimeout = cfg.HTTPTimeout.Duration
-		c.Transport = tr
+var (
+	errBlockedAddress = invalidf("refusing to connect to disallowed address")
+
+	prefixThisNet    = netip.MustParsePrefix("0.0.0.0/8")
+	prefixCGNAT      = netip.MustParsePrefix("100.64.0.0/10")
+	prefixReservedV4 = netip.MustParsePrefix("240.0.0.0/4")
+	prefixNAT64      = netip.MustParsePrefix("64:ff9b::/96")
+	prefixNAT64Local = netip.MustParsePrefix("64:ff9b:1::/48")
+)
+
+// isBlockedIP reports whether addr falls in a non-public range that repository
+// fetches must never contact (loopback, link-local, RFC1918, ULA, unspecified,
+// multicast, CGNAT, reserved IPv4, local-use NAT64, or embedded IPv4 forms
+// such as ::ffff:127.0.0.1, ::127.0.0.1, and 64:ff9b::127.0.0.1).
+func isBlockedIP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
 	}
-	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+	addr = addr.WithZone("").Unmap()
+	if addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
+		addr.IsInterfaceLocalMulticast() || addr.IsMulticast() || addr.IsPrivate() ||
+		addr.IsUnspecified() {
+		return true
+	}
+	if addr.Is4() {
+		return prefixThisNet.Contains(addr) || prefixCGNAT.Contains(addr) || prefixReservedV4.Contains(addr)
+	}
+	if prefixNAT64Local.Contains(addr) {
+		return true
+	}
+	if prefixNAT64.Contains(addr) {
+		b := addr.As16()
+		return isBlockedIP(netip.AddrFrom4([4]byte(b[12:16])))
+	}
+	// Deprecated IPv4-compatible IPv6 (::a.b.c.d).
+	b := addr.As16()
+	for i := range 12 {
+		if b[i] != 0 {
+			return false
+		}
+	}
+	return isBlockedIP(netip.AddrFrom4([4]byte(b[12:16])))
+}
+
+func safeDialer() *net.Dialer {
+	return &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return errBlockedAddress
+			}
+			ip, err := netip.ParseAddr(host)
+			if err != nil || isBlockedIP(ip) {
+				return errBlockedAddress
+			}
+			return nil
+		},
+	}
+}
+
+// newSafeDialContext resolves hostnames up front, rejects the connection if any
+// returned IP is blocked, and dials the verified IP literal directly so DNS
+// rebinding cannot bypass the check.
+func newSafeDialContext(
+	lookup func(ctx context.Context, host string) ([]netip.Addr, error),
+	dial func(ctx context.Context, network, addr string) (net.Conn, error),
+) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil || port == "" {
+			return nil, invalidf("invalid network address")
+		}
+		var ips []netip.Addr
+		if ip, err := netip.ParseAddr(host); err == nil {
+			ips = []netip.Addr{ip}
+		} else {
+			ips, err = lookup(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, errors.New("host did not resolve to any address")
+			}
+		}
+		for _, ip := range ips {
+			if isBlockedIP(ip) {
+				return nil, errBlockedAddress
+			}
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, err := dial(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+		return nil, lastErr
+	}
+}
+
+// checkedTransport validates every outgoing HTTP request (including OCI
+// WWW-Authenticate Bearer realm token requests and redirects) against cfg and
+// strips Authorization headers when leaving credOrigin.
+type checkedTransport struct {
+	base       http.RoundTripper
+	cfg        Config
+	credOrigin string
+}
+
+func (t *checkedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL == nil {
+		return nil, invalidf("refusing to download from empty url")
+	}
+	if err := t.cfg.checkFetchURL(req.URL); err != nil {
+		return nil, err
+	}
+	if t.credOrigin != "" && !sameOrigin(req.URL.String(), t.credOrigin) && req.Header.Get("Authorization") != "" {
+		req = req.Clone(req.Context())
+		req.Header.Del("Authorization")
+	}
+	return t.base.RoundTrip(req)
+}
+
+func redirectChecker(cfg Config) func(req *http.Request, via []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= maxRedirects {
 			return errors.New("too many redirects")
 		}
@@ -72,6 +193,79 @@ func NewFetcher(cfg Config, base *http.Client) *Fetcher {
 		}
 		return nil
 	}
+}
+
+var httpStatusRe = regexp.MustCompile(`\bHTTP ([1-5][0-9]{2})$`)
+
+// IsNetworkError reports whether err represents a network, DNS, TLS, or raw
+// HTTP download error whose message may reveal internal topology, resolved IPs,
+// or hostnames.
+func IsNetworkError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var (
+		netErr      net.Error
+		opErr       *net.OpError
+		dnsErr      *net.DNSError
+		addrErr     *net.AddrError
+		unknownAuth x509.UnknownAuthorityError
+		hostErr     x509.HostnameError
+		certErr     x509.CertificateInvalidError
+		rootsErr    x509.SystemRootsError
+		recErr      tls.RecordHeaderError
+	)
+	if errors.As(err, &netErr) || errors.As(err, &opErr) || errors.As(err, &dnsErr) || errors.As(err, &addrErr) ||
+		errors.As(err, &unknownAuth) || errors.As(err, &hostErr) || errors.As(err, &certErr) ||
+		errors.As(err, &rootsErr) || errors.As(err, &recErr) {
+		return true
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	return strings.Contains(err.Error(), "download ")
+}
+
+// sanitizeIndexError returns a safe error summary suitable for storing in
+// helm_repository_indexes.last_error and displaying to readonly API callers.
+func sanitizeIndexError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, ErrInvalid) || errors.Is(err, ErrTooLarge) {
+		return clip(err.Error(), 1000)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "upstream request timed out"
+	}
+	if m := httpStatusRe.FindStringSubmatch(err.Error()); m != nil {
+		return "upstream returned HTTP " + m[1]
+	}
+	if IsNetworkError(err) {
+		return "upstream request failed"
+	}
+	return "index refresh failed"
+}
+
+// NewFetcher returns a fetcher. base (optional) supplies the transport
+// (tests: an httptest TLS client); its CheckRedirect and Timeout are
+// replaced. When base or base.Transport is nil, an SSRF-safe DialContext is
+// attached and environment proxies are disabled.
+func NewFetcher(cfg Config, base *http.Client) *Fetcher {
+	c := &http.Client{}
+	if base != nil && base.Transport != nil {
+		c.Transport = base.Transport
+	} else {
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.Proxy = nil
+		d := safeDialer()
+		tr.DialContext = newSafeDialContext(func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		}, d.DialContext)
+		tr.ResponseHeaderTimeout = cfg.HTTPTimeout.Duration
+		c.Transport = tr
+	}
+	c.CheckRedirect = redirectChecker(cfg)
 	return &Fetcher{cfg: cfg, client: c}
 }
 
@@ -171,7 +365,16 @@ func (f *Fetcher) ociRepository(repoURL, chart string, cred *Credentials) (*remo
 	if err != nil {
 		return nil, invalidf("invalid OCI reference")
 	}
-	ac := &auth.Client{Client: f.client, Cache: auth.NewCache(), Header: http.Header{"User-Agent": {"zenitdeck-panel"}}}
+	ociCfg := f.cfg
+	ociCfg.AllowHTTP = false // oci:// is always TLS; block http:// realm downgrades
+	tr := f.client.Transport
+	if tr == nil {
+		tr = http.DefaultTransport
+	}
+	client := *f.client
+	client.Transport = &checkedTransport{base: tr, cfg: ociCfg, credOrigin: "https://" + u.Host}
+	client.CheckRedirect = redirectChecker(ociCfg)
+	ac := &auth.Client{Client: &client, Cache: auth.NewCache(), Header: http.Header{"User-Agent": {"zenitdeck-panel"}}}
 	if !cred.Empty() {
 		ac.Credential = auth.StaticCredential(u.Host, auth.Credential{Username: cred.Username, Password: cred.Password})
 	}

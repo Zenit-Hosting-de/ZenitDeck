@@ -141,6 +141,19 @@ func (c Config) NormalizeRepositoryURL(raw string, oci bool) (string, error) {
 // ociPathRe is the repository path part of an OCI reference (empty allowed).
 var ociPathRe = regexp.MustCompile(`^([a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*)?$`)
 
+func originPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	}
+	return ""
+}
+
 // sameOrigin reports whether two URLs have the same scheme, host and port
 // (credentials are only sent to the repository's origin).
 func sameOrigin(a, b string) bool {
@@ -149,7 +162,9 @@ func sameOrigin(a, b string) bool {
 	if err1 != nil || err2 != nil {
 		return false
 	}
-	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
+	return strings.EqualFold(ua.Scheme, ub.Scheme) &&
+		strings.EqualFold(ua.Hostname(), ub.Hostname()) &&
+		originPort(ua) == originPort(ub)
 }
 
 // checkFetchURL checks a URL that is about to be downloaded (chart URLs of

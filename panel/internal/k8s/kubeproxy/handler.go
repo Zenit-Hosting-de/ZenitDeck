@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -92,8 +93,9 @@ type Handler struct {
 	limiter *ratelimit.Limiter
 	now     func() time.Time
 
-	mu      sync.Mutex
-	streams map[uuid.UUID]int
+	mu           sync.Mutex
+	streams      map[uuid.UUID]int
+	authInFlight map[string]int
 }
 
 // New returns the handler. cfg should have been validated.
@@ -123,7 +125,7 @@ func New(store Store, dialer tunnel.Dialer, al Auditor, log *slog.Logger, cfg k8
 	}
 	return &Handler{store: store, dialer: dialer, audit: al, log: log, cfg: cfg,
 		limiter: ratelimit.NewWithMax(cfg.ProxyAuthRateLimit.Every.Duration, cfg.ProxyAuthRateLimit.Burst, maxKeys),
-		now:     time.Now, streams: map[uuid.UUID]int{}}
+		now:     time.Now, streams: map[uuid.UUID]int{}, authInFlight: map[string]int{}}
 }
 
 // selfReviewRe matches the self subject reviews kubectl auth can-i / whoami
@@ -133,10 +135,26 @@ var selfReviewRe = regexp.MustCompile(`^/apis/(authorization|authentication)\.k8
 // IsRead reports whether a proxied request only reads (no audit, allowed on
 // read-only clusters): tunnel.IsReadRequest plus the self subject reviews.
 func IsRead(r *http.Request, apiPath string) bool {
-	if r.Method == http.MethodPost && selfReviewRe.MatchString(apiPath) {
+	if r.Method == http.MethodPost && !isUpgrade(r) && selfReviewRe.MatchString(apiPath) {
 		return true
 	}
+	if isUpgradePath(apiPath) {
+		return false
+	}
 	return tunnel.IsReadRequest(r)
+}
+
+func isUpgradePath(apiPath string) bool {
+	for _, sub := range []string{"/exec", "/attach", "/portforward", "/proxy"} {
+		if strings.HasSuffix(apiPath, sub) || strings.Contains(apiPath, sub+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllowedUpgrade(r *http.Request, apiPath string) bool {
+	return isUpgrade(r) && strings.TrimSpace(r.Header.Get("Upgrade")) != "" && isUpgradePath(apiPath)
 }
 
 // splitPath returns the cluster id and the API path (escaped and unescaped).
@@ -183,26 +201,51 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ip := web.ClientIP(r.Context())
 	if ip == "" {
 		ip = r.RemoteAddr
+		if host, _, err := net.SplitHostPort(ip); err == nil {
+			ip = host
+		}
 	}
 	clusterID, apiPath, apiEsc, err := splitPath(r.URL)
 	if err != nil {
 		writeStatus(w, http.StatusNotFound, "NotFound", "the server could not find the requested resource")
 		return
 	}
+	clientKey := ratelimit.ClientKey(ip)
+	// Reject already rate-limited client IPs before touching PostgreSQL so
+	// unauthenticated floods cannot exhaust database connections. Legitimate
+	// clients only consume failure budget on failed auth (matching apitokens),
+	// while concurrent in-flight DB lookups per IP are capped at Burst.
+	if h.limiter.Exhausted(clientKey) {
+		w.Header().Set("Retry-After", "1")
+		writeStatus(w, http.StatusTooManyRequests, "TooManyRequests", "too many failed authentications")
+		return
+	}
 	tok, ok := bearer(r)
-	var a Auth
-	if ok {
-		a, err = h.store.Authenticate(r.Context(), HashToken(tok))
-		if err != nil && !errors.Is(err, ErrUnauthenticated) {
-			h.log.Error("kubeconfig token lookup failed", "err", err)
-			writeStatus(w, http.StatusServiceUnavailable, "ServiceUnavailable", "authentication unavailable")
+	if !ok {
+		if !h.limiter.Allow(clientKey) {
+			w.Header().Set("Retry-After", "1")
+			writeStatus(w, http.StatusTooManyRequests, "TooManyRequests", "too many failed authentications")
 			return
 		}
+		writeStatus(w, http.StatusUnauthorized, "Unauthorized", "Unauthorized")
+		return
+	}
+	if !h.acquireAuth(clientKey) {
+		w.Header().Set("Retry-After", "1")
+		writeStatus(w, http.StatusTooManyRequests, "TooManyRequests", "too many failed authentications")
+		return
+	}
+	a, err := h.store.Authenticate(r.Context(), HashToken(tok))
+	h.releaseAuth(clientKey)
+	if err != nil && !errors.Is(err, ErrUnauthenticated) {
+		h.log.Error("kubeconfig token lookup failed", "err", err)
+		writeStatus(w, http.StatusServiceUnavailable, "ServiceUnavailable", "authentication unavailable")
+		return
 	}
 	// The token is bound to the cluster: a token of another cluster is
 	// treated like an unknown one.
-	if !ok || err != nil || a.ClusterID != clusterID {
-		if !h.limiter.Allow(ratelimit.ClientKey(ip)) {
+	if err != nil || a.ClusterID != clusterID {
+		if !h.limiter.Allow(clientKey) {
 			w.Header().Set("Retry-After", "1")
 			writeStatus(w, http.StatusTooManyRequests, "TooManyRequests", "too many failed authentications")
 			return
@@ -212,11 +255,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	read := IsRead(r, apiPath)
+	allowedUpgrade := isAllowedUpgrade(r, apiPath)
 	entry := audit.Entry{
 		ActorUserID: uuid.NullUUID{UUID: a.UserID, Valid: true}, Actor: a.Username, IP: ip,
 		Action: AuditAction, TargetKind: "k8s_cluster", TargetID: clusterID.String(),
 		Details: map[string]any{"method": r.Method, "path": truncate(apiPath, 512), "token_id": a.TokenID.String(),
-			"cluster": a.ClusterName, "upgrade": isUpgrade(r)},
+			"cluster": a.ClusterName, "upgrade": allowedUpgrade},
 	}
 	deny := func(code int, reason, msg string) {
 		if !read {
@@ -252,7 +296,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancelReq()
 	go h.recheck(ctx, cancelReq, tok, a)
 
-	if !isUpgrade(r) && r.Body != nil {
+	if r.Body != nil && r.Body != http.NoBody {
 		r.Body = http.MaxBytesReader(w, r.Body, h.cfg.ProxyMaxRequestBytes)
 	}
 	var (
@@ -277,6 +321,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					strings.HasPrefix(lk, "x-forwarded-") || strings.HasPrefix(lk, "x-remote-") || lk == "forwarded" {
 					out.Header.Del(k)
 				}
+			}
+			if !allowedUpgrade {
+				out.Header.Del("Upgrade")
+				stripUpgradeConnection(out.Header)
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
@@ -379,6 +427,46 @@ func (h *Handler) release(user uuid.UUID) {
 		return
 	}
 	h.streams[user]--
+}
+
+func (h *Handler) acquireAuth(key string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.authInFlight[key] >= h.cfg.ProxyAuthRateLimit.Burst {
+		return false
+	}
+	h.authInFlight[key]++
+	return true
+}
+
+func (h *Handler) releaseAuth(key string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.authInFlight[key] <= 1 {
+		delete(h.authInFlight, key)
+		return
+	}
+	h.authInFlight[key]--
+}
+
+func stripUpgradeConnection(h http.Header) {
+	vals := h.Values("Connection")
+	if len(vals) == 0 {
+		return
+	}
+	var kept []string
+	for _, v := range vals {
+		for _, tok := range strings.Split(v, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok != "" && !strings.EqualFold(tok, "upgrade") {
+				kept = append(kept, tok)
+			}
+		}
+	}
+	h.Del("Connection")
+	if len(kept) > 0 {
+		h.Set("Connection", strings.Join(kept, ", "))
+	}
 }
 
 // errorStatus maps tunnel errors to an HTTP status.

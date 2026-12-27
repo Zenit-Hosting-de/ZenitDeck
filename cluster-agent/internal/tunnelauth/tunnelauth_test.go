@@ -172,6 +172,60 @@ func TestAuthorizeReplayAndStart(t *testing.T) {
 	}
 }
 
+func TestAuthorizeRejectsBackwardPanelTimeReplay(t *testing.T) {
+	f := newFixture(t, 1000)
+	// Simulate an agent restarted at f.now (empty nonce cache).
+	f.auth.opts.Start = f.now
+
+	// Pre-restart header captured 5m before start (already expired at real time).
+	preRestart := f.sign(t, f.priv, "k1", f.header(func(h *clusteragentv1.TunnelHeader) {
+		h.IssuedAt = timestamppb.New(f.now.Add(-5 * time.Minute))
+		h.ExpiresAt = timestamppb.New(f.now.Add(-4 * time.Minute))
+	}))
+
+	// Malicious Welcome.panel_time shifts the apparent clock back by 5m (within
+	// maxCorrection = 10m).
+	if !f.auth.opts.Clock.Observe(f.now.Add(-5*time.Minute), f.now) {
+		t.Fatal("expected bounded negative offset to be observed")
+	}
+	if _, err := f.auth.Authorize(preRestart, streamID); !errors.Is(err, ErrExpired) {
+		t.Fatalf("pre-restart replay accepted with backward panel_time: err = %v", err)
+	}
+
+	// Even a header issued 1s before start (within skew) must be rejected.
+	justBefore := f.sign(t, f.priv, "k1", f.header(func(h *clusteragentv1.TunnelHeader) {
+		h.IssuedAt = timestamppb.New(f.now.Add(-time.Second))
+		h.ExpiresAt = timestamppb.New(f.now.Add(59 * time.Second))
+	}))
+	if _, err := f.auth.Authorize(justBefore, streamID); !errors.Is(err, ErrExpired) {
+		t.Fatalf("just-before-start replay accepted with backward panel_time: err = %v", err)
+	}
+
+	// Post-start header that expired 4m ago cannot be revived by a backward
+	// Welcome.panel_time either.
+	issuedAt := f.now
+	postStartExpired := f.sign(t, f.priv, "k1", f.header(func(h *clusteragentv1.TunnelHeader) {
+		h.IssuedAt = timestamppb.New(issuedAt)
+		h.ExpiresAt = timestamppb.New(issuedAt.Add(time.Minute))
+	}))
+	f.now = issuedAt.Add(6 * time.Minute)
+	if !f.auth.opts.Clock.Observe(issuedAt, f.now) {
+		t.Fatal("expected -6m offset to be observed")
+	}
+	if _, err := f.auth.Authorize(postStartExpired, streamID); !errors.Is(err, ErrExpired) {
+		t.Fatalf("expired post-start header accepted with backward panel_time: err = %v", err)
+	}
+
+	// A valid current header is still accepted.
+	fresh := f.sign(t, f.priv, "k1", f.header(func(h *clusteragentv1.TunnelHeader) {
+		h.IssuedAt = timestamppb.New(f.now)
+		h.ExpiresAt = timestamppb.New(f.now.Add(30 * time.Second))
+	}))
+	if _, err := f.auth.Authorize(fresh, streamID); err != nil {
+		t.Fatalf("fresh header rejected: %v", err)
+	}
+}
+
 func TestNonceCacheBounds(t *testing.T) {
 	f := newFixture(t, 2)
 	for i := range 2 {

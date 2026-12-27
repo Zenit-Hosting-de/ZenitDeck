@@ -29,6 +29,11 @@ type frameStream interface {
 //
 // Read deadlines are supported; a write deadline is checked before each frame
 // (a Send blocked by gRPC flow control is ended by Close).
+type writeReq struct {
+	frame *clusteragentv1.TunnelFrame
+	errCh chan error
+}
+
 type Conn struct {
 	stream   frameStream
 	streamID string
@@ -36,14 +41,21 @@ type Conn struct {
 
 	frames   chan recvResult // filled by the receive pump, unbuffered
 	pumpDone chan struct{}   // closed when the receive pump ended
-	rmu      sync.Mutex      // serializes Read
-	rbuf     []byte          // rest of the current data frame
-	rerr     error           // sticky read error (EOF after half close/close)
+	recvDone chan struct{}   // closed once pump will no longer call stream.Recv
+	recvOnce sync.Once
+	rmu      sync.Mutex // serializes Read
+	rbuf     []byte     // rest of the current data frame
+	rerr     error      // sticky read error (EOF after half close/close)
 
-	wmu    sync.Mutex // serializes Send
+	writeCh   chan writeReq // serialized requests for the writer goroutine
+	stopWrite chan struct{} // closed to exit writer without closing c.closed
+	stopOnce  sync.Once
+	writeDone chan struct{} // closed once writer will no longer call stream.Send
+
+	wmu    sync.Mutex // serializes Write/CloseWrite callers and guards halfClosed
 	closed chan struct{}
 	once   sync.Once
-	onEnd  func() // releases the tunnel slot and ends the RPC handler
+	onEnd  func() // ends the RPC handler
 
 	dmu           sync.Mutex
 	readDeadline  time.Time
@@ -60,21 +72,113 @@ type recvResult struct {
 func newConn(stream frameStream, streamID, cluster string, onEnd func()) *Conn {
 	c := &Conn{
 		stream: stream, streamID: streamID, cluster: cluster,
-		frames: make(chan recvResult), pumpDone: make(chan struct{}), closed: make(chan struct{}), onEnd: onEnd,
+		frames: make(chan recvResult), pumpDone: make(chan struct{}), recvDone: make(chan struct{}),
+		writeCh: make(chan writeReq), stopWrite: make(chan struct{}), writeDone: make(chan struct{}),
+		closed: make(chan struct{}), onEnd: onEnd,
 		deadlineCh: make(chan struct{}),
 	}
 	go c.pump()
+	go c.writer()
 	return c
 }
 
 // errProtocol marks unexpected frames from the agent.
 var errProtocol = errors.New("tunnel protocol error")
 
+func (c *Conn) markRecvDone() { c.recvOnce.Do(func() { close(c.recvDone) }) }
+
+func (c *Conn) stopIO() { c.stopOnce.Do(func() { close(c.stopWrite) }) }
+
+// writer is the sole goroutine that calls stream.Send. When Close closes
+// c.closed it sends a best-effort TunnelClose (unless stopWrite already ended
+// stream I/O) and exits.
+func (c *Conn) writer() {
+	defer close(c.writeDone)
+	for {
+		select {
+		case <-c.stopWrite:
+			return
+		case <-c.closed:
+			c.sendCloseFrame()
+			return
+		default:
+		}
+		select {
+		case req := <-c.writeCh:
+			err := c.stream.Send(req.frame)
+			req.errCh <- err
+			if err != nil {
+				return
+			}
+		case <-c.stopWrite:
+			return
+		case <-c.closed:
+			c.sendCloseFrame()
+			return
+		}
+	}
+}
+
+func (c *Conn) sendCloseFrame() {
+	select {
+	case <-c.stopWrite:
+		return
+	default:
+	}
+	_ = c.stream.Send(&clusteragentv1.TunnelFrame{
+		StreamId: c.streamID,
+		Frame:    &clusteragentv1.TunnelFrame_Close{Close: &clusteragentv1.TunnelClose{}},
+	})
+}
+
+func (c *Conn) sendFrame(frame *clusteragentv1.TunnelFrame) error {
+	req := writeReq{frame: frame, errCh: make(chan error, 1)}
+	select {
+	case <-c.closed:
+		return net.ErrClosed
+	case <-c.stopWrite:
+		return net.ErrClosed
+	case <-c.writeDone:
+		return net.ErrClosed
+	default:
+	}
+	select {
+	case c.writeCh <- req:
+	case <-c.closed:
+		return net.ErrClosed
+	case <-c.stopWrite:
+		return net.ErrClosed
+	case <-c.writeDone:
+		return net.ErrClosed
+	}
+	select {
+	case err := <-req.errCh:
+		return err
+	case <-c.closed:
+		return net.ErrClosed
+	case <-c.stopWrite:
+		return net.ErrClosed
+	case <-c.writeDone:
+		select {
+		case err := <-req.errCh:
+			return err
+		default:
+			return net.ErrClosed
+		}
+	}
+}
+
 // pump receives frames and hands them to Read one at a time, which keeps gRPC
 // flow control effective (the agent cannot make the panel buffer unbounded data).
 func (c *Conn) pump() {
 	defer close(c.pumpDone)
+	defer c.markRecvDone()
 	for {
+		select {
+		case <-c.closed:
+			return
+		default:
+		}
 		f, err := c.stream.Recv()
 		var r recvResult
 		switch {
@@ -97,6 +201,11 @@ func (c *Conn) pump() {
 			}
 		default:
 			r.err = errProtocol
+		}
+		if r.err != nil {
+			// Recv will not be called again; signal stream teardown now so
+			// Gateway.Tunnel does not block while the reader drains frames.
+			c.markRecvDone()
 		}
 		select {
 		case c.frames <- r:
@@ -130,18 +239,21 @@ func (c *Conn) Read(p []byte) (int, error) {
 		c.dmu.Lock()
 		dl, dch := c.readDeadline, c.deadlineCh
 		c.dmu.Unlock()
+		var t *time.Timer
 		var timer <-chan time.Time
 		if !dl.IsZero() {
 			d := time.Until(dl)
 			if d <= 0 {
 				return 0, os.ErrDeadlineExceeded
 			}
-			t := time.NewTimer(d)
-			defer t.Stop()
+			t = time.NewTimer(d)
 			timer = t.C
 		}
 		select {
 		case r := <-c.frames:
+			if t != nil {
+				t.Stop()
+			}
 			if r.err != nil {
 				if errors.Is(r.err, io.EOF) {
 					c.rerr = io.EOF
@@ -154,10 +266,16 @@ func (c *Conn) Read(p []byte) (int, error) {
 			c.rbuf = r.data[n:]
 			return n, nil
 		case <-c.closed:
+			if t != nil {
+				t.Stop()
+			}
 			return 0, net.ErrClosed
 		case <-timer:
 			return 0, os.ErrDeadlineExceeded
 		case <-dch:
+			if t != nil {
+				t.Stop()
+			}
 			// deadline changed, re-evaluate
 		}
 	}
@@ -188,7 +306,7 @@ func (c *Conn) Write(p []byte) (int, error) {
 			chunk = chunk[:FrameBytes]
 		}
 		buf := append([]byte(nil), chunk...)
-		if err := c.stream.Send(&clusteragentv1.TunnelFrame{StreamId: c.streamID,
+		if err := c.sendFrame(&clusteragentv1.TunnelFrame{StreamId: c.streamID,
 			Frame: &clusteragentv1.TunnelFrame_Data{Data: &clusteragentv1.TunnelData{Data: buf}}}); err != nil {
 			return n, err
 		}
@@ -208,22 +326,18 @@ func (c *Conn) CloseWrite() error {
 	select {
 	case <-c.closed:
 		return net.ErrClosed
+	case <-c.stopWrite:
+		return net.ErrClosed
 	default:
 	}
 	c.halfClosed = true
-	return c.stream.Send(&clusteragentv1.TunnelFrame{StreamId: c.streamID,
+	return c.sendFrame(&clusteragentv1.TunnelFrame{StreamId: c.streamID,
 		Frame: &clusteragentv1.TunnelFrame_HalfClose{HalfClose: &clusteragentv1.TunnelHalfClose{}}})
 }
 
 // Close ends the tunnel in both directions.
 func (c *Conn) Close() error {
 	c.once.Do(func() {
-		// Best effort: tell the agent, without waiting for a blocked writer.
-		if c.wmu.TryLock() {
-			_ = c.stream.Send(&clusteragentv1.TunnelFrame{StreamId: c.streamID,
-				Frame: &clusteragentv1.TunnelFrame_Close{Close: &clusteragentv1.TunnelClose{}}})
-			c.wmu.Unlock()
-		}
 		close(c.closed)
 		if c.onEnd != nil {
 			c.onEnd()

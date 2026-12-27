@@ -307,32 +307,39 @@ func rolloutToProto(r rollout.Rollout, counts map[rollout.StepStatus]int) *apiv1
 // --- RolloutService -----------------------------------------------------------
 
 // checkRebootAllowed enforces rollout.reboot_requires_admin: rollouts that may
-// reboot servers need the admin role and a fresh second factor. Denials are
-// audited.
+// reboot servers need the admin role and a fresh second factor (plus a
+// dangerous flag for API tokens). Denials are audited.
 func (s *Service) checkRebootAllowed(ctx context.Context, a rollout.Action, dryRun bool) error {
+	return s.checkRebootAllowedAction(ctx, "rollout.start", a, dryRun)
+}
+
+func (s *Service) checkRebootAllowedAction(ctx context.Context, auditAction string, a rollout.Action, dryRun bool) error {
 	if !a.RebootsServers() || !s.rbCfg.RebootRequiresAdmin || dryRun {
 		return nil
 	}
 	p := principal(ctx)
-	msg := ""
+	var err error
 	switch {
 	case p.Role < auth.RoleAdmin:
-		msg = "rollouts that may reboot servers require the admin role"
-	case !freshMFA(p, s.now(), s.cfg.FreshMFAWindow):
-		msg = "rollouts that may reboot servers require a fresh second factor"
+		err = connect.NewError(connect.CodePermissionDenied, errors.New("rollouts that may reboot servers require the admin role"))
+	case !freshMFACtx(ctx, p, s.now(), s.cfg.FreshMFAWindow):
+		err = auth.FreshMFAError()
 	}
-	if msg == "" {
+	if err == nil {
 		return nil
 	}
-	e := actorEntry(ctx, "rollout.start", "workflow", "")
+	e := actorEntry(ctx, auditAction, "workflow", "")
 	e.Details["action"] = a.Type
-	return s.fail(ctx, e, connect.NewError(connect.CodePermissionDenied, errors.New(msg)))
+	return s.fail(ctx, e, err)
 }
 
 // StartRollout implements RolloutServiceHandler.
 func (s *Service) StartRollout(ctx context.Context, req *connect.Request[apiv1.StartRolloutRequest]) (*connect.Response[apiv1.StartRolloutResponse], error) {
 	m := req.Msg
 	e := actorEntry(ctx, "rollout.start", "workflow", "")
+	if err := requireRole(ctx, auth.RoleOperator, "operator role required"); err != nil {
+		return nil, s.fail(ctx, e, err)
+	}
 	target, err := targetFromProto(m.GetTarget(), s.rbCfg.MaxServers)
 	if err == nil {
 		var act rollout.Action
@@ -433,6 +440,10 @@ func (s *Service) GetRollout(ctx context.Context, req *connect.Request[apiv1.Get
 
 // transition runs Pause/Resume/Abort (audited by rollout.Manager).
 func (s *Service) transition(ctx context.Context, rawID string, f func(rollout.Actor, uuid.UUID) (rollout.Rollout, error), action string) (*apiv1.Rollout, error) {
+	if err := requireRole(ctx, auth.RoleOperator, "operator role required"); err != nil {
+		e := actorEntry(ctx, action, "workflow", rawID)
+		return nil, s.fail(ctx, e, err)
+	}
 	id, err := parseID(rawID, "rollout id")
 	if err != nil {
 		e := actorEntry(ctx, action, "workflow", "")
@@ -463,9 +474,10 @@ func (s *Service) ResumeRollout(ctx context.Context, req *connect.Request[apiv1.
 		// rule as starting it.
 		cur, err := s.d.Rollouts.Get(ctx, id)
 		if err != nil {
-			return rollout.Rollout{}, err
+			e := actorEntry(ctx, "rollout.resume", "workflow", id.String())
+			return rollout.Rollout{}, s.fail(ctx, e, s.rolloutErr("rollout.resume", err))
 		}
-		if err := s.checkRebootAllowed(ctx, cur.Action, false); err != nil {
+		if err := s.checkRebootAllowedAction(ctx, "rollout.resume", cur.Action, false); err != nil {
 			return rollout.Rollout{}, err
 		}
 		return s.d.Rollouts.Resume(ctx, a, id, req.Msg.GetRetryFailed())

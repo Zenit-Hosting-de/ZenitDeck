@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -127,15 +128,29 @@ func principal(ctx context.Context) auth.Principal {
 	return p
 }
 
+func hasNUL(s string) bool {
+	return strings.IndexByte(s, 0) >= 0
+}
+
+// freshMFA checks Principal.FreshMFA and additionally rejects non-dangerous
+// API tokens even if a caller constructed a principal with a recent MFAAt.
+func (s *Service) freshMFA(ctx context.Context, p auth.Principal) bool {
+	if tok, ok := auth.APITokenFrom(ctx); ok && !tok.Dangerous {
+		return false
+	}
+	return p.FreshMFA(s.d.Now(), s.d.FreshMFAWindow)
+}
+
 func entryFor(ctx context.Context, action, clusterID, target string) audit.Entry {
 	p := principal(ctx)
-	tid := clusterID
+	cleanCluster := clustertools.Sanitize(clusterID, 64)
+	tid := cleanCluster
 	if target != "" {
-		tid += "/" + target
+		tid += "/" + clustertools.Sanitize(target, 128)
 	}
 	return audit.Entry{ActorUserID: uuid.NullUUID{UUID: p.UserID, Valid: p.UserID != uuid.Nil}, Actor: p.Username,
 		IP: web.ClientIP(ctx), Action: action, TargetKind: TargetKind, TargetID: tid,
-		Details: map[string]any{"cluster_id": clusterID, audit.DetailAuditID: audit.NewActionID()}, Result: audit.ResultOK}
+		Details: map[string]any{"cluster_id": cleanCluster, audit.DetailAuditID: audit.NewActionID()}, Result: audit.ResultOK}
 }
 
 func (s *Service) write(ctx context.Context, e audit.Entry) error {
@@ -144,12 +159,13 @@ func (s *Service) write(ctx context.Context, e audit.Entry) error {
 	return s.d.Audit.Write(actx, e)
 }
 
-// fail audits a failed change (denied for client side errors) and returns err.
+// fail audits a failed change (denied for client side errors) and returns err,
+// or CodeInternal if the audit write itself fails (fail closed).
 func (s *Service) fail(ctx context.Context, e audit.Entry, err error) error {
 	var cerr *connect.Error
 	e.Result, e.Error = audit.ResultError, "internal error"
 	if errors.As(err, &cerr) {
-		e.Error = cerr.Message()
+		e.Error = clustertools.Sanitize(cerr.Message(), 1024)
 		switch cerr.Code() {
 		case connect.CodeInvalidArgument, connect.CodeNotFound, connect.CodeFailedPrecondition, connect.CodePermissionDenied:
 			e.Result = audit.ResultDenied
@@ -157,6 +173,7 @@ func (s *Service) fail(ctx context.Context, e audit.Entry, err error) error {
 	}
 	if aerr := s.write(ctx, e); aerr != nil {
 		s.d.Log.Error("audit failed request", "action", e.Action, "err", aerr)
+		return connect.NewError(connect.CodeInternal, errors.New("audit failed"))
 	}
 	return err
 }
@@ -207,6 +224,9 @@ func (s *Service) toConnect(err error) error {
 
 // load parses the id and loads the cluster; typ ("" = any plugin type) must match.
 func (s *Service) load(ctx context.Context, raw, typ string) (clustertypes.Cluster, error) {
+	if hasNUL(raw) || len(raw) != 36 {
+		return clustertypes.Cluster{}, invalid("invalid cluster id")
+	}
 	id, err := uuid.Parse(raw)
 	if err != nil || id == uuid.Nil {
 		return clustertypes.Cluster{}, invalid("invalid cluster id")
@@ -257,14 +277,20 @@ func (s *Service) CephOsdAction(ctx context.Context, req *connect.Request[apiv1.
 	name := fmt.Sprintf("osd.%d", m.GetOsdId())
 	e := entryFor(ctx, action, m.GetClusterId(), name)
 	e.Details["osd_id"] = m.GetOsdId()
+	if principal(ctx).Role < auth.RoleOperator {
+		return nil, s.fail(ctx, e, connect.NewError(connect.CodePermissionDenied, errors.New("operator role required")))
+	}
 	if op == "" {
 		return nil, s.fail(ctx, e, invalid("op must be OUT, IN or PURGE"))
+	}
+	if hasNUL(m.GetClusterId()) || hasNUL(m.GetConfirmName()) {
+		return nil, s.fail(ctx, e, invalid("input must not contain NUL bytes"))
 	}
 	c, err := s.load(ctx, m.GetClusterId(), ceph.Type)
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
 	}
-	e.Details["cluster_name"] = c.Name
+	e.Details["cluster_name"] = clustertools.Sanitize(c.Name, 128)
 	if op == ceph.OsdPurge {
 		p := principal(ctx)
 		switch {
@@ -272,16 +298,16 @@ func (s *Service) CephOsdAction(ctx context.Context, req *connect.Request[apiv1.
 			return nil, s.fail(ctx, e, connect.NewError(connect.CodePermissionDenied, errors.New("purging an OSD requires the role admin")))
 		case m.GetConfirmName() != name:
 			return nil, s.fail(ctx, e, precondition("confirm_name must be "+name))
-		case !p.FreshMFA(s.d.Now(), s.d.FreshMFAWindow):
+		case !s.freshMFA(ctx, p):
 			return nil, s.fail(ctx, e, auth.FreshMFAError())
 		}
 	}
 	res, err := s.d.Plugins.CephOsd(ctx, c, m.GetOsdId(), op, meta(ctx, e))
 	if res.ServerID != "" {
-		e.Details["server_id"] = res.ServerID
+		e.Details["server_id"] = clustertools.Sanitize(res.ServerID, 64)
 	}
 	if res.OSD.Host != "" {
-		e.Details["host"] = res.OSD.Host
+		e.Details["host"] = clustertools.Sanitize(res.OSD.Host, 256)
 	}
 	if err != nil {
 		return nil, s.fail(ctx, e, s.toConnect(err))
@@ -305,18 +331,24 @@ func (s *Service) PatroniSwitchover(ctx context.Context, req *connect.Request[ap
 	}
 	e := entryFor(ctx, action, m.GetClusterId(), "")
 	e.Details["candidate"] = clustertools.Sanitize(m.GetCandidate(), 128)
+	if principal(ctx).Role < auth.RoleOperator {
+		return nil, s.fail(ctx, e, connect.NewError(connect.CodePermissionDenied, errors.New("operator role required")))
+	}
+	if hasNUL(m.GetClusterId()) || hasNUL(m.GetCandidate()) || hasNUL(m.GetConfirmName()) {
+		return nil, s.fail(ctx, e, invalid("input must not contain NUL bytes"))
+	}
 	c, err := s.load(ctx, m.GetClusterId(), hapatroni.Type)
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
 	}
-	e.Details["cluster_name"] = c.Name
+	e.Details["cluster_name"] = clustertools.Sanitize(c.Name, 128)
 	if m.GetConfirmName() != c.Name {
 		return nil, s.fail(ctx, e, precondition("confirm_name does not match the cluster name"))
 	}
 	res, err := s.d.Plugins.PatroniSwitchover(ctx, c, m.GetCandidate(), m.GetFailover(), meta(ctx, e))
-	e.Details["previous_leader"] = res.Leader
+	e.Details["previous_leader"] = clustertools.Sanitize(res.Leader, 128)
 	if res.ServerID != "" {
-		e.Details["server_id"] = res.ServerID
+		e.Details["server_id"] = clustertools.Sanitize(res.ServerID, 64)
 	}
 	if err != nil {
 		return nil, s.fail(ctx, e, s.toConnect(err))
@@ -340,6 +372,12 @@ func (s *Service) RedisFailover(ctx context.Context, req *connect.Request[apiv1.
 	m := req.Msg
 	e := entryFor(ctx, ActionRedis, m.GetClusterId(), clustertools.Sanitize(m.GetMasterName(), 64))
 	e.Details["master_name"] = clustertools.Sanitize(m.GetMasterName(), 64)
+	if principal(ctx).Role < auth.RoleOperator {
+		return nil, s.fail(ctx, e, connect.NewError(connect.CodePermissionDenied, errors.New("operator role required")))
+	}
+	if hasNUL(m.GetClusterId()) || hasNUL(m.GetMasterName()) || hasNUL(m.GetConfirmName()) {
+		return nil, s.fail(ctx, e, invalid("input must not contain NUL bytes"))
+	}
 	if m.GetMasterName() == "" {
 		return nil, s.fail(ctx, e, invalid("master_name is required"))
 	}
@@ -347,13 +385,13 @@ func (s *Service) RedisFailover(ctx context.Context, req *connect.Request[apiv1.
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
 	}
-	e.Details["cluster_name"] = c.Name
+	e.Details["cluster_name"] = clustertools.Sanitize(c.Name, 128)
 	if m.GetConfirmName() != c.Name {
 		return nil, s.fail(ctx, e, precondition("confirm_name does not match the cluster name"))
 	}
 	res, err := s.d.Plugins.RedisFailover(ctx, c, m.GetMasterName(), meta(ctx, e))
 	if res.ServerID != "" {
-		e.Details["server_id"] = res.ServerID
+		e.Details["server_id"] = clustertools.Sanitize(res.ServerID, 64)
 	}
 	if err != nil {
 		return nil, s.fail(ctx, e, s.toConnect(err))
