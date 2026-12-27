@@ -171,5 +171,40 @@ describe('plan model', () => {
       expect(labelTexts({ z: '1', a: '', env: 'prod' })).toEqual(['a', 'env=prod', 'z=1']);
       expect(labelTexts(undefined)).toEqual([]);
     });
+
+    it('matches empty labels, value-only terms, and treats leading = as literal text', () => {
+      const bareNoLabels = { name: 'node=prod' };
+      expect(matchesServerFilter(bareNoLabels, '=prod')).toBe(true);
+      expect(matchesServerFilter(bareNoLabels, 'env=prod')).toBe(false);
+      expect(matchesServerFilter({ name: 'node', labels: { role: '' } }, 'role=')).toBe(true);
+    });
+  });
+
+  it('keeps unknown operation labels and skips blank actionJson steps', () => {
+    const plan = pveJoinPlan({
+      operation: 'rebalance',
+      steps: [
+        { name: 'blank', batch: 1, kind: 'wait', actionJson: '   ' },
+        { name: 'empty', batch: 1, kind: 'finalize', actionJson: '' },
+      ],
+    });
+    const v = planView(plan, new Map());
+    expect(v.operationText).toBe('rebalance');
+    expect(v.actionCount).toBe(0);
+    expect(v.actionsJson).toBe('');
+  });
+
+  it('handles removing missing entries and adding existing entries in toggledSet', () => {
+    const a = new Set(['x']);
+    expect([...toggledSet(a, 'missing', false)]).toEqual(['x']);
+    expect([...toggledSet(a, 'x', true)]).toEqual(['x']);
+  });
+
+  it('ignores TypeError and unrelated InvalidArgument / PermissionDenied / FailedPrecondition in planStaleReason', () => {
+    const plain = { destructive: false, needsSecret: false };
+    expect(planStaleReason(new TypeError('Failed to fetch'), plain)).toBeUndefined();
+    expect(planStaleReason(new ConnectError('bad field', Code.InvalidArgument), plain)).toBeUndefined();
+    expect(planStaleReason(new ConnectError('forbidden', Code.PermissionDenied), plain)).toBeUndefined();
+    expect(planStaleReason(new ConnectError('conflict', Code.FailedPrecondition), plain)).toBeUndefined();
   });
 });

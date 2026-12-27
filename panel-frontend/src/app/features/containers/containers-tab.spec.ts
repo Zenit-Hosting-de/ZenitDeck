@@ -17,7 +17,7 @@ import { StepUpDialog } from '../../shared/step-up/step-up-dialog';
 import { testServer } from '../../testing/fixtures';
 import type { ContainerRow } from './container-rows';
 import { CONTAINERS_SETTINGS, DEFAULT_CONTAINERS_SETTINGS } from './containers-settings';
-import { ContainersTab, roleFromName } from './containers-tab';
+import { ContainersTab, roleFromName, runtimeFacts } from './containers-tab';
 import { testContainer } from './testing';
 import { TEXTE } from '../../i18n/texte';
 
@@ -46,6 +46,7 @@ interface Setup {
   waitForInitial?: boolean;
   actionError?: ConnectError;
   listRefreshMs?: number;
+  execMinRole?: string;
 }
 
 async function setup(o: Setup = {}) {
@@ -102,6 +103,13 @@ async function setup(o: Setup = {}) {
         calls.push({ start: req.containerId });
         return { container: testContainer({ id: req.containerId, name: 'db', state: 'running' }) };
       },
+      restartContainer: (req) => {
+        calls.push({ restart: req.containerId });
+        if (o.actionError) {
+          throw o.actionError;
+        }
+        return { container: testContainer({ id: req.containerId, name: 'web', state: 'running' }) };
+      },
       removeContainer: (req) => {
         calls.push({
           remove: req.containerId,
@@ -111,6 +119,19 @@ async function setup(o: Setup = {}) {
         });
         return o.removeHandler ? o.removeHandler() : {};
       },
+      listImages: () => ({ images: [] }),
+      listVolumes: () => ({ volumes: [] }),
+      listNetworks: () => ({ networks: [] }),
+      inspectContainer: (req) => ({
+        details: {
+          container: list.find((c) => c.id === req.containerId) ?? testContainer({ id: req.containerId }),
+          envKeys: [],
+          mounts: [],
+          command: [],
+          entrypoint: [],
+          networks: [],
+        },
+      }),
     });
   });
   TestBed.configureTestingModule({
@@ -121,7 +142,11 @@ async function setup(o: Setup = {}) {
       { provide: ZDialog, useValue: dialog },
       {
         provide: CONTAINERS_SETTINGS,
-        useValue: { ...DEFAULT_CONTAINERS_SETTINGS, listRefreshMs: o.listRefreshMs ?? 0 },
+        useValue: {
+          ...DEFAULT_CONTAINERS_SETTINGS,
+          listRefreshMs: o.listRefreshMs ?? 0,
+          execMinRole: o.execMinRole ?? DEFAULT_CONTAINERS_SETTINGS.execMinRole,
+        },
       },
     ],
   });
@@ -166,6 +191,45 @@ describe('roleFromName', () => {
   for (const [name, role] of cases) {
     it(name, () => expect(roleFromName(name)).toBe(role));
   }
+});
+
+describe('runtimeFacts', () => {
+  const T = TEXTE.container.runtime;
+
+  it('formats docker and podman runtimes with optional field fallbacks', () => {
+    const docker = Object.fromEntries(
+      runtimeFacts(
+        create(ContainerRuntimeInfoSchema, {
+          kind: 'docker',
+          version: '27.3.1',
+          apiVersion: '1.47',
+          rootless: true,
+          composeAvailable: true,
+          composeVersion: '2.30.0',
+          os: 'linux',
+          arch: 'amd64',
+        }),
+      ).map((f) => [f.term, f.value]),
+    );
+    expect(docker[T.art]).toBe('Docker');
+    expect(docker[T.rootless]).toBe(T.ja);
+    expect(docker[T.compose]).toBe('2.30.0');
+    expect(docker[T.system]).toBe('linux/amd64');
+
+    const podman = Object.fromEntries(
+      runtimeFacts(
+        create(ContainerRuntimeInfoSchema, {
+          kind: 'podman',
+          composeAvailable: false,
+        }),
+      ).map((f) => [f.term, f.value]),
+    );
+    expect(podman[T.art]).toBe('Podman');
+    expect(podman[T.version]).toBe('–');
+    expect(podman[T.rootless]).toBe(T.nein);
+    expect(podman[T.compose]).toBe(T.nichtVerfuegbar);
+    expect(podman[T.system]).toBe('–');
+  });
 });
 
 describe('ContainersTab', () => {
@@ -441,5 +505,135 @@ describe('ContainersTab', () => {
     vi.advanceTimersByTime(2000);
     await new Promise((r) => setTimeout(r, 0));
     expect(listCount()).toBe(initial + 3);
+  });
+
+  it('restarts only after confirmation and clears selection when removing the selected container', async () => {
+    const { fixture, calls, dialog, toast } = await setup({
+      removal: { confirmName: 'web', force: true, removeVolumes: false },
+    });
+    await fixture.componentInstance.run(row(fixture, 'web'), 'restart');
+    expect(dialog.confirm).toHaveBeenCalled();
+    expect(calls).toContainEqual({ restart: 'aaa111aaa111' });
+    expect(toast.success).toHaveBeenCalledWith(TEXTE.container.erfolg.restart('web'));
+
+    const selectBtn = fixture.nativeElement.querySelector(
+      `button[aria-label="${TEXTE.container.detailsOeffnen('web')}"]`,
+    ) as HTMLButtonElement;
+    selectBtn.click();
+    await settle(fixture);
+    expect(fixture.nativeElement.querySelector('[data-testid="container-detail"]')).not.toBeNull();
+
+    await fixture.componentInstance.run(row(fixture, 'web'), 'remove');
+    await settle(fixture);
+    expect(fixture.nativeElement.querySelector('[data-testid="container-detail"]')).toBeNull();
+  });
+
+  it('shows error toast when Step-Up retry fails with a non-MFA error', async () => {
+    let attempts = 0;
+    const { fixture, calls, toast } = await setup({
+      removal: { confirmName: 'db', force: false, removeVolumes: false },
+      stepUpResult: true,
+      removeHandler: () => {
+        attempts++;
+        if (attempts === 1) {
+          throw new ConnectError('fresh second factor required: remove', Code.PermissionDenied);
+        }
+        throw new ConnectError('still blocked', Code.FailedPrecondition);
+      },
+    });
+    await fixture.componentInstance.run(row(fixture, 'db'), 'remove');
+    expect(calls.filter((c) => 'remove' in c)).toHaveLength(2);
+    expect(toast.error).toHaveBeenCalledWith(`${TEXTE.container.fehler.abgelehnt} (still blocked)`, {
+      title: TEXTE.container.fehlerTitel.remove('db'),
+    });
+  });
+
+  const execRoleCases: [string, Role, string, boolean][] = [
+    ['ADMIN sees terminal tab with ROLE_ADMIN minimum', Role.ADMIN, 'ROLE_ADMIN', true],
+    ['OPERATOR hides terminal tab with ROLE_ADMIN minimum', Role.OPERATOR, 'ROLE_ADMIN', false],
+    ['OPERATOR sees terminal tab with ROLE_OPERATOR minimum', Role.OPERATOR, 'ROLE_OPERATOR', true],
+    ['READONLY hides terminal tab with ROLE_OPERATOR minimum', Role.READONLY, 'ROLE_OPERATOR', false],
+  ];
+  for (const [name, role, execMinRole, seesTerminal] of execRoleCases) {
+    it(`exec RBAC: ${name}`, async () => {
+      const { fixture, el } = await setup({ role, execMinRole });
+      const btn = el.querySelector(
+        `button[aria-label="${TEXTE.container.detailsOeffnen('web')}"]`,
+      ) as HTMLButtonElement;
+      btn.click();
+      await settle(fixture);
+      const detail = el.querySelector('[data-testid="container-detail"]');
+      expect(detail?.textContent?.includes(TEXTE.container.detail.tabs.terminal) ?? false).toBe(
+        seesTerminal,
+      );
+      fixture.destroy();
+    });
+  }
+
+  it('handles search empty match/reset, too-long validation, showAll toggle, and empty list', async () => {
+    const { fixture, el, calls } = await setup();
+    const search = el.querySelector('#containers-search') as HTMLInputElement;
+    search.value = 'no-such-container';
+    search.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(el.textContent).toContain(TEXTE.container.keinTrefferTitel);
+
+    const resetBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === TEXTE.container.sucheZuruecksetzen,
+    ) as HTMLButtonElement;
+    resetBtn.click();
+    fixture.detectChanges();
+    expect(rowNames(el)).toEqual(['db', 'web']);
+
+    search.value = 'x'.repeat(DEFAULT_CONTAINERS_SETTINGS.searchMaxLength + 1);
+    search.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(el.textContent).toContain(
+      TEXTE.container.sucheZuLang(DEFAULT_CONTAINERS_SETTINGS.searchMaxLength),
+    );
+    // Overlong search disables filtering instead of wiping the table.
+    expect(rowNames(el)).toEqual(['db', 'web']);
+
+    const showAll = el.querySelector('z-checkbox input[type="checkbox"]') as HTMLInputElement;
+    showAll.click();
+    await settle(fixture);
+    expect(calls).toContainEqual({ list: 'srv-1', all: false });
+    TestBed.resetTestingModule();
+
+    const empty = await setup({ listHandler: () => ({ containers: [] }) });
+    expect(empty.el.textContent).toContain(TEXTE.container.leerTitel);
+  });
+
+  it('shows load error with retry and lazily mounts images, volumes, and networks tabs', async () => {
+    let attempts = 0;
+    const { fixture, el } = await setup({
+      listHandler: () => {
+        attempts++;
+        if (attempts === 1) {
+          throw new ConnectError('agent down', Code.Unavailable);
+        }
+        return { containers: [testContainer({ id: 'r1', name: 'recovered' })] };
+      },
+    });
+    expect(el.textContent).toContain(TEXTE.container.ladeFehlerTitel);
+    const retryBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === TEXTE.container.erneutLaden,
+    ) as HTMLButtonElement;
+    retryBtn.click();
+    await settle(fixture);
+    expect(rowNames(el)).toEqual(['recovered']);
+
+    for (const [label, selector] of [
+      [TEXTE.container.tabs.images, 'app-container-images'],
+      [TEXTE.container.tabs.volumes, 'app-container-volumes'],
+      [TEXTE.container.tabs.netzwerke, 'app-container-networks'],
+    ] as const) {
+      const tab = [...el.querySelectorAll('[role="tab"]')].find(
+        (b) => b.textContent?.trim() === label,
+      ) as HTMLButtonElement;
+      tab.click();
+      await settle(fixture);
+      expect(el.querySelector(selector)).not.toBeNull();
+    }
   });
 });

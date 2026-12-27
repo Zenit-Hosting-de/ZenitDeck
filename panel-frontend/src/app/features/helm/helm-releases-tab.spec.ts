@@ -1,14 +1,14 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { create } from '@bufbuild/protobuf';
-import { createRouterTransport } from '@connectrpc/connect';
+import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { Role, UserSchema } from '../../../gen/zenitdeck/api/v1/auth_pb';
 import { HelmReleaseStatus, HelmService } from '../../../gen/zenitdeck/api/v1/helm_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
 import { SessionStore } from '../../core/auth/session-store';
-import { settle } from '../clusters/spec-helpers';
+import { buttonByText, settle } from '../clusters/spec-helpers';
 import { HelmReleasesTab } from './helm-releases-tab';
 import { DEFAULT_HELM_SETTINGS, HELM_SETTINGS } from './helm-settings';
 import { TEXTE } from '../../i18n/texte';
@@ -19,6 +19,9 @@ interface Options {
   role?: Role;
   readonly?: boolean;
   releasesRefreshMs?: number;
+  empty?: boolean;
+  truncated?: boolean;
+  listError?: ConnectError;
 }
 
 async function setup(opts: Options = {}) {
@@ -27,7 +30,10 @@ async function setup(opts: Options = {}) {
     router.service(HelmService, {
       listReleases: (req) => {
         calls.push(`list:${req.clusterId}:${req.allStates}`);
+        if (opts.listError) throw opts.listError;
+        if (opts.empty) return { releases: [], truncated: opts.truncated ?? false };
         return {
+          truncated: opts.truncated ?? false,
           releases: [
             {
               name: 'web',
@@ -188,5 +194,53 @@ describe('HelmReleasesTab', () => {
         delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
       }
     }
+  });
+
+  it('shows readonly notice, truncated warning, empty state, and filter empty state', async () => {
+    const empty = await setup({ readonly: true, empty: true, truncated: true });
+    expect(text(empty.el)).toContain(T.releases.nurLesen);
+    expect(text(empty.el)).toContain(T.releases.gekuerzt);
+    expect(text(empty.el)).toContain(T.releases.leerTitel);
+    TestBed.resetTestingModule();
+
+    const filtered = await setup();
+    const input = filtered.el.querySelector<HTMLInputElement>(
+      `input[aria-label="${T.releases.filter}"]`,
+    )!;
+    input.value = 'no-match-xyz';
+    input.dispatchEvent(new Event('input'));
+    await settle(filtered.fixture);
+    expect(text(filtered.el)).toContain(T.releases.keinTreffer);
+  });
+
+  it('toggles allStates, reloads on detail close, resets selection on cluster change, and retries on load error', async () => {
+    const { el, fixture, calls } = await setup();
+    el.querySelector<HTMLInputElement>('z-checkbox input[type="checkbox"]')!.click();
+    await settle(fixture, 6);
+    expect(calls).toContain('list:k1:true');
+
+    el.querySelector<HTMLButtonElement>(`[aria-label="${T.releases.oeffnen('web')}"]`)!.click();
+    await settle(fixture, 6);
+    expect(el.querySelector('app-helm-release-detail')).not.toBeNull();
+
+    buttonByText(el, T.release.zurueck).click();
+    await settle(fixture, 6);
+    expect(el.querySelector('app-helm-release-detail')).toBeNull();
+    expect(calls.filter((c) => c === 'list:k1:true')).toHaveLength(2);
+
+    el.querySelector<HTMLButtonElement>(`[aria-label="${T.releases.oeffnen('web')}"]`)!.click();
+    await settle(fixture, 6);
+    fixture.componentRef.setInput('clusterId', 'k2');
+    await settle(fixture, 6);
+    expect(el.querySelector('app-helm-release-detail')).toBeNull();
+    expect(calls).toContain('list:k2:true');
+    TestBed.resetTestingModule();
+
+    const failed = await setup({ listError: new ConnectError('offline', Code.Unavailable) });
+    expect(text(failed.el)).toContain(T.releases.ladeFehler);
+    expect(text(failed.el)).toContain(T.fehler.offline);
+    buttonByText(failed.el, T.erneutLaden).click();
+    await settle(failed.fixture);
+    expect(failed.calls.filter((c) => c.startsWith('list:'))).toHaveLength(2);
   });
 });

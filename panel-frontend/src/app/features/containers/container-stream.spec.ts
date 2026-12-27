@@ -91,6 +91,34 @@ describe('ContainerStream', () => {
     expect(socket.closedWith).toBe(1000);
     expect(stream.end()?.byClient).toBe(true);
   });
+
+  it('handles Uint8Array slices, ignores invalid frames, and keeps close/finish idempotent', () => {
+    const { socket, out, stream } = setup();
+    socket.open();
+    const backing = new TextEncoder().encode('xxokyy');
+    socket.message(backing.subarray(2, 4));
+    expect(out).toEqual(['ok']);
+
+    stream.sendInput(new Uint8Array([65, 66]));
+    expect(socket.sent[0]).toEqual(new Uint8Array([65, 66]));
+
+    socket.message('{not-json');
+    socket.message('{"type":"other","code":9}');
+    socket.message('{"type":"exit","code":"bad","error":123}');
+    socket.onerror?.(new Event('error'));
+    expect(stream.resize(1.5, 24)).toBe(false);
+    expect(stream.resize(80, -1)).toBe(false);
+
+    stream.close();
+    stream.close();
+    socket.open();
+    socket.serverClose(STREAM_CLOSE_CODES.abnormal, 'late');
+    stream.sendInput('ignored');
+    expect(stream.resize(80, 24)).toBe(false);
+    expect(stream.state()).toBe('ended');
+    expect(stream.end()).toEqual({ closeCode: 1000, exitCode: undefined, detail: '', byClient: true });
+    expect(socket.sent).toHaveLength(1);
+  });
 });
 
 describe('streamEndMessage', () => {
@@ -108,8 +136,12 @@ describe('streamEndMessage', () => {
     ['exit 2', end({ exitCode: 2 }), E.exit(2), false],
     ['exit with error', end({ exitCode: 1, detail: 'boom' }), E.fehler('boom'), false],
     ['idle', end({ closeCode: 4002 }), E.leerlauf, false],
+    ['max duration', end({ closeCode: 4003 }), E.maxDauer, false],
     ['open failed', end({ closeCode: 4001 }), E.oeffnenFehler, false],
+    ['agent error', end({ closeCode: 4006 }), E.agentFehler, false],
+    ['protocol error', end({ closeCode: 4007 }), E.protokoll, false],
     ['session', end({ closeCode: 4008 }), E.sitzungBeendet, false],
+    ['policy violation', end({ closeCode: 1008 }), E.abgelehnt, false],
     ['lost', end({ closeCode: 1006 }), E.verloren, false],
   ];
   for (const [name, e, text, regular] of cases) {
@@ -133,6 +165,8 @@ describe('log lines', () => {
   const cases: [string, string, number, boolean][] = [
     ['2026-12-07T12:00:00.123456789Z GET / 200', 'GET / 200', 6, true],
     ['2026-12-07T12:00:00+01:00 [error] failed', '[error] failed', 3, true],
+    ['2026-99-99T99:99:99Z bad date', '2026-99-99T99:99:99Z bad date', 6, false],
+    ['panic: something broke', 'panic: something broke', 3, false],
     ['WARNING: disk almost full', 'WARNING: disk almost full', 4, false],
     ['\u001b[31mred\u001b[0m text\r', 'red text', 6, false],
   ];
@@ -146,8 +180,9 @@ describe('log lines', () => {
     });
   }
 
-  it('caps entries', () => {
+  it('caps entries and leaves shorter lists intact', () => {
     const list = [1, 2, 3].map((i) => logEntry(`l${i}`, 'w', i));
     expect(capEntries(list, [logEntry('x', 'w', 4)], 2).map((e) => e.message)).toEqual(['l3', 'x']);
+    expect(capEntries(list, [logEntry('x', 'w', 4)], 10)).toHaveLength(4);
   });
 });

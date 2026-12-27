@@ -70,9 +70,24 @@ describe('gameserversError', () => {
     expect(v.detail).toBe('');
   });
 
-  it('joins message and detail', () => {
+  it('maps Aborted to conflict, Unauthenticated to unauthenticated, and network/other errors to other', () => {
+    expect(gameserversError(new ConnectError('version mismatch', Code.Aborted)).kind).toBe(
+      'conflict',
+    );
+    expect(gameserversError(new ConnectError('expired', Code.Unauthenticated)).kind).toBe(
+      'unauthenticated',
+    );
+    expect(gameserversError(new ConnectError('boom', Code.Internal)).kind).toBe('other');
+    expect(gameserversError(new TypeError('Failed to fetch')).kind).toBe('other');
+  });
+
+  it('joins message and detail, omitting parentheses when detail is empty', () => {
     expect(gameserversErrorText(new ConnectError('port 25565 in use', Code.AlreadyExists))).toBe(
       `${F.konflikt} (port 25565 in use)`,
     );
+    const canceled = gameserversError(new StepUpCanceledError());
+    expect(gameserversErrorText(new StepUpCanceledError())).toBe(canceled.message);
+    expect(gameserversErrorText(new StepUpCanceledError())).not.toContain('(');
   });
 });
+

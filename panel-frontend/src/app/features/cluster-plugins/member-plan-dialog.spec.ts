@@ -466,4 +466,243 @@ describe('MemberPlanDialog', () => {
     ref.backdropClick.next(new MouseEvent('click'));
     expect(ref.close).toHaveBeenCalledWith(undefined);
   });
+
+  it('shows loading skeleton while servers load and error when listServers fails', async () => {
+    let resolveServers!: (v: { servers: typeof SERVERS }) => void;
+    const loadingTransport = createRouterTransport((router) => {
+      router.service(ServerService, {
+        listServers: () =>
+          new Promise<{ servers: typeof SERVERS }>((resolve) => {
+            resolveServers = resolve;
+          }),
+      });
+    });
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: CONNECT_TRANSPORT, useValue: loadingTransport },
+        {
+          provide: DIALOG_DATA,
+          useValue: { clusterId: 'c1', clusterName: 'pve-prod', operation: 'join', members: MEMBERS, isAdmin: false },
+        },
+        {
+          provide: DialogRef,
+          useValue: { close: vi.fn(), disableClose: false, keydownEvents: new Subject(), backdropClick: new Subject() },
+        },
+        { provide: ZToast, useValue: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } },
+        { provide: ZDialog, useValue: { open: vi.fn(), confirm: vi.fn(() => of(true)) } },
+      ],
+    });
+    const loadingFixture = TestBed.createComponent(MemberPlanDialog);
+    loadingFixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 0));
+    loadingFixture.detectChanges();
+    expect(loadingFixture.nativeElement.querySelector(`[aria-label="${P.laedt}"]`)).not.toBeNull();
+    resolveServers({ servers: SERVERS });
+    await settle(loadingFixture);
+    expect(loadingFixture.nativeElement.querySelectorAll('[data-testid="plan-candidate"]')).toHaveLength(3);
+
+    TestBed.resetTestingModule();
+    const errorTransport = createRouterTransport((router) => {
+      router.service(ServerService, {
+        listServers: () => {
+          throw new ConnectError('servers down', Code.Unavailable);
+        },
+      });
+    });
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: CONNECT_TRANSPORT, useValue: errorTransport },
+        {
+          provide: DIALOG_DATA,
+          useValue: { clusterId: 'c1', clusterName: 'pve-prod', operation: 'join', members: MEMBERS, isAdmin: false },
+        },
+        {
+          provide: DialogRef,
+          useValue: { close: vi.fn(), disableClose: false, keydownEvents: new Subject(), backdropClick: new Subject() },
+        },
+        { provide: ZToast, useValue: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } },
+        { provide: ZDialog, useValue: { open: vi.fn(), confirm: vi.fn(() => of(true)) } },
+      ],
+    });
+    const errorFixture = TestBed.createComponent(MemberPlanDialog);
+    await settle(errorFixture);
+    expect(errorFixture.nativeElement.querySelector('[role="alert"]')?.textContent).toContain(P.ladeFehler);
+  });
+
+  it('shows empty candidate messages for join when all servers are members and for remove without members', async () => {
+    const allMembers = SERVERS.map((s) => ({ serverId: s.id, serverName: s.name }));
+    const join = await setup({ operation: 'join', members: allMembers });
+    expect(join.testId('plan-no-candidates')?.textContent).toContain(P.keineServer);
+
+    TestBed.resetTestingModule();
+    const remove = await setup({ operation: 'remove', members: [] });
+    expect(remove.testId('plan-no-candidates')?.textContent).toContain(P.keineMitglieder);
+  });
+
+  it('falls back to serverId for unnamed remove members and unchecks only visible items', async () => {
+    const remove = await setup({ operation: 'remove', members: [{ serverId: 'srv-9', serverName: '' }] });
+    expect(remove.candidates()[0]).toContain('srv-9');
+
+    TestBed.resetTestingModule();
+    const join = await setup();
+    await join.check('node-05');
+    const selectAll = join.el.querySelector<HTMLInputElement>('.picker > z-checkbox input[type="checkbox"]')!;
+    expect(selectAll.indeterminate).toBe(true);
+
+    await join.filter('env=prod');
+    selectAll.click(); // check node-04
+    await settle(join.fixture);
+    expect(join.el.textContent).toContain(P.ausgewaehlt(2));
+    selectAll.click(); // uncheck node-04 only, node-05 stays selected
+    await settle(join.fixture);
+    expect(join.el.textContent).toContain(P.ausgewaehlt(1));
+    expect(join.testId('plan-hidden-selected')?.textContent).toContain(P.filterAusgeblendet(1));
+  });
+
+  it('renders a plan with zero steps and no actions disclosure', async () => {
+    const { el, check, submitForm, testId } = await setup(
+      {},
+      { plan: pveJoinPlan({ steps: [], warnings: [] }) },
+    );
+    await check('node-04');
+    await submitForm();
+    expect(testId('plan-view')?.textContent).toContain(P.keineSchritte);
+    expect(testId('plan-warnings')).toBeNull();
+    expect(el.querySelector('z-disclosure')).toBeNull();
+  });
+
+  it('back clears previous execution error, password, and confirmation name', async () => {
+    const { el, fixture, check, fill, submitForm, testId } = await setup(
+      {},
+      { executeFail: new ConnectError('already queued', Code.FailedPrecondition) },
+    );
+    await check('node-04');
+    await submitForm();
+    await fill('input[type="password"]', 'pw');
+    await submitForm();
+    expect(testId('plan-error')).not.toBeNull();
+    buttonByText(el, P.zurueck).click();
+    await settle(fixture);
+    expect(testId('plan-error')).toBeNull();
+    await submitForm();
+    expect(el.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe('');
+  });
+
+  it('marks a plan as destructive-stale when the panel rejects an operator with PermissionDenied', async () => {
+    const { check, submitForm, testId } = await setup(
+      { operation: 'remove', isAdmin: false },
+      {
+        plan: pveRemovePlan({ destructive: false }),
+        executeFail: new ConnectError('a destructive plan requires the role admin', Code.PermissionDenied),
+      },
+    );
+    await check('node-03');
+    await submitForm();
+    await submitForm();
+    expect(testId('plan-stale')?.textContent).toContain(P.veraltet.destructive);
+    expect((testId('plan-execute') as HTMLButtonElement).disabled).toBe(true);
+    expect(testId('plan-replan')).not.toBeNull();
+  });
+
+  it('runs real StepUp MFA retry and suppresses error/toast when canceled', async () => {
+    const runReal = async (stepUpResult: boolean | undefined) => {
+      let execCalls = 0;
+      const transport = createRouterTransport((router) => {
+        router.service(ServerService, { listServers: () => ({ servers: SERVERS }) });
+        router.service(ClusterPluginService, {
+          planMembers: () => ({ plan: pveRemovePlan() }),
+          executePlan: () => {
+            execCalls++;
+            if (execCalls === 1) {
+              throw new ConnectError('fresh second factor required', Code.PermissionDenied);
+            }
+            return { jobId: 'job-mfa', plan: pveRemovePlan(), auditId: 'a-mfa' };
+          },
+        });
+        router.service(UpdateService, {
+          getJob: (req) => ({ job: testJob({ id: req.jobId, kind: 'clusterplugins.plan', state: JobState.RUNNING }) }),
+          async *watchJob(_req, ctx) {
+            await new Promise((resolve) => ctx.signal.addEventListener('abort', resolve));
+            yield* [];
+          },
+        });
+      });
+      const toast = { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() };
+      const zDialog = { open: vi.fn(() => ({ closed: of(stepUpResult) })) };
+      const ref = { close: vi.fn(), disableClose: false, keydownEvents: new Subject(), backdropClick: new Subject() };
+      TestBed.configureTestingModule({
+        providers: [
+          provideRouter([]),
+          { provide: CONNECT_TRANSPORT, useValue: transport },
+          {
+            provide: DIALOG_DATA,
+            useValue: { clusterId: 'c1', clusterName: 'pve-prod', operation: 'remove', members: MEMBERS, isAdmin: true },
+          },
+          { provide: DialogRef, useValue: ref },
+          { provide: ZToast, useValue: toast },
+          { provide: ZDialog, useValue: zDialog },
+        ],
+      });
+      const fixture = TestBed.createComponent(MemberPlanDialog);
+      await settle(fixture);
+      const el = fixture.nativeElement as HTMLElement;
+      const row = [...el.querySelectorAll('[data-testid="plan-candidate"]')].find((r) => label(r).includes('node-03'))!;
+      row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+      await settle(fixture);
+      el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+      await settle(fixture, 6);
+      typeInto(el.querySelector<HTMLInputElement>('input[id$="-confirm"]')!, 'pve-prod');
+      await settle(fixture);
+      el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+      await settle(fixture, 10);
+      return { el, toast, zDialog, execCalls };
+    };
+
+    const ok = await runReal(true);
+    expect(ok.zDialog.open).toHaveBeenCalled();
+    expect(ok.execCalls).toBe(2);
+    expect(ok.toast.success).toHaveBeenCalledWith(P.gestartet);
+    expect(ok.el.querySelector('[data-testid="job-progress"]')).not.toBeNull();
+
+    TestBed.resetTestingModule();
+    const canceled = await runReal(undefined);
+    expect(canceled.zDialog.open).toHaveBeenCalled();
+    expect(canceled.execCalls).toBe(1);
+    expect(canceled.toast.success).not.toHaveBeenCalled();
+    expect(canceled.toast.error).not.toHaveBeenCalled();
+    expect(canceled.el.querySelector('[data-testid="plan-error"]')).toBeNull();
+    expect(canceled.el.querySelector('[data-testid="job-progress"]')).toBeNull();
+  });
+
+  it('ignores modified Escape presses and blocks closing while createPlan is running', async () => {
+    const { ref, check, submitForm, fixture } = await setup();
+    ref.keydownEvents.next(new KeyboardEvent('keydown', { key: 'Escape', ctrlKey: true }));
+    ref.keydownEvents.next(new KeyboardEvent('keydown', { key: 'Escape', shiftKey: true }));
+    expect(ref.close).not.toHaveBeenCalled();
+
+    let release!: (plan: PluginPlan) => void;
+    const api = TestBed.inject(ClusterPluginsApi);
+    const spy = vi.spyOn(api, 'planMembers').mockImplementation(
+      () =>
+        new Promise<PluginPlan>((resolve) => {
+          release = resolve;
+        }),
+    );
+    await check('node-04');
+    await submitForm();
+    // Second submit while busy is ignored.
+    await submitForm();
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    ref.keydownEvents.next(new KeyboardEvent('keydown', { key: 'Escape' }));
+    ref.backdropClick.next(new MouseEvent('click'));
+    expect(ref.close).not.toHaveBeenCalled();
+
+    release(pveJoinPlan());
+    await settle(fixture, 6);
+    ref.keydownEvents.next(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(ref.close).toHaveBeenCalledWith(undefined);
+  });
 });

@@ -59,6 +59,8 @@ export class DeleteStackDialog {
 
   protected confirm(event: Event): void {
     event.preventDefault();
-    void submit(this.deleteForm, async () => this.ref.close(this.model().confirmName));
+    void submit(this.deleteForm, async () => {
+      this.ref.close(this.model().confirmName);
+    });
   }
 }

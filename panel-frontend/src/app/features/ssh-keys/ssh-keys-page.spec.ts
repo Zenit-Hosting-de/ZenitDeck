@@ -5,7 +5,7 @@ import { timestampFromDate } from '@bufbuild/protobuf/wkt';
 import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
-import { SSHKeyLibraryService } from '../../../gen/zenitdeck/api/v1/accounts_pb';
+import { SSHKeyLibraryService, type SSHKey, type SSHKeyAssignment } from '../../../gen/zenitdeck/api/v1/accounts_pb';
 import { Role, UserSchema } from '../../../gen/zenitdeck/api/v1/auth_pb';
 import {
   LogicalClusterSchema,
@@ -15,12 +15,15 @@ import { ServerSchema, ServerService } from '../../../gen/zenitdeck/api/v1/serve
 import { JobEventKind, JobState, UpdateService } from '../../../gen/zenitdeck/api/v1/updates_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
 import { SessionStore } from '../../core/auth/session-store';
+import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { StepUpDialog } from '../../shared/step-up/step-up-dialog';
+import { accountPermissions } from '../accounts/accounts-permissions';
 import { testEvent, testJob } from '../updates/testing';
 import { AssignDialog, type AssignDialogData } from './assign-dialog';
 import { fromTargetMessage, type AssignParams, type CreateKeyParams } from './ssh-keys-api';
 import { KeyDialog } from './key-dialog';
 import { SshKeysPage } from './ssh-keys-page';
+import { DEFAULT_SSH_KEYS_SETTINGS, SSH_KEYS_SETTINGS } from './ssh-keys-settings';
 import { testAssignment, testKey } from './testing';
 import { TEXTE } from '../../i18n/texte';
 
@@ -37,19 +40,35 @@ interface Setup {
   assignParams?: AssignParams;
   confirm?: boolean;
   autoSync?: boolean;
-  stepUp?: boolean;
+  stepUp?: boolean | undefined;
+  stepUpOverride?: { run: ReturnType<typeof vi.fn> };
+  keys?: SSHKey[];
+  assignments?: SSHKeyAssignment[];
+  keysErrors?: ConnectError[];
+  assignmentsErrors?: ConnectError[];
   createErrors?: ConnectError[];
   deleteErrors?: ConnectError[];
+  deleteJobIds?: string[];
   assignErrors?: ConnectError[];
   unassignErrors?: ConnectError[];
+  syncErrors?: ConnectError[];
+  servers?: { id: string; name: string }[];
+  clusters?: { id: string; name: string }[];
+  serversError?: ConnectError;
+  clustersError?: ConnectError;
+  refreshMs?: number;
+  skipSettle?: boolean;
 }
 
 async function setup(options: Setup = {}) {
   const calls: Record<string, unknown>[] = [];
+  const keysErrors = [...(options.keysErrors ?? [])];
+  const assignmentsErrors = [...(options.assignmentsErrors ?? [])];
   const createErrors = [...(options.createErrors ?? [])];
   const deleteErrors = [...(options.deleteErrors ?? [])];
   const assignErrors = [...(options.assignErrors ?? [])];
   const unassignErrors = [...(options.unassignErrors ?? [])];
+  const syncErrors = [...(options.syncErrors ?? [])];
   const toast = { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() };
   const dialog = {
     confirm: vi.fn(() => of(options.confirm ?? true)),
@@ -72,6 +91,13 @@ async function setup(options: Setup = {}) {
     router.service(SSHKeyLibraryService, {
       listKeys: (req) => {
         calls.push({ listKeys: req.includeExpired });
+        const err = keysErrors.shift();
+        if (err) {
+          throw err;
+        }
+        if (options.keys) {
+          return { keys: options.keys };
+        }
         const keys = [
           testKey({ id: 'key-1', name: 'ada-laptop', assignmentCount: 2 }),
           testKey({
@@ -92,8 +118,12 @@ async function setup(options: Setup = {}) {
       },
       listAssignments: (req) => {
         calls.push({ listAssignments: req.keyId });
+        const err = assignmentsErrors.shift();
+        if (err) {
+          throw err;
+        }
         return {
-          assignments: [
+          assignments: options.assignments ?? [
             testAssignment(),
             testAssignment({ targetName: 'prod', unixUser: 'ops' }, { kind: 'cluster', id: 'c1' }),
           ],
@@ -113,7 +143,7 @@ async function setup(options: Setup = {}) {
         if (err) {
           throw err;
         }
-        return { jobIds: ['job-d'] };
+        return { jobIds: options.deleteJobIds ?? ['job-d'] };
       },
       assignKey: (req) => {
         calls.push({
@@ -141,16 +171,36 @@ async function setup(options: Setup = {}) {
       },
       sync: (req) => {
         calls.push({ sync: fromTargetMessage(req.target), users: req.unixUsers });
+        const err = syncErrors.shift();
+        if (err) {
+          throw err;
+        }
         return { jobId: 'job-s' };
       },
     });
     router.service(ServerService, {
-      listServers: () => ({ servers: [create(ServerSchema, { id: 'srv-1', name: 'web-01' })] }),
+      listServers: () => {
+        if (options.serversError) {
+          throw options.serversError;
+        }
+        return {
+          servers: (options.servers ?? [{ id: 'srv-1', name: 'web-01' }]).map((s) =>
+            create(ServerSchema, s),
+          ),
+        };
+      },
     });
     router.service(LogicalClusterService, {
-      listClusters: () => ({
-        clusters: [create(LogicalClusterSchema, { id: 'c1', name: 'prod' })],
-      }),
+      listClusters: () => {
+        if (options.clustersError) {
+          throw options.clustersError;
+        }
+        return {
+          clusters: (options.clusters ?? [{ id: 'c1', name: 'prod' }]).map((c) =>
+            create(LogicalClusterSchema, c),
+          ),
+        };
+      },
     });
     router.service(UpdateService, {
       getJob: (req) => ({ job: testJob({ id: req.jobId, kind: 'accounts.ssh_keys.sync' }) }),
@@ -172,13 +222,20 @@ async function setup(options: Setup = {}) {
       { provide: CONNECT_TRANSPORT, useValue: transport },
       { provide: ZToast, useValue: toast },
       { provide: ZDialog, useValue: dialog },
+      {
+        provide: SSH_KEYS_SETTINGS,
+        useValue: { ...DEFAULT_SSH_KEYS_SETTINGS, refreshMs: options.refreshMs ?? 0 },
+      },
+      ...(options.stepUpOverride ? [{ provide: StepUp, useValue: options.stepUpOverride }] : []),
     ],
   });
   TestBed.inject(SessionStore).set(
     create(UserSchema, { id: 'u1', username: 'ada', role: options.role ?? Role.ADMIN }),
   );
   const fixture = TestBed.createComponent(SshKeysPage);
-  await settle(fixture);
+  if (!options.skipSettle) {
+    await settle(fixture);
+  }
   return { fixture, el: fixture.nativeElement as HTMLElement, calls, toast, dialog };
 }
 
@@ -223,12 +280,36 @@ describe('SshKeysPage', () => {
     expect(el.querySelector<HTMLSelectElement>('#assignment-key-filter')!.value).toBe('key-1');
   });
 
-  it('hides all write actions for the readonly role', async () => {
-    const { el } = await setup({ role: Role.READONLY });
+  it.each([
+    { name: 'READONLY', role: Role.READONLY },
+    { name: 'OPERATOR', role: Role.OPERATOR },
+    { name: 'UNSPECIFIED', role: Role.UNSPECIFIED },
+  ])('restricts manageKeys and hides all mutating actions for role $name', async ({ role }) => {
+    expect(accountPermissions(role).manageKeys).toBe(false);
+    const { el } = await setup({ role });
     expect(el.querySelector('[data-testid="action-add-key"]')).toBeNull();
     expect(el.querySelector('[data-testid="action-assign"]')).toBeNull();
+    expect(byLabel(el, T.aktionZuweisen('ada-laptop'))).toBeNull();
     expect(byLabel(el, T.aktionLoeschen('ada-laptop'))).toBeNull();
     expect(byLabel(el, T.aktionAbgleichen('web-01', 'deploy'))).toBeNull();
+    expect(byLabel(el, T.aktionAbgleichen('prod', 'ops'))).toBeNull();
+    expect(byLabel(el, T.aktionEntfernen('ada-laptop', 'web-01'))).toBeNull();
+  });
+
+  it('shows all mutating actions only for Role.ADMIN and hides assign for expired keys', async () => {
+    expect(accountPermissions(Role.ADMIN).manageKeys).toBe(true);
+    const { fixture, el } = await setup({ role: Role.ADMIN });
+    expect(el.querySelector('[data-testid="action-add-key"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="action-assign"]')).not.toBeNull();
+    expect(byLabel(el, T.aktionZuweisen('ada-laptop'))).not.toBeNull();
+    expect(byLabel(el, T.aktionLoeschen('ada-laptop'))).not.toBeNull();
+    expect(byLabel(el, T.aktionAbgleichen('web-01', 'deploy'))).not.toBeNull();
+    expect(byLabel(el, T.aktionEntfernen('ada-laptop', 'web-01'))).not.toBeNull();
+
+    el.querySelector<HTMLInputElement>('z-toggle input')!.click();
+    await settle(fixture);
+    expect(byLabel(el, T.aktionZuweisen('old'))).toBeNull();
+    expect(byLabel(el, T.aktionLoeschen('old'))).not.toBeNull();
   });
 
   it('adds a key', async () => {
@@ -342,6 +423,12 @@ describe('SshKeysPage', () => {
       trigger: (el: HTMLElement) => byLabel(el, T.aktionEntfernen('ada-laptop', 'web-01'))!.click(),
       callKey: 'unassign',
     },
+    {
+      name: 'sync',
+      setupOpts: { syncErrors: [FRESH] },
+      trigger: (el: HTMLElement) => byLabel(el, T.aktionAbgleichen('prod', 'ops'))!.click(),
+      callKey: 'sync',
+    },
   ])('$name prompts Step-Up and suppresses red error toast on cancel', async ({ setupOpts, trigger, callKey }) => {
     const retried = await setup({ ...setupOpts, stepUp: true });
     trigger(retried.el);
@@ -358,5 +445,225 @@ describe('SshKeysPage', () => {
     expect(canceled.dialog.open).toHaveBeenCalledWith(StepUpDialog);
     expect(canceled.calls.filter((c) => callKey in c)).toHaveLength(1);
     expect(canceled.toast.error).not.toHaveBeenCalled();
+    expect(canceled.el.querySelector('[data-testid="job-progress"]')).toBeNull();
+    expect(
+      (canceled.fixture.componentInstance as unknown as { busy(): string | undefined }).busy(),
+    ).toBeUndefined();
+  });
+
+  it('wraps sync() in stepUp.run, handles direct StepUpCanceledError, and reports non-MFA sync errors', async () => {
+    const stepUpOverride = { run: vi.fn().mockRejectedValue(new StepUpCanceledError()) };
+    const canceled = await setup({ stepUpOverride });
+    byLabel(canceled.el, T.aktionAbgleichen('prod', 'ops'))!.click();
+    await settle(canceled.fixture);
+    expect(stepUpOverride.run).toHaveBeenCalledTimes(1);
+    expect(canceled.calls.some((c) => 'sync' in c)).toBe(false);
+    expect(canceled.toast.error).not.toHaveBeenCalled();
+    expect(canceled.el.querySelector('[data-testid="job-progress"]')).toBeNull();
+
+    TestBed.resetTestingModule();
+
+    const failed = await setup({
+      syncErrors: [new ConnectError('agent offline', Code.Unavailable)],
+    });
+    byLabel(failed.el, T.aktionAbgleichen('prod', 'ops'))!.click();
+    await settle(failed.fixture);
+    expect(failed.toast.error).toHaveBeenCalledWith(TEXTE.accounts.fehler.offline, {
+      title: T.abgleichFehler,
+    });
+    expect(failed.el.querySelector('[data-testid="job-progress"]')).toBeNull();
+  });
+
+  it('clears keyFilter when deleting the filtered key and handles empty jobIds', async () => {
+    const { fixture, el, calls, toast } = await setup({ deleteJobIds: [] });
+    byLabel(el, T.aktionZuweisungen('ada-laptop'))!.click();
+    await settle(fixture);
+    expect(el.querySelector<HTMLSelectElement>('#assignment-key-filter')!.value).toBe('key-1');
+
+    byLabel(el, T.aktionLoeschen('ada-laptop'))!.click();
+    await settle(fixture);
+    expect(calls).toContainEqual({ deleteKey: 'key-1' });
+    expect(toast.success).toHaveBeenCalledWith(T.geloescht('ada-laptop'));
+    expect(el.querySelector<HTMLSelectElement>('#assignment-key-filter')!.value).toBe('');
+    expect(el.querySelector('[data-testid="job-progress"]')).toBeNull();
+  });
+
+  it('ignores canceled addKey, assign, and unassign flows', async () => {
+    const { fixture, el, calls } = await setup({ confirm: false });
+    el.querySelector<HTMLButtonElement>('[data-testid="action-add-key"]')!.click();
+    await settle(fixture);
+    el.querySelector<HTMLButtonElement>('[data-testid="action-assign"]')!.click();
+    await settle(fixture);
+    byLabel(el, T.aktionEntfernen('ada-laptop', 'web-01'))!.click();
+    await settle(fixture);
+    expect(calls.some((c) => 'createKey' in c)).toBe(false);
+    expect(calls.some((c) => 'assign' in c)).toBe(false);
+    expect(calls.some((c) => 'unassign' in c)).toBe(false);
+  });
+
+  it('sorts target options alphabetically and passes undefined when target lookups fail', async () => {
+    const sorted = await setup({
+      servers: [
+        { id: 'srv-2', name: 'zeta' },
+        { id: 'srv-1', name: 'alpha' },
+      ],
+      clusters: [
+        { id: 'c2', name: 'staging' },
+        { id: 'c1', name: 'prod' },
+      ],
+    });
+    sorted.el.querySelector<HTMLButtonElement>('[data-testid="action-assign"]')!.click();
+    await settle(sorted.fixture);
+    const okData = (
+      sorted.calls.find((c) => c['dialog'] === AssignDialog) as { data: AssignDialogData }
+    ).data;
+    expect(okData.servers?.map((s) => s.name)).toEqual(['alpha', 'zeta']);
+    expect(okData.clusters?.map((c) => c.name)).toEqual(['prod', 'staging']);
+
+    TestBed.resetTestingModule();
+
+    const failed = await setup({
+      serversError: new ConnectError('servers down', Code.Unavailable),
+      clustersError: new ConnectError('clusters down', Code.Unavailable),
+    });
+    failed.el.querySelector<HTMLButtonElement>('[data-testid="action-assign"]')!.click();
+    await settle(failed.fixture);
+    const errData = (
+      failed.calls.find((c) => c['dialog'] === AssignDialog) as { data: AssignDialogData }
+    ).data;
+    expect(errData.servers).toBeUndefined();
+    expect(errData.clusters).toBeUndefined();
+  });
+
+  it('reports detailed errors for createKey/assignKey and standard errors for deleteKey/unassignKey', async () => {
+    const { fixture, el, toast } = await setup({
+      keyParams: { name: 'bad', ownerUserId: 'u1', publicKey: 'ssh-ed25519 X', comment: '' },
+      assignParams: { keyId: 'key-1', target: { kind: 'server', id: 'srv-1' }, unixUser: 'root' },
+      createErrors: [new ConnectError('weak rsa key', Code.InvalidArgument)],
+      assignErrors: [new ConnectError('assignment exists', Code.AlreadyExists)],
+      deleteErrors: [new ConnectError('permission denied', Code.PermissionDenied)],
+      unassignErrors: [new ConnectError('not found', Code.NotFound)],
+    });
+
+    el.querySelector<HTMLButtonElement>('[data-testid="action-add-key"]')!.click();
+    await settle(fixture);
+    expect(toast.error).toHaveBeenCalledWith(
+      `${TEXTE.accounts.fehler.ungueltig} (weak rsa key)`,
+      { title: T.anlegenFehler },
+    );
+
+    el.querySelector<HTMLButtonElement>('[data-testid="action-assign"]')!.click();
+    await settle(fixture);
+    expect(toast.error).toHaveBeenCalledWith(
+      `${TEXTE.accounts.fehler.existiert} (assignment exists)`,
+      { title: T.zuweisenFehler },
+    );
+
+    byLabel(el, T.aktionLoeschen('ada-laptop'))!.click();
+    await settle(fixture);
+    expect(toast.error).toHaveBeenCalledWith(TEXTE.accounts.fehler.keineBerechtigung, {
+      title: T.loeschenFehler,
+    });
+
+    byLabel(el, T.aktionEntfernen('ada-laptop', 'web-01'))!.click();
+    await settle(fixture);
+    expect(toast.error).toHaveBeenCalledWith(TEXTE.accounts.fehler.nichtGefunden, {
+      title: T.entfernenFehler,
+    });
+  });
+
+  it('renders empty states, expired assignment badge, and gates empty-state add button to admins', async () => {
+    const adminEmpty = await setup({ role: Role.ADMIN, keys: [], assignments: [] });
+    expect(adminEmpty.el.textContent).toContain(T.leerTitel);
+    expect(adminEmpty.el.textContent).toContain(T.zuweisungenLeerTitel);
+    expect(adminEmpty.el.querySelector('[data-testid="action-assign"]')).toBeNull();
+    expect(adminEmpty.el.querySelector('z-empty-state button')).not.toBeNull();
+
+    TestBed.resetTestingModule();
+
+    const operatorEmpty = await setup({ role: Role.OPERATOR, keys: [], assignments: [] });
+    expect(operatorEmpty.el.querySelector('z-empty-state button')).toBeNull();
+
+    TestBed.resetTestingModule();
+
+    const expiredAssign = await setup({
+      assignments: [testAssignment({ keyExpired: true })],
+    });
+    expect(expiredAssign.el.textContent).toContain(T.schluesselAbgelaufen);
+  });
+
+  it('shows load error alerts for keys and assignments and retries on click', async () => {
+    const { fixture, el, calls } = await setup({
+      keysErrors: [new ConnectError('keys offline', Code.Unavailable)],
+      assignmentsErrors: [new ConnectError('assign offline', Code.Unavailable)],
+    });
+    expect(el.querySelector('[data-testid="keys-error"]')?.textContent).toContain(
+      TEXTE.accounts.fehler.offline,
+    );
+    expect(el.textContent).toContain(T.zuweisungenFehler);
+
+    const retry = [...el.querySelectorAll<HTMLButtonElement>('z-alert button')].find(
+      (b) => b.textContent?.trim() === T.erneutLaden,
+    )!;
+    retry.click();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="keys-error"]')).toBeNull();
+    expect(calls.filter((c) => 'listKeys' in c)).toHaveLength(2);
+    expect(calls.filter((c) => 'listAssignments' in c)).toHaveLength(2);
+  });
+
+  it('filters assignments via select dropdown and reloads on jobFinished', async () => {
+    const { fixture, el, calls } = await setup();
+    const select = el.querySelector<HTMLSelectElement>('#assignment-key-filter')!;
+    select.value = 'key-2';
+    select.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    expect(calls).toContainEqual({ listAssignments: 'key-2' });
+
+    const beforeKeys = calls.filter((c) => 'listKeys' in c).length;
+    (fixture.componentInstance as unknown as { jobFinished(): void }).jobFinished();
+    await settle(fixture);
+    expect(calls.filter((c) => 'listKeys' in c).length).toBeGreaterThan(beforeKeys);
+  });
+
+  it('pauses visibility polling when hidden, catches up when visible, and stops on destroy', async () => {
+    const originalVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    let state: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => state,
+    });
+    vi.useFakeTimers();
+    try {
+      const { fixture, calls } = await setup({ refreshMs: 30_000, skipSettle: true });
+      fixture.detectChanges();
+      await vi.advanceTimersByTimeAsync(10);
+      const listKeysCount = () => calls.filter((c) => 'listKeys' in c).length;
+      expect(listKeysCount()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(listKeysCount()).toBe(2);
+
+      state = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(listKeysCount()).toBe(2);
+
+      state = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(listKeysCount()).toBe(3);
+
+      fixture.destroy();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(listKeysCount()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+      if (originalVisibility) {
+        Object.defineProperty(document, 'visibilityState', originalVisibility);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+    }
   });
 });

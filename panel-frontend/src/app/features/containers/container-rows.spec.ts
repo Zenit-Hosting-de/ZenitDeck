@@ -1,16 +1,23 @@
 import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
-import { ContainerPortSchema } from '../../../gen/zenitdeck/api/v1/containers_pb';
+import {
+  ContainerNetworkSchema,
+  ContainerPortSchema,
+  ContainerVolumeSchema,
+} from '../../../gen/zenitdeck/api/v1/containers_pb';
 import {
   filterContainerRows,
   formatPorts,
   opsFor,
   parseCommand,
+  replaceContainer,
   shortId,
   sortContainerRows,
   stateView,
   toContainerRows,
   toImageRows,
+  toNetworkRows,
+  toVolumeRows,
   validImageRef,
   type ContainerOp,
 } from './container-rows';
@@ -166,4 +173,76 @@ describe('validImageRef', () => {
   for (const [ref, ok] of cases) {
     it(JSON.stringify(ref), () => expect(validImageRef(ref, re, p.imageRefMaxLength)).toBe(ok));
   }
+});
+
+describe('volumes, networks, and container helpers', () => {
+  it('converts and sorts volume rows with unknown size/refCount fallbacks', () => {
+    const rows = toVolumeRows(
+      [
+        create(ContainerVolumeSchema, { name: 'zeta', driver: 'local', sizeBytes: 1024n, refCount: 2 }),
+        create(ContainerVolumeSchema, { name: 'alpha', driver: 'local', sizeBytes: -1n, refCount: -1 }),
+      ],
+      NOW,
+      'de-DE',
+    );
+    expect(rows.map((r) => r.name)).toEqual(['alpha', 'zeta']);
+    expect(rows[0].size).toBe('–');
+    expect(rows[0].refs).toBe('–');
+    expect(rows[0].created).toBe('');
+    expect(rows[1].refs).toBe('2');
+  });
+
+  it('converts and sorts network rows with empty subnet and negative container count fallbacks', () => {
+    const rows = toNetworkRows([
+      create(ContainerNetworkSchema, {
+        id: 'n2',
+        name: 'pub',
+        driver: 'bridge',
+        scope: 'local',
+        subnets: ['10.0.0.0/24', 'fd00::/64'],
+        containers: 4,
+        internal: false,
+      }),
+      create(ContainerNetworkSchema, {
+        id: 'n1',
+        name: 'back',
+        driver: 'bridge',
+        scope: 'local',
+        subnets: [],
+        containers: -1,
+        internal: true,
+      }),
+    ]);
+    expect(rows.map((r) => r.name)).toEqual(['back', 'pub']);
+    expect(rows[0].subnets).toBe('–');
+    expect(rows[0].containers).toBe('–');
+    expect(rows[0].internal).toBe(true);
+    expect(rows[1].subnets).toBe('10.0.0.0/24, fd00::/64');
+  });
+
+  it('replaces a container in place while keeping list order', () => {
+    const a = testContainer({ id: 'a', name: 'first', state: 'running' });
+    const b = testContainer({ id: 'b', name: 'second', state: 'exited' });
+    const updated = testContainer({ id: 'a', name: 'first', state: 'exited' });
+    expect(replaceContainer([a, b], updated)).toEqual([updated, b]);
+  });
+
+  it('handles empty container name, empty ports, missing createdAt, and created sorting', () => {
+    const rows = toContainerRows(
+      [
+        testContainer({ id: '0123456789abcdef', name: '', ports: [], createdAt: undefined }),
+        testContainer({ id: 'fedcba9876543210', name: 'newer', ports: [port(80, 0, '', '')] }),
+      ],
+      NOW,
+      'de-DE',
+    );
+    expect(rows[0].name).toBe('0123456789ab');
+    expect(rows[0].ports).toBe('–');
+    expect(rows[0].createdText).toBe('');
+    expect(rows[1].ports).toBe('80/tcp');
+    expect(sortContainerRows(rows, { key: 'created', direction: 'desc' }).map((r) => r.name)).toEqual([
+      'newer',
+      '0123456789ab',
+    ]);
+  });
 });
