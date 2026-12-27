@@ -24,8 +24,8 @@
         data-testid="containers-policy"
         >{{ T.runtime.deaktiviertText }}</z-alert
       >
-    } @else if (runtime.hasValue()) {
-      @if (!runtime.value().connected) {
+    } @else if (runtimeState(); as rt) {
+      @if (!rt.connected) {
         <z-alert status="warning" icon="cloud_off" [title]="T.runtime.offlineTitel">{{
           T.runtime.offlineText
         }}</z-alert>
@@ -121,7 +121,7 @@
                   </tbody>
                 </table>
               </z-table-container>
-            } @else if (containers.hasValue() && rows().length === 0) {
+            } @else if (containersLoaded() && rows().length === 0) {
               @if (search().trim() !== '') {
                 <z-empty-state [title]="T.keinTrefferTitel">
                   {{ T.keinTrefferText }}

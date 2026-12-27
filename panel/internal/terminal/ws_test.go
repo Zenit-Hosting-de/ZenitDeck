@@ -638,3 +638,37 @@ func TestWSSessionRecheck(t *testing.T) {
 		})
 	}
 }
+
+func TestWSShutdownWaitGroupRace(t *testing.T) {
+	for range 20 {
+		e := newWSEnv(t, nil)
+		const reqs = 5
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for range reqs {
+			ticket := e.issue(e.admin, "admin-session", "127.0.0.1")
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				c, _, err := e.dial(ticket, "admin-session", testOrigin)
+				if err == nil {
+					_ = c.CloseNow()
+				}
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = e.h.Shutdown(ctx)
+		}()
+		close(start)
+		wg.Wait()
+		if got := e.h.Active(); got != 0 {
+			t.Fatalf("active sessions after shutdown = %d, want 0", got)
+		}
+	}
+}

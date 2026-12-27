@@ -57,13 +57,13 @@ chmod 755 "$work"
 cleanup() {
 	local rc=$?
 	if [ -n "${KEEP:-}" ]; then
-		echo "KEEP=1: containers ${hosts[*]} $panel $db, network $net and $work are kept" >&2
-		exit "$rc"
+		echo "KEEP=1: containers ${hosts[*]:-} $panel $db, network $net and $work are kept" >&2
+		return "$rc"
 	fi
-	docker rm -f "${hosts[@]}" "$panel" "$db" >/dev/null 2>&1 || true
+	docker rm -f ${hosts[@]+"${hosts[@]}"} "$panel" "$db" >/dev/null 2>&1 || true
 	docker network rm "$net" >/dev/null 2>&1 || true
-	rm -rf -- "$work"
-	exit "$rc"
+	rm -rf -- "$work" || true
+	return "$rc"
 }
 trap cleanup EXIT
 
@@ -131,17 +131,19 @@ chmod 600 "$zd/cli.json"
 log "network $net, database, panel on 127.0.0.1:$port"
 docker network create "$net" >/dev/null
 dbpw=$(openssl rand -hex 16)
-docker run -d --name "$db" --network "$net" --network-alias db -e POSTGRES_PASSWORD="$dbpw" -e POSTGRES_DB=zenitdeck \
+POSTGRES_PASSWORD="$dbpw" docker run -d --name "$db" --network "$net" --network-alias db -e POSTGRES_PASSWORD -e POSTGRES_DB=zenitdeck \
 	timescale/timescaledb:2.17.2-pg16 >/dev/null
 for _ in $(seq 1 60); do
 	docker exec "$db" pg_isready -U postgres -d zenitdeck -h 127.0.0.1 >/dev/null 2>&1 && break
 	sleep 1
 done
 master=$("$dist/zenitdeck-panel" gen-master-key)
-docker run -d --name "$panel" --network "$net" --network-alias "$host" -p "127.0.0.1:$port:$port" \
+ZENITDECK_DATABASE_URL="postgres://postgres:$dbpw@db:5432/zenitdeck?sslmode=disable" \
+	ZENITDECK_MASTER_KEY="$master" \
+	docker run -d --name "$panel" --network "$net" --network-alias "$host" -p "127.0.0.1:$port:$port" \
 	-v "$zd:/zd:ro" -v "$releases:/releases:ro" \
-	-e ZENITDECK_DATABASE_URL="postgres://postgres:$dbpw@db:5432/zenitdeck?sslmode=disable" \
-	-e ZENITDECK_MASTER_KEY="$master" \
+	-e ZENITDECK_DATABASE_URL \
+	-e ZENITDECK_MASTER_KEY \
 	-e ZENITDECK_PUBLIC_URL="https://$host:$port" -e ZENITDECK_HTTP_LISTEN=":$port" \
 	-e ZENITDECK_TLS_CERT_FILE=/zd/panel.pem -e ZENITDECK_TLS_KEY_FILE=/zd/panel.key \
 	-e ZENITDECK_AGENT_LISTEN=":$agent_port" -e ZENITDECK_AGENT_ENDPOINT="$host:$agent_port" \
@@ -152,15 +154,15 @@ docker run -d --name "$panel" --network "$net" --network-alias "$host" -p "127.0
 export ZD_URL=https://$host:$port ZD_CACERT=$pki/ca.pem ZD_RESOLVE=$host:$port:127.0.0.1
 export NO_PROXY=${NO_PROXY:+$NO_PROXY,}$host no_proxy=${no_proxy:+$no_proxy,}$host
 for _ in $(seq 1 90); do
-	curl -fsS --cacert "$ZD_CACERT" --resolve "$ZD_RESOLVE" "$ZD_URL/healthz" >/dev/null 2>&1 && break
+	curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsS --cacert "$ZD_CACERT" --resolve "$ZD_RESOLVE" "$ZD_URL/healthz" >/dev/null 2>&1 && break
 	sleep 1
 done
-curl -fsS --cacert "$ZD_CACERT" --resolve "$ZD_RESOLVE" "$ZD_URL/healthz" >/dev/null ||
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsS --cacert "$ZD_CACERT" --resolve "$ZD_RESOLVE" "$ZD_URL/healthz" >/dev/null ||
 	{ docker logs --tail 50 "$panel" >&2; fail "panel did not become healthy"; }
 
 ZD_PASSWORD="Su-Test-$(openssl rand -hex 12)"
 export ZD_USER=selfupdate-admin ZD_PASSWORD
-created=$(docker exec -e ZENITDECK_ADMIN_PASSWORD="$ZD_PASSWORD" "$panel" /zd/zenitdeck-panel admin create \
+created=$(ZENITDECK_ADMIN_PASSWORD="$ZD_PASSWORD" docker exec -e ZENITDECK_ADMIN_PASSWORD "$panel" /zd/zenitdeck-panel admin create \
 	--username "$ZD_USER" --role admin)
 ZD_TOTP_SECRET=$(printf '%s\n' "$created" | awk '$1 == "secret:" { print $2 }')
 export ZD_TOTP_SECRET
@@ -172,7 +174,7 @@ token=$(api rpc APITokenService/CreateToken '{"name":"selfupdate-test","role":"R
 
 # zenitdeck CLI inside the panel container (resolves the panel name on the network).
 cli() {
-	docker exec -u 0 -e ZENITDECK_TOKEN="$token" -e ZENITDECK_CONFIG=/zd/cli.json "$panel" /zd/zenitdeck "$@"
+	ZENITDECK_TOKEN="$token" docker exec -u 0 -e ZENITDECK_TOKEN -e ZENITDECK_CONFIG=/zd/cli.json "$panel" /zd/zenitdeck "$@"
 }
 cli whoami >/dev/null
 
@@ -288,7 +290,7 @@ for image in "${images[@]}"; do
 	docker restart -t 10 "$name" >/dev/null
 	echo "[$name] rebooted $(($(date +%s) - t0))s after the update"
 	wait_agent "$name" "$v_new" 180 || { diagnose "$name"; fail "[$name] not back ONLINE with $v_new after the reboot"; }
-	if timeout 420 docker exec -u 0 -e ZENITDECK_TOKEN="$token" -e ZENITDECK_CONFIG=/zd/cli.json "$panel" \
+	if ZENITDECK_TOKEN="$token" timeout 420 docker exec -u 0 -e ZENITDECK_TOKEN -e ZENITDECK_CONFIG=/zd/cli.json "$panel" \
 		/zd/zenitdeck jobs watch "$job" >"$work/job.log" 2>&1; then
 		cat "$work/job.log"
 		fail "[$name] update to the broken release reported success (reboot)"

@@ -6,6 +6,7 @@ import {
   errorMessage,
   isFreshMfaRequired,
   isNetworkError,
+  isSessionExpired,
   isUnauthenticated,
 } from './errors';
 
@@ -70,5 +71,18 @@ describe('errors', () => {
     { name: 'network failure', err: new TypeError('Failed to fetch'), want: false },
   ])('isFreshMfaRequired for $name is $want', ({ err, want }) => {
     expect(isFreshMfaRequired(err)).toBe(want);
+  });
+
+  it.each([
+    { name: 'not authenticated', err: new ConnectError('not authenticated', Code.Unauthenticated), want: true },
+    { name: 'second factor required', err: new ConnectError('second factor required', Code.Unauthenticated), want: true },
+    { name: 'session expired', err: new ConnectError('session expired', Code.Unauthenticated), want: true },
+    { name: 'empty message', err: new ConnectError('', Code.Unauthenticated), want: true },
+    { name: 'invalid credentials', err: new ConnectError('invalid credentials', Code.Unauthenticated), want: false },
+    { name: 'invalid code', err: new ConnectError('invalid code', Code.Unauthenticated), want: false },
+    { name: 'invalid argument', err: new ConnectError('not authenticated', Code.InvalidArgument), want: false },
+    { name: 'network failure', err: new TypeError('Failed to fetch'), want: false },
+  ])('isSessionExpired for $name is $want', ({ err, want }) => {
+    expect(isSessionExpired(err)).toBe(want);
   });
 });

@@ -15,6 +15,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clustertypes"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 type runPayload struct {
@@ -61,6 +62,9 @@ func (m *Manager) run(ctx context.Context, jobID, id uuid.UUID, out output) (any
 		return RunResult{}, nil // deleted
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctxErr(ctx)
+		}
 		return nil, jobs.Retryable(err)
 	}
 	if st := Status(wf.Status); st != StatusPending && st != StatusRunning {
@@ -68,6 +72,9 @@ func (m *Manager) run(ctx context.Context, jobID, id uuid.UUID, out output) (any
 	}
 	if !wf.JobID.Valid || wf.JobID.UUID != jobID {
 		if err := m.q.SetWorkflowJob(ctx, sqlc.SetWorkflowJobParams{ID: id, JobID: uuid.NullUUID{UUID: jobID, Valid: true}}); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctxErr(ctx)
+			}
 			return nil, jobs.Retryable(err)
 		}
 	}
@@ -75,6 +82,9 @@ func (m *Manager) run(ctx context.Context, jobID, id uuid.UUID, out output) (any
 		FromStatuses: []string{string(StatusPending), string(StatusRunning)}}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return RunResult{}, nil // paused or aborted meanwhile
+		}
+		if ctx.Err() != nil {
+			return nil, ctxErr(ctx)
 		}
 		return nil, jobs.Retryable(err)
 	}
@@ -93,6 +103,9 @@ func (m *Manager) run(ctx context.Context, jobID, id uuid.UUID, out output) (any
 			return m.failInvalid(ctx, id, err, out)
 		}
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctxErr(ctx)
+			}
 			return nil, jobs.Retryable(err)
 		}
 		if ro.Status != StatusRunning {
@@ -110,6 +123,9 @@ func (m *Manager) run(ctx context.Context, jobID, id uuid.UUID, out output) (any
 			if ro, err = m.Get(ctx, id); errors.Is(err, ErrInvalidDefinition) {
 				return m.failInvalid(ctx, id, err, out)
 			} else if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctxErr(ctx)
+				}
 				return nil, jobs.Retryable(err)
 			}
 			if ro.Status != StatusRunning {
@@ -117,6 +133,9 @@ func (m *Manager) run(ctx context.Context, jobID, id uuid.UUID, out output) (any
 			}
 		}
 		if err := m.q.SetWorkflowProgress(ctx, sqlc.SetWorkflowProgressParams{ID: id, CurrentBatch: int32(batch), Failures: int32(ro.Failures)}); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctxErr(ctx)
+			}
 			return nil, jobs.Retryable(err)
 		}
 		m.hub.publish(id)
@@ -131,6 +150,9 @@ func (m *Manager) run(ctx context.Context, jobID, id uuid.UUID, out output) (any
 		ranBatch = true
 		failures := ro.Failures + failed
 		if err := m.q.SetWorkflowProgress(ctx, sqlc.SetWorkflowProgressParams{ID: id, CurrentBatch: int32(batch), Failures: int32(failures)}); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctxErr(ctx)
+			}
 			return nil, jobs.Retryable(err)
 		}
 		m.hub.publish(id)
@@ -139,17 +161,39 @@ func (m *Manager) run(ctx context.Context, jobID, id uuid.UUID, out output) (any
 		}
 		if failures > ro.Strategy.MaxFailures {
 			msg := fmt.Sprintf("%d failures exceed max_failures %d", failures, ro.Strategy.MaxFailures)
-			if _, err := m.q.SetWorkflowStatus(ctx, sqlc.SetWorkflowStatusParams{ID: id, Status: string(StatusPausedOnFailure),
-				Error: msg, FromStatuses: []string{string(StatusRunning)}}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			changed, err := m.pauseOnFailure(ctx, ro, msg)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctxErr(ctx)
+				}
 				return nil, jobs.Retryable(err)
 			}
+			if !changed {
+				return RunResult{}, nil // paused or aborted meanwhile
+			}
 			m.hub.publish(id)
-			m.auditSystem(ctx, "rollout.paused_on_failure", ro, errors.New(msg))
 			log.Warn("rollout paused on failure", "failures", failures)
 			out.Progress("paused: "+msg, percent(ro))
 			return RunResult{Status: StatusPausedOnFailure}, nil
 		}
 	}
+}
+
+func (m *Manager) pauseOnFailure(ctx context.Context, ro Rollout, msg string) (bool, error) {
+	changed := false
+	err := pgx.BeginFunc(ctx, m.Pool, func(tx pgx.Tx) error {
+		q := m.q.WithTx(tx)
+		if _, err := q.SetWorkflowStatus(ctx, sqlc.SetWorkflowStatusParams{ID: ro.ID, Status: string(StatusPausedOnFailure),
+			Error: truncate(msg, 1000), FromStatuses: []string{string(StatusRunning)}}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		changed = true
+		return m.Audit.WriteTx(ctx, tx, m.systemEntry("rollout.paused_on_failure", ro, errors.New(msg)))
+	})
+	return changed, err
 }
 
 // checkStored rejects definitions that decode but cannot be executed: a
@@ -172,6 +216,9 @@ func checkStored(ro Rollout) error {
 func (m *Manager) failInvalid(ctx context.Context, id uuid.UUID, cause error, out output) (any, error) {
 	m.Log.Error("rollout not executed: stored definition is invalid", "workflow_id", id, "err", cause)
 	if _, err := m.failWorkflow(ctx, id, ErrInvalidDefinition.Error(), map[string]any{"cause": truncate(cause.Error(), 500)}); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctxErr(ctx)
+		}
 		return nil, jobs.Retryable(err)
 	}
 	out.Progress("failed: "+ErrInvalidDefinition.Error(), -1)
@@ -289,6 +336,13 @@ func (m *Manager) runBatch(ctx context.Context, ro Rollout, batch int, jobID uui
 	}
 	for _, s := range check {
 		r := results[s.TargetServerID.UUID]
+		if len(r.Reasons) > 0 {
+			cleaned := make([]string, len(r.Reasons))
+			for i, reason := range r.Reasons {
+				cleaned[i] = textutil.Clean(reason, 500)
+			}
+			r.Reasons = cleaned
+		}
 		if r.Healthy {
 			if err := m.q.SetWorkflowStepHealth(ctx, sqlc.SetWorkflowStepHealthParams{ID: s.ID, Health: mustJSON(r)}); err != nil {
 				return failed, err
@@ -302,7 +356,7 @@ func (m *Manager) runBatch(ctx context.Context, ro Rollout, batch int, jobID uui
 		}
 		if n == 1 {
 			failed++
-			out.Log(fmt.Sprintf("%s: %s", s.ServerName, msg))
+			out.Log(fmt.Sprintf("%s: %s", textutil.Clean(s.ServerName, 256), msg))
 		}
 	}
 	if err := m.q.BumpWorkflowRev(ctx, ro.ID); err != nil {
@@ -374,8 +428,9 @@ func (m *Manager) runStep(ctx context.Context, ro Rollout, s Step, jobID uuid.UU
 		return "", nil // interrupted (shutdown, abort): leave the step as it is
 	}
 	if err != nil {
-		out.Log(fmt.Sprintf("%s: %s", s.ServerName, err))
-		return m.finishStep(ctx, ro.ID, s, StepFailed, res, truncate(err.Error(), 1000), "failed")
+		msg := truncate(err.Error(), 1000)
+		out.Log(fmt.Sprintf("%s: %s", textutil.Clean(s.ServerName, 256), msg))
+		return m.finishStep(ctx, ro.ID, s, StepFailed, res, msg, "failed")
 	}
 	return m.finishStep(ctx, ro.ID, s, StepSucceeded, res, "", "done")
 }
@@ -384,16 +439,19 @@ func (m *Manager) enqueueChild(ctx context.Context, ro Rollout, s Step, jobID uu
 	var id uuid.UUID
 	err := pgx.BeginFunc(ctx, m.Pool, func(tx pgx.Tx) error {
 		rec, err := m.Jobs.Enqueue(ctx, tx, kind, payload, jobs.EnqueueOptions{
-			ParentID: jobID, CreatedBy: ro.CreatedBy, TargetKind: "server", TargetID: s.ServerID.UUID.String(),
+			ParentID: jobID, CreatedBy: textutil.Clean(ro.CreatedBy, audit.MaxFieldLen), TargetKind: "server", TargetID: s.ServerID.UUID.String(),
 		})
 		if err != nil {
 			return err
 		}
 		id = rec.ID
-		return m.q.WithTx(tx).SetWorkflowStepChildJob(ctx, sqlc.SetWorkflowStepChildJobParams{ID: s.ID, ChildJobID: uuid.NullUUID{UUID: id, Valid: true}})
+		q := m.q.WithTx(tx)
+		if err := q.SetWorkflowStepChildJob(ctx, sqlc.SetWorkflowStepChildJobParams{ID: s.ID, ChildJobID: uuid.NullUUID{UUID: id, Valid: true}}); err != nil {
+			return err
+		}
+		return q.BumpWorkflowRev(ctx, ro.ID)
 	})
 	if err == nil {
-		_ = m.q.BumpWorkflowRev(ctx, ro.ID)
 		m.hub.publish(ro.ID)
 	}
 	return id, err
@@ -404,7 +462,9 @@ func (m *Manager) finishStep(ctx context.Context, wfID uuid.UUID, s Step, st Ste
 		res = nil
 	}
 	// FinishWorkflowStep only updates running steps (aborted stays aborted).
-	n, err := m.q.FinishWorkflowStep(ctx, sqlc.FinishWorkflowStepParams{ID: s.ID, Status: string(st), Error: errMsg, Result: res, Message: msg})
+	n, err := m.q.FinishWorkflowStep(ctx, sqlc.FinishWorkflowStepParams{
+		ID: s.ID, Status: string(st), Error: textutil.Clean(errMsg, 1000), Result: res, Message: textutil.Clean(msg, 1000),
+	})
 	if err != nil {
 		return "", err
 	}
@@ -419,7 +479,7 @@ func (m *Manager) finishStep(ctx context.Context, wfID uuid.UUID, s Step, st Ste
 }
 
 func (m *Manager) skipStep(ctx context.Context, wfID uuid.UUID, s Step, msg string) (StepStatus, error) {
-	if _, err := m.q.SkipWorkflowStep(ctx, sqlc.SkipWorkflowStepParams{ID: s.ID, Message: msg}); err != nil {
+	if _, err := m.q.SkipWorkflowStep(ctx, sqlc.SkipWorkflowStepParams{ID: s.ID, Message: textutil.Clean(msg, 1000)}); err != nil {
 		return "", err
 	}
 	if err := m.q.BumpWorkflowRev(ctx, wfID); err != nil {
@@ -436,34 +496,45 @@ func (m *Manager) complete(ctx context.Context, ro Rollout, out output) (any, er
 	if c[StepFailed] > 0 {
 		st, msg = StatusFailed, fmt.Sprintf("%d of %d steps failed", c[StepFailed], len(ro.Steps))
 	}
-	if _, err := m.q.SetWorkflowStatus(ctx, sqlc.SetWorkflowStatusParams{ID: ro.ID, Status: string(st), Error: msg,
-		FromStatuses: []string{string(StatusRunning), string(StatusPaused)}}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return RunResult{Status: ro.Status}, nil
-		}
-		return nil, jobs.Retryable(err)
-	}
-	m.Metrics.RolloutsFinished.WithLabelValues(string(st)).Inc()
-	m.hub.publish(ro.ID)
 	var aerr error
 	if msg != "" {
 		aerr = errors.New(msg)
 	}
-	m.auditSystem(ctx, "rollout.finish", ro, aerr)
+	changed := false
+	err := pgx.BeginFunc(ctx, m.Pool, func(tx pgx.Tx) error {
+		if _, err := m.q.WithTx(tx).SetWorkflowStatus(ctx, sqlc.SetWorkflowStatusParams{ID: ro.ID, Status: string(st), Error: truncate(msg, 1000),
+			FromStatuses: []string{string(StatusRunning), string(StatusPaused)}}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		changed = true
+		return m.Audit.WriteTx(ctx, tx, m.systemEntry("rollout.finish", ro, aerr))
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctxErr(ctx)
+		}
+		return nil, jobs.Retryable(err)
+	}
+	if !changed {
+		return RunResult{Status: ro.Status}, nil
+	}
+	m.Metrics.RolloutsFinished.WithLabelValues(string(st)).Inc()
+	m.hub.publish(ro.ID)
 	out.Progress(fmt.Sprintf("%s: %d succeeded, %d failed, %d skipped", st, c[StepSucceeded], c[StepFailed], c[StepSkipped]), 100)
 	return RunResult{Status: st}, nil
 }
 
-// auditSystem records an outcome of the runner (actor "system").
-func (m *Manager) auditSystem(ctx context.Context, action string, ro Rollout, err error) {
-	e := audit.Entry{Actor: "system", Action: action, TargetKind: "workflow", TargetID: ro.ID.String(),
-		Details: map[string]any{"name": ro.Name, "kind": ro.Kind, "requested_by": ro.CreatedBy}, Result: audit.ResultOK}
+func (m *Manager) systemEntry(action string, ro Rollout, err error) audit.Entry {
+	e := audit.Entry{
+		Actor: "system", Action: action, TargetKind: "workflow", TargetID: ro.ID.String(),
+		Details: map[string]any{"name": ro.Name, "kind": ro.Kind, "requested_by": ro.CreatedBy},
+		Result:  audit.ResultOK,
+	}
 	if err != nil {
 		e.Result, e.Error = audit.ResultError, truncate(err.Error(), 500)
 	}
-	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if aerr := m.Audit.Write(actx, e); aerr != nil {
-		m.Log.Error("audit rollout outcome", "action", action, "err", aerr)
-	}
+	return sanitizeAuditEntry(e)
 }

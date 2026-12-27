@@ -1,4 +1,4 @@
-import { Component, computed, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { ZBadge, ZEmptyState, ZNum, ZPanel, ZTable, ZTableContainer } from 'zenit-ui';
 import type { KeepalivedStatus, PluginStatus } from '../../../gen/zenitdeck/api/v1/clusterplugins_pb';
@@ -12,6 +12,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-keepalived-plugin-status',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, ZBadge, ZEmptyState, ZNum, ZPanel, ZTable, ZTableContainer],
   template: `
     @if (keepalived(); as k) {

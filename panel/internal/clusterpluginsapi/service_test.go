@@ -101,12 +101,20 @@ type fakeAudit struct {
 	mu      sync.Mutex
 	entries []audit.Entry
 	err     error
+	ctxErr  error
+	hasDL   bool
+	dlLeft  time.Duration
 }
 
-func (f *fakeAudit) Write(_ context.Context, e audit.Entry) error {
+func (f *fakeAudit) Write(ctx context.Context, e audit.Entry) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.entries = append(f.entries, e)
+	f.ctxErr = ctx.Err()
+	if dl, ok := ctx.Deadline(); ok {
+		f.hasDL = true
+		f.dlLeft = time.Until(dl)
+	}
 	return f.err
 }
 
@@ -390,4 +398,132 @@ func TestDBLoader(t *testing.T) {
 	if _, err := (DBLoader{Q: fakeQueries{err: pgx.ErrNoRows}, Agents: conns{}}).LoadCluster(context.Background(), cephID); !errors.Is(err, ErrClusterNotFound) {
 		t.Fatalf("not found: %v", err)
 	}
+}
+
+func withToken(ctx context.Context, dangerous bool) context.Context {
+	return auth.WithAPIToken(ctx, auth.APITokenInfo{ID: uuid.New(), Dangerous: dangerous})
+}
+
+func TestCephOsdPurgeAPIToken(t *testing.T) {
+	req := func() *connect.Request[apiv1.CephOsdActionRequest] {
+		return connect.NewRequest(&apiv1.CephOsdActionRequest{ClusterId: cephID.String(), OsdId: 3, Op: apiv1.CephOsdOp_CEPH_OSD_OP_PURGE, ConfirmName: "osd.3"})
+	}
+	// Non-dangerous token must be rejected even if MFAAt looks fresh.
+	fp, fa := &fakePlugins{}, &fakeAudit{}
+	s := newService(t, fp, fa)
+	if _, err := s.CephOsdAction(withToken(as(auth.RoleAdmin, 0), false), req()); code(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), auth.FreshMFAMessage) {
+		t.Fatalf("non-dangerous token: %v", err)
+	}
+	if len(fp.calls) != 0 || fa.last(t).Result != audit.ResultDenied {
+		t.Fatalf("calls=%v audit=%+v", fp.calls, fa.last(t))
+	}
+	// Dangerous token with fresh MFA is allowed.
+	if _, err := s.CephOsdAction(withToken(as(auth.RoleAdmin, 0), true), req()); err != nil {
+		t.Fatalf("dangerous token: %v", err)
+	}
+	if len(fp.calls) != 1 || fa.last(t).Result != audit.ResultOK {
+		t.Fatalf("calls=%v audit=%+v", fp.calls, fa.last(t))
+	}
+}
+
+func TestServiceSecurityAndFailClosedAudit(t *testing.T) {
+	ro := as(auth.RoleReadonly, 0)
+	op := as(auth.RoleOperator, time.Hour)
+
+	t.Run("readonly denied in handler", func(t *testing.T) {
+		fp, fa := &fakePlugins{}, &fakeAudit{}
+		s := newService(t, fp, fa)
+		if _, err := s.CephOsdAction(ro, connect.NewRequest(&apiv1.CephOsdActionRequest{ClusterId: cephID.String(), OsdId: 1, Op: apiv1.CephOsdOp_CEPH_OSD_OP_OUT})); code(err) != connect.CodePermissionDenied {
+			t.Fatalf("ceph: %v", err)
+		}
+		if _, err := s.PatroniSwitchover(ro, connect.NewRequest(&apiv1.PatroniSwitchoverRequest{ClusterId: patroniID.String(), ConfirmName: "pg-main"})); code(err) != connect.CodePermissionDenied {
+			t.Fatalf("patroni: %v", err)
+		}
+		if _, err := s.RedisFailover(ro, connect.NewRequest(&apiv1.RedisFailoverRequest{ClusterId: redisID.String(), MasterName: "cache", ConfirmName: "cache"})); code(err) != connect.CodePermissionDenied {
+			t.Fatalf("redis: %v", err)
+		}
+		if len(fp.calls) != 0 || len(fa.entries) != 3 {
+			t.Fatalf("calls=%v audits=%d", fp.calls, len(fa.entries))
+		}
+	})
+
+	t.Run("NUL bytes rejected and sanitized in audit", func(t *testing.T) {
+		fp, fa := &fakePlugins{}, &fakeAudit{}
+		s := newService(t, fp, fa)
+		calls := []struct {
+			name string
+			fn   func() error
+		}{
+			{"ceph cluster", func() error {
+				_, err := s.CephOsdAction(op, connect.NewRequest(&apiv1.CephOsdActionRequest{ClusterId: cephID.String() + "\x00", OsdId: 1, Op: apiv1.CephOsdOp_CEPH_OSD_OP_OUT}))
+				return err
+			}},
+			{"ceph confirm", func() error {
+				_, err := s.CephOsdAction(op, connect.NewRequest(&apiv1.CephOsdActionRequest{ClusterId: cephID.String(), OsdId: 1, Op: apiv1.CephOsdOp_CEPH_OSD_OP_OUT, ConfirmName: "osd.1\x00"}))
+				return err
+			}},
+			{"patroni candidate", func() error {
+				_, err := s.PatroniSwitchover(op, connect.NewRequest(&apiv1.PatroniSwitchoverRequest{ClusterId: patroniID.String(), Candidate: "db2\x00", ConfirmName: "pg-main"}))
+				return err
+			}},
+			{"redis master", func() error {
+				_, err := s.RedisFailover(op, connect.NewRequest(&apiv1.RedisFailoverRequest{ClusterId: redisID.String(), MasterName: "cache\x00", ConfirmName: "cache"}))
+				return err
+			}},
+		}
+		for _, tc := range calls {
+			if err := tc.fn(); code(err) != connect.CodeInvalidArgument {
+				t.Errorf("%s: got %v, want InvalidArgument", tc.name, err)
+			}
+			e := fa.last(t)
+			if strings.ContainsRune(e.TargetID, 0) || strings.ContainsRune(e.Error, 0) {
+				t.Errorf("%s: NUL byte leaked into audit entry %+v", tc.name, e)
+			}
+		}
+		if len(fp.calls) != 0 {
+			t.Fatalf("unexpected plugin calls: %v", fp.calls)
+		}
+	})
+
+	t.Run("non-canonical cluster uuid rejected", func(t *testing.T) {
+		s := newService(t, &fakePlugins{}, &fakeAudit{})
+		if _, err := s.GetPluginStatus(ro, connect.NewRequest(&apiv1.GetPluginStatusRequest{ClusterId: "{" + cephID.String() + "}"})); code(err) != connect.CodeInvalidArgument {
+			t.Fatalf("got %v, want InvalidArgument", err)
+		}
+	})
+
+	t.Run("fail closed on audit error with canceled ctx", func(t *testing.T) {
+		cctx, cancel := context.WithCancel(op)
+		cancel()
+
+		// Denied path (s.fail) must return CodeInternal when audit fails,
+		// and must write using a non-canceled ctx with ~5s timeout.
+		fa := &fakeAudit{err: errors.New("audit down")}
+		s := newService(t, &fakePlugins{}, fa)
+		_, err := s.PatroniSwitchover(cctx, connect.NewRequest(&apiv1.PatroniSwitchoverRequest{ClusterId: "bad"}))
+		if code(err) != connect.CodeInternal {
+			t.Fatalf("s.fail audit error: got %v, want Internal", err)
+		}
+		if fa.ctxErr != nil || !fa.hasDL || fa.dlLeft <= 0 || fa.dlLeft > 6*time.Second {
+			t.Fatalf("audit ctx: err=%v hasDL=%v left=%v", fa.ctxErr, fa.hasDL, fa.dlLeft)
+		}
+
+		// Success path (s.ok) must also use WithoutCancel + timeout and fail closed.
+		fa = &fakeAudit{err: errors.New("audit down")}
+		s = newService(t, &fakePlugins{}, fa)
+		_, err = s.CephOsdAction(cctx, connect.NewRequest(&apiv1.CephOsdActionRequest{ClusterId: cephID.String(), OsdId: 1, Op: apiv1.CephOsdOp_CEPH_OSD_OP_OUT}))
+		if code(err) != connect.CodeInternal {
+			t.Fatalf("s.ok ceph audit error: got %v, want Internal", err)
+		}
+		if fa.ctxErr != nil || !fa.hasDL || fa.dlLeft <= 0 || fa.dlLeft > 6*time.Second {
+			t.Fatalf("s.ok audit ctx: err=%v hasDL=%v left=%v", fa.ctxErr, fa.hasDL, fa.dlLeft)
+		}
+
+		fa = &fakeAudit{err: errors.New("audit down")}
+		s = newService(t, &fakePlugins{}, fa)
+		_, err = s.PatroniSwitchover(cctx, connect.NewRequest(&apiv1.PatroniSwitchoverRequest{ClusterId: patroniID.String(), Candidate: "db2", ConfirmName: "pg-main"}))
+		if code(err) != connect.CodeInternal {
+			t.Fatalf("s.ok patroni audit error: got %v, want Internal", err)
+		}
+	})
 }

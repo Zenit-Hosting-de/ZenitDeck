@@ -1,5 +1,12 @@
 import { CdkMenuTrigger } from '@angular/cdk/menu';
-import { Component, computed, inject, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  resource,
+  signal,
+} from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
@@ -60,6 +67,7 @@ export function toChannelRows(channels: readonly AlertChannel[]): ChannelRow[] {
  */
 @Component({
   selector: 'app-channels-list',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CdkMenuTrigger,
     ZAlert,

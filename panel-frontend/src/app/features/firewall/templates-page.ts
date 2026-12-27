@@ -1,4 +1,4 @@
-import { Component, computed, inject, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, resource, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
@@ -53,6 +53,7 @@ interface TemplatePlan {
  */
 @Component({
   selector: 'app-firewall-templates-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ApplyStatus,
     PlanView,

@@ -118,4 +118,20 @@ describe('ServicesApi', () => {
     expect(onOpen).toHaveBeenCalled();
     expect(calls).toEqual([{ follow: 'nginx.service', backlog: 50, maxPriority: 4, grep: 'x' }]);
   });
+
+  it('uses empty defaults for listUnits filter and followJournal options', async () => {
+    const api = TestBed.inject(ServicesApi);
+    const controller = new AbortController();
+    await api.listUnits('srv-2', undefined, controller.signal);
+    const stream = api.followJournal({ serverId: 'srv-2', unit: '', grep: '' }, 10);
+    const received: string[] = [];
+    for await (const msg of stream) {
+      received.push(...msg.entries.map((e) => e.cursor));
+    }
+    expect(received).toEqual(['c3', 'c4']);
+    expect(calls).toEqual([
+      { list: 'srv-2', patterns: [], states: [] },
+      { follow: '', backlog: 10, maxPriority: undefined, grep: '' },
+    ]);
+  });
 });

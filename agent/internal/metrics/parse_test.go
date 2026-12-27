@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -215,6 +216,34 @@ short line
 				{"/dev/sdb1", "/mnt/my disk", "xfs"},
 				{"/dev/sdc1", `/back\slash`, "ext4"},
 				{"/dev/sdd1", `/trailing\04`, "ext4"},
+			},
+		},
+		{
+			name: "long overlayfs line over 128 KiB",
+			in: "overlay /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/1/fs overlay rw,relatime,lowerdir=" +
+				strings.Repeat("/layer/a:", 18000) + "/layer/base 0 0\n" +
+				"/dev/sdb1 /data xfs rw,relatime 0 0\n",
+			want: []Mount{
+				{"overlay", "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/1/fs", "overlay"},
+				{"/dev/sdb1", "/data", "xfs"},
+			},
+		},
+		{
+			name: "very long line over 1 MiB without trailing newline",
+			in: "overlay /mnt/huge overlay rw,lowerdir=" +
+				strings.Repeat("x", (1<<20)+(64<<10)) + " 0 0\n" +
+				"/dev/sdc1 /after ext4 rw 0 0",
+			want: []Mount{
+				{"overlay", "/mnt/huge", "overlay"},
+				{"/dev/sdc1", "/after", "ext4"},
+			},
+		},
+		{
+			name: "crlf endings",
+			in:   "/dev/sda1 / ext4 rw 0 0\r\n/dev/sdb1 /data xfs rw 0 0\r\n",
+			want: []Mount{
+				{"/dev/sda1", "/", "ext4"},
+				{"/dev/sdb1", "/data", "xfs"},
 			},
 		},
 		{name: "empty", in: "", want: nil},

@@ -167,7 +167,7 @@ func RenderConfig(o InitOptions) ([]byte, error) {
 	o.defaults()
 	u, err := url.Parse(o.PublicURL)
 	if err != nil || u.Host == "" || u.Scheme != "https" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
-		return nil, fmt.Errorf("public URL %q must be an absolute https URL without path, e.g. https://deck.example.org", o.PublicURL)
+		return nil, fmt.Errorf("public URL %q must be an absolute https URL without path, e.g. https://deck.example.org", scrubURL(o.PublicURL))
 	}
 	if (o.TLSCertFile == "") != (o.TLSKeyFile == "") {
 		return nil, errors.New("TLS certificate and key must be given together")
@@ -242,7 +242,7 @@ func validateConfig(data []byte) error {
 		return ""
 	})
 	if err != nil {
-		return fmt.Errorf("generated configuration is invalid: %w", err)
+		return fmt.Errorf("generated configuration is invalid: %s", scrubError(err))
 	}
 	return nil
 }
@@ -289,6 +289,9 @@ func RenderMigrationEnv(migrationURL string, now time.Time) ([]byte, error) {
 // sealed with the master key in the database.
 func Init(o InitOptions) ([]Step, error) {
 	o.defaults()
+	if err := checkDistinctPaths(o.ConfigPath, o.EnvPath, o.MasterKeyPath, o.MigrationEnvPath, o.MigrationDatabaseURL != ""); err != nil {
+		return nil, err
+	}
 	cfgData, err := RenderConfig(o)
 	if err != nil {
 		return nil, err
@@ -297,14 +300,20 @@ func Init(o InitOptions) ([]Step, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer clear(envData)
 	var migData []byte
 	if o.MigrationDatabaseURL != "" {
 		if migData, err = RenderMigrationEnv(o.MigrationDatabaseURL, o.Now()); err != nil {
 			return nil, err
 		}
+		defer clear(migData)
 	}
 	var steps []Step
-	for _, d := range uniqueDirs(filepath.Dir(o.ConfigPath), filepath.Dir(o.EnvPath), filepath.Dir(o.MasterKeyPath)) {
+	dirs := uniqueDirs(filepath.Dir(o.ConfigPath), filepath.Dir(o.EnvPath), filepath.Dir(o.MasterKeyPath))
+	if migData != nil {
+		dirs = uniqueDirs(append(dirs, filepath.Dir(o.MigrationEnvPath))...)
+	}
+	for _, d := range dirs {
 		created, err := ensureDir(d, ConfigDirMode, o.ConfigOwner)
 		if err != nil {
 			return steps, err
@@ -315,13 +324,15 @@ func Init(o InitOptions) ([]Step, error) {
 	if err != nil {
 		return steps, err
 	}
+	keyBytes := []byte(key + "\n")
+	defer clear(keyBytes)
 	files := []struct {
 		path string
 		data []byte
 		mode os.FileMode
 		what string
 	}{
-		{o.MasterKeyPath, []byte(key + "\n"), SecretFileMode, "master key (back it up separately from database dumps)"},
+		{o.MasterKeyPath, keyBytes, SecretFileMode, "master key (back it up separately from database dumps)"},
 		{o.ConfigPath, cfgData, ConfigFileMode, "configuration"},
 		{o.EnvPath, envData, SecretFileMode, "environment file (database URL)"},
 	}
@@ -348,9 +359,28 @@ func Init(o InitOptions) ([]Step, error) {
 			steps = append(steps, Step{Path: o.MigrationEnvPath, Created: true, What: "migration role (schema owner) URL"})
 		}
 	}
-	if f, err := os.Stat(o.MasterKeyPath); err == nil {
+	if f, err := os.Lstat(o.MasterKeyPath); err == nil {
 		if p := SecretModeProblem(f.Mode()); p != "" {
 			return steps, fmt.Errorf("existing master key %s: %s", o.MasterKeyPath, p)
+		}
+	}
+	if f, err := os.Lstat(o.EnvPath); err == nil {
+		if p := SecretModeProblem(f.Mode()); p != "" {
+			return steps, fmt.Errorf("existing environment file %s: %s", o.EnvPath, p)
+		}
+	}
+	if migData != nil {
+		if f, err := os.Lstat(o.MigrationEnvPath); err == nil {
+			switch {
+			case f.Mode()&os.ModeSymlink != 0:
+				return steps, fmt.Errorf("existing migration env %s is a symlink (refusing to use)", o.MigrationEnvPath)
+			case !f.Mode().IsRegular():
+				return steps, fmt.Errorf("existing migration env %s is not a regular file", o.MigrationEnvPath)
+			case f.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0:
+				return steps, fmt.Errorf("existing migration env %s sets setuid/setgid bit; expected 0600", o.MigrationEnvPath)
+			case f.Mode().Perm()&0o077 != 0:
+				return steps, fmt.Errorf("existing migration env %s has mode %04o; expected 0600", o.MigrationEnvPath, f.Mode().Perm())
+			}
 		}
 	}
 	created, err := ensureDir(o.ReleasesDir, ReleasesDirMode, o.ReleasesOwner)
@@ -359,6 +389,32 @@ func Init(o InitOptions) ([]Step, error) {
 	}
 	steps = append(steps, Step{Path: o.ReleasesDir, Created: created, What: "releases directory"})
 	return steps, nil
+}
+
+func checkDistinctPaths(cfgPath, envPath, keyPath, migPath string, withMig bool) error {
+	norm := func(p string) string {
+		if abs, err := filepath.Abs(p); err == nil {
+			return abs
+		}
+		return filepath.Clean(p)
+	}
+	items := []struct{ name, path string }{
+		{"config", cfgPath},
+		{"environment file", envPath},
+		{"master key", keyPath},
+	}
+	if withMig {
+		items = append(items, struct{ name, path string }{"migration env", migPath})
+	}
+	seen := make(map[string]string, len(items))
+	for _, it := range items {
+		k := norm(it.path)
+		if prev, ok := seen[k]; ok {
+			return fmt.Errorf("%s and %s must not use the same path %s", prev, it.name, it.path)
+		}
+		seen[k] = it.name
+	}
+	return nil
 }
 
 func uniqueDirs(dirs ...string) []string {

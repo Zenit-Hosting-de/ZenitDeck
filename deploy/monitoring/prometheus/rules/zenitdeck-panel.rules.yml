@@ -117,27 +117,27 @@ groups:
 
   - name: zenitdeck-panel-agents
     rules:
-      # Das Panel exportiert keine Gesamtzahl der registrierten Server. Der
-      # Offline-Anteil wird deshalb relativ zum Höchststand der verbundenen
-      # Agents in den letzten 6 Stunden berechnet (über alle Panel-Instanzen).
+      # Die Gesamtzahl der registrierten Server bzw. Kubernetes-Cluster wird pro
+      # Scrape aus der Datenbank gelesen (max über alle Panel-Instanzen, da jede
+      # Instanz denselben Bestand meldet; verbundene Agents per sum).
       - alert: ZenitDeckAgentsOfflineRatio
         expr: |
           (
             1 - sum(zenitdeck_agents_connected{job="zenitdeck-panel"})
-              / max_over_time(sum(zenitdeck_agents_connected{job="zenitdeck-panel"})[6h:1m])
+              / max(zenitdeck_servers_registered{job="zenitdeck-panel"})
           ) > 0.2
-          and on () max_over_time(sum(zenitdeck_agents_connected{job="zenitdeck-panel"})[6h:1m]) >= 5
+          and on () max(zenitdeck_servers_registered{job="zenitdeck-panel"}) >= 5
         for: 10m
         labels:
           severity: warning
         annotations:
           summary: "Mehr als 20 % der Agents sind offline"
-          description: "{{ $value | humanizePercentage }} weniger verbundene Agents als zum Höchststand der letzten 6 Stunden."
+          description: "{{ $value | humanizePercentage }} der registrierten Server haben keinen verbundenen Agent."
 
       - alert: ZenitDeckAllAgentsOffline
         expr: |
           sum(zenitdeck_agents_connected{job="zenitdeck-panel"}) == 0
-          and on () max_over_time(sum(zenitdeck_agents_connected{job="zenitdeck-panel"})[6h:1m]) > 0
+          and on () max(zenitdeck_servers_registered{job="zenitdeck-panel"}) > 0
         for: 5m
         labels:
           severity: critical
@@ -164,13 +164,13 @@ groups:
       - alert: ZenitDeckClusterAgentsOffline
         expr: |
           sum(zenitdeck_cluster_agents_connected{job="zenitdeck-panel"})
-            < max_over_time(sum(zenitdeck_cluster_agents_connected{job="zenitdeck-panel"})[6h:1m])
+            < max(zenitdeck_k8s_clusters_registered{job="zenitdeck-panel"})
         for: 15m
         labels:
           severity: warning
         annotations:
           summary: "Cluster-Agents haben die Verbindung verloren"
-          description: "Weniger Cluster-Agents verbunden als zum Höchststand der letzten 6 Stunden (aktuell {{ $value }})."
+          description: "Weniger Cluster-Agents verbunden als Kubernetes-Cluster registriert (aktuell {{ $value }})."
 
   - name: zenitdeck-panel-jobs
     rules:

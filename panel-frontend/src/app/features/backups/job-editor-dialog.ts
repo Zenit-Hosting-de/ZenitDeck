@@ -1,5 +1,12 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  resource,
+  signal,
+} from '@angular/core';
 import {
   ZAlert,
   ZButton,
@@ -15,6 +22,7 @@ import {
 } from 'zenit-ui';
 import type { BackupJob, BackupTarget } from '../../../gen/zenitdeck/api/v1/backups_pb';
 import { ServerApi } from '../../core/api/server-api';
+import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { ClustersApi } from '../clusters/clusters-api';
 import { BackupsApi, type JobSpecInit } from './backups-api';
 import { backupsError, type BackupsErrorView } from './backups-errors';
@@ -51,6 +59,7 @@ type RetentionKey = keyof RetentionSettings;
  */
 @Component({
   selector: 'app-backup-job-editor',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ZAlert,
     ZButton,
@@ -435,6 +444,7 @@ export class JobEditorDialog {
   protected readonly data = inject<JobEditorData>(DIALOG_DATA);
   protected readonly ref = inject<DialogRef<BackupJob>>(DialogRef);
   private readonly api = inject(BackupsApi);
+  private readonly stepUp = inject(StepUp);
   private readonly serverApi = inject(ServerApi);
   private readonly clustersApi = inject(ClustersApi);
   protected readonly settings = inject(BACKUPS_SETTINGS);
@@ -622,12 +632,15 @@ export class JobEditorDialog {
     this.busy.set(true);
     this.error.set(undefined);
     try {
-      const saved = this.job
-        ? await this.api.updateJob(this.job.id, this.job.version, this.spec())
+      const job = this.job;
+      const saved = job
+        ? await this.stepUp.run(() => this.api.updateJob(job.id, job.version, this.spec()))
         : await this.api.createJob(this.spec());
       this.ref.close(saved);
     } catch (err) {
-      this.error.set(backupsError(err));
+      if (!(err instanceof StepUpCanceledError)) {
+        this.error.set(backupsError(err));
+      }
     } finally {
       this.busy.set(false);
     }

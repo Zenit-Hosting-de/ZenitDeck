@@ -6,7 +6,7 @@
 # The build context is filtered by deploy/docker/panel.Dockerfile.dockerignore.
 
 ARG NODE_VERSION=22
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 
 # ---------------------------------------------------------------- frontend
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS frontend
@@ -33,12 +33,16 @@ WORKDIR /src
 # Module manifests first for better layer caching. go.work references every module,
 # so all of them must be present for workspace resolution.
 COPY go.work go.work.sum ./
+COPY proto/go.mod proto/go.sum proto/
+COPY agent/go.mod agent/go.sum agent/
+COPY cluster-agent/go.mod cluster-agent/go.sum cluster-agent/
+COPY panel/go.mod panel/go.sum panel/
+RUN --mount=type=cache,target=/go/pkg/mod \
+    cd panel && go mod download
 COPY proto/ proto/
 COPY agent/ agent/
 COPY cluster-agent/ cluster-agent/
 COPY panel/ panel/
-RUN --mount=type=cache,target=/go/pkg/mod \
-    cd panel && go mod download
 COPY --from=frontend /out/ panel/internal/web/dist/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \

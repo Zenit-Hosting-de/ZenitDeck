@@ -4,6 +4,7 @@ import type { AgentHealthSettings } from '../../core/settings/app-settings';
 import {
   NBSP,
   formatDateTime,
+  formatDecimal,
   formatDuration,
   formatMilliseconds,
   formatRelative,
@@ -138,7 +139,7 @@ export function formatOffset(offsetMs: number, locale: string): string {
     return formatMilliseconds(Math.round(abs), locale);
   }
   if (abs < 60_000) {
-    const seconds = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(abs / 1000);
+    const seconds = formatDecimal(abs / 1000, locale, 1);
     return `${seconds}${NBSP}s`;
   }
   return formatDuration(abs / 1000);

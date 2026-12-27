@@ -31,6 +31,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -240,20 +241,26 @@ func (e *env) serve(ctx context.Context, args []string) error {
 	}
 	defer app.Close()
 	// SIGHUP reloads the action signing keys at once (after "keys rotate").
+	hupCtx, hupCancel := context.WithCancel(ctx)
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
-	defer signal.Stop(hup)
-	go func() {
+	var hupWG sync.WaitGroup
+	hupWG.Go(func() {
 		for {
 			select {
-			case <-ctx.Done():
+			case <-hupCtx.Done():
 				return
 			case <-hup:
-				if err := app.ReloadSigningKeys(ctx); err != nil {
+				if err := app.ReloadSigningKeys(hupCtx); err != nil && hupCtx.Err() == nil {
 					log.Error("signing key reload failed", "err", err)
 				}
 			}
 		}
+	})
+	defer func() {
+		signal.Stop(hup)
+		hupCancel()
+		hupWG.Wait()
 	}()
 	return app.Run(ctx)
 }

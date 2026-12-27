@@ -11,7 +11,7 @@ import {
   type PveNode,
   type RedisMaster,
 } from '../../../gen/zenitdeck/api/v1/clusterplugins_pb';
-import { errorMessage } from '../../core/api/errors';
+import { errorMessage, isNetworkError } from '../../core/api/errors';
 import { formatBytes, formatNumber } from '../../core/format';
 import { TEXTE } from '../../i18n/texte';
 
@@ -217,6 +217,6 @@ export interface ActionErrorView {
 }
 
 export function actionError(err: unknown): ActionErrorView {
-  const detail = err instanceof ConnectError ? err.rawMessage : '';
+  const detail = err instanceof ConnectError && !isNetworkError(err) ? err.rawMessage : '';
   return { message: errorMessage(err), detail };
 }

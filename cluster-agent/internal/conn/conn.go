@@ -388,7 +388,7 @@ func (c *Client) dial() (*grpc.ClientConn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("client certificate: %w", err)
 	}
-	if cert.Leaf != nil && time.Now().After(cert.Leaf.NotAfter) {
+	if cert.Leaf != nil && c.opts.Clock.Now().After(cert.Leaf.NotAfter) {
 		c.log.Error("client certificate expired; the cluster must be imported again", "not_after", cert.Leaf.NotAfter)
 	}
 	pool, err := m.PinnedPool(c.opts.Config.CAFingerprint)
@@ -619,8 +619,9 @@ func (c *Client) renewalCSR() []byte {
 	if err != nil {
 		return nil
 	}
-	now := time.Now()
-	if !identity.RenewalDue(cert.NotBefore, cert.NotAfter, now) || now.Sub(c.lastCSR) < RenewalRetry {
+	now := c.opts.Clock.Now()
+	mono := c.opts.Clock.Local()
+	if !identity.RenewalDue(cert.NotBefore, cert.NotAfter, now) || (!c.lastCSR.IsZero() && mono.Sub(c.lastCSR) < RenewalRetry) {
 		return nil
 	}
 	csr, err := identity.CreateCSR(c.material.Key, c.material.Identity.AgentID)
@@ -628,7 +629,7 @@ func (c *Client) renewalCSR() []byte {
 		c.log.Error("create renewal CSR", "err", err)
 		return nil
 	}
-	c.lastCSR = now
+	c.lastCSR = mono
 	c.log.Info("requesting certificate renewal", "not_after", cert.NotAfter)
 	return csr
 }
@@ -773,7 +774,9 @@ func (s *session) handleTunnel(open *clusteragentv1.TunnelOpen) {
 	tc = tunnel.NewConn(ts, id, tunnel.Options{
 		FrameBytes: c.opts.Config.Tunnel.FrameBytes,
 		OnClose: func() {
-			_ = ts.CloseSend()
+			// Do not call ts.CloseSend() concurrently with an in-flight SendMsg
+			// (gRPC-Go ClientStream forbids it); canceling tctx closes the stream
+			// safely after waiting briefly for RecvDone.
 			go func() {
 				select {
 				case <-tc.RecvDone():

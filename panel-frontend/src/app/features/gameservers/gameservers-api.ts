@@ -95,7 +95,8 @@ export class GameserversApi {
   async consoleTicket(
     id: string,
     tailLines: number,
+    signal?: AbortSignal,
   ): Promise<CreateGameserverConsoleTicketResponse> {
-    return this.client.createConsoleTicket({ id, tailLines });
+    return this.client.createConsoleTicket({ id, tailLines }, { signal });
   }
 }

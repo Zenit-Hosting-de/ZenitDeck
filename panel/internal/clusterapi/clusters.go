@@ -13,11 +13,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/clustertypes"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/drift"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/rollout"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
 )
@@ -248,7 +250,10 @@ func (s *Service) GetCluster(ctx context.Context, req *connect.Request[apiv1.Get
 func (s *Service) CreateCluster(ctx context.Context, req *connect.Request[apiv1.CreateClusterRequest]) (*connect.Response[apiv1.CreateClusterResponse], error) {
 	m := req.Msg
 	e := actorEntry(ctx, "cluster.create", "cluster", "")
-	e.Details["name"] = m.GetName()
+	e.Details["name"] = textutil.Clean(m.GetName(), audit.MaxDetailValueLen)
+	if err := requireRole(ctx, auth.RoleOperator, "operator role required"); err != nil {
+		return nil, s.fail(ctx, e, err)
+	}
 	c, n, err := s.createCluster(ctx, e, m)
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
@@ -340,6 +345,9 @@ func (s *Service) writeErr(what string, err error, uniqueMsg string) error {
 func (s *Service) UpdateCluster(ctx context.Context, req *connect.Request[apiv1.UpdateClusterRequest]) (*connect.Response[apiv1.UpdateClusterResponse], error) {
 	m := req.Msg
 	e := actorEntry(ctx, "cluster.update", "cluster", m.GetClusterId())
+	if err := requireRole(ctx, auth.RoleOperator, "operator role required"); err != nil {
+		return nil, s.fail(ctx, e, err)
+	}
 	c, err := s.getCluster(ctx, m.GetClusterId())
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
@@ -393,11 +401,19 @@ func (s *Service) updateCluster(ctx context.Context, e audit.Entry, c sqlc.Logic
 
 var activeStatuses = []rollout.Status{rollout.StatusPending, rollout.StatusRunning, rollout.StatusPaused, rollout.StatusPausedOnFailure}
 
-// DeleteCluster implements LogicalClusterServiceHandler (admin): confirm_name
-// must equal the cluster name; clusters with active rollouts cannot be deleted.
+// DeleteCluster implements LogicalClusterServiceHandler (admin + fresh MFA):
+// confirm_name must equal the cluster name; clusters with active rollouts
+// cannot be deleted.
 func (s *Service) DeleteCluster(ctx context.Context, req *connect.Request[apiv1.DeleteClusterRequest]) (*connect.Response[apiv1.DeleteClusterResponse], error) {
 	m := req.Msg
 	e := actorEntry(ctx, "cluster.delete", "cluster", m.GetClusterId())
+	p := principal(ctx)
+	if p.Role < auth.RoleAdmin {
+		return nil, s.fail(ctx, e, connect.NewError(connect.CodePermissionDenied, errors.New("deleting a cluster requires the admin role")))
+	}
+	if !freshMFACtx(ctx, p, s.now(), s.cfg.FreshMFAWindow) {
+		return nil, s.fail(ctx, e, auth.FreshMFAError())
+	}
 	c, err := s.getCluster(ctx, m.GetClusterId())
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
@@ -443,6 +459,9 @@ func (s *Service) DeleteCluster(ctx context.Context, req *connect.Request[apiv1.
 func (s *Service) AddMembers(ctx context.Context, req *connect.Request[apiv1.AddMembersRequest]) (*connect.Response[apiv1.AddMembersResponse], error) {
 	m := req.Msg
 	e := actorEntry(ctx, "cluster.members.add", "cluster", m.GetClusterId())
+	if err := requireRole(ctx, auth.RoleOperator, "operator role required"); err != nil {
+		return nil, s.fail(ctx, e, err)
+	}
 	err := func() error {
 		c, err := s.getCluster(ctx, m.GetClusterId())
 		if err != nil {
@@ -496,6 +515,9 @@ func (s *Service) AddMembers(ctx context.Context, req *connect.Request[apiv1.Add
 func (s *Service) RemoveMembers(ctx context.Context, req *connect.Request[apiv1.RemoveMembersRequest]) (*connect.Response[apiv1.RemoveMembersResponse], error) {
 	m := req.Msg
 	e := actorEntry(ctx, "cluster.members.remove", "cluster", m.GetClusterId())
+	if err := requireRole(ctx, auth.RoleOperator, "operator role required"); err != nil {
+		return nil, s.fail(ctx, e, err)
+	}
 	err := func() error {
 		c, err := s.getCluster(ctx, m.GetClusterId())
 		if err != nil {
@@ -541,6 +563,9 @@ func (s *Service) RemoveMembers(ctx context.Context, req *connect.Request[apiv1.
 func (s *Service) UpdateMemberRoles(ctx context.Context, req *connect.Request[apiv1.UpdateMemberRolesRequest]) (*connect.Response[apiv1.UpdateMemberRolesResponse], error) {
 	m := req.Msg
 	e := actorEntry(ctx, "cluster.member.roles", "cluster", m.GetClusterId())
+	if err := requireRole(ctx, auth.RoleOperator, "operator role required"); err != nil {
+		return nil, s.fail(ctx, e, err)
+	}
 	var serverID uuid.UUID
 	err := func() error {
 		c, err := s.getCluster(ctx, m.GetClusterId())
@@ -742,6 +767,9 @@ func (s *Service) PutConfigItem(ctx context.Context, req *connect.Request[apiv1.
 		action = "cluster.config_item.update"
 	}
 	e := actorEntry(ctx, action, "cluster", m.GetClusterId())
+	if err := requireRole(ctx, auth.RoleOperator, "operator role required"); err != nil {
+		return nil, s.fail(ctx, e, err)
+	}
 	it, err := s.putConfigItem(ctx, e, m)
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
@@ -848,6 +876,9 @@ const math32 = 1<<31 - 1
 func (s *Service) DeleteConfigItem(ctx context.Context, req *connect.Request[apiv1.DeleteConfigItemRequest]) (*connect.Response[apiv1.DeleteConfigItemResponse], error) {
 	m := req.Msg
 	e := actorEntry(ctx, "cluster.config_item.delete", "cluster", m.GetClusterId())
+	if err := requireRole(ctx, auth.RoleOperator, "operator role required"); err != nil {
+		return nil, s.fail(ctx, e, err)
+	}
 	err := func() error {
 		c, err := s.getCluster(ctx, m.GetClusterId())
 		if err != nil {
@@ -925,6 +956,10 @@ func (s *Service) validateSelection(ctx context.Context, c sqlc.LogicalCluster, 
 func (s *Service) CheckDrift(ctx context.Context, req *connect.Request[apiv1.CheckDriftRequest]) (*connect.Response[apiv1.CheckDriftResponse], error) {
 	m := req.Msg
 	e := actorEntry(ctx, "cluster.drift.check", "cluster", m.GetClusterId())
+	if err := requireRole(ctx, auth.RoleOperator, "operator role required"); err != nil {
+		return nil, s.fail(ctx, e, err)
+	}
+	auditFailed := false
 	jobID, err := func() (uuid.UUID, error) {
 		c, err := s.getCluster(ctx, m.GetClusterId())
 		if err != nil {
@@ -954,8 +989,10 @@ func (s *Service) CheckDrift(ctx context.Context, req *connect.Request[apiv1.Che
 		var dup *jobs.DuplicateError
 		if errors.As(err, &dup) {
 			e.Details["job_id"], e.Details["deduplicated"] = dup.ExistingID, true
-			if aerr := s.d.Audit.Write(ctx, e); aerr != nil {
-				return uuid.Nil, s.internal("audit drift check", aerr)
+			if aerr := s.write(ctx, e); aerr != nil {
+				auditFailed = true
+				s.log.Error("audit drift check", "err", aerr)
+				return uuid.Nil, connect.NewError(connect.CodeInternal, errors.New("audit failed"))
 			}
 			return dup.ExistingID, nil
 		}
@@ -965,6 +1002,9 @@ func (s *Service) CheckDrift(ctx context.Context, req *connect.Request[apiv1.Che
 		return id, nil
 	}()
 	if err != nil {
+		if auditFailed {
+			return nil, err
+		}
 		return nil, s.fail(ctx, e, err)
 	}
 	return connect.NewResponse(&apiv1.CheckDriftResponse{JobId: jobID.String()}), nil
@@ -1035,6 +1075,11 @@ func (s *Service) GetDriftReport(ctx context.Context, req *connect.Request[apiv1
 // rollout (audited as rollout.start by rollout.Manager).
 func (s *Service) Reconcile(ctx context.Context, req *connect.Request[apiv1.ReconcileRequest]) (*connect.Response[apiv1.ReconcileResponse], error) {
 	m := req.Msg
+	if err := requireRole(ctx, auth.RoleOperator, "operator role required"); err != nil {
+		e := actorEntry(ctx, "rollout.start", "workflow", "")
+		e.Details["kind"] = rollout.KindReconcile
+		return nil, s.fail(ctx, e, err)
+	}
 	sr, err := func() (rollout.StartRequest, error) {
 		cid, err := parseID(m.GetClusterId(), "cluster id")
 		if err != nil {

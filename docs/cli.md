@@ -24,13 +24,14 @@ Die CLI spricht dieselbe Connect-API wie die Weboberfläche und authentifiziert 
 |--------|-------|
 | `login`, `whoami` | Anmeldung speichern, Benutzer des Tokens anzeigen |
 | `servers list [--label k=v]... [--cluster ID]`, `servers get SERVER`, `servers ping SERVER` | Server (SERVER = ID oder exakter Name) |
+| `servers agent-update [SERVER]... [--label k=v]... [--version VERSION] [--allow-downgrade] [--wait]` | signiertes Agent-Selbst-Update starten (mind. ein `SERVER` oder `--label`; Standard: `agent/latest`; `--allow-downgrade` nur mit gefährlichem Token und lokalem `self_update.allow_downgrade: true`, [INSTALL-AGENT.md 5.1](INSTALL-AGENT.md#51-selbst-update-über-das-panel-empfohlen)) |
 | `services list SERVER [--pattern GLOB]... [--state STATE]...`, `services restart SERVER UNIT` | systemd-Units |
 | `updates plan [--server SERVER]... [--label k=v]... [--packages]` | ausstehende Updates |
 | `updates apply SERVER [--mode all\|security\|names] [--package NAME]... [--reboot never\|if-required\|always] [--autoremove] [--wait]` | Updates installieren (Neustart nur mit gefährlichem Token) |
 | `clusters list`, `rollouts status [ROLLOUT-ID] [--cluster ID] [--active]` | logische Cluster und gestaffelte Rollouts |
 | `alerts list [--state …]... [--server SERVER] [--limit N]`, `alerts ack ALERT-ID [--comment TEXT]` | Alarme |
 | `jobs watch JOB-ID` | einem Job bis zum Ende folgen |
-| `k8s clusters list`, `kubeconfig get CLUSTER [--file PATH\|-] [--ttl DURATION] [--name NAME] [--exec]`, `kube-credential --cluster ID` | Kubernetes, kubeconfig-Proxy, exec-Credential-Plugin für kubectl |
+| `k8s clusters list`, `kubeconfig get CLUSTER [--file PATH\|-] [--force] [--ttl DURATION] [--name NAME] [--exec]`, `kube-credential --cluster ID [--ttl DURATION] [--no-cache]` | Kubernetes, kubeconfig-Proxy, exec-Credential-Plugin für kubectl |
 | `tokens list [--all] [--include-ended]`, `tokens create --name NAME [--role …] [--expires …]`, `tokens revoke TOKEN-ID` | persönliche API-Tokens |
 | `playbooks list` | Playbooks mit Aktionsarten, eingebaut/destruktiv |
 | `playbooks show PLAYBOOK [--definition]` | Playbook mit Parametern (Typ, Pflicht, Standardwert) und Schritten (Art, Bedingung, Fehlerverhalten); `--definition` gibt nur die Definition als JSON aus |
@@ -81,8 +82,9 @@ zenitdeck playbooks delete ntp-setup --confirm-name ntp-setup
 ## Rechte und gefährliche Aktionen
 
 - Ein Token hat höchstens die Rolle seines Benutzers. API-Tokens bekommen nie WebSocket-Tickets (Terminal, Pod-Exec, Container-Logs/-Exec, Gameserver-Konsole).
-- Aktionen, die in der Weboberfläche eine frische 2FA verlangen (z. B. Neustart nach Updates, Container/Stacks löschen, Gameserver löschen, Playbooks mit Schritten der Art `user`/`sudo`), gehen nur mit Tokens, die beim Anlegen in der Weboberfläche als „gefährlich“ markiert wurden. Bei `permission_denied` mit „fresh second factor“ zeigt die CLI einen entsprechenden Hinweis.
+- Aktionen, die in der Weboberfläche eine frische 2FA verlangen (z. B. Neustart nach Updates, Agent-Downgrade per `servers agent-update --allow-downgrade`, Container/Stacks löschen, Gameserver löschen, Playbooks mit Schritten der Art `user`/`sudo`), gehen nur mit Tokens, die beim Anlegen in der Weboberfläche als „gefährlich“ markiert wurden. Bei `permission_denied` mit „fresh second factor“ zeigt die CLI einen entsprechenden Hinweis.
 - Bei `unauthenticated` ist das Token falsch, abgelaufen oder widerrufen; `resource_exhausted` bedeutet, dass das Ratenlimit des Tokens oder der Quell-IP für fehlgeschlagene Anmeldungen erreicht ist (`api_tokens.rate_limit`, `api_tokens.failed_auth_rate_limit`); `unavailable` bedeutet, dass das Panel das Token gerade nicht prüfen kann (Datenbank nicht erreichbar) – später erneut versuchen.
+- **Strenge Prüfung statischer kubeconfigs:** Im Standardmodus (ohne `--exec`) prüft `kubeconfig get` die vom Panel gelieferte kubeconfig streng und schreibt sie kanonisch neu (YAML), damit kein ungeprüfter Inhalt durchrutscht (`panel/cmd/zenitdeck/kube.go`). Abgelehnt werden insbesondere `exec` und `auth-provider` unter `users[].user`, lokale Dateipfad-Felder (`certificate-authority` unter `clusters[].cluster` sowie `client-certificate`, `client-key` und `tokenFile` unter `users[].user`), Multi-Dokument-YAML, doppelte Schlüssel (auch bei abweichender Groß-/Kleinschreibung), unbekannte Felder, nicht unterstützte `apiVersion`/`kind`, unsichere Tokens/Steuerzeichen und Dokumente über 1 MiB. Dieselbe Prüfung läuft in `kube-credential` beim Extrahieren des `zdk_`-Tokens; nur `kubeconfig get --exec` erzeugt lokal selbst einen `exec`-Eintrag auf `zenitdeck kube-credential`.
 
 ## Ausgabe und Terminal-Sicherheit
 
@@ -95,4 +97,4 @@ Texte aus dem Panel (Namen, Beschreibungen, Labels, Fehlermeldungen von Panel un
 | 0 | Erfolg |
 | 1 | Fehler (Panel-Antwort, Netzwerk, Konfiguration) |
 | 2 | Aufruffehler (unbekannter Befehl, falsche Flags oder Argumente, fehlende Bestätigung, ungültige oder fehlende Definitionsdatei, eingebautes Playbook bei `update`/`delete`) |
-| 3 | beobachteter Job bzw. Playbook-Run endete nicht erfolgreich (`--wait`, `--follow`, `jobs watch`) bzw. `playbooks run --dry-run` auf einen Run, der nicht mehr gestartet werden kann |
+| 3 | beobachteter Job bzw. Playbook-Run endete nicht erfolgreich (`--wait`, `--follow`, `jobs watch`, `servers agent-update --wait`) bzw. `playbooks run --dry-run` auf einen Run, der nicht mehr gestartet werden kann |

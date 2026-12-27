@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // VersionStatus describes one installed version.
@@ -77,7 +79,7 @@ func Inspect(dir string) (Status, error) {
 	case latest == "":
 		st.LatestErr = errors.New("agent/latest missing")
 	case !ValidVersion(latest):
-		st.LatestErr = fmt.Errorf("agent/latest contains invalid version %q", latest)
+		st.LatestErr = fmt.Errorf("agent/latest contains invalid version %q", textutil.Clean(latest, maxErrValueLen))
 	default:
 		st.Latest = latest
 		if !hasVersion(st.Versions, latest) {

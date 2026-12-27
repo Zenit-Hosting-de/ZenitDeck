@@ -78,6 +78,8 @@ func (l *Limiter) Allow(key string) bool {
 // Exhausted reports whether key has no event left right now, without
 // consuming one or starting to track an unknown key. Callers that count only
 // failures check Exhausted before the work and call Allow on failure.
+// Exhausted keys are moved to the front of the LRU so active callers are not
+// evicted first under new-key churn.
 func (l *Limiter) Exhausted(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -85,7 +87,14 @@ func (l *Limiter) Exhausted(key string) bool {
 	if !ok {
 		return false
 	}
-	return el.Value.(*entry).l.TokensAt(l.now()) < 1
+	now := l.now()
+	e := el.Value.(*entry)
+	if e.l.TokensAt(now) >= 1 {
+		return false
+	}
+	l.lru.MoveToFront(el)
+	e.seen = now
+	return true
 }
 
 // Len returns the number of tracked keys.

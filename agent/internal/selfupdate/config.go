@@ -21,6 +21,10 @@ const (
 
 var unitRe = regexp.MustCompile(`^[A-Za-z0-9:_.@-]{1,200}\.service$`)
 
+func validUnit(unit string) bool {
+	return unitRe.MatchString(unit) && !strings.Contains(unit, "..") && !strings.HasPrefix(unit, "-")
+}
+
 // Config is the self_update section of agent.json. The capability itself is
 // switched with policy.self_update; this section only tunes it.
 type Config struct {
@@ -80,7 +84,7 @@ func (c Config) Validate() error {
 		strings.ContainsAny(c.BinaryPath, "\n\x00")) {
 		errs = append(errs, fmt.Errorf("self_update.binary_path: %q must be an absolute, clean path", c.BinaryPath))
 	}
-	if !unitRe.MatchString(c.Unit) {
+	if !validUnit(c.Unit) {
 		errs = append(errs, fmt.Errorf("self_update.unit: %q is not a valid service unit name", c.Unit))
 	}
 	if c.ConfirmTimeoutSeconds < MinConfirmTimeoutSeconds || c.ConfirmTimeoutSeconds > MaxConfirmTimeoutSeconds {

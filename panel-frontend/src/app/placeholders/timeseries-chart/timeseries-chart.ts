@@ -148,10 +148,16 @@ const DAY_MS = 86_400_000;
       stroke-linejoin: round;
       stroke-linecap: round;
     }
-    .ph-chart__c0 { stroke: var(--chart-1); background: var(--chart-1); }
-    .ph-chart__c1 { stroke: var(--chart-2); background: var(--chart-2); }
-    .ph-chart__c2 { stroke: var(--chart-3); background: var(--chart-3); }
-    .ph-chart__c3 { stroke: var(--chart-4); background: var(--chart-4); }
+    .ph-chart__c0 { stroke: var(--chart-1); background: var(--chart-1); color: var(--chart-1); }
+    .ph-chart__c1 { stroke: var(--chart-2); background: var(--chart-2); color: var(--chart-2); }
+    .ph-chart__c2 { stroke: var(--chart-3); background: var(--chart-3); color: var(--chart-3); }
+    .ph-chart__c3 { stroke: var(--chart-4); background: var(--chart-4); color: var(--chart-4); }
+    .ph-chart__swatch--dashed {
+      block-size: 0;
+      border-block-start: 2px dashed currentColor;
+      border-radius: 0;
+      background: transparent;
+    }
     .ph-chart__dashed {
       stroke-dasharray: 6 4;
     }
@@ -185,7 +191,14 @@ export class PhTimeseriesChart {
     if (fixed !== null && fixed > 0) {
       return fixed;
     }
-    const max = Math.max(0, ...this.series().flatMap((s) => s.points.map((p) => p.value)).filter(Number.isFinite));
+    let max = 0;
+    for (const s of this.series()) {
+      for (const p of s.points) {
+        if (Number.isFinite(p.value) && p.value > max) {
+          max = p.value;
+        }
+      }
+    }
     const binary = this.unit() === 'bytes' || this.unit() === 'bytes_per_second';
     return binary ? niceCeilBinary(max) : niceCeil(max);
   });
@@ -217,11 +230,12 @@ export class PhTimeseriesChart {
     return this.series().map((s, i) => {
       const stats = seriesStats(s.points);
       const colour = `ph-chart__c${i % COLOURS}`;
+      const dashed = i >= COLOURS;
       return {
         label: s.label,
         path: seriesPath(s.points, range, max, BOX),
-        lineClass: `ph-chart__line ${colour}${i >= COLOURS ? ' ph-chart__dashed' : ''}`,
-        swatchClass: `ph-chart__swatch ${colour}`,
+        lineClass: `ph-chart__line ${colour}${dashed ? ' ph-chart__dashed' : ''}`,
+        swatchClass: `ph-chart__swatch ${colour}${dashed ? ' ph-chart__swatch--dashed' : ''}`,
         lastText: stats ? formatMetric(unit, stats.last, this.locale) : none,
         meanText: stats ? formatMetric(unit, stats.mean, this.locale) : none,
         maxText: stats ? formatMetric(unit, stats.max, this.locale) : none,

@@ -1,4 +1,12 @@
-import { Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  resource,
+  signal,
+} from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -22,6 +30,7 @@ import {
 import { K8sClusterStatus } from '../../../gen/zenitdeck/api/v1/kubernetes_pb';
 import { Session } from '../../core/auth/session';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { ClusterHealthWidget } from '../k8s-monitoring/cluster-health-widget';
 import { apiError } from '../rollouts/api-errors';
 import { ImportDialog } from './import-dialog';
@@ -41,6 +50,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-k8s-cluster-list',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ClusterHealthWidget,
     KubeconfigTokens,
@@ -102,10 +112,9 @@ export class K8sClusterList {
   });
 
   constructor() {
-    if (this.settings.listRefreshMs > 0) {
-      const timer = setInterval(() => this.reload(), this.settings.listRefreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    onVisibleInterval(this.settings.listRefreshMs, () => this.reload(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   protected reload(): void {

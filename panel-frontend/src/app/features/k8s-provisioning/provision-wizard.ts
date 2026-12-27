@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, resource, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, resource, signal, untracked } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -99,6 +99,7 @@ export function wantsS3(config: Readonly<Record<string, unknown>>): boolean {
  */
 @Component({
   selector: 'app-k8s-provision-wizard',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     RouterLink,
     PlanPreview,

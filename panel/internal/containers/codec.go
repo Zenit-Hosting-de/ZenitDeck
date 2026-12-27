@@ -203,13 +203,13 @@ func (ProtoCodec) Decode(r Request, res *agentv1.ActionResult) (Response, error)
 		if x == nil {
 			return out, wrongResult(r, res)
 		}
-		out.Output = x.GetOutput()
+		out.Output = stripNUL(x.GetOutput())
 		if x.GetOutputTruncated() {
 			out.Output += "\n[output truncated]"
 		}
 		for _, s := range x.GetServices() {
-			out.Containers = append(out.Containers, Container{ID: s.GetContainerId(), Name: strings.TrimPrefix(s.GetContainerName(), "/"),
-				Image: s.GetImage(), State: s.GetState(), Status: s.GetStatus(), ComposeProject: x.GetProject(), ComposeService: s.GetService()})
+			out.Containers = append(out.Containers, Container{ID: stripNUL(s.GetContainerId()), Name: stripNUL(strings.TrimPrefix(s.GetContainerName(), "/")),
+				Image: stripNUL(s.GetImage()), State: stripNUL(s.GetState()), Status: stripNUL(s.GetStatus()), ComposeProject: stripNUL(x.GetProject()), ComposeService: stripNUL(s.GetService())})
 		}
 	default:
 		return out, fmt.Errorf("%w: %s", ErrUnsupported, r.Op)

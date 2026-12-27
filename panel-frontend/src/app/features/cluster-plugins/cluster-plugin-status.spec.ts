@@ -35,6 +35,7 @@ interface Options {
   fail?: ConnectError;
   /** What the opened dialog closes with. */
   dialogResult?: unknown;
+  refreshMs?: number;
 }
 
 async function setup(options: Options = {}) {
@@ -59,7 +60,10 @@ async function setup(options: Options = {}) {
       { provide: CONNECT_TRANSPORT, useValue: transport },
       { provide: ZDialog, useValue: dialog },
       { provide: ZToast, useValue: toast },
-      { provide: CLUSTER_PLUGINS_SETTINGS, useValue: { ...DEFAULT_CLUSTER_PLUGINS_SETTINGS, refreshMs: 0 } },
+      {
+        provide: CLUSTER_PLUGINS_SETTINGS,
+        useValue: { ...DEFAULT_CLUSTER_PLUGINS_SETTINGS, refreshMs: options.refreshMs ?? 0 },
+      },
     ],
   });
   TestBed.inject(SessionStore).set(create(UserSchema, { username: 'ada', role: options.role ?? Role.OPERATOR }));
@@ -258,5 +262,279 @@ describe('ClusterPluginStatus', () => {
       expect(el.querySelector('[data-testid="plan-join"]')).toBeNull();
       expect(el.querySelector('[data-testid="plan-remove"]')).toBeNull();
     });
+  });
+
+  it('pauses polling while hidden, refreshes on visible, and stops on destroy', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    let state: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { fixture, loads } = await setup({ refreshMs: 5000 });
+      expect(loads()).toBe(1);
+
+      vi.advanceTimersByTime(5000);
+      await settle(fixture);
+      expect(loads()).toBe(2);
+
+      state = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(10_000);
+      await settle(fixture);
+      expect(loads()).toBe(2);
+
+      state = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle(fixture);
+      expect(loads()).toBe(3);
+
+      fixture.destroy();
+      vi.advanceTimersByTime(10_000);
+      state = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      state = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(loads()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+      if (descriptor) {
+        Object.defineProperty(document, 'visibilityState', descriptor);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+    }
+  });
+
+  it('shows a loading skeleton while the initial status request is pending', async () => {
+    let resolveReq!: (value: { status: PluginStatus }) => void;
+    const transport = createRouterTransport((router) =>
+      router.service(ClusterPluginService, {
+        getPluginStatus: () =>
+          new Promise<{ status: PluginStatus }>((resolve) => {
+            resolveReq = resolve;
+          }),
+      }),
+    );
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: CONNECT_TRANSPORT, useValue: transport },
+        { provide: ZDialog, useValue: { open: vi.fn() } },
+        { provide: ZToast, useValue: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } },
+        {
+          provide: CLUSTER_PLUGINS_SETTINGS,
+          useValue: { ...DEFAULT_CLUSTER_PLUGINS_SETTINGS, refreshMs: 0 },
+        },
+      ],
+    });
+    TestBed.inject(SessionStore).set(create(UserSchema, { username: 'ada', role: Role.READONLY }));
+    const fixture = TestBed.createComponent(ClusterPluginStatus);
+    fixture.componentRef.setInput('clusterId', 'c1');
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector(`[aria-label="${T.laedt}"]`)).not.toBeNull();
+    expect(el.querySelector('[data-testid="plugin-error"]')).toBeNull();
+    expect(el.querySelector('[data-testid="plugin-state"]')).toBeNull();
+
+    resolveReq({ status: pveStatus() });
+    await settle(fixture, 6);
+    expect(el.querySelector('[data-testid="plugin-state"]')?.textContent?.trim()).toBe(T.zustand.gesund);
+  });
+
+  it('retries after a load error and renders the recovered status', async () => {
+    let calls = 0;
+    const transport = createRouterTransport((router) =>
+      router.service(ClusterPluginService, {
+        getPluginStatus: () => {
+          calls++;
+          if (calls === 1) {
+            throw new ConnectError('temporary failure', Code.Unavailable);
+          }
+          return { status: pveStatus() };
+        },
+      }),
+    );
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: CONNECT_TRANSPORT, useValue: transport },
+        { provide: ZDialog, useValue: { open: vi.fn() } },
+        { provide: ZToast, useValue: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } },
+        {
+          provide: CLUSTER_PLUGINS_SETTINGS,
+          useValue: { ...DEFAULT_CLUSTER_PLUGINS_SETTINGS, refreshMs: 0 },
+        },
+      ],
+    });
+    TestBed.inject(SessionStore).set(create(UserSchema, { username: 'ada', role: Role.OPERATOR }));
+    const fixture = TestBed.createComponent(ClusterPluginStatus);
+    fixture.componentRef.setInput('clusterId', 'c1');
+    await settle(fixture, 6);
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="plugin-error"]')?.textContent).toContain(T.ladeFehler);
+    buttonByText(el, T.erneutLaden).click();
+    await settle(fixture, 6);
+    expect(calls).toBe(2);
+    expect(el.querySelector('[data-testid="plugin-error"]')).toBeNull();
+    expect(el.querySelector('[data-testid="plugin-state"]')?.textContent?.trim()).toBe(T.zustand.gesund);
+  });
+
+  it('shows a danger reasons alert for CRITICAL state and hides optional sections when absent', async () => {
+    const critical = pveStatus({
+      state: PluginHealthState.CRITICAL,
+      reasons: ['quorum lost'],
+      observedAt: undefined,
+      members: [],
+    });
+    const { el } = await setup({ status: critical });
+    expect(el.querySelector('[data-testid="plugin-state"]')?.textContent?.trim()).toBe(T.zustand.kritisch);
+    expect(el.querySelector('[data-testid="plugin-reasons"]')?.classList.contains('z-alert--danger')).toBe(true);
+    expect(el.querySelector('[data-testid="plugin-observed"]')).toBeNull();
+    expect(el.querySelectorAll('[data-testid="plugin-member"]')).toHaveLength(0);
+    expect(el.querySelector<HTMLButtonElement>('[data-testid="plan-join"]')?.disabled).toBe(false);
+    expect(el.querySelector<HTMLButtonElement>('[data-testid="plan-remove"]')?.disabled).toBe(true);
+  });
+
+  it('hides the reasons alert when empty and falls back for unnamed members without reasons', async () => {
+    const status = pveStatus({
+      reasons: [],
+      members: [{ serverId: 'srv-9', serverName: '', healthy: true, reasons: [] }],
+    });
+    const { el, all } = await setup({ status });
+    expect(el.querySelector('[data-testid="plugin-reasons"]')).toBeNull();
+    const row = all('plugin-member')[0];
+    expect(row.querySelector('a')?.getAttribute('href')).toBe('/servers/srv-9');
+    expect(row.querySelector('a')?.textContent?.trim()).toBe('srv-9');
+    expect(row.querySelectorAll('td')[2].textContent?.trim()).toBe('–');
+  });
+
+  it('handles unknown detail case gracefully without crashing', async () => {
+    const status = pveStatus({ detail: { case: undefined } });
+    const { text } = await setup({ status });
+    expect(text('plugin-state')).toBe(T.zustand.gesund);
+  });
+
+  it('reloads when the refresh button is clicked or clusterId changes', async () => {
+    const seenIds: string[] = [];
+    const transport = createRouterTransport((router) =>
+      router.service(ClusterPluginService, {
+        getPluginStatus: (req) => {
+          seenIds.push(req.clusterId);
+          return { status: pveStatus({ clusterId: req.clusterId }) };
+        },
+      }),
+    );
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: CONNECT_TRANSPORT, useValue: transport },
+        { provide: ZDialog, useValue: { open: vi.fn() } },
+        { provide: ZToast, useValue: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } },
+        {
+          provide: CLUSTER_PLUGINS_SETTINGS,
+          useValue: { ...DEFAULT_CLUSTER_PLUGINS_SETTINGS, refreshMs: 0 },
+        },
+      ],
+    });
+    TestBed.inject(SessionStore).set(create(UserSchema, { username: 'ada', role: Role.OPERATOR }));
+    const fixture = TestBed.createComponent(ClusterPluginStatus);
+    fixture.componentRef.setInput('clusterId', 'c1');
+    await settle(fixture, 6);
+    expect(seenIds).toEqual(['c1']);
+
+    buttonByText(fixture.nativeElement as HTMLElement, T.aktualisieren).click();
+    await settle(fixture, 6);
+    expect(seenIds).toEqual(['c1', 'c1']);
+
+    fixture.componentRef.setInput('clusterId', 'c2');
+    await settle(fixture, 6);
+    expect(seenIds).toEqual(['c1', 'c1', 'c2']);
+  });
+
+  it('skips polling reload while a previous status request is still in flight', async () => {
+    let calls = 0;
+    let resolveFirst!: (value: { status: PluginStatus }) => void;
+    const transport = createRouterTransport((router) =>
+      router.service(ClusterPluginService, {
+        getPluginStatus: () => {
+          calls++;
+          if (calls === 1) {
+            return new Promise<{ status: PluginStatus }>((resolve) => {
+              resolveFirst = resolve;
+            });
+          }
+          return { status: pveStatus() };
+        },
+      }),
+    );
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      TestBed.configureTestingModule({
+        providers: [
+          provideRouter([]),
+          { provide: CONNECT_TRANSPORT, useValue: transport },
+          { provide: ZDialog, useValue: { open: vi.fn() } },
+          { provide: ZToast, useValue: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } },
+          {
+            provide: CLUSTER_PLUGINS_SETTINGS,
+            useValue: { ...DEFAULT_CLUSTER_PLUGINS_SETTINGS, refreshMs: 5000 },
+          },
+        ],
+      });
+      TestBed.inject(SessionStore).set(create(UserSchema, { username: 'ada', role: Role.READONLY }));
+      const fixture = TestBed.createComponent(ClusterPluginStatus);
+      fixture.componentRef.setInput('clusterId', 'c1');
+      fixture.detectChanges();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(calls).toBe(1);
+
+      vi.advanceTimersByTime(15_000);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(calls).toBe(1);
+
+      resolveFirst({ status: pveStatus() });
+      await settle(fixture, 6);
+      vi.advanceTimersByTime(5000);
+      await settle(fixture, 6);
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('falls back to input clusterId when status.clusterId is empty and reloads silently on FAILED job', async () => {
+    const status = pveStatus({ clusterId: '' });
+    const { el, dialog, toast, fixture, loads } = await setup({
+      status,
+      role: Role.ADMIN,
+      dialogResult: { jobId: 'j-fail', state: JobState.FAILED },
+    });
+    const before = loads();
+    el.querySelector<HTMLButtonElement>('[data-testid="plan-join"]')!.click();
+    await settle(fixture, 6);
+    expect(dialog.open).toHaveBeenCalledWith(
+      MemberPlanDialog,
+      expect.objectContaining({ data: expect.objectContaining({ clusterId: 'c1', isAdmin: true }) }),
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(loads()).toBe(before + 1);
+  });
+
+  it('reloads when a child view emits changed', async () => {
+    const { byLabel, fixture, loads, toast } = await setup({
+      status: cephStatus(),
+      role: Role.OPERATOR,
+      dialogResult: { message: 'osd.0 out', auditId: 'a1' },
+    });
+    const before = loads();
+    byLabel(T.ceph.aktionOut('osd.0'))!.click();
+    await settle(fixture, 6);
+    expect(toast.success).toHaveBeenCalledWith('osd.0 out');
+    expect(loads()).toBe(before + 1);
   });
 });

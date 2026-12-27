@@ -27,6 +27,15 @@ import (
 type instanceFS struct {
 	root     *os.Root
 	uid, gid int
+	// chown overrides (*os.File).Chown when non-nil (tests).
+	chown func(*os.File, int, int) error
+}
+
+func (f *instanceFS) chownFile(fh *os.File) error {
+	if f.chown != nil {
+		return f.chown(fh, f.uid, f.gid)
+	}
+	return fh.Chown(f.uid, f.gid)
 }
 
 func openInstanceFS(dir string, uid, gid int) (*instanceFS, error) {
@@ -103,7 +112,7 @@ func (f *instanceFS) writeFrom(rel string, produce func(io.Writer) error) error 
 		return err
 	}
 	tmp := path.Join(path.Dir(rel), ".zd-tmp-"+randSuffix())
-	fh, err := f.root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+	fh, err := f.root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -114,10 +123,13 @@ func (f *instanceFS) writeFrom(rel string, produce func(io.Writer) error) error 
 			_ = f.root.Remove(tmp)
 		}
 	}()
-	if err := fh.Chown(f.uid, f.gid); err != nil {
+	if err := produce(fh); err != nil {
 		return err
 	}
-	if err := produce(fh); err != nil {
+	if err := fh.Chmod(0o640); err != nil {
+		return err
+	}
+	if err := f.chownFile(fh); err != nil {
 		return err
 	}
 	if err := fh.Sync(); err != nil {
@@ -127,7 +139,6 @@ func (f *instanceFS) writeFrom(rel string, produce func(io.Writer) error) error 
 		return err
 	}
 	if err := f.root.Rename(tmp, rel); err != nil {
-		_ = f.root.Remove(tmp)
 		return err
 	}
 	ok = true

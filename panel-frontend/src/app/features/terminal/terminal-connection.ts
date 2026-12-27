@@ -235,6 +235,7 @@ export class TerminalConnection {
     }
     this.closedByClient = true;
     this.stopPing();
+    this.detachHandlers();
     this.socket.close(CLOSE_CODES.normal, 'closed by user');
     // Browsers report the close event asynchronously; the UI is done now.
     this.finish(CLOSE_CODES.normal, '');
@@ -291,7 +292,15 @@ export class TerminalConnection {
 
   private onClose(code: number, reason: string): void {
     this.stopPing();
+    this.detachHandlers();
     this.finish(code, reason);
+  }
+
+  private detachHandlers(): void {
+    this.socket.onopen = null;
+    this.socket.onmessage = null;
+    this.socket.onclose = null;
+    this.socket.onerror = null;
   }
 
   private finish(code: number, reason: string): void {
@@ -320,8 +329,12 @@ export class TerminalConnection {
   }
 
   private startPing(): void {
+    if (this.stateSignal() === 'ended' || this.closedByClient) {
+      return;
+    }
     const interval = this.options.pingIntervalMs ?? 0;
     if (interval > 0) {
+      this.stopPing();
       this.pingTimer = setInterval(() => {
         if (this.canSend()) {
           this.socket.send('{"type":"ping"}');

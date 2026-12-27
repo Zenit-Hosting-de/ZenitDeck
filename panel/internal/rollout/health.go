@@ -95,6 +95,10 @@ func (p *GatewayProber) Observe(ctx context.Context, serverID uuid.UUID, hc Heal
 			o.UnitErrors[u] = "agent offline"
 			continue
 		}
+		if ctx.Err() != nil {
+			o.UnitErrors[u] = "check canceled"
+			continue
+		}
 		st, err := p.unitState(ctx, serverID, u)
 		if err != nil {
 			o.UnitErrors[u] = truncate(err.Error(), 200)
@@ -139,7 +143,7 @@ func (p *GatewayProber) unitState(ctx context.Context, serverID uuid.UUID, unit 
 	if u.GetLoadState() == "not-found" {
 		return "not-found", nil
 	}
-	return u.GetActiveState(), nil
+	return truncate(u.GetActiveState(), 128), nil
 }
 
 // checkBatch observes the servers until all are healthy or the wait time is
@@ -152,6 +156,9 @@ func checkBatch(ctx context.Context, p HealthProber, hc HealthCheck, servers []u
 	for {
 		var still []uuid.UUID
 		for _, id := range pending {
+			if ctx.Err() != nil {
+				return out
+			}
 			ok, reasons := EvaluateHealth(hc, p.Observe(ctx, id, hc))
 			out[id] = HealthResult{Healthy: ok, Reasons: reasons, CheckedAt: now().UTC()}
 			if !ok {
@@ -163,6 +170,9 @@ func checkBatch(ctx context.Context, p HealthProber, hc HealthCheck, servers []u
 			return out
 		}
 		wait := min(poll, deadline.Sub(now()))
+		if wait <= 0 {
+			return out
+		}
 		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():

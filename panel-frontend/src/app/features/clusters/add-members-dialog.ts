@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, linkedSignal, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, linkedSignal, resource, signal } from '@angular/core';
 import { FormField, debounce, form, submit, validate } from '@angular/forms/signals';
 import {
   ZAlert,
@@ -40,6 +40,7 @@ export interface AddMembersDialogData {
  */
 @Component({
   selector: 'app-add-members-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormField,
     ZAlert,

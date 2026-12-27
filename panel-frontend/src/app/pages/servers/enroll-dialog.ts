@@ -1,6 +1,14 @@
 import { DialogRef } from '@angular/cdk/dialog';
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  resource,
+  signal,
+} from '@angular/core';
 import { apply, form, FormField, maxLength, submit } from '@angular/forms/signals';
 import { RouterLink } from '@angular/router';
 import {
@@ -23,6 +31,7 @@ import { ServerApi } from '../../core/api/server-api';
 import { formatDateTime, formatRelative, toDate } from '../../core/format';
 import { statusView } from '../../core/server-status';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { TEXTE } from '../../i18n/texte';
 import { PhCodeBlock } from '../../placeholders/code-block/code-block';
 import { fieldError } from '../../shared/forms';
@@ -92,6 +101,7 @@ export function findRegistered(
  */
 @Component({
   selector: 'app-enroll-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormField,
     LabelEditor,
@@ -155,7 +165,8 @@ export class EnrollDialog {
   private readonly now = signal(new Date());
   /** Counter of the poll timer; every step loads the server list again. */
   private readonly tick = signal(0);
-  private timer: ReturnType<typeof setInterval> | undefined;
+  private stopTimer: (() => void) | undefined;
+  private destroyed = false;
   /** Server ids that existed when the token was created; `undefined` until a list was loaded. */
   private known: ReadonlySet<string> | undefined;
   /** Name requested for the new server, trimmed; empty means the hostname. */
@@ -174,6 +185,9 @@ export class EnrollDialog {
     params: () => (this.token() && !this.expired() ? { tick: this.tick() } : undefined),
     loader: async ({ abortSignal }) => {
       const servers = await this.api.listServers({}, abortSignal);
+      if (this.destroyed || abortSignal.aborted) {
+        return servers.length;
+      }
       this.track(servers);
       return servers.length;
     },
@@ -214,7 +228,10 @@ export class EnrollDialog {
   });
 
   constructor() {
-    inject(DestroyRef).onDestroy(() => this.stopPolling());
+    inject(DestroyRef).onDestroy(() => {
+      this.destroyed = true;
+      this.stopPolling();
+    });
   }
 
   /** Validates the form and requests the token. */
@@ -235,20 +252,30 @@ export class EnrollDialog {
             ttlSeconds: Number(ttlSeconds),
           }),
         ]);
+        if (this.destroyed) {
+          return;
+        }
         this.known = snapshot ? new Set(snapshot.map((s) => s.id)) : undefined;
         this.now.set(new Date());
         this.token.set(token);
         this.startPolling();
       } catch (err) {
-        this.error.set(errorMessage(err));
+        if (!this.destroyed) {
+          this.error.set(errorMessage(err));
+        }
       } finally {
-        this.busy.set(false);
+        if (!this.destroyed) {
+          this.busy.set(false);
+        }
       }
     });
   }
 
   /** Updates the registered server from a fresh server list. */
   private track(servers: readonly Server[]): void {
+    if (this.destroyed) {
+      return;
+    }
     const current = this.registered();
     if (current) {
       const fresh = servers.find((s) => s.id === current.id);
@@ -269,21 +296,30 @@ export class EnrollDialog {
 
   private startPolling(): void {
     this.stopPolling();
-    this.timer = setInterval(() => {
-      this.now.set(new Date());
-      if (this.expired()) {
-        this.stopPolling();
-        return;
-      }
-      this.tick.update((n) => n + 1);
-    }, this.settings.enrollRegistrationPollMs);
+    if (this.destroyed || this.expired()) {
+      return;
+    }
+    this.stopTimer = onVisibleInterval(
+      this.settings.enrollRegistrationPollMs,
+      () => {
+        if (this.destroyed || this.expired()) {
+          this.stopPolling();
+          return;
+        }
+        this.now.set(new Date());
+        if (this.expired()) {
+          this.stopPolling();
+          return;
+        }
+        this.tick.update((n) => n + 1);
+      },
+      { refreshOnVisible: true },
+    );
   }
 
   private stopPolling(): void {
-    if (this.timer !== undefined) {
-      clearInterval(this.timer);
-      this.timer = undefined;
-    }
+    this.stopTimer?.();
+    this.stopTimer = undefined;
   }
 
   protected copied(): void {
@@ -295,6 +331,7 @@ export class EnrollDialog {
   }
 
   protected close(): void {
+    this.destroyed = true;
     this.stopPolling();
     this.ref.close(this.token() !== undefined);
   }

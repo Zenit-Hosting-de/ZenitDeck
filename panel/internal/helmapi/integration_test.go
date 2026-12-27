@@ -315,9 +315,23 @@ func TestIntegrationHelm(t *testing.T) {
 		strings.Join(get.Msg.GetValuesKeys(), ",") != "greeting,password" {
 		t.Fatalf("release %v", get.Msg)
 	}
-	get, err = svc.GetRelease(roCtx, connect.NewRequest(&apiv1.GetHelmReleaseRequest{ClusterId: full, Namespace: "apps", Name: "web", IncludeValues: true}))
+	for name, denyCtx := range map[string]context.Context{
+		"readonly":            roCtx,
+		"operator":            opCtx,
+		"non-dangerous token": auth.WithAPIToken(adminCtx, auth.APITokenInfo{ID: uuid.New(), Dangerous: false}),
+	} {
+		if _, err := svc.GetRelease(denyCtx, connect.NewRequest(&apiv1.GetHelmReleaseRequest{ClusterId: full, Namespace: "apps", Name: "web", IncludeValues: true})); code(err) != connect.CodePermissionDenied {
+			t.Fatalf("%s include_values: got %v, want PermissionDenied", name, err)
+		}
+	}
+	dangerAdminCtx := auth.WithAPIToken(adminCtx, auth.APITokenInfo{ID: uuid.New(), Dangerous: true})
+	get, err = svc.GetRelease(dangerAdminCtx, connect.NewRequest(&apiv1.GetHelmReleaseRequest{ClusterId: full, Namespace: "apps", Name: "web", IncludeValues: true}))
 	if err != nil || !strings.Contains(get.Msg.GetValuesYaml(), "topsecret-value") {
-		t.Fatalf("values: %v %v", err, get)
+		t.Fatalf("dangerous admin token values: %v %v", err, get)
+	}
+	get, err = svc.GetRelease(adminCtx, connect.NewRequest(&apiv1.GetHelmReleaseRequest{ClusterId: full, Namespace: "apps", Name: "web", IncludeValues: true}))
+	if err != nil || !strings.Contains(get.Msg.GetValuesYaml(), "topsecret-value") {
+		t.Fatalf("admin values: %v %v", err, get)
 	}
 
 	// Uninstall needs the release name.

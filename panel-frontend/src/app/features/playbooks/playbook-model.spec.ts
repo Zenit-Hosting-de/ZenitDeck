@@ -3,6 +3,7 @@ import {
   definitionJson,
   emptyDefinition,
   initialParamValues,
+  isSafePattern,
   listToText,
   mapToText,
   paramError,
@@ -118,5 +119,49 @@ describe('status views', () => {
     expect(runStatusView(PlaybookRunStatus.FAILED).badge).toBe('danger');
     expect(runStepStatusView(PlaybookStepStatus.FAILED_IGNORED).badge).toBe('warning');
     expect(runStepStatusView(PlaybookStepStatus.UNSPECIFIED).text).toBe(TEXTE.playbooks.schrittStatus.unbekannt);
+  });
+});
+
+describe('isSafePattern / ReDoS guard', () => {
+  it.each([
+    '(a+)+$',
+    '(a*)*',
+    '(a+)*',
+    '(?:a+){2,}',
+    '((a+)b)+',
+    '(a+?)+',
+    '(a|aa)+',
+    '([a-zA-Z]+)*$',
+    '(.*a){20}',
+    '((?:a|aa))+',
+    '(a)\\1+',
+    '(?<a>x)\\k<a>',
+    'a)|(?:b',
+    '(unclosed',
+    '[unclosed',
+    'a'.repeat(257),
+    '(?<unclosed',
+  ])('rejects hostile or malformed pattern %s', (pattern) => {
+    expect(isSafePattern(pattern)).toBe(false);
+    const param: ParamDef = { name: 's', type: 'string', pattern };
+    expect(paramError(param, 'a'.repeat(50) + '!', 128)).toBeUndefined();
+  });
+
+  it.each([
+    '[a-z]+',
+    '[0-9a-fA-F:.]+(/[0-9]{1,3})?',
+    '[A-Za-z0-9.:-]+',
+    '[a-z_][a-z0-9_-]{0,31}',
+    '^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){31}$',
+    '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$',
+    '\\\\1',
+    '(?:foo|bar)',
+    '([a-z]+)?',
+  ])('allows safe pattern %s', (pattern) => {
+    expect(isSafePattern(pattern)).toBe(true);
+  });
+
+  it('skips invalid regex syntax without throwing', () => {
+    expect(paramError({ name: 's', type: 'string', pattern: '(?i)foo' }, 'FOO', 128)).toBeUndefined();
   });
 });

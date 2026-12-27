@@ -1,4 +1,12 @@
-import { Component, DestroyRef, inject, input, linkedSignal, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  inject,
+  input,
+  linkedSignal,
+  signal,
+} from '@angular/core';
 import { ZAlert, ZBadge, ZButton, ZCheckbox, ZField, ZIcon, ZSelect } from 'zenit-ui';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { PhLogViewer, type LogViewerEntry } from '../../placeholders/log-viewer/log-viewer';
@@ -20,6 +28,7 @@ export type LogState = 'idle' | 'streaming' | 'ended' | 'failed';
  */
 @Component({
   selector: 'app-k8s-pod-logs',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [PhLogViewer, ZAlert, ZBadge, ZButton, ZCheckbox, ZField, ZIcon, ZSelect],
   template: `
     <div class="z-stack">

@@ -1,4 +1,11 @@
-import { Component, computed, inject, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  resource,
+  signal,
+} from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -43,6 +50,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-gameserver-create',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     RouterLink,
     SettingsForm,
@@ -67,7 +75,7 @@ import { TEXTE } from '../../i18n/texte';
     <div class="z-stack">
       <z-page-header [title]="A.titel" [sub]="A.untertitel" />
       <div class="z-cluster">
-        <a zBtn="ghost" size="sm" routerLink="/gameserver"
+        <a zBtn="ghost" size="sm" routerLink="/gameservers"
           ><z-icon name="arrow_back" />{{ T.detail.zurueck }}</a
         >
       </div>
@@ -112,7 +120,7 @@ import { TEXTE } from '../../i18n/texte';
                 <p class="body-sm z-muted">{{ t.description }}</p>
               }
             }
-            <a zWizardActions zBtn="ghost" routerLink="/gameserver">{{ A.abbrechen }}</a>
+            <a zWizardActions zBtn="ghost" routerLink="/gameservers">{{ A.abbrechen }}</a>
             <button
               zWizardActions
               zBtn="secondary"

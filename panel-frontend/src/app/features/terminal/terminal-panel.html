@@ -34,10 +34,12 @@
           zBtn="secondary"
           size="sm"
           type="button"
-          [disabled]="status() !== 'open'"
+          data-testid="terminal-disconnect"
           (click)="disconnect()"
         >
-          <z-icon name="link_off" />{{ T.aktionen.trennen }}
+          <z-icon [name]="status() === 'connecting' ? 'close' : 'link_off'" />{{
+            status() === 'connecting' ? cancelLabel : T.aktionen.trennen
+          }}
         </button>
       }
     </ng-container>

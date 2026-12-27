@@ -303,8 +303,11 @@ func TestIntegrationClusterLifecycle(t *testing.T) {
 		t.Fatalf("list rollouts = %v, %v", lr, err)
 	}
 
-	// Deleting needs confirm_name and no active rollout.
+	// Deleting needs confirm_name, fresh MFA and no active rollout.
 	admin := asUser(t, pool, auth.RoleAdmin)
+	ap, _ := auth.PrincipalFrom(admin)
+	ap.MFA, ap.MFAAt = true, time.Now()
+	admin = auth.WithPrincipal(admin, ap)
 	if _, err := s.DeleteCluster(admin, connect.NewRequest(&apiv1.DeleteClusterRequest{ClusterId: c.GetId(), ConfirmName: "wrong"})); code(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("wrong confirm: %v", err)
 	}

@@ -1,13 +1,16 @@
 import { CdkMenuTrigger } from '@angular/cdk/menu';
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
+  effect,
   inject,
   input,
   linkedSignal,
   resource,
   signal,
+  untracked,
 } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -43,7 +46,9 @@ import { Role } from '../../../gen/zenitdeck/api/v1/auth_pb';
 import type { Container, ContainerRuntimeInfo } from '../../../gen/zenitdeck/api/v1/containers_pb';
 import { ServerApi } from '../../core/api/server-api';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { capabilityState, mayRequest } from '../../shared/capabilities/capability-state';
+import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { ContainerDetail } from './container-detail';
 import { ContainerImages } from './images-panel';
 import {
@@ -55,7 +60,7 @@ import {
   type ContainerOp,
   type ContainerRow,
 } from './container-rows';
-import { ContainersApi } from './containers-api';
+import { ContainersApi, type RuntimeState } from './containers-api';
 import { containersError } from './containers-errors';
 import { CONTAINERS_SETTINGS } from './containers-settings';
 import { RemoveContainerDialog, type RemoveContainerChoice } from './remove-container-dialog';
@@ -112,6 +117,7 @@ const OP_ICONS: Readonly<Record<ContainerOp, string>> = {
  */
 @Component({
   selector: 'app-containers-tab',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CdkMenuTrigger,
     ContainerDetail,
@@ -152,6 +158,7 @@ export class ContainersTab {
   private readonly api = inject(ContainersApi);
   private readonly serverApi = inject(ServerApi);
   private readonly dialog = inject(ZDialog);
+  private readonly stepUp = inject(StepUp);
   private readonly toast = inject(ZToast);
   private readonly locale = inject(APP_SETTINGS).locale;
   private readonly settings = inject(CONTAINERS_SETTINGS);
@@ -174,6 +181,8 @@ export class ContainersTab {
   protected readonly detailRevision = signal(0);
   protected readonly busy = signal<ReadonlySet<string>>(new Set());
   private readonly now = signal(new Date());
+  private routeEpoch = 0;
+  private lastServerId: string | undefined;
 
   /** The server, for the capabilities its agent announced. */
   private readonly server = resource({
@@ -185,30 +194,51 @@ export class ContainersTab {
   /** The local agent policy switched containers off: nothing is requested. */
   protected readonly policyDisabled = computed(() => this.capability() === 'disabled');
 
-  protected readonly runtime = resource({
+  protected readonly runtime = resource<
+    { readonly serverId: string; readonly state: RuntimeState },
+    { readonly serverId: string } | undefined
+  >({
     params: () => (mayRequest(this.capability()) ? { serverId: this.serverId() } : undefined),
-    loader: ({ params, abortSignal }) => this.api.getRuntime(params.serverId, abortSignal),
+    loader: async ({ params, abortSignal }) => ({
+      serverId: params.serverId,
+      state: await this.api.getRuntime(params.serverId, abortSignal),
+    }),
+  });
+  protected readonly runtimeState = computed(() => {
+    if (!this.runtime.hasValue()) {
+      return undefined;
+    }
+    const v = this.runtime.value();
+    return v.serverId === this.serverId() ? v.state : undefined;
   });
   /** A runtime was found: lists may be requested. */
-  protected readonly hasRuntime = computed(
-    () =>
-      this.runtime.hasValue() &&
-      this.runtime.value().connected &&
-      !!this.runtime.value().runtime?.kind,
-  );
+  protected readonly hasRuntime = computed(() => {
+    const r = this.runtimeState();
+    return !!r && r.connected && !!r.runtime?.kind;
+  });
   protected readonly runtimeFacts = computed(() => {
-    const r = this.runtime.hasValue() ? this.runtime.value().runtime : undefined;
+    const r = this.runtimeState()?.runtime;
     return r ? runtimeFacts(r) : [];
   });
 
-  protected readonly containers = resource({
+  protected readonly containers = resource<
+    { readonly serverId: string; readonly items: Container[] },
+    { readonly serverId: string; readonly all: boolean } | undefined
+  >({
     params: () =>
       this.hasRuntime() ? { serverId: this.serverId(), all: this.showAll() } : undefined,
-    loader: ({ params, abortSignal }) =>
-      this.api.listContainers(params.serverId, params.all, abortSignal),
+    loader: async ({ params, abortSignal }) => ({
+      serverId: params.serverId,
+      items: await this.api.listContainers(params.serverId, params.all, abortSignal),
+    }),
   });
+  protected readonly containersLoaded = computed(
+    () => this.containers.hasValue() && this.containers.value().serverId === this.serverId(),
+  );
   private readonly list = linkedSignal<Container[]>(() =>
-    this.containers.hasValue() ? this.containers.value() : [],
+    this.containers.hasValue() && this.containers.value().serverId === this.serverId()
+      ? this.containers.value().items
+      : [],
   );
   private readonly allRows = computed(() => toContainerRows(this.list(), this.now(), this.locale));
   protected readonly searchTooLong = computed(
@@ -224,7 +254,7 @@ export class ContainersTab {
     this.T.anzahl(this.rows().length, this.allRows().length),
   );
   protected readonly loading = computed(
-    () => !this.containers.hasValue() && this.containers.isLoading(),
+    () => !this.containersLoaded() && this.containers.isLoading(),
   );
   protected readonly loadError = computed(() => {
     const err = this.containers.error() ?? this.runtime.error();
@@ -232,10 +262,25 @@ export class ContainersTab {
   });
 
   constructor() {
+    const destroyRef = inject(DestroyRef);
     if (this.settings.listRefreshMs > 0) {
-      const timer = setInterval(() => this.refresh(), this.settings.listRefreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
+      onVisibleInterval(this.settings.listRefreshMs, () => this.refresh(), { destroyRef });
     }
+    destroyRef.onDestroy(() => {
+      this.routeEpoch++;
+    });
+    effect(() => {
+      const id = this.serverId();
+      untracked(() => {
+        if (this.lastServerId !== undefined && this.lastServerId !== id) {
+          this.routeEpoch++;
+          this.selected.set(undefined);
+          this.detailRevision.set(0);
+          this.busy.set(new Set());
+        }
+        this.lastServerId = id;
+      });
+    });
   }
 
   protected refresh(): void {
@@ -273,39 +318,49 @@ export class ContainersTab {
 
   /** Runs an operation on a container (stop/restart confirmed, remove with name dialog). */
   async run(row: ContainerRow, op: ContainerOp): Promise<void> {
+    const serverId = this.serverId();
+    const epoch = this.routeEpoch;
     let removal: RemoveContainerChoice | undefined;
     if (op === 'remove') {
       const ref = this.dialog.open<RemoveContainerChoice>(RemoveContainerDialog, {
         data: { name: row.name, running: row.stateKey === 'running' },
       });
       removal = await firstValueFrom(ref.closed, { defaultValue: undefined });
-      if (!removal) {
+      if (!removal || epoch !== this.routeEpoch || this.serverId() !== serverId) {
         return;
       }
-    } else if (CONFIRMED_OPS.has(op) && !(await this.confirm(row.name, op))) {
+    } else if (
+      CONFIRMED_OPS.has(op) &&
+      (!(await this.confirm(row.name, op)) ||
+        epoch !== this.routeEpoch ||
+        this.serverId() !== serverId)
+    ) {
       return;
     }
     this.busy.update((s) => new Set(s).add(row.id));
     try {
       if (removal) {
-        await this.api.remove(
-          this.serverId(),
-          row.id,
-          removal.confirmName,
-          removal.force,
-          removal.removeVolumes,
+        const choice = removal;
+        await this.stepUp.run(() =>
+          this.api.remove(serverId, row.id, choice.confirmName, choice.force, choice.removeVolumes),
         );
+        if (epoch !== this.routeEpoch || this.serverId() !== serverId) {
+          return;
+        }
         this.list.update((l) => l.filter((c) => c.id !== row.id));
         if (this.selected()?.id === row.id) {
           this.selected.set(undefined);
         }
       } else {
         const c = await this.api.act(
-          this.serverId(),
+          serverId,
           row.id,
           op as 'start' | 'stop' | 'restart',
           this.settings.stopTimeoutSeconds,
         );
+        if (epoch !== this.routeEpoch || this.serverId() !== serverId) {
+          return;
+        }
         if (c) {
           this.list.update((l) => replaceContainer(l, c));
         }
@@ -315,16 +370,24 @@ export class ContainersTab {
       }
       this.toast.success(this.T.erfolg[op](row.name));
     } catch (err) {
+      if (err instanceof StepUpCanceledError) {
+        return;
+      }
+      if (epoch !== this.routeEpoch || this.serverId() !== serverId) {
+        return;
+      }
       const v = containersError(err);
       this.toast.error(v.detail ? `${v.message} (${v.detail})` : v.message, {
         title: this.T.fehlerTitel[op](row.name),
       });
     } finally {
-      this.busy.update((s) => {
-        const next = new Set(s);
-        next.delete(row.id);
-        return next;
-      });
+      if (epoch === this.routeEpoch) {
+        this.busy.update((s) => {
+          const next = new Set(s);
+          next.delete(row.id);
+          return next;
+        });
+      }
     }
   }
 

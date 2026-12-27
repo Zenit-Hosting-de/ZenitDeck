@@ -1,4 +1,14 @@
-import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  signal,
+  untracked,
+  viewChild,
+} from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -54,6 +64,7 @@ let nextId = 0;
  */
 @Component({
   selector: 'app-playbook-editor',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     PhCodeEditor,
     RouterLink,
@@ -510,6 +521,7 @@ export class PlaybookEditor {
   protected readonly osFamilies = this.settings.osFamilies;
   protected readonly kindText = kindText;
 
+  private readonly tabGroup = viewChild(ZTabGroup);
   protected readonly def = signal<PlaybookDef>(emptyDefinition());
   protected readonly json = signal('');
   protected readonly view = signal<'form' | 'json'>('form');
@@ -520,6 +532,7 @@ export class PlaybookEditor {
   /** Id of the playbook being edited; empty while creating (also after "copy"). */
   private readonly editingId = signal('');
   private readonly originalTitle = signal('');
+  private loadGen = 0;
 
   protected readonly isAdmin = computed(
     () => (this.session.user()?.role ?? Role.UNSPECIFIED) >= Role.ADMIN,
@@ -546,18 +559,31 @@ export class PlaybookEditor {
   }
 
   private async load(id: string): Promise<void> {
+    const gen = ++this.loadGen;
     this.editingId.set(id);
+    this.builtin.set(false);
+    this.originalTitle.set('');
+    this.error.set(undefined);
+    this.jsonError.set('');
+    this.saving.set(false);
+    this.def.set(emptyDefinition());
+    this.json.set('');
     if (!id) {
-      this.def.set(emptyDefinition());
       return;
     }
     try {
       const p = await this.api.getPlaybook(id);
+      if (gen !== this.loadGen) {
+        return;
+      }
       this.builtin.set(p.builtin);
       this.originalTitle.set(p.title);
       this.def.set(parseDefinition(p.definitionJson));
       this.json.set(p.definitionJson);
     } catch (err) {
+      if (gen !== this.loadGen) {
+        return;
+      }
       this.error.set(apiError(err));
     }
   }
@@ -731,9 +757,8 @@ export class PlaybookEditor {
     if (this.applyJson()) {
       this.view.set('form');
     } else {
-      // Re-select the JSON tab (the tab group already moved).
-      this.view.set('form');
-      queueMicrotask(() => this.view.set('json'));
+      // Revert the tab group's model directly so the JSON tab stays active without unmounting the editor.
+      this.tabGroup()?.value.set('json');
     }
   }
 
@@ -758,18 +783,27 @@ export class PlaybookEditor {
     if (this.view() === 'json' && !this.applyJson()) {
       return;
     }
+    const gen = this.loadGen;
     this.saving.set(true);
     this.error.set(undefined);
     try {
       const body = definitionJson(this.def());
       const id = this.editingId();
       const p = id ? await this.api.updatePlaybook(id, body) : await this.api.createPlaybook(body);
+      if (gen !== this.loadGen) {
+        return;
+      }
       this.toast.success(this.E.gespeichert(p.title));
       await this.router.navigate(['/playbooks']);
     } catch (err) {
+      if (gen !== this.loadGen) {
+        return;
+      }
       this.error.set(apiError(err));
     } finally {
-      this.saving.set(false);
+      if (gen === this.loadGen) {
+        this.saving.set(false);
+      }
     }
   }
 }

@@ -227,7 +227,11 @@ func ValidateS3(s *agentv1.KubernetesS3Config) error {
 			return errors.New("s3.endpoint: invalid port")
 		}
 	}
-	if _, aerr := netip.ParseAddr(host); aerr != nil && (len(host) > 253 || !dnsSubdomainRe.MatchString(host)) {
+	if a, aerr := netip.ParseAddr(host); aerr == nil {
+		if a.Zone() != "" || strings.Contains(host, "%") {
+			return errors.New("s3.endpoint: IPv6 zone identifier not allowed")
+		}
+	} else if len(host) > 253 || !dnsSubdomainRe.MatchString(host) {
 		return errors.New("s3.endpoint: want host or host:port without scheme")
 	}
 	if !s3BucketRe.MatchString(s.GetBucket()) || strings.Contains(s.GetBucket(), "..") {

@@ -206,7 +206,9 @@ type fakeStore struct {
 }
 
 func (f *fakeStore) ListK8sClustersForMonitoring(context.Context) ([]sqlc.ListK8sClustersForMonitoringRow, error) {
-	return f.clusters, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.clusters), nil
 }
 
 func (f *fakeStore) UpsertK8sClusterHealth(_ context.Context, p sqlc.UpsertK8sClusterHealthParams) error {
@@ -331,12 +333,140 @@ func TestMonitorTick(t *testing.T) {
 		}
 	}
 
-	// Removed clusters are dropped.
+	// Removed clusters are dropped (including closing subscriber channels).
+	c2Ch, cancelC2 := m.Subscribe(c2)
+	st.mu.Lock()
 	st.clusters = st.clusters[:1]
+	st.mu.Unlock()
 	_ = m.Tick(context.Background())
 	if _, ok := m.Health(c2); ok {
 		t.Fatal("removed cluster still present")
 	}
+	select {
+	case _, ok := <-c2Ch:
+		if ok {
+			t.Fatal("removed cluster subscriber channel received unexpected value instead of closing")
+		}
+	default:
+		t.Fatal("removed cluster subscriber channel was not closed by Tick")
+	}
+	m.mu.RLock()
+	_, c2Sub := m.subs[c2]
+	m.mu.RUnlock()
+	if c2Sub {
+		t.Fatal("removed cluster subscriber entry leaked in m.subs")
+	}
+	cancelC2()
+
+	c1Ch, cancelC1 := m.Subscribe(cID)
+	m.ForgetCluster(cID)
+	if _, ok := m.Health(cID); ok {
+		t.Fatal("forgotten cluster still present")
+	}
+	select {
+	case _, ok := <-c1Ch:
+		if ok {
+			t.Fatal("forgotten cluster subscriber channel received unexpected value instead of closing")
+		}
+	default:
+		t.Fatal("forgotten cluster subscriber channel was not closed by ForgetCluster")
+	}
+	m.mu.RLock()
+	_, c1Sub := m.subs[cID]
+	m.mu.RUnlock()
+	if c1Sub {
+		t.Fatal("forgotten cluster subscriber entry leaked in m.subs")
+	}
+	cancelC1()
+}
+
+func TestMonitorCloseSubsConcurrent(t *testing.T) {
+	c2 := uuid.MustParse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+	rows := []sqlc.ListK8sClustersForMonitoringRow{{ID: cID, Name: "prod"}, {ID: c2, Name: "stage"}}
+	st := &fakeStore{health: map[uuid.UUID]sqlc.UpsertK8sClusterHealthParams{}, clusters: slices.Clone(rows)}
+	m, err := New(Defaults(), Deps{Store: st, Collector: fakeCollector{cID: base(), c2: base()}, Log: quietLog(),
+		Connected: func(uuid.UUID) bool { return true }, Now: func() time.Time { return t0 }})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Blocked watcher wakes up immediately on ForgetCluster.
+	watchCh, cancelWatch := m.Subscribe(cID)
+	defer cancelWatch()
+	woke := make(chan bool, 1)
+	go func() {
+		_, ok := <-watchCh
+		woke <- ok
+	}()
+	m.ForgetCluster(cID)
+	select {
+	case ok := <-woke:
+		if ok {
+			t.Fatal("watcher received health instead of close signal")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocked watcher did not wake up on ForgetCluster")
+	}
+
+	// Concurrent Subscribe/cancel, ForgetCluster and Tick must never race or double-close.
+	var wg sync.WaitGroup
+	const iters = 200
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range iters {
+				id := cID
+				if i%2 == 1 {
+					id = c2
+				}
+				ch, cancel := m.Subscribe(id)
+				if i%3 == 0 {
+					cancel()
+					cancel()
+					continue
+				}
+				select {
+				case <-ch:
+				default:
+				}
+				cancel()
+			}
+		}()
+	}
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range iters {
+				if i%2 == 0 {
+					m.ForgetCluster(cID)
+				} else {
+					m.ForgetCluster(c2)
+				}
+			}
+		}()
+	}
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range iters {
+				st.mu.Lock()
+				switch i % 3 {
+				case 0:
+					st.clusters = slices.Clone(rows)
+				case 1:
+					st.clusters = slices.Clone(rows[:1])
+				default:
+					st.clusters = nil
+				}
+				st.mu.Unlock()
+				_ = m.Tick(context.Background())
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func TestPlanStep(t *testing.T) {

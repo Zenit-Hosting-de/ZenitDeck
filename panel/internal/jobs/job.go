@@ -7,11 +7,11 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // State is the state of a job.
@@ -152,13 +152,15 @@ func (j *Job) emit(kind EventKind, msg string, percent int) {
 	}
 }
 
-// sanitize removes control characters except tab.
+// sanitize removes control characters (replacing tabs with spaces) and cleans
+// invalid UTF-8 and NUL bytes.
 func sanitize(s string) string {
+	s = textutil.Clean(s, 0)
 	return strings.Map(func(r rune) rune {
 		if r == '\t' {
 			return ' '
 		}
-		if r < 0x20 || r == 0x7f || r == utf8.RuneError {
+		if r < 0x20 || r == 0x7f {
 			return -1
 		}
 		return r
@@ -166,12 +168,11 @@ func sanitize(s string) string {
 }
 
 func truncateUTF8(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	if len(s) <= n {
 		return s
 	}
-	s = s[:n]
-	for len(s) > 0 && !utf8.ValidString(s) {
-		s = s[:len(s)-1]
-	}
-	return s + "…"
+	return textutil.Truncate(s, n) + "…"
 }

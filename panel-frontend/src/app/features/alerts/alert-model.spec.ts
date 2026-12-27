@@ -175,6 +175,7 @@ describe('formatMetricValue', () => {
     [AlertMetric.DISK_USED_PERCENT, 91, '91\u00a0%'],
     [AlertMetric.LOAD1_PER_CPU, 1.5, '1,50'],
     [AlertMetric.NET_RX, 1048576, '1\u00a0MiB/s'],
+    [AlertMetric.UNSPECIFIED, 1234.567, '1.234,57'],
   ])('%s %s', (metric, value, text) => {
     expect(formatMetricValue(value, metric, 'de-DE')).toBe(text);
   });

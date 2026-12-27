@@ -1,13 +1,14 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { TestBed } from '@angular/core/testing';
-import { createRouterTransport } from '@connectrpc/connect';
+import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { ZToast } from 'zenit-ui';
 import {
   KubernetesService,
   type SetK8sRoleBindingRequest,
 } from '../../../gen/zenitdeck/api/v1/kubernetes_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
-import { settle, typeInto } from '../clusters/spec-helpers';
+import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
+import { buttonByText, settle, typeInto } from '../clusters/spec-helpers';
 import { BindingDialog } from './binding-dialog';
 import { DEFAULT_KUBERNETES_SETTINGS, KUBERNETES_SETTINGS } from './kubernetes-settings';
 import { testBinding } from './testing';
@@ -23,24 +24,29 @@ interface Input {
   clusterRole?: string;
 }
 
-async function setup(reconcileError = '') {
+async function setup(reconcileError = '', failSave = false) {
   const requests: SetK8sRoleBindingRequest[] = [];
   const transport = createRouterTransport((router) =>
     router.service(KubernetesService, {
       setRoleBinding: (req) => {
         requests.push(req);
+        if (failSave) {
+          throw new ConnectError('already exists', Code.AlreadyExists);
+        }
         return { binding: testBinding(), reconcileError };
       },
     }),
   );
   const ref = { close: vi.fn() };
   const toast = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
+  const stepUp = { run: vi.fn(<R>(action: () => Promise<R>) => action()) };
   TestBed.configureTestingModule({
     providers: [
       { provide: CONNECT_TRANSPORT, useValue: transport },
       { provide: DialogRef, useValue: ref },
       { provide: DIALOG_DATA, useValue: { clusterId: 'k1' } },
       { provide: ZToast, useValue: toast },
+      { provide: StepUp, useValue: stepUp },
       { provide: KUBERNETES_SETTINGS, useValue: DEFAULT_KUBERNETES_SETTINGS },
     ],
   });
@@ -68,7 +74,7 @@ async function setup(reconcileError = '') {
     el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
     await settle(fixture);
   };
-  return { el, ref, toast, requests, fill };
+  return { el, ref, toast, stepUp, requests, fill };
 }
 
 describe('BindingDialog', () => {
@@ -123,5 +129,31 @@ describe('BindingDialog', () => {
       TEXTE.kubernetes.rbac.abgleichFehler('agent offline'),
     );
     expect(ref.close).toHaveBeenCalledWith(true);
+  });
+
+  it('saves through StepUp and suppresses the error when StepUp is canceled', async () => {
+    const { el, fill, requests, stepUp, ref, toast } = await setup();
+    stepUp.run.mockRejectedValueOnce(new StepUpCanceledError());
+    await fill({ clusterRole: 'edit' });
+    expect(stepUp.run).toHaveBeenCalledTimes(1);
+    expect(requests).toEqual([]);
+    expect(ref.close).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(el.textContent).not.toContain(T.fehler);
+  });
+
+  it('shows an error alert and keeps the dialog open when saving fails', async () => {
+    const { el, fill, ref } = await setup('', true);
+    await fill({ clusterRole: 'edit' });
+    expect(el.textContent).toContain(T.fehler);
+    expect(ref.close).not.toHaveBeenCalled();
+    expect(el.querySelector('#k8s-binding-clusterrole')).not.toBeNull();
+  });
+
+  it('closes with false when canceled', async () => {
+    const { el, ref, requests } = await setup();
+    buttonByText(el, T.abbrechen).click();
+    expect(ref.close).toHaveBeenCalledWith(false);
+    expect(requests).toEqual([]);
   });
 });

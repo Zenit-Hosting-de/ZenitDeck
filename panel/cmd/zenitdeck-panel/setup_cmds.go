@@ -8,8 +8,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/user"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -217,9 +219,9 @@ func (e *env) check(ctx context.Context, args []string) error {
 	if !*skipDB {
 		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		pool, err := server.OpenPool(cctx, cfg.DB)
+		pool, err := openPool(cctx, cfg.DB)
 		if err != nil {
-			findings = append(findings, setup.Finding{Level: setup.LevelError, Check: "database", Message: err.Error()})
+			findings = append(findings, setup.Finding{Level: setup.LevelError, Check: "database", Message: scrubDBError(err, cfg.DB.URL, cfg.DB.MigrationURL)})
 		} else {
 			findings = append(findings, setup.CheckDatabase(cctx, pool)...)
 			findings = append(findings, checkRoles(cctx, cfg, pool)...)
@@ -270,15 +272,64 @@ func (e *env) switchUser(runAs, migEnvPath string) error {
 	return dropPrivileges(runAs)
 }
 
+// openPool and openMigrationDB are package-level seams for tests.
+var (
+	openPool        = server.OpenPool
+	openMigrationDB = dbconn.Open
+)
+
+// Mirrors panel/internal/setup/scrub.go (whose helpers are unexported).
+var (
+	postgresURLRe    = regexp.MustCompile(`(?i)\b(postgres(?:ql)?://)[^\s'"\)]+`)
+	urlUserinfoRe    = regexp.MustCompile(`\b([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/?#'"]+)@`)
+	urlQuerySecretRe = regexp.MustCompile(`(?i)([?&;])(password|pass|pwd|sslpassword|secret|token|key|master_key|access_token|api_key|auth_token)=([^&\s#'")]*)`)
+	kvSecretRe       = regexp.MustCompile(`(?i)\b(ZENITDECK_(?:MIGRATION_)?DATABASE_URL|ZENITDECK_MASTER_KEY|PGPASSWORD|sslpassword|password|passwd|pwd|client_secret|api_key|access_token|auth_token|master_key|secret)[ \t]*([=:][ \t]*)('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s,;)]+)`)
+)
+
+const minBareSecretLen = 4
+
+// scrubDBError redacts DSNs, credentials, and any exact configured URLs or
+// passwords (length >= 4) from a database error before exposing it in output.
+func scrubDBError(err error, urls ...string) string {
+	if err == nil {
+		return ""
+	}
+	s := err.Error()
+	for _, raw := range urls {
+		if raw == "" {
+			continue
+		}
+		s = strings.ReplaceAll(s, raw, "[redacted]")
+		u, perr := url.Parse(raw)
+		if perr != nil || u.User == nil {
+			continue
+		}
+		if pw, ok := u.User.Password(); ok && len(pw) >= minBareSecretLen {
+			if esc := url.QueryEscape(pw); esc != pw {
+				s = strings.ReplaceAll(s, esc, "[redacted]")
+			}
+			if esc := url.PathEscape(pw); esc != pw {
+				s = strings.ReplaceAll(s, esc, "[redacted]")
+			}
+			s = strings.ReplaceAll(s, pw, "[redacted]")
+		}
+	}
+	s = postgresURLRe.ReplaceAllString(s, "${1}[redacted]")
+	s = urlUserinfoRe.ReplaceAllString(s, "${1}[redacted]@")
+	s = urlQuerySecretRe.ReplaceAllString(s, "${1}${2}=[redacted]")
+	s = kvSecretRe.ReplaceAllString(s, "${1}${2}[redacted]")
+	return s
+}
+
 // checkRoles checks the migration/runtime role separation; the migration
 // role is only connected when ZENITDECK_MIGRATION_DATABASE_URL is set.
 func checkRoles(ctx context.Context, cfg config.Config, runtime setup.Row) []setup.Finding {
 	if !dbconn.Separate(cfg.DB) {
 		return setup.CheckRoles(ctx, runtime, nil)
 	}
-	mig, err := dbconn.Open(ctx, cfg.DB.MigrationURL, 1)
+	mig, err := openMigrationDB(ctx, cfg.DB.MigrationURL, 1)
 	if err != nil {
-		return []setup.Finding{{Level: setup.LevelError, Check: "database roles", Message: "migration role (" + dbconn.MigrationEnv + "): " + err.Error()}}
+		return []setup.Finding{{Level: setup.LevelError, Check: "database roles", Message: "migration role (" + dbconn.MigrationEnv + "): " + scrubDBError(err, cfg.DB.MigrationURL)}}
 	}
 	defer mig.Close()
 	return setup.CheckRoles(ctx, runtime, mig)

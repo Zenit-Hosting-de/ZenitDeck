@@ -17,7 +17,24 @@ var ErrUnknownKey = errors.New("unknown signing key")
 // ErrBadSignature is returned when the signature does not match the payload.
 var ErrBadSignature = errors.New("invalid signature")
 
-// SignAction serializes env deterministically and signs it with priv.
+// Domain-separation prefixes prepended before Ed25519 signing/verification.
+// Each starts with a zero byte (protobuf field number 0 is invalid) and ends
+// with a zero byte, matching tunnelHeaderDomain, so ActionEnvelope,
+// SigningKeySet, TunnelHeader, and raw unprefixed signatures cannot be
+// substituted for one another.
+const (
+	actionDomain = "\x00zenitdeck.agent.v1.ActionEnvelope\x00"
+	keySetDomain = "\x00zenitdeck.agent.v1.SigningKeySet\x00"
+)
+
+func domainSigningInput(domain string, payload []byte) []byte {
+	msg := make([]byte, 0, len(domain)+len(payload))
+	msg = append(msg, domain...)
+	return append(msg, payload...)
+}
+
+// SignAction serializes env deterministically and signs it (with domain
+// separation) with priv.
 func SignAction(priv ed25519.PrivateKey, keyID string, env *agentv1.ActionEnvelope) (*agentv1.SignedAction, error) {
 	if len(priv) != ed25519.PrivateKeySize {
 		return nil, errors.New("invalid ed25519 private key")
@@ -28,7 +45,7 @@ func SignAction(priv ed25519.PrivateKey, keyID string, env *agentv1.ActionEnvelo
 	}
 	return &agentv1.SignedAction{
 		Payload:   payload,
-		Signature: ed25519.Sign(priv, payload),
+		Signature: ed25519.Sign(priv, domainSigningInput(actionDomain, payload)),
 		KeyId:     keyID,
 	}, nil
 }
@@ -76,7 +93,7 @@ func (v *Verifier) Verify(sa *agentv1.SignedAction) (*agentv1.ActionEnvelope, er
 	if !ok {
 		return nil, fmt.Errorf("%w: %q", ErrUnknownKey, sa.GetKeyId())
 	}
-	if !ed25519.Verify(pub, sa.GetPayload(), sa.GetSignature()) {
+	if !ed25519.Verify(pub, domainSigningInput(actionDomain, sa.GetPayload()), sa.GetSignature()) {
 		return nil, ErrBadSignature
 	}
 	env := &agentv1.ActionEnvelope{}
@@ -89,7 +106,8 @@ func (v *Verifier) Verify(sa *agentv1.SignedAction) (*agentv1.ActionEnvelope, er
 // ErrKeySetAgent is returned when a signed key set is addressed to another agent.
 var ErrKeySetAgent = errors.New("signing key set addressed to another agent")
 
-// SignKeySet serializes set deterministically and signs it with priv.
+// SignKeySet serializes set deterministically and signs it (with domain
+// separation) with priv.
 func SignKeySet(priv ed25519.PrivateKey, keyID string, set *agentv1.SigningKeySet) (*agentv1.SignedKeySet, error) {
 	if len(priv) != ed25519.PrivateKeySize {
 		return nil, errors.New("invalid ed25519 private key")
@@ -98,7 +116,7 @@ func SignKeySet(priv ed25519.PrivateKey, keyID string, set *agentv1.SigningKeySe
 	if err != nil {
 		return nil, fmt.Errorf("marshal signing key set: %w", err)
 	}
-	return &agentv1.SignedKeySet{Payload: payload, Signature: ed25519.Sign(priv, payload), KeyId: keyID}, nil
+	return &agentv1.SignedKeySet{Payload: payload, Signature: ed25519.Sign(priv, domainSigningInput(keySetDomain, payload)), KeyId: keyID}, nil
 }
 
 // VerifyKeySet checks that sk is signed by a currently trusted key, is
@@ -111,7 +129,7 @@ func (v *Verifier) VerifyKeySet(sk *agentv1.SignedKeySet, agentID string) (*agen
 	if !ok {
 		return nil, fmt.Errorf("%w: %q", ErrUnknownKey, sk.GetKeyId())
 	}
-	if !ed25519.Verify(pub, sk.GetPayload(), sk.GetSignature()) {
+	if !ed25519.Verify(pub, domainSigningInput(keySetDomain, sk.GetPayload()), sk.GetSignature()) {
 		return nil, ErrBadSignature
 	}
 	set := &agentv1.SigningKeySet{}

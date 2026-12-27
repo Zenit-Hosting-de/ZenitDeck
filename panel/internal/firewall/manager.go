@@ -314,13 +314,23 @@ func (m *Manager) StartApply(ctx context.Context, tx sqlc.DBTX, p StartParams) (
 	if p.Previous != nil {
 		prev = p.Previous.JSON()
 	}
+	if _, ok := m.d.Jobs.(jobGetter); ok {
+		q := sqlc.New(tx)
+		if active, err := q.GetActiveFirewallApply(ctx, p.ServerID); err == nil {
+			if _, _, rerr := m.recoverApplyIfOrphaned(ctx, q, active); rerr != nil {
+				return sqlc.FirewallApply{}, jobs.Record{}, fmt.Errorf("recover orphaned apply: %w", rerr)
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return sqlc.FirewallApply{}, jobs.Record{}, fmt.Errorf("check active apply: %w", err)
+		}
+	}
 	secs := int32(p.RollbackAfter / time.Second)
 	rec, err := sqlc.New(tx).InsertFirewallApply(ctx, sqlc.InsertFirewallApplyParams{
 		ID: applyID, ServerID: p.ServerID, Ruleset: p.Ruleset.JSON(), RulesetHash: p.Ruleset.Hash(), PreviousRuleset: prev,
-		TemplateName: p.TemplateName, Warnings: wj, RollbackAfterSeconds: secs,
+		TemplateName: stripNUL(p.TemplateName), Warnings: wj, RollbackAfterSeconds: secs,
 		JobID:          uuid.NullUUID{UUID: jobID, Valid: true},
 		RevertsApplyID: uuid.NullUUID{UUID: p.RevertsApplyID, Valid: p.RevertsApplyID != uuid.Nil},
-		CreatedBy:      p.CreatedBy, CreatedByUserID: uuid.NullUUID{UUID: p.CreatedByID, Valid: p.CreatedByID != uuid.Nil},
+		CreatedBy:      stripNUL(p.CreatedBy), CreatedByUserID: uuid.NullUUID{UUID: p.CreatedByID, Valid: p.CreatedByID != uuid.Nil},
 	})
 	if isActiveConflict(err) {
 		return sqlc.FirewallApply{}, jobs.Record{}, ErrApplyInProgress
@@ -440,9 +450,20 @@ func (m *Manager) runApply(ctx context.Context, p applyPayload, r Reporter) (any
 	result, cerr := m.confirmLoop(ctx, server, rec.ID, rs, events, since, confirmBy)
 	switch {
 	case result == confirmOK:
-		if _, err := m.d.Store.FinishFirewallApply(context.WithoutCancel(ctx), sqlc.FinishFirewallApplyParams{
-			State: string(StateConfirmed), ID: rec.ID, FromStates: []string{string(StateApplied)}}); err != nil {
+		n, err := m.d.Store.FinishFirewallApply(context.WithoutCancel(ctx), sqlc.FinishFirewallApplyParams{
+			State: string(StateConfirmed), ID: rec.ID, FromStates: []string{string(StateApplied)}})
+		if err != nil {
 			return nil, fmt.Errorf("mark confirmed: %w", err)
+		}
+		if n == 0 {
+			cur, err := m.d.Store.GetFirewallApply(context.WithoutCancel(ctx), rec.ID)
+			if err != nil {
+				return nil, fmt.Errorf("load concurrently finished apply: %w", err)
+			}
+			m.d.Log.Warn("firewall apply transitioned concurrently before confirmation was recorded",
+				"apply_id", rec.ID, "server_id", server, "state", cur.State, "error", cur.Error)
+			r.Logf("apply transitioned concurrently to %s before confirmation was recorded", cur.State)
+			return ApplyOutcome{ApplyID: rec.ID, State: ApplyState(cur.State), Message: cur.Error}, nil
 		}
 		r.Progress("confirmed over a new connection", 100)
 		return ApplyOutcome{ApplyID: rec.ID, State: StateConfirmed}, nil
@@ -775,6 +796,14 @@ func (m *Manager) Observe(ctx context.Context, serverID uuid.UUID) (Observation,
 	}
 	if len(latest) == 1 {
 		rec := latest[0]
+		if (ApplyState(rec.State) == StatePlanned || ApplyState(rec.State) == StateApplied) &&
+			(o.Err != nil || o.State.PendingApplyID != rec.ID.String()) {
+			if recovered, next, rerr := m.recoverApplyIfOrphaned(ctx, m.d.Store, rec); rerr != nil {
+				m.d.Log.Warn("recover orphaned firewall apply", "apply_id", rec.ID, "err", rerr)
+			} else if recovered {
+				rec = next
+			}
+		}
 		if o.Err == nil && ApplyState(rec.State) == StateFailed && strings.HasPrefix(rec.Error, unverifiedPrefix) &&
 			o.State.PendingApplyID != rec.ID.String() {
 			if applied, err := ParseRuleset(rec.Ruleset); err == nil {
@@ -828,3 +857,128 @@ func (m *Manager) HandleAgentEvent(ctx context.Context, serverID uuid.UUID, ev *
 
 // Connected reports whether the agent of a server is connected.
 func (m *Manager) Connected(serverID uuid.UUID) bool { return m.d.Agent.IsConnected(serverID) }
+
+// Optional capabilities implemented by *sqlc.Queries and *jobs.Engine so
+// callers and fakes implementing only Store/JobQueue keep compiling.
+type unfinishedLister interface {
+	ListUnfinishedFirewallApplies(ctx context.Context) ([]sqlc.FirewallApply, error)
+}
+
+type jobGetter interface {
+	Get(ctx context.Context, id uuid.UUID) (jobs.Record, error)
+}
+
+type applyFinisher interface {
+	FinishFirewallApply(ctx context.Context, arg sqlc.FinishFirewallApplyParams) (int64, error)
+}
+
+// RecoverOrphanedApplies marks planned/applied firewall applies terminal when
+// their job ended (succeeded, failed, canceled) or disappeared, so the active
+// unique index never permanently wedges a server. Applied rows are prefixed
+// with unverifiedPrefix so Observe/HandleAgentEvent can verify rollback later.
+func (m *Manager) RecoverOrphanedApplies(ctx context.Context) (int64, error) {
+	lister, ok := m.d.Store.(unfinishedLister)
+	if !ok {
+		return 0, nil
+	}
+	if _, ok := m.d.Jobs.(jobGetter); !ok {
+		return 0, nil
+	}
+	rows, err := lister.ListUnfinishedFirewallApplies(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var recovered int64
+	var errs []error
+	for _, rec := range rows {
+		ok, _, rerr := m.recoverApplyIfOrphaned(ctx, m.d.Store, rec)
+		if rerr != nil {
+			errs = append(errs, fmt.Errorf("apply %s: %w", rec.ID, rerr))
+			continue
+		}
+		if ok {
+			recovered++
+		}
+	}
+	return recovered, errors.Join(errs...)
+}
+
+func (m *Manager) recoverApplyIfOrphaned(ctx context.Context, fin applyFinisher, rec sqlc.FirewallApply) (bool, sqlc.FirewallApply, error) {
+	state := ApplyState(rec.State)
+	if state != StatePlanned && state != StateApplied {
+		return false, rec, nil
+	}
+	jg, ok := m.d.Jobs.(jobGetter)
+	if !ok {
+		return false, rec, nil
+	}
+	var reason string
+	if !rec.JobID.Valid {
+		reason = "orphaned apply has no job"
+	} else {
+		job, err := jg.Get(ctx, rec.JobID.UUID)
+		switch {
+		case errors.Is(err, jobs.ErrNotFound):
+			reason = "job no longer exists"
+		case err != nil:
+			return false, rec, err
+		case !jobs.State(job.State).Final():
+			return false, rec, nil
+		case job.State == string(jobs.StateCanceled):
+			if m.shouldDeferOrphanRecovery(state, rec, job) {
+				return false, rec, nil
+			}
+			reason = "job canceled"
+		default:
+			if job.State == string(jobs.StateFailed) && isLeaseExpiryError(job.Error) && m.shouldDeferOrphanRecovery(state, rec, job) {
+				return false, rec, nil
+			}
+			reason = "job " + job.State
+			if job.Error != "" {
+				reason += ": " + truncate(job.Error, 300)
+			}
+		}
+	}
+	var msg string
+	if state == StateApplied {
+		msg = unverifiedPrefix + reason + "; the agent restores the previous ruleset automatically"
+	} else {
+		msg = reason + " before the ruleset was applied"
+	}
+	msg = truncate(msg, 2000)
+	n, err := fin.FinishFirewallApply(context.WithoutCancel(ctx), sqlc.FinishFirewallApplyParams{
+		State: string(StateFailed), Error: msg, ID: rec.ID, FromStates: []string{string(state)},
+	})
+	if err != nil {
+		return false, rec, err
+	}
+	if n == 0 {
+		return false, rec, nil
+	}
+	rec.State = string(StateFailed)
+	rec.Error = msg
+	now := m.now()
+	rec.FinishedAt = &now
+	m.d.Log.Warn("recovered orphaned firewall apply", "apply_id", rec.ID, "server_id", rec.ServerID, "from_state", state, "reason", reason)
+	return true, rec, nil
+}
+
+func isLeaseExpiryError(msg string) bool {
+	return strings.Contains(strings.ToLower(msg), "lease expired")
+}
+
+// shouldDeferOrphanRecovery waits out the grace window after a canceled or
+// lease-expired job so an in-flight apply or agent rollback can settle before
+// the row is marked failed.
+func (m *Manager) shouldDeferOrphanRecovery(state ApplyState, rec sqlc.FirewallApply, job jobs.Record) bool {
+	var readyAt time.Time
+	if job.FinishedAt != nil && !job.FinishedAt.IsZero() {
+		readyAt = job.FinishedAt.Add(m.cfg.ApplyTimeout.Duration + m.cfg.ConfirmMargin.Duration)
+	}
+	if state == StateApplied && rec.RollbackDeadline != nil && !rec.RollbackDeadline.IsZero() {
+		if rb := rec.RollbackDeadline.Add(m.cfg.ConfirmMargin.Duration); rb.After(readyAt) {
+			readyAt = rb
+		}
+	}
+	return !readyAt.IsZero() && m.now().Before(readyAt)
+}

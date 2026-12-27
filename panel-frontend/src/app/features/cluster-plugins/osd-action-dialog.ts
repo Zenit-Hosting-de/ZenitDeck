@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { FormField, form, schema, submit, validate } from '@angular/forms/signals';
 import { ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput } from 'zenit-ui';
 import { CephOsdOp } from '../../../gen/zenitdeck/api/v1/clusterplugins_pb';
@@ -35,6 +35,7 @@ export interface OsdActionModel {
  */
 @Component({
   selector: 'app-osd-action-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [FormField, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput],
   template: `
     <z-dialog [title]="view.titel(data.osdName)">
@@ -127,10 +128,16 @@ export class OsdActionDialog {
 
   protected run(event: Event): void {
     event.preventDefault();
+    if (this.busy()) {
+      return;
+    }
     if (this.purge && !this.data.isOut) {
       return;
     }
     void submit(this.osdForm, async () => {
+      if (this.busy()) {
+        return;
+      }
       this.busy.set(true);
       this.error.set(undefined);
       try {

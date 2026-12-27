@@ -31,6 +31,10 @@ const (
 	DefaultRollbackSeconds = 60
 )
 
+// DefaultNftablesPersistPath is where the managed nftables table is persisted
+// atomically after apply/restore so rules survive a reboot (empty disables).
+const DefaultNftablesPersistPath = "/etc/nftables.d/zenitdeck.nft"
+
 // Config is the "firewall" section of agent.json. Whether the firewall
 // actions are allowed at all is controlled by policy.firewall.
 //
@@ -86,6 +90,9 @@ type Config struct {
 	// re-establishes its control connection (if the connection code offers
 	// a reconnect hook), so the confirmation arrives over a new connection.
 	ReconnectDelaySeconds int `json:"reconnect_delay_seconds"`
+	// NftablesPersistPath is the absolute path where applied nftables rules
+	// are persisted atomically ("" disables persistence).
+	NftablesPersistPath string `json:"nftables_persist_path,omitempty"`
 }
 
 // PortSpec is a port or port range with protocol and the distributions it
@@ -137,6 +144,7 @@ func DefaultConfig() Config {
 		FallbackTimer:         true,
 		FallbackGraceSeconds:  15,
 		ReconnectDelaySeconds: 2,
+		NftablesPersistPath:   DefaultNftablesPersistPath,
 	}
 }
 
@@ -210,6 +218,9 @@ func (c Config) Validate() error {
 	}
 	if c.ReconnectDelaySeconds < 0 || c.ReconnectDelaySeconds > 60 {
 		add("reconnect_delay_seconds: must be between 0 and 60")
+	}
+	if c.NftablesPersistPath != "" {
+		absPath("nftables_persist_path", c.NftablesPersistPath)
 	}
 	return errors.Join(errs...)
 }

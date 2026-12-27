@@ -6,11 +6,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
@@ -169,4 +172,126 @@ func TestRecoverKeepsServing(t *testing.T) {
 	if _, err := client.Me(context.Background(), connect.NewRequest(&apiv1.MeRequest{})); err != nil {
 		t.Fatalf("server stopped serving after a panic: %v", err)
 	}
+}
+
+func TestSanitizeAndBoundLogFields(t *testing.T) {
+	dirty := func(n int) string { return "a\x00\xff" + strings.Repeat("ä", n) }
+
+	rec := &recorder{}
+	i := &interceptor{log: slog.New(rec)}
+	info := &callInfo{}
+	info.setUser(dirty(300))
+	info.setAPIToken(dirty(200))
+	ctx := web.WithClientIP(context.Background(), dirty(200))
+
+	i.record(ctx, dirty(300), info, time.Now(), connect.NewError(connect.CodeInvalidArgument, errors.New(dirty(1000))))
+	recs := rec.take("rpc")
+	if len(recs) != 1 {
+		t.Fatalf("got %d records, want 1", len(recs))
+	}
+	a := attrs(recs[0])
+	limits := map[string]int{
+		"procedure": maxProcedureLen,
+		"client_ip": maxClientIPLen,
+		"user":      maxUserLen,
+		"api_token": maxTokenLen,
+		"err":       maxErrLen,
+	}
+	for k, limit := range limits {
+		v, ok := a[k].(string)
+		if !ok {
+			t.Fatalf("attr %q missing or not string: %#v", k, a[k])
+		}
+		if !textutil.IsClean(v) {
+			t.Errorf("attr %q is not clean: %q", k, v)
+		}
+		if len(v) > limit {
+			t.Errorf("attr %q len = %d > %d", k, len(v), limit)
+		}
+	}
+
+	// Plain error and typed-nil *connect.Error.
+	i.record(ctx, "/svc/M", info, time.Now(), errors.New(dirty(1000)))
+	var nilCE *connect.Error
+	i.record(ctx, "/svc/M", info, time.Now(), nilCE)
+	recs = rec.take("rpc")
+	if len(recs) != 2 {
+		t.Fatalf("got %d records, want 2", len(recs))
+	}
+	for idx, r := range recs {
+		errAttr, _ := attrs(r)["err"].(string)
+		if !textutil.IsClean(errAttr) || len(errAttr) > maxErrLen {
+			t.Errorf("record %d err not clean/bounded: len=%d %q", idx, len(errAttr), errAttr)
+		}
+	}
+}
+
+func TestRecoverSanitizesAndBoundsPanic(t *testing.T) {
+	rec := &recorder{}
+	log := slog.New(rec)
+	svc := &panickingAuth{val: "boom\x00\xff" + strings.Repeat("ä", 1000)}
+	path, h := apiv1connect.NewAuthServiceHandler(svc, connect.WithInterceptors(Interceptor(log)), Recover(log))
+	mux := http.NewServeMux()
+	mux.Handle(path, h)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	client := apiv1connect.NewAuthServiceClient(srv.Client(), srv.URL)
+
+	if _, err := client.Login(context.Background(), connect.NewRequest(&apiv1.LoginRequest{})); connect.CodeOf(err) != connect.CodeInternal {
+		t.Fatalf("err = %v, want internal", err)
+	}
+	recs := rec.take("panic in RPC handler")
+	if len(recs) != 1 {
+		t.Fatalf("got %d panic records, want 1", len(recs))
+	}
+	a := attrs(recs[0])
+	pStr, _ := a["panic"].(string)
+	if !textutil.IsClean(pStr) || len(pStr) > maxPanicLen {
+		t.Fatalf("panic field not clean/bounded: len=%d %q", len(pStr), pStr)
+	}
+	stackStr, _ := a["stack"].(string)
+	if !textutil.IsClean(stackStr) || len(stackStr) > maxStackLen || stackStr == "" {
+		t.Fatalf("stack field not clean/bounded: len=%d", len(stackStr))
+	}
+}
+
+type panickingAuth struct {
+	apiv1connect.UnimplementedAuthServiceHandler
+	val any
+}
+
+func (p *panickingAuth) Login(context.Context, *connect.Request[apiv1.LoginRequest]) (*connect.Response[apiv1.LoginResponse], error) {
+	panic(p.val)
+}
+
+func TestNilLoggerAndCallInfoRace(t *testing.T) {
+	path, h := apiv1connect.NewAuthServiceHandler(&fakeAuth{}, connect.WithInterceptors(Interceptor(nil)), Recover(nil))
+	mux := http.NewServeMux()
+	mux.Handle(path, h)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	client := apiv1connect.NewAuthServiceClient(srv.Client(), srv.URL)
+
+	if _, err := client.Me(context.Background(), connect.NewRequest(&apiv1.MeRequest{})); err != nil {
+		t.Fatalf("Me with nil logger: %v", err)
+	}
+	if _, err := client.Login(context.Background(), connect.NewRequest(&apiv1.LoginRequest{})); connect.CodeOf(err) != connect.CodeInternal {
+		t.Fatalf("Login panic with nil logger: %v", err)
+	}
+
+	info := &callInfo{}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 100 {
+				info.setUser("alice\x00")
+				_ = info.getUser()
+				info.setAPIToken("tok\xff")
+				_ = info.getAPIToken()
+			}
+		}()
+	}
+	wg.Wait()
 }

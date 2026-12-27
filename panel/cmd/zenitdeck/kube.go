@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	iofs "io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -49,8 +52,283 @@ type ExecCredentialStatus struct {
 	Token               string `json:"token"`
 }
 
+// maxKubeconfigBytes bounds server-returned kubeconfigs before parsing.
+const maxKubeconfigBytes = 1 << 20
+
+var (
+	kubeTokenRE = regexp.MustCompile(`^zdk_[A-Za-z0-9_-]{1,252}$`)
+
+	forbiddenClusterKeys = map[string]string{
+		"certificate-authority": "certificate-authority",
+	}
+	forbiddenUserKeys = map[string]string{
+		"exec":               "exec",
+		"auth-provider":      "auth-provider",
+		"client-certificate": "client-certificate",
+		"client-key":         "client-key",
+		"tokenfile":          "tokenFile",
+	}
+)
+
+func validKubeToken(tok string) bool {
+	return kubeTokenRE.MatchString(tok)
+}
+
+func isSafeBearerToken(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	for i := 0; i < len(tok); i++ {
+		if b := tok[i]; b < 0x21 || b > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func hasUnsafeRune(s string) bool {
+	for _, r := range s {
+		if unsafeRune(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func isYAMLDocMarker(line string) bool {
+	if strings.HasPrefix(line, "---") || strings.HasPrefix(line, "...") {
+		return len(line) == 3 || line[3] == ' ' || line[3] == '\t'
+	}
+	return false
+}
+
+// hasMultipleYAMLDocs rejects multi-document YAML streams (sigs.k8s.io/yaml
+// only decodes the first document). A single leading "---" and an optional
+// trailing "..." are permitted.
+func hasMultipleYAMLDocs(raw string) bool {
+	seenContent := false
+	sawEnd := false
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if sawEnd {
+			return true
+		}
+		if isYAMLDocMarker(line) {
+			if strings.HasPrefix(line, "...") {
+				if !seenContent {
+					return true
+				}
+				sawEnd = true
+				continue
+			}
+			if seenContent {
+				return true
+			}
+			seenContent = true
+			continue
+		}
+		seenContent = true
+	}
+	return false
+}
+
+func checkCaseInsensitiveDupKeys(m map[string]any, where string) error {
+	seen := make(map[string]string, len(m))
+	for k := range m {
+		lk := strings.ToLower(k)
+		if prev, ok := seen[lk]; ok {
+			return fmt.Errorf("duplicate key %q / %q in %s", prev, k, where)
+		}
+		seen[lk] = k
+	}
+	return nil
+}
+
+func checkForbiddenMapKeys(m map[string]any, forbidden map[string]string, where string) error {
+	if err := checkCaseInsensitiveDupKeys(m, where); err != nil {
+		return err
+	}
+	for k := range m {
+		if canon, bad := forbidden[strings.ToLower(k)]; bad {
+			return fmt.Errorf("forbidden kubeconfig field %s in %s", canon, where)
+		}
+	}
+	return nil
+}
+
+func checkForbiddenKubeconfigKeys(rawObj map[string]any) error {
+	if err := checkCaseInsensitiveDupKeys(rawObj, "kubeconfig root"); err != nil {
+		return err
+	}
+	for k, v := range rawObj {
+		switch strings.ToLower(k) {
+		case "clusters":
+			items, ok := v.([]any)
+			if !ok {
+				continue
+			}
+			for i, item := range items {
+				m, ok := item.(map[string]any)
+				if !ok {
+					return fmt.Errorf("kubeconfig clusters[%d] must be a mapping", i)
+				}
+				if err := checkCaseInsensitiveDupKeys(m, fmt.Sprintf("clusters[%d]", i)); err != nil {
+					return err
+				}
+				for ck, cv := range m {
+					if strings.ToLower(ck) != "cluster" {
+						continue
+					}
+					cm, ok := cv.(map[string]any)
+					if !ok {
+						return fmt.Errorf("kubeconfig clusters[%d].cluster must be a mapping", i)
+					}
+					if err := checkForbiddenMapKeys(cm, forbiddenClusterKeys, fmt.Sprintf("clusters[%d].cluster", i)); err != nil {
+						return err
+					}
+				}
+			}
+		case "users":
+			items, ok := v.([]any)
+			if !ok {
+				continue
+			}
+			for i, item := range items {
+				m, ok := item.(map[string]any)
+				if !ok {
+					return fmt.Errorf("kubeconfig users[%d] must be a mapping", i)
+				}
+				if err := checkCaseInsensitiveDupKeys(m, fmt.Sprintf("users[%d]", i)); err != nil {
+					return err
+				}
+				for uk, uv := range m {
+					if strings.ToLower(uk) != "user" {
+						continue
+					}
+					um, ok := uv.(map[string]any)
+					if !ok {
+						return fmt.Errorf("kubeconfig users[%d].user must be a mapping", i)
+					}
+					if err := checkForbiddenMapKeys(um, forbiddenUserKeys, fmt.Sprintf("users[%d].user", i)); err != nil {
+						return err
+					}
+				}
+			}
+		case "contexts":
+			items, ok := v.([]any)
+			if !ok {
+				continue
+			}
+			for i, item := range items {
+				m, ok := item.(map[string]any)
+				if !ok {
+					return fmt.Errorf("kubeconfig contexts[%d] must be a mapping", i)
+				}
+				if err := checkCaseInsensitiveDupKeys(m, fmt.Sprintf("contexts[%d]", i)); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// parseAndValidateKubeconfig strictly parses a server-issued static kubeconfig
+// and rejects exec plugins, auth-provider entries, local filesystem path
+// fields, multi-document YAML, duplicate keys, unknown fields, and unsafe tokens.
+func parseAndValidateKubeconfig(raw string) (clientcmdv1.Config, error) {
+	var cfg clientcmdv1.Config
+	if strings.TrimSpace(raw) == "" {
+		return cfg, errors.New("empty kubeconfig")
+	}
+	if len(raw) > maxKubeconfigBytes {
+		return cfg, errors.New("kubeconfig exceeds maximum allowed size")
+	}
+	if hasMultipleYAMLDocs(raw) {
+		return cfg, errors.New("multi-document kubeconfig is not allowed")
+	}
+	jsonBytes, err := yaml.YAMLToJSONStrict([]byte(raw))
+	if err != nil {
+		return cfg, fmt.Errorf("invalid kubeconfig YAML: %w", err)
+	}
+	var rawObj map[string]any
+	dec := json.NewDecoder(bytes.NewReader(jsonBytes))
+	if err := dec.Decode(&rawObj); err != nil {
+		return cfg, fmt.Errorf("invalid kubeconfig object: %w", err)
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return cfg, errors.New("unexpected trailing data in kubeconfig")
+	}
+	if rawObj == nil {
+		return cfg, errors.New("kubeconfig must be a mapping")
+	}
+	if err := checkForbiddenKubeconfigKeys(rawObj); err != nil {
+		return cfg, err
+	}
+	decStrict := json.NewDecoder(bytes.NewReader(jsonBytes))
+	decStrict.DisallowUnknownFields()
+	if err := decStrict.Decode(&cfg); err != nil {
+		return cfg, fmt.Errorf("invalid kubeconfig schema: %w", err)
+	}
+	if cfg.APIVersion != "" && cfg.APIVersion != "v1" {
+		return cfg, fmt.Errorf("unsupported kubeconfig apiVersion %q", cfg.APIVersion)
+	}
+	if cfg.Kind != "" && cfg.Kind != "Config" {
+		return cfg, fmt.Errorf("unsupported kubeconfig kind %q", cfg.Kind)
+	}
+	if len(cfg.Clusters) == 0 || len(cfg.AuthInfos) == 0 {
+		return cfg, errors.New("kubeconfig must contain at least one cluster and one user")
+	}
+	for _, cl := range cfg.Clusters {
+		if cl.Cluster.CertificateAuthority != "" {
+			return cfg, errors.New("forbidden kubeconfig field certificate-authority")
+		}
+		if hasUnsafeRune(cl.Cluster.Server) {
+			return cfg, errors.New("kubeconfig cluster server contains control characters")
+		}
+	}
+	for _, u := range cfg.AuthInfos {
+		if u.AuthInfo.Exec != nil {
+			return cfg, errors.New("forbidden kubeconfig field exec")
+		}
+		if u.AuthInfo.AuthProvider != nil {
+			return cfg, errors.New("forbidden kubeconfig field auth-provider")
+		}
+		if u.AuthInfo.ClientCertificate != "" {
+			return cfg, errors.New("forbidden kubeconfig field client-certificate")
+		}
+		if u.AuthInfo.ClientKey != "" {
+			return cfg, errors.New("forbidden kubeconfig field client-key")
+		}
+		if u.AuthInfo.TokenFile != "" {
+			return cfg, errors.New("forbidden kubeconfig field tokenFile")
+		}
+		if u.AuthInfo.Token != "" && !isSafeBearerToken(u.AuthInfo.Token) {
+			return cfg, errors.New("kubeconfig token contains invalid characters")
+		}
+	}
+	return cfg, nil
+}
+
+// validateStaticKubeconfig validates a server-issued static kubeconfig and
+// re-marshals it to canonical YAML so unparsed content cannot slip through.
+func validateStaticKubeconfig(raw string) ([]byte, error) {
+	cfg, err := parseAndValidateKubeconfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	return yaml.Marshal(cfg)
+}
+
 // renderExecCredential returns the plugin output for kubectl.
 func renderExecCredential(token string, exp time.Time) ([]byte, error) {
+	if !validKubeToken(token) {
+		return nil, errors.New("invalid kubeconfig token")
+	}
 	ec := ExecCredential{APIVersion: execCredentialAPIVersion, Kind: "ExecCredential",
 		Status: ExecCredentialStatus{Token: token}}
 	if !exp.IsZero() {
@@ -64,14 +342,14 @@ func renderExecCredential(token string, exp time.Time) ([]byte, error) {
 }
 
 // tokenFromKubeconfig extracts the bearer token of a kubeconfig rendered by
-// the panel (exactly one user with a zdk_ token).
+// the panel (exactly one user with a valid zdk_ token).
 func tokenFromKubeconfig(kc string) (string, error) {
-	var cfg clientcmdv1.Config
-	if err := yaml.Unmarshal([]byte(kc), &cfg); err != nil {
+	cfg, err := parseAndValidateKubeconfig(kc)
+	if err != nil {
 		return "", fmt.Errorf("invalid kubeconfig from panel: %w", err)
 	}
-	if len(cfg.AuthInfos) != 1 || !strings.HasPrefix(cfg.AuthInfos[0].AuthInfo.Token, "zdk_") {
-		return "", errors.New("kubeconfig from panel contains no kubeconfig token")
+	if len(cfg.AuthInfos) != 1 || !validKubeToken(cfg.AuthInfos[0].AuthInfo.Token) {
+		return "", errors.New("kubeconfig from panel contains no valid kubeconfig token")
 	}
 	return cfg.AuthInfos[0].AuthInfo.Token, nil
 }
@@ -90,18 +368,46 @@ func cacheOwner(panel, apiToken string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (c *cmdCtx) credentialCachePath(clusterID string) (string, error) {
+func pathWithinDir(base, target string) bool {
+	cleanBase := filepath.Clean(base)
+	cleanTarget := filepath.Clean(target)
+	rel, err := filepath.Rel(cleanBase, cleanTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.Dir(rel) != "." {
+		return false
+	}
+	return filepath.Dir(cleanTarget) == cleanBase
+}
+
+func (c *cmdCtx) credentialCacheBase() (string, error) {
 	dir, err := c.env.CacheDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "zenitdeck", "kube-credential", clusterID+".json"), nil
+	if dir == "" {
+		return "", errors.New("cache directory is empty")
+	}
+	return filepath.Clean(filepath.Join(dir, "zenitdeck", "kube-credential")), nil
+}
+
+func (c *cmdCtx) credentialCachePath(clusterID string) (string, error) {
+	if !validClusterID(clusterID) {
+		return "", fmt.Errorf("invalid cluster id %q", clusterID)
+	}
+	base, err := c.credentialCacheBase()
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Clean(filepath.Join(base, clusterID+".json"))
+	if !pathWithinDir(base, target) {
+		return "", fmt.Errorf("invalid credential cache path for cluster %q", clusterID)
+	}
+	return target, nil
 }
 
 func readCredentialCache(path string) (credentialCache, bool) {
 	var cc credentialCache
-	st, err := os.Stat(path)
-	if err != nil || st.Mode().Perm()&0o077 != 0 || st.Size() > 16<<10 {
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0o077 != 0 || st.Size() > 16<<10 {
 		return cc, false
 	}
 	b, err := os.ReadFile(path)
@@ -133,12 +439,16 @@ func runKubeCredential(c *cmdCtx, args []string) error {
 	if err != nil {
 		return err
 	}
+	if !validClusterID(clusterID) {
+		return fmt.Errorf("invalid cluster id %q", clusterID)
+	}
 	owner := cacheOwner(c.cfg.PanelURL, c.cfg.Token)
+	cacheBase, baseErr := c.credentialCacheBase()
 	cachePath, cacheErr := c.credentialCachePath(clusterID)
 	now := c.env.Now()
-	if !*noCache && cacheErr == nil {
+	if !*noCache && baseErr == nil && cacheErr == nil && pathWithinDir(cacheBase, cachePath) {
 		if cc, ok := readCredentialCache(cachePath); ok && cc.Owner == owner && cc.ExpiresAt.After(now.Add(credentialRenewBefore)) &&
-			strings.HasPrefix(cc.Token, "zdk_") {
+			validKubeToken(cc.Token) {
 			out, err := renderExecCredential(cc.Token, cc.ExpiresAt)
 			if err != nil {
 				return err
@@ -162,11 +472,13 @@ func runKubeCredential(c *cmdCtx, args []string) error {
 	if res.Msg.GetToken().GetExpiresAt() == nil {
 		exp = now.Add(*ttl)
 	}
-	if !*noCache && cacheErr == nil {
-		b, _ := json.Marshal(credentialCache{Owner: owner, Token: token, ExpiresAt: exp})
-		if err := os.MkdirAll(filepath.Dir(cachePath), 0o700); err == nil {
-			if err := writeFileAtomic(cachePath, b, 0o600); err != nil {
-				fmt.Fprintf(c.env.Stderr, "zenitdeck: cannot cache credential: %v\n", err)
+	if !*noCache && baseErr == nil && cacheErr == nil && pathWithinDir(cacheBase, cachePath) {
+		b, err := json.Marshal(credentialCache{Owner: owner, Token: token, ExpiresAt: exp})
+		if err == nil {
+			if err := os.MkdirAll(cacheBase, 0o700); err == nil && pathWithinDir(cacheBase, cachePath) {
+				if err := writeFileAtomic(cachePath, b, 0o600); err != nil {
+					fmt.Fprintf(c.env.Stderr, "zenitdeck: cannot cache credential: %v\n", err)
+				}
 			}
 		}
 	}
@@ -268,7 +580,10 @@ func runKubeconfigGet(c *cmdCtx, args []string) error {
 		if err != nil {
 			return err
 		}
-		out = []byte(res.Msg.GetKubeconfig())
+		out, err = validateStaticKubeconfig(res.Msg.GetKubeconfig())
+		if err != nil {
+			return fmt.Errorf("panel returned unsafe kubeconfig: %w", err)
+		}
 	}
 	if *file == "-" {
 		_, err := c.env.Stdout.Write(out)

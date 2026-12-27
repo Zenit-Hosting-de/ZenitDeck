@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/sys/unix"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -131,6 +132,16 @@ func newTestManager(t *testing.T, root string, mutate func(*Config)) (*Manager, 
 	m, err := New(cfg, Options{Root: root, Runner: fr})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if os.Geteuid() != 0 {
+		uid := uint32(os.Geteuid())
+		m.sudoersStat = func(path string) (unix.Stat_t, error) {
+			st, err := lstatSudoers(path)
+			if err == nil && st.Uid == uid {
+				st.Uid = 0
+			}
+			return st, err
+		}
 	}
 	return m, fr
 }

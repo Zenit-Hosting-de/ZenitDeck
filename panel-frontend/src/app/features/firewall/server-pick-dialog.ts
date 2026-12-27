@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, resource, signal } from '@angular/core';
 import { FormField, form, required, submit } from '@angular/forms/signals';
 import { ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZSelect } from 'zenit-ui';
 import type { Server } from '../../../gen/zenitdeck/api/v1/server_pb';
@@ -21,6 +21,7 @@ export interface ServerPickDialogData {
  */
 @Component({
   selector: 'app-firewall-server-pick-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [FormField, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZSelect],
   template: `
     <z-dialog [title]="title">

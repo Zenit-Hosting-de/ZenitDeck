@@ -1,12 +1,15 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DOCUMENT,
   DestroyRef,
   InjectionToken,
   computed,
+  effect,
   inject,
   input,
   signal,
+  untracked,
 } from '@angular/core';
 import {
   ZAlert,
@@ -40,7 +43,7 @@ export function lineLevel(text: string): ZConsoleLine['level'] {
   if (text.startsWith('[zenitdeck]')) {
     return 'warn';
   }
-  return /\b(ERROR|SEVERE|FATAL|Exception)\b/.test(text) ? 'error' : 'info';
+  return /\b(ERROR|SEVERE|FATAL|\w*Exception)\b/.test(text) ? 'error' : 'info';
 }
 
 /**
@@ -53,6 +56,7 @@ export function lineLevel(text: string): ZConsoleLine['level'] {
  */
 @Component({
   selector: 'app-gameserver-console',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZAlert, ZBadge, ZButton, ZConsole, ZIcon, ZPanel, ZPanelActions],
   template: `
     <z-panel [title]="K.titel" headingLevel="3" flush data-testid="gameserver-console">
@@ -69,7 +73,7 @@ export function lineLevel(text: string): ZConsoleLine['level'] {
             zBtn="secondary"
             size="sm"
             type="button"
-            [disabled]="!enabled()"
+            [disabled]="!enabled() || opening()"
             [loading]="opening()"
             (click)="connect()"
           >
@@ -141,11 +145,26 @@ export class GameserverConsole {
 
   /** Set on destroy: a ticket that arrives later must not open a socket. */
   private destroyed = false;
+  private connectAttempt = 0;
+  private connectAbort: AbortController | undefined;
+  private lastInstanceId: string | undefined;
 
   constructor() {
+    effect(() => {
+      const id = this.instanceId();
+      untracked(() => {
+        if (this.lastInstanceId !== undefined && this.lastInstanceId !== id) {
+          this.disconnect();
+          this.connection.set(undefined);
+          this.lines.set([]);
+          this.error.set(undefined);
+        }
+        this.lastInstanceId = id;
+      });
+    });
     inject(DestroyRef).onDestroy(() => {
       this.destroyed = true;
-      this.connection()?.close();
+      this.disconnect();
     });
   }
 
@@ -158,32 +177,51 @@ export class GameserverConsole {
   }
 
   async connect(): Promise<void> {
+    if (this.opening() || this.destroyed) {
+      return;
+    }
     this.connection()?.close();
     this.error.set(undefined);
     this.opening.set(true);
+    const attempt = ++this.connectAttempt;
+    const abort = new AbortController();
+    this.connectAbort = abort;
+    const instanceId = this.instanceId();
     try {
       const ticket = await this.api.consoleTicket(
-        this.instanceId(),
+        instanceId,
         this.settings.consoleTailLines,
+        abort.signal,
       );
-      if (this.destroyed) {
-        return; // left the page while the ticket was requested
+      if (this.destroyed || attempt !== this.connectAttempt || abort.signal.aborted) {
+        return; // disconnected, switched instance, or left the page while the ticket was requested
       }
+      this.connection()?.close();
+      this.lines.set([]);
       const url = terminalSocketUrl(
         this.location,
         ticket.path || this.settings.consolePath,
         ticket.ticket,
       );
-      this.lines.set([]);
       this.connection.set(new ConsoleSocket(this.socketFactory, url, (l) => this.append(l)));
     } catch (err) {
+      if (this.destroyed || attempt !== this.connectAttempt || abort.signal.aborted) {
+        return;
+      }
       this.error.set({ title: this.K.fehler, detail: gameserversErrorText(err) });
     } finally {
-      this.opening.set(false);
+      if (attempt === this.connectAttempt) {
+        this.connectAbort = undefined;
+        this.opening.set(false);
+      }
     }
   }
 
   disconnect(): void {
+    this.connectAttempt++;
+    this.connectAbort?.abort();
+    this.connectAbort = undefined;
+    this.opening.set(false);
     this.connection()?.close();
   }
 
@@ -196,13 +234,20 @@ export class GameserverConsole {
     if (this.connection()?.send(command)) {
       return; // the agent echoes command and answer into the stream
     }
+    const instanceId = this.instanceId();
     this.append([`> ${command}`]);
     try {
-      const out = await this.api.sendCommand(this.instanceId(), command);
+      const out = await this.api.sendCommand(instanceId, command);
+      if (this.destroyed || this.instanceId() !== instanceId) {
+        return;
+      }
       if (out) {
         this.append(out.split(/\r?\n/).filter((l) => l !== ''));
       }
     } catch (err) {
+      if (this.destroyed || this.instanceId() !== instanceId) {
+        return;
+      }
       this.append([`[zenitdeck] ${gameserversErrorText(err)}`]);
     }
   }

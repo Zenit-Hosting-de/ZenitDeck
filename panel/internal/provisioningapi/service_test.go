@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
@@ -56,6 +57,7 @@ func (a *memAudit) last(t *testing.T) audit.Entry {
 
 // fakeBackend records calls and returns canned runs.
 type fakeBackend struct {
+	mu        sync.Mutex
 	runs      map[uuid.UUID]provisioning.Run
 	confirmed []uuid.UUID
 	planErr   error
@@ -82,23 +84,31 @@ func (f *fakeBackend) newRun(op kubedist.Operation, destructive bool) provisioni
 		Status: provisioning.RunPlanned, Destructive: destructive, ExpiresAt: time.Now().Add(time.Hour),
 		Plan: kubedist.Plan{Operation: op, Destructive: destructive, Summary: string(op) + " plan",
 			Steps: []kubedist.Step{{Name: "s1", Batch: 1, Kind: kubedist.StepFinalize}}}}
+	f.mu.Lock()
 	f.runs[r.ID] = r
+	f.mu.Unlock()
 	return r
 }
 
 func (f *fakeBackend) PlanCreate(_ context.Context, in provisioning.CreateInput, _ provisioning.Actor) (provisioning.Run, clustertypes.PreflightReport, error) {
+	f.mu.Lock()
 	f.lastIn = in
-	if f.planErr != nil {
-		return provisioning.Run{}, f.report, f.planErr
+	planErr, rep := f.planErr, f.report
+	f.mu.Unlock()
+	if planErr != nil {
+		return provisioning.Run{}, rep, planErr
 	}
-	return f.newRun(kubedist.OperationCreate, false), f.report, nil
+	return f.newRun(kubedist.OperationCreate, false), rep, nil
 }
 
 func (f *fakeBackend) PlanJoin(context.Context, uuid.UUID, []provisioning.MemberInput, provisioning.Actor) (provisioning.Run, clustertypes.PreflightReport, error) {
-	if f.planErr != nil {
-		return provisioning.Run{}, f.report, f.planErr
+	f.mu.Lock()
+	planErr, rep := f.planErr, f.report
+	f.mu.Unlock()
+	if planErr != nil {
+		return provisioning.Run{}, rep, planErr
 	}
-	return f.newRun(kubedist.OperationJoin, false), f.report, nil
+	return f.newRun(kubedist.OperationJoin, false), rep, nil
 }
 
 func (f *fakeBackend) PlanRemove(context.Context, uuid.UUID, []uuid.UUID, provisioning.Actor) (provisioning.Run, error) {
@@ -116,11 +126,15 @@ func (f *fakeBackend) PlanBackup(context.Context, uuid.UUID, string, provisionin
 func (f *fakeBackend) PlanRestore(_ context.Context, cid, _ uuid.UUID, _ provisioning.Actor) (provisioning.Run, provisioning.Snapshot, error) {
 	r := f.newRun(kubedist.OperationRestore, true)
 	r.ClusterID = cid
+	f.mu.Lock()
 	f.runs[r.ID] = r
+	f.mu.Unlock()
 	return r, provisioning.Snapshot{Location: "local://x/y"}, f.planErr
 }
 
 func (f *fakeBackend) Confirm(_ context.Context, _ pgx.Tx, id uuid.UUID, op kubedist.Operation, _ provisioning.Actor) (provisioning.Run, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	r, ok := f.runs[id]
 	if !ok {
 		return r, fmt.Errorf("%w: plan", provisioning.ErrNotFound)
@@ -134,6 +148,8 @@ func (f *fakeBackend) Confirm(_ context.Context, _ pgx.Tx, id uuid.UUID, op kube
 }
 
 func (f *fakeBackend) GetRun(_ context.Context, id uuid.UUID) (provisioning.Run, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	r, ok := f.runs[id]
 	if !ok {
 		return r, fmt.Errorf("%w: run", provisioning.ErrNotFound)
@@ -408,4 +424,112 @@ func TestCreateSnapshotAndReads(t *testing.T) {
 	if err != nil || !pr.Msg.GetPlan().GetDestructive() || pr.Msg.GetRun() != nil {
 		t.Fatalf("restore plan %v %v", pr, err)
 	}
+}
+
+func TestHardeningAndConcurrency(t *testing.T) {
+	// newService rejects nil inTx.
+	if _, err := newService(&fakeBackend{}, &memAudit{}, quietLog(), Options{FreshMFAWindow: time.Minute}, nil); err == nil {
+		t.Fatal("nil inTx must error")
+	}
+
+	s, b, al := newTestService(t)
+	roCtx := auth.WithPrincipal(context.Background(), auth.Principal{UserID: uuid.New(), Username: "ro", Role: auth.RoleReadonly})
+	opCtx := auth.WithPrincipal(context.Background(), auth.Principal{UserID: uuid.New(), Username: "op", Role: auth.RoleOperator, MFA: true, MFAAt: time.Now()})
+	cp := &apiv1.ProvMember{ServerId: uuid.NewString(), Role: apiv1.ProvNodeRole_PROV_NODE_ROLE_CONTROL_PLANE}
+
+	// RBAC defense-in-depth: readonly denied on operator/admin RPCs; operator denied on admin RPCs.
+	if _, err := s.PreflightCluster(roCtx, connect.NewRequest(&apiv1.ProvPreflightClusterRequest{Distribution: "k3s", ConfigJson: `{}`, Members: []*apiv1.ProvMember{cp}})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("readonly preflight: %v", err)
+	}
+	if _, err := s.CreateSnapshot(roCtx, connect.NewRequest(&apiv1.ProvCreateSnapshotRequest{ClusterId: uuid.NewString()})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("readonly snapshot: %v", err)
+	}
+	if _, err := s.PlanUpgrade(roCtx, connect.NewRequest(&apiv1.ProvPlanUpgradeRequest{ClusterId: uuid.NewString(), TargetVersion: "v1"})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("readonly upgrade plan: %v", err)
+	}
+	if _, err := s.UpgradeCluster(roCtx, connect.NewRequest(&apiv1.ProvUpgradeClusterRequest{RunId: uuid.NewString(), Confirm: true})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("readonly upgrade: %v", err)
+	}
+	if _, err := s.PlanCreateCluster(opCtx, connect.NewRequest(&apiv1.ProvPlanCreateClusterRequest{Name: "p", Distribution: "k3s", ConfigJson: `{}`, Members: []*apiv1.ProvMember{cp}})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("operator plan create: %v", err)
+	}
+	if _, err := s.CreateCluster(opCtx, connect.NewRequest(&apiv1.ProvCreateClusterRequest{RunId: uuid.NewString(), Confirm: true})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("operator create: %v", err)
+	}
+	if _, err := s.PlanJoin(opCtx, connect.NewRequest(&apiv1.ProvPlanJoinRequest{ClusterId: uuid.NewString(), Members: []*apiv1.ProvMember{cp}})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("operator plan join: %v", err)
+	}
+	if _, err := s.JoinNodes(opCtx, connect.NewRequest(&apiv1.ProvJoinNodesRequest{RunId: uuid.NewString(), Confirm: true})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("operator join: %v", err)
+	}
+	if _, err := s.PlanRemove(opCtx, connect.NewRequest(&apiv1.ProvPlanRemoveRequest{ClusterId: uuid.NewString(), ServerIds: []string{uuid.NewString()}})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("operator plan remove: %v", err)
+	}
+	if _, err := s.RemoveNodes(opCtx, connect.NewRequest(&apiv1.ProvRemoveNodesRequest{RunId: uuid.NewString(), Confirm: true, ConfirmName: "prod"})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("operator remove: %v", err)
+	}
+	if _, err := s.RestoreSnapshot(opCtx, connect.NewRequest(&apiv1.ProvRestoreSnapshotRequest{ClusterId: uuid.NewString(), SnapshotId: uuid.NewString(), PlanOnly: true})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("operator plan restore: %v", err)
+	}
+	if _, err := s.RestoreSnapshot(opCtx, connect.NewRequest(&apiv1.ProvRestoreSnapshotRequest{ClusterId: uuid.NewString(), RunId: uuid.NewString(), Confirm: true, ConfirmName: "prod"})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("operator restore: %v", err)
+	}
+
+	// Non-dangerous API token refused on destructive confirm even with fresh MFAAt.
+	run := b.newRun(kubedist.OperationRemove, true)
+	run.Plan.Destructive = false // also verifies run.Destructive alone sets audit flag
+	b.mu.Lock()
+	b.runs[run.ID] = run
+	b.mu.Unlock()
+	tokCtx := auth.WithAPIToken(userCtx(0, true), auth.APITokenInfo{Dangerous: false})
+	if _, err := s.RemoveNodes(tokCtx, connect.NewRequest(&apiv1.ProvRemoveNodesRequest{RunId: run.ID.String(), Confirm: true, ConfirmName: "prod"})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("non-dangerous token allowed: %v", err)
+	}
+	if e := al.last(t); e.Result != audit.ResultDenied || e.Details["destructive"] != true {
+		t.Fatalf("unexpected audit entry: %+v", e)
+	}
+
+	// Empty cluster name on stored destructive run fails closed.
+	emptyRun := b.newRun(kubedist.OperationRemove, true)
+	emptyRun.ClusterName = ""
+	b.mu.Lock()
+	b.runs[emptyRun.ID] = emptyRun
+	b.mu.Unlock()
+	if _, err := s.RemoveNodes(userCtx(0, true), connect.NewRequest(&apiv1.ProvRemoveNodesRequest{RunId: emptyRun.ID.String(), Confirm: true, ConfirmName: ""})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("empty cluster name must fail closed: %v", err)
+	}
+
+	// specInput rejects JSON non-objects and NUL bytes.
+	for _, badCfg := range []string{"[]", "null", `"str"`, "123", "{\"a\":\"\x00\"}"} {
+		if _, _, _, err := s.specInput("k3s", badCfg, []*apiv1.ProvMember{cp}); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Errorf("specInput(%q) accepted: %v", badCfg, err)
+		}
+	}
+
+	// clipMsg preserves valid UTF-8 and strips NUL when truncating multibyte input.
+	clipped := clipMsg("a\x00\xff" + strings.Repeat("ä", 600))
+	if !utf8.ValidString(clipped) || strings.ContainsRune(clipped, 0) || !strings.HasSuffix(clipped, "…") {
+		t.Fatalf("clipMsg returned invalid output: valid=%v len=%d", utf8.ValidString(clipped), len(clipped))
+	}
+
+	// Concurrent requests under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx := userCtx(0, true)
+			for j := 0; j < 20; j++ {
+				if _, err := s.PlanCreateCluster(ctx, connect.NewRequest(&apiv1.ProvPlanCreateClusterRequest{
+					Name: "prod", Distribution: "k3s", ConfigJson: `{}`, Members: []*apiv1.ProvMember{cp},
+				})); err != nil {
+					t.Errorf("PlanCreateCluster: %v", err)
+				}
+				if _, err := s.ListSnapshots(ctx, connect.NewRequest(&apiv1.ProvListSnapshotsRequest{ClusterId: uuid.NewString()})); err != nil {
+					t.Errorf("ListSnapshots: %v", err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

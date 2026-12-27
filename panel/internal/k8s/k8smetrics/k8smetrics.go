@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/tunnel"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // API paths of metrics.k8s.io.
@@ -55,6 +57,9 @@ type TunnelGetter struct{ Factory *tunnel.Factory }
 
 // GetRaw implements Getter.
 func (g TunnelGetter) GetRaw(ctx context.Context, clusterID uuid.UUID, path string) ([]byte, error) {
+	if g.Factory == nil {
+		return nil, errors.New("tunnel factory unavailable")
+	}
 	cfg := g.Factory.BackgroundConfig(clusterID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.Host+path, nil)
 	if err != nil {
@@ -116,13 +121,25 @@ type podMetricsList struct {
 	} `json:"items"`
 }
 
+var (
+	maxCPUQuantity = resource.NewQuantity(math.MaxInt64/1000, resource.DecimalSI)
+	maxMemQuantity = resource.NewQuantity(math.MaxInt64, resource.DecimalSI)
+)
+
 func (u usageMap) parse() (cpu float64, mem int64, ok bool) {
 	c, err1 := resource.ParseQuantity(u["cpu"])
 	m, err2 := resource.ParseQuantity(u["memory"])
 	if err1 != nil || err2 != nil {
 		return 0, 0, false
 	}
-	return float64(c.MilliValue()) / 1000, m.Value(), true
+	if c.Sign() < 0 || m.Sign() < 0 || c.Cmp(*maxCPUQuantity) > 0 || m.Cmp(*maxMemQuantity) > 0 {
+		return 0, 0, false
+	}
+	cpu = float64(c.MilliValue()) / 1000
+	if math.IsNaN(cpu) || math.IsInf(cpu, 0) {
+		return 0, 0, false
+	}
+	return cpu, m.Value(), true
 }
 
 // ParseNodes decodes a NodeMetricsList.
@@ -134,7 +151,7 @@ func ParseNodes(b []byte) (map[string]Usage, error) {
 	out := make(map[string]Usage, len(l.Items))
 	for _, it := range l.Items {
 		cpu, mem, ok := it.Usage.parse()
-		if !ok || it.Metadata.Name == "" || cpu < 0 || mem < 0 {
+		if !ok || it.Metadata.Name == "" || !textutil.IsClean(it.Metadata.Name) || cpu < 0 || mem < 0 {
 			continue
 		}
 		out[it.Metadata.Name] = Usage{CPUCores: cpu, MemoryBytes: mem, Time: it.Timestamp}
@@ -150,7 +167,8 @@ func ParsePods(b []byte) (map[PodKey]Usage, error) {
 	}
 	out := make(map[PodKey]Usage, len(l.Items))
 	for _, it := range l.Items {
-		if it.Metadata.Name == "" || it.Metadata.Namespace == "" {
+		if it.Metadata.Name == "" || it.Metadata.Namespace == "" ||
+			!textutil.IsClean(it.Metadata.Name) || !textutil.IsClean(it.Metadata.Namespace) {
 			continue
 		}
 		var u Usage
@@ -161,7 +179,11 @@ func ParsePods(b []byte) (map[PodKey]Usage, error) {
 				continue
 			}
 			u.CPUCores += cpu
-			u.MemoryBytes += mem
+			if mem > math.MaxInt64-u.MemoryBytes {
+				u.MemoryBytes = math.MaxInt64
+			} else {
+				u.MemoryBytes += mem
+			}
 		}
 		out[PodKey{it.Metadata.Namespace, it.Metadata.Name}] = u
 	}

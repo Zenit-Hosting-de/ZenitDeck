@@ -51,6 +51,10 @@ spec:
             - --fingerprint
             - {{ required "releases.import.fingerprint is required when releases.import.enabled" .Values.releases.import.fingerprint | quote }}
             - {{ include "zenitdeck.releasesURL" . | quote }}
+          {{- with .Values.releases.import.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           volumeMounts:
@@ -68,9 +72,9 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: ["migrate", "--config", "/etc/zenitdeck/panel.json"]
           env:
-            {{- include "zenitdeck.env" . | nindent 12 }}
-          {{- with .Values.extraEnvFrom }}
-          envFrom:
+            {{- include "zenitdeck.migrateEnv" . | nindent 12 }}
+          {{- with .Values.migrations.resources }}
+          resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           securityContext:
@@ -79,11 +83,6 @@ spec:
             - name: config
               mountPath: /etc/zenitdeck
               readOnly: true
-            {{- if .Values.existingSecret.masterKeyAsFile }}
-            - name: master-key
-              mountPath: /run/secrets/zenitdeck
-              readOnly: true
-            {{- end }}
       {{- end }}
       containers:
         - name: panel
@@ -153,8 +152,10 @@ spec:
           {{- end }}
         - name: tmp
           emptyDir:
-            medium: Memory
-            sizeLimit: 64Mi
+            {{- if .Values.tmp.medium }}
+            medium: {{ .Values.tmp.medium }}
+            {{- end }}
+            sizeLimit: {{ .Values.tmp.sizeLimit | default "512Mi" }}
         {{- if .Values.releases.import.enabled }}
         # Download of the releases tarball (tens of MiB): disk, not memory.
         - name: import-tmp

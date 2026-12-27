@@ -100,12 +100,13 @@ type Broker struct {
 	log      *slog.Logger
 	metrics  *telemetry.Metrics
 
-	mu       sync.Mutex
-	pending  map[string]*pending // by stream id
-	byAction map[string]string   // action id -> stream id
-	active   map[string]*Stream  // by stream id
-	perAgent map[uuid.UUID]int   // pending + active
-	perUser  map[string]int      // pending + active
+	mu         sync.Mutex
+	pending    map[string]*pending // by stream id
+	byAction   map[string]string   // action id -> stream id
+	active     map[string]*Stream  // by stream id
+	perAgent   map[uuid.UUID]int   // pending + active
+	perUser    map[string]int      // pending + active
+	agentEpoch map[uuid.UUID]uint64
 }
 
 type pending struct {
@@ -113,6 +114,7 @@ type pending struct {
 	user     string
 	purpose  agentv1.StreamPurpose
 	actionID string
+	epoch    uint64
 
 	once   sync.Once
 	done   chan struct{} // closed once resolved
@@ -149,7 +151,7 @@ func NewBroker(opts Options) (*Broker, error) {
 	return &Broker{
 		cfg: opts.Config, send: opts.Send, identify: opts.Identify, log: opts.Log, metrics: telemetry.Discard(opts.Metrics),
 		pending: map[string]*pending{}, byAction: map[string]string{}, active: map[string]*Stream{},
-		perAgent: map[uuid.UUID]int{}, perUser: map[string]int{},
+		perAgent: map[uuid.UUID]int{}, perUser: map[string]int{}, agentEpoch: map[uuid.UUID]uint64{},
 	}, nil
 }
 
@@ -185,6 +187,7 @@ func (b *Broker) Open(ctx context.Context, r OpenRequest) (*Stream, error) {
 		b.countOpenFailure(ErrLimit)
 		return nil, ErrLimit
 	}
+	p.epoch = b.agentEpoch[r.AgentID]
 	b.perAgent[r.AgentID]++
 	b.perUser[r.User]++
 	b.pending[id] = p
@@ -256,18 +259,6 @@ func (b *Broker) releaseLocked(agentID uuid.UUID, user string) {
 	}
 }
 
-// claim takes a pending stream out of the registry.
-func (b *Broker) claim(id string) *pending {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	p := b.pending[id]
-	if p != nil {
-		delete(b.pending, id)
-		delete(b.byAction, p.actionID)
-	}
-	return p
-}
-
 // Reject fails a pending stream whose authorization the agent rejected
 // (ActionAck{status: REJECTED} with the action id). It reports whether a
 // pending stream matched.
@@ -303,6 +294,7 @@ func (b *Broker) OwnsAction(agentID uuid.UUID, actionID string) bool {
 // revocation or when the control stream is replaced).
 func (b *Broker) CloseAgent(agentID uuid.UUID) {
 	b.mu.Lock()
+	b.agentEpoch[agentID]++
 	var list []*Stream
 	for _, s := range b.active {
 		if s.agentID == agentID {
@@ -336,6 +328,9 @@ func (b *Broker) HandleStream(gs agentv1.AgentGatewayService_StreamServer) error
 		b.log.Warn("data stream rejected", "err", err)
 		return status.Error(codes.PermissionDenied, "certificate not accepted")
 	}
+	b.mu.Lock()
+	startEpoch := b.agentEpoch[agentID]
+	b.mu.Unlock()
 	log := b.log.With("agent_id", agentID)
 
 	first, err := recvFirst(ctx, gs, b.cfg.OpenTimeout.Duration)
@@ -350,43 +345,61 @@ func (b *Broker) HandleStream(gs agentv1.AgentGatewayService_StreamServer) error
 	if proto.Size(first) > b.cfg.MaxFrameBytes {
 		return status.Error(codes.ResourceExhausted, "frame too large")
 	}
-	p := b.claim(hello.GetStreamId())
+	// Re-check identity/revocation after waiting for the hello frame.
+	if agentID2, err := b.identify(ctx); err != nil || agentID2 != agentID {
+		log.Warn("data stream rejected after hello", "err", err)
+		return status.Error(codes.PermissionDenied, "certificate not accepted")
+	}
+
+	sctx, cancel := context.WithCancelCause(context.Background())
+	// Claim the pending stream, check the agent epoch, resolve Open, and
+	// publish into b.active under one lock so CloseAgent can never miss a
+	// stream transitioning from pending to active.
+	b.mu.Lock()
+	streamID := hello.GetStreamId()
+	p := b.pending[streamID]
 	if p == nil {
+		b.mu.Unlock()
+		cancel(ErrClosed)
 		log.Warn("data stream with unknown id")
 		return status.Error(codes.PermissionDenied, "unknown stream")
 	}
-	fail := func(cause error, code codes.Code, msg string) error {
+	delete(b.pending, streamID)
+	if b.byAction[p.actionID] == streamID {
+		delete(b.byAction, p.actionID)
+	}
+	failLocked := func(cause error, code codes.Code, msg string) error {
+		b.mu.Unlock()
+		cancel(cause)
 		p.resolve(nil, cause)
 		return status.Error(code, msg)
 	}
 	if p.agentID != agentID {
 		log.Warn("data stream opened by a different agent", "expected_agent_id", p.agentID)
-		return fail(ErrIdentityMismatch, codes.PermissionDenied, "stream belongs to a different agent")
+		return failLocked(ErrIdentityMismatch, codes.PermissionDenied, "stream belongs to a different agent")
 	}
 	if hello.GetPurpose() != p.purpose || (hello.GetActionId() != "" && hello.GetActionId() != p.actionID) {
 		log.Warn("data stream hello does not match", "purpose", hello.GetPurpose(), "action_id", hello.GetActionId())
-		return fail(errors.New("stream hello does not match the request"), codes.InvalidArgument, "hello does not match the request")
+		return failLocked(errors.New("stream hello does not match the request"), codes.InvalidArgument, "hello does not match the request")
 	}
-
-	sctx, cancel := context.WithCancelCause(context.Background())
+	if b.agentEpoch[agentID] != startEpoch || b.agentEpoch[agentID] != p.epoch {
+		return failLocked(ErrAgentGone, codes.Aborted, ErrAgentGone.Error())
+	}
 	s := &Stream{
-		id: hello.GetStreamId(), actionID: p.actionID, agentID: agentID, purpose: p.purpose, user: p.user,
+		id: streamID, actionID: p.actionID, agentID: agentID, purpose: p.purpose, user: p.user,
 		b: b, ctx: sctx, cancel: cancel, maxFrame: b.cfg.MaxFrameBytes,
 		in: make(chan *agentv1.StreamFrame, b.cfg.RecvBuffer), out: make(chan *agentv1.StreamFrame),
 	}
 	s.touch()
-	b.mu.Lock()
-	b.active[s.id] = s
-	b.mu.Unlock()
 	if !p.resolve(s, nil) {
 		// Open gave up (timeout, cancel, rejection) just before the hello arrived.
 		// The slots stay with Open, which releases them.
-		b.mu.Lock()
-		delete(b.active, s.id)
 		b.mu.Unlock()
 		cancel(ErrClosed)
 		return status.Error(codes.DeadlineExceeded, "stream no longer expected")
 	}
+	b.active[s.id] = s
+	b.mu.Unlock()
 	log.Debug("data stream open", "stream_id", s.id, "purpose", s.purpose)
 
 	go s.recvLoop(gs)

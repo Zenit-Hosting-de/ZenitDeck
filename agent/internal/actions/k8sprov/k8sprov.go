@@ -159,9 +159,15 @@ func distro(d agentv1.KubernetesDistribution) string {
 	return ""
 }
 
+// ContainsSecret reports whether res carries a secret (the join token) that
+// must never be logged or persisted in plain text (including the outbox).
+func (Handler) ContainsSecret(res *agentv1.ActionResult) bool {
+	return ContainsSecret(res)
+}
+
 // ContainsSecret reports whether res carries a secret (the join token);
-// callers that log or persist results in plain text must treat it as
-// sensitive (the outbox stores results only inside the agent state dir).
+// callers that log or persist results in plain text must drop it instead of
+// storing it (secret results are never written to the outbox).
 func ContainsSecret(res *agentv1.ActionResult) bool {
 	return res.GetKubernetesJoinToken().GetToken() != ""
 }

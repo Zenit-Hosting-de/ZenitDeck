@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"time"
 	"unicode/utf8"
 
 	"connectrpc.com/connect"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
@@ -44,7 +46,7 @@ func (s *Service) GetPodLogs(ctx context.Context, req *connect.Request[apiv1.Get
 	if m.GetSinceSeconds() > 366*24*3600 {
 		return invalidf("since_seconds too large")
 	}
-	id, _, err := s.cluster(ctx, m.GetClusterId())
+	id, info, err := s.cluster(ctx, m.GetClusterId())
 	if err != nil {
 		return s.connectErr(err)
 	}
@@ -60,12 +62,77 @@ func (s *Service) GetPodLogs(ctx context.Context, req *connect.Request[apiv1.Get
 	if ss := int64(m.GetSinceSeconds()); ss > 0 {
 		opts.SinceSeconds = &ss
 	}
-	rc, err := cs.CoreV1().Pods(m.GetNamespace()).GetLogs(m.GetPod(), opts).Stream(ctx)
+	rctx, cancelRecheck := context.WithCancelCause(ctx)
+	rc, err := cs.CoreV1().Pods(m.GetNamespace()).GetLogs(m.GetPod(), opts).Stream(rctx)
 	if err != nil {
+		cancelRecheck(nil)
 		return s.connectErr(err)
 	}
-	defer rc.Close()
-	return s.copyLogs(ctx, rc, stream.Send)
+	var recheckDone chan struct{}
+	if m.GetFollow() {
+		areq := informers.AccessRequest{
+			ClusterID: id, User: kubeUser(p), GVR: podsGVR, Subresource: "log",
+			Namespace: m.GetNamespace(), Name: m.GetPod(),
+		}
+		interval := s.cfg.WatchAccessRecheck.Duration
+		if interval <= 0 {
+			interval = time.Minute
+		}
+		recheckDone = make(chan struct{})
+		go func() {
+			defer close(recheckDone)
+			t := time.NewTicker(interval)
+			defer t.Stop()
+			for {
+				select {
+				case <-rctx.Done():
+					return
+				case <-t.C:
+				}
+				if err := s.recheckPrincipal(rctx, p); err != nil {
+					if rctx.Err() == nil {
+						cancelRecheck(err)
+						_ = rc.Close()
+					}
+					return
+				}
+				var rerr error
+				if info.ReadOnly {
+					rerr = probePodLogs(rctx, cs, m.GetNamespace(), m.GetPod(), m.GetContainer())
+				} else {
+					rerr = s.d.Access.CheckAll(rctx, areq, "get")
+				}
+				if rerr != nil {
+					if rctx.Err() == nil {
+						cancelRecheck(rerr)
+						_ = rc.Close()
+					}
+					return
+				}
+			}
+		}()
+	}
+	err = s.copyLogs(rctx, rc, stream.Send)
+	cancelRecheck(nil)
+	_ = rc.Close()
+	if recheckDone != nil {
+		<-recheckDone
+	}
+	if cause := context.Cause(rctx); cause != nil && !errors.Is(cause, context.Canceled) {
+		return s.connectErr(cause)
+	}
+	return err
+}
+
+func probePodLogs(ctx context.Context, cs kubernetes.Interface, ns, pod, container string) error {
+	one := int64(1)
+	opts := &corev1.PodLogOptions{Container: container, TailLines: &one, LimitBytes: &one}
+	prc, err := cs.CoreV1().Pods(ns).GetLogs(pod, opts).Stream(ctx)
+	if err != nil {
+		return err
+	}
+	_ = prc.Close()
+	return nil
 }
 
 // copyLogs sends the log in chunks of valid UTF-8 (a rune split between
@@ -77,6 +144,9 @@ func (s *Service) copyLogs(ctx context.Context, r io.Reader, send func(*apiv1.K8
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
+			if ctx.Err() != nil {
+				return s.connectErr(ctx.Err())
+			}
 			data := slices.Concat(carry, buf[:n])
 			carry = nil
 			// Keep an incomplete trailing rune for the next read.

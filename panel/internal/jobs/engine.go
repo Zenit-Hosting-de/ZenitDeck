@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	mrand "math/rand/v2"
 	"os"
 	"regexp"
@@ -23,6 +25,7 @@ import (
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 var kindRe = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
@@ -73,9 +76,7 @@ func New(pool *pgxpool.Pool, cfg Config, log *slog.Logger, opts ...Option) (*Eng
 		if _, err := rand.Read(b); err != nil {
 			return nil, err
 		}
-		if len(host) > 64 {
-			host = host[:64]
-		}
+		host = textutil.Clean(host, 64)
 		cfg.InstanceID = host + "-" + hex.EncodeToString(b)
 	}
 	e := &Engine{
@@ -215,6 +216,12 @@ func (e *Engine) Enqueue(ctx context.Context, db sqlc.DBTX, kind string, payload
 	if len(o.DedupeKey) > 200 || len(o.TargetKind) > 64 || len(o.TargetID) > 200 || len(o.CreatedBy) > 200 {
 		return Record{}, fmt.Errorf("%w: field too long", ErrInvalidOptions)
 	}
+	if !textutil.IsClean(o.DedupeKey) || !textutil.IsClean(o.TargetKind) || !textutil.IsClean(o.TargetID) || !textutil.IsClean(o.CreatedBy) {
+		return Record{}, fmt.Errorf("%w: field is not valid UTF-8 text", ErrInvalidOptions)
+	}
+	if containsJSONNUL(body) {
+		return Record{}, fmt.Errorf("%w: payload contains NUL character", ErrInvalidOptions)
+	}
 	id := o.ID
 	if id == uuid.Nil {
 		var err error
@@ -318,6 +325,7 @@ func (e *Engine) Events(ctx context.Context, id uuid.UUID, afterSeq int64, limit
 // canceled with cause ErrCanceled on whichever instance runs it (NOTIFY, with
 // the lease renewal as fallback). by is the acting user for the record.
 func (e *Engine) Cancel(ctx context.Context, id uuid.UUID, by string) (Record, error) {
+	by = textutil.Clean(by, 200)
 	rec, err := e.q.CancelJob(ctx, sqlc.CancelJobParams{ID: id, CanceledBy: by})
 	if errors.Is(err, pgx.ErrNoRows) {
 		if _, gerr := e.q.GetJob(ctx, id); errors.Is(gerr, pgx.ErrNoRows) {
@@ -334,6 +342,7 @@ func (e *Engine) Cancel(ctx context.Context, id uuid.UUID, by string) (Record, e
 	if by != "" {
 		msg = "canceled by " + by
 	}
+	msg = truncateUTF8(sanitize(msg), e.cfg.MaxMessageLength)
 	e.appendEvent(id, EventState, StateCanceled, msg, -1)
 	if _, err := e.pool.Exec(ctx, "SELECT pg_notify($1, $2)", e.cfg.NotifyChannel, "c:"+id.String()); err != nil {
 		e.log.Warn("notify cancel", "job_id", id, "err", err)
@@ -347,6 +356,11 @@ func (e *Engine) Cancel(ctx context.Context, id uuid.UUID, by string) (Record, e
 // deletes a server) and returns their ids. Running jobs are not touched.
 // Call CanceledQueued with the ids after db committed.
 func (e *Engine) CancelQueuedForTarget(ctx context.Context, db sqlc.DBTX, targetKind, targetID, by, reason string) ([]uuid.UUID, error) {
+	if !textutil.IsClean(targetKind) || !textutil.IsClean(targetID) {
+		return nil, fmt.Errorf("%w: target is not valid UTF-8 text", ErrInvalidOptions)
+	}
+	by = textutil.Clean(by, 200)
+	reason = truncateUTF8(sanitize(reason), e.cfg.MaxMessageLength)
 	rows, err := sqlc.New(db).CancelQueuedJobsForTarget(ctx, sqlc.CancelQueuedJobsForTargetParams{
 		CanceledBy: by, Error: reason, TargetKind: targetKind, TargetID: targetID,
 	})
@@ -363,8 +377,9 @@ func (e *Engine) CancelQueuedForTarget(ctx context.Context, db sqlc.DBTX, target
 // CanceledQueued records the state event of jobs canceled by
 // CancelQueuedForTarget (after the transaction committed) and wakes watchers.
 func (e *Engine) CanceledQueued(ids []uuid.UUID, reason string) {
+	msg := truncateUTF8(sanitize("canceled: "+reason), e.cfg.MaxMessageLength)
 	for _, id := range ids {
-		e.appendEvent(id, EventState, StateCanceled, "canceled: "+reason, -1)
+		e.appendEvent(id, EventState, StateCanceled, msg, -1)
 	}
 }
 
@@ -435,9 +450,9 @@ func (e *Engine) worker(ctx context.Context, kinds []string) {
 		wait := e.cfg.PollInterval.Duration
 		if !errors.Is(err, pgx.ErrNoRows) {
 			e.log.Error("claim job", "err", err)
-		} else if secs, werr := e.q.NextQueuedWait(ctx, kinds); werr == nil {
+		} else if secs, werr := e.q.NextQueuedWait(ctx, kinds); werr == nil && !math.IsNaN(secs) && secs < wait.Seconds() {
 			// A scheduled job: sleep until it is due (at most PollInterval).
-			d := time.Duration(secs*float64(time.Second)) + 10*time.Millisecond
+			d := time.Duration(max(secs, 0)*float64(time.Second)) + 10*time.Millisecond
 			wait = min(wait, max(d, 50*time.Millisecond))
 		}
 		t := time.NewTimer(wait)
@@ -490,8 +505,10 @@ func (e *Engine) execute(engineCtx context.Context, rec Record) {
 	log.Info("job started")
 
 	done := make(chan struct{})
+	hbCtx, hbCancel := context.WithCancel(context.Background())
+	defer hbCancel()
 	var bg sync.WaitGroup
-	bg.Go(func() { e.heartbeat(rec.ID, cancel, done) })
+	bg.Go(func() { e.heartbeat(hbCtx, rec.ID, cancel, done) })
 	bg.Go(func() {
 		select {
 		case <-done:
@@ -509,9 +526,10 @@ func (e *Engine) execute(engineCtx context.Context, rec Record) {
 	e.metrics.JobsRunning.Inc()
 	start := time.Now()
 	result, err := safeCall(hctx, k.h, j)
+	close(done)
+	hbCancel()
 	e.metrics.JobDuration.WithLabelValues(rec.Kind).Observe(time.Since(start).Seconds())
 	e.metrics.JobsRunning.Dec()
-	close(done)
 	bg.Wait()
 
 	cause := context.Cause(jctx)
@@ -527,7 +545,7 @@ func safeCall(ctx context.Context, h HandlerFunc, j *Job) (res any, err error) {
 	return h(ctx, j)
 }
 
-func (e *Engine) heartbeat(id uuid.UUID, cancel context.CancelCauseFunc, done <-chan struct{}) {
+func (e *Engine) heartbeat(hbCtx context.Context, id uuid.UUID, cancel context.CancelCauseFunc, done <-chan struct{}) {
 	t := time.NewTicker(max(e.cfg.LeaseDuration.Duration/3, 50*time.Millisecond))
 	defer t.Stop()
 	for {
@@ -536,16 +554,26 @@ func (e *Engine) heartbeat(id uuid.UUID, cancel context.CancelCauseFunc, done <-
 			return
 		case <-t.C:
 		}
-		ctx, c := context.WithTimeout(context.Background(), dbTimeout)
+		ctx, c := context.WithTimeout(hbCtx, dbTimeout)
 		n, err := e.q.RenewJobLease(ctx, sqlc.RenewJobLeaseParams{ID: id, LockedBy: e.instance, LeaseSeconds: e.cfg.LeaseDuration.Seconds()})
 		if err != nil {
 			c()
+			if hbCtx.Err() != nil {
+				return
+			}
 			e.log.Warn("renew job lease", "job_id", id, "err", err)
 			continue // transient; if the lease really expires another instance recovers the job
 		}
 		if n == 0 {
+			if hbCtx.Err() != nil {
+				c()
+				return
+			}
 			rec, gerr := e.q.GetJob(ctx, id)
 			c()
+			if hbCtx.Err() != nil {
+				return
+			}
 			if gerr == nil && State(rec.State) == StateCanceled {
 				cancel(ErrCanceled)
 			} else {
@@ -571,9 +599,13 @@ func (e *Engine) finish(log *slog.Logger, rec Record, k kindEntry, result any, h
 		return
 	case errors.Is(cause, ErrLeaseLost):
 		count(telemetry.JobLeaseLost)
-		log.Warn("job lease lost; outcome discarded", "err", herr)
+		if herr != nil {
+			log.Warn("job lease lost; outcome discarded", "err", truncateUTF8(sanitize(herr.Error()), e.cfg.MaxMessageLength))
+		} else {
+			log.Warn("job lease lost; outcome discarded")
+		}
 		return
-	case errors.Is(cause, ErrShutdown):
+	case errors.Is(cause, ErrShutdown) && herr != nil:
 		if k.o.OnLeaseExpiry == LeaseFail {
 			if n, err := e.q.FailJob(ctx, sqlc.FailJobParams{ID: rec.ID, LockedBy: e.instance, Error: ShutdownOutcomeUnknown, Result: e.marshalResult(log, result)}); err == nil && n == 1 {
 				count(telemetry.JobFailed)
@@ -613,7 +645,7 @@ func (e *Engine) finish(log *slog.Logger, rec Record, k kindEntry, result any, h
 			count(telemetry.JobRetried)
 			e.appendEvent(rec.ID, EventState, StateQueued,
 				fmt.Sprintf("attempt %d failed: %s; retrying in %s", rec.Attempts, msg, after.Round(time.Millisecond)), -1)
-			log.Warn("job failed, retrying", "err", herr, "retry_in", after)
+			log.Warn("job failed, retrying", "err", msg, "retry_in", after)
 		}
 		return
 	}
@@ -625,7 +657,7 @@ func (e *Engine) finish(log *slog.Logger, rec Record, k kindEntry, result any, h
 	if n == 1 {
 		count(telemetry.JobFailed)
 		e.appendEvent(rec.ID, EventState, StateFailed, msg, -1)
-		log.Warn("job failed", "err", herr)
+		log.Warn("job failed", "err", msg)
 	}
 }
 
@@ -633,30 +665,124 @@ func (e *Engine) marshalResult(log *slog.Logger, result any) []byte {
 	if result == nil {
 		return nil
 	}
+	var b []byte
 	if raw, ok := result.(json.RawMessage); ok {
-		return raw
+		if !json.Valid(raw) {
+			log.Error("marshal job result", "err", "invalid JSON")
+			return nil
+		}
+		b = raw
+	} else {
+		var err error
+		if b, err = json.Marshal(result); err != nil {
+			log.Error("marshal job result", "err", err)
+			return nil
+		}
 	}
-	b, err := json.Marshal(result)
+	return cleanJSONNUL(b)
+}
+
+var jsonNULSeq = []byte(`\u0000`)
+
+func containsJSONNUL(b []byte) bool {
+	if !bytes.Contains(b, jsonNULSeq) {
+		return false
+	}
+	v, err := decodeJSONUseNumber(b)
 	if err != nil {
-		log.Error("marshal job result", "err", err)
+		return false
+	}
+	return valueContainsNUL(v)
+}
+
+func cleanJSONNUL(b []byte) []byte {
+	if !bytes.Contains(b, jsonNULSeq) {
+		return b
+	}
+	v, err := decodeJSONUseNumber(b)
+	if err != nil || !valueContainsNUL(v) {
+		return b
+	}
+	cleaned, err := json.Marshal(stripJSONNUL(v))
+	if err != nil {
 		return nil
 	}
-	return b
+	return cleaned
+}
+
+func decodeJSONUseNumber(b []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+func valueContainsNUL(v any) bool {
+	switch t := v.(type) {
+	case string:
+		return strings.IndexByte(t, 0) >= 0
+	case []any:
+		for _, e := range t {
+			if valueContainsNUL(e) {
+				return true
+			}
+		}
+	case map[string]any:
+		for k, e := range t {
+			if strings.IndexByte(k, 0) >= 0 || valueContainsNUL(e) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func stripJSONNUL(v any) any {
+	switch t := v.(type) {
+	case string:
+		return textutil.Clean(t, 0)
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = stripJSONNUL(e)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, e := range t {
+			out[textutil.Clean(k, 0)] = stripJSONNUL(e)
+		}
+		return out
+	}
+	return v
 }
 
 // backoff returns base*2^(attempt-1) capped at max with ±20 % jitter.
 func (e *Engine) backoff(attempt int) time.Duration {
 	d := e.cfg.RetryBackoffBase.Duration
-	for i := 1; i < attempt && d < e.cfg.RetryBackoffMax.Duration; i++ {
+	maxD := e.cfg.RetryBackoffMax.Duration
+	for i := 1; i < attempt && d < maxD; i++ {
+		if d > maxD/2 {
+			d = maxD
+			break
+		}
 		d *= 2
 	}
-	d = min(d, e.cfg.RetryBackoffMax.Duration)
+	d = min(d, maxD)
 	jitter := 0.8 + 0.4*mrand.Float64() // #nosec G404 -- retry jitter, not security relevant
-	return time.Duration(float64(d) * jitter)
+	out := float64(d) * jitter
+	if out >= float64(math.MaxInt64) {
+		return math.MaxInt64
+	}
+	return time.Duration(out)
 }
 
 // appendEvent stores an event and signals local watchers. Errors are logged.
 func (e *Engine) appendEvent(id uuid.UUID, kind EventKind, state State, msg string, percent int) {
+	msg = textutil.Clean(msg, 0)
 	ctx, c := context.WithTimeout(context.Background(), dbTimeout)
 	defer c()
 	if _, err := e.q.InsertJobEvent(ctx, sqlc.InsertJobEventParams{
@@ -669,6 +795,7 @@ func (e *Engine) appendEvent(id uuid.UUID, kind EventKind, state State, msg stri
 }
 
 func (e *Engine) setProgress(id uuid.UUID, msg string, percent int) {
+	msg = textutil.Clean(msg, 0)
 	ctx, c := context.WithTimeout(context.Background(), dbTimeout)
 	defer c()
 	if err := e.q.SetJobProgress(ctx, sqlc.SetJobProgressParams{ID: id, LastMessage: msg, Percent: int32(percent)}); err != nil {
@@ -680,9 +807,13 @@ func (e *Engine) setProgress(id uuid.UUID, msg string, percent int) {
 func (e *Engine) listenLoop(ctx context.Context) {
 	backoff := time.Second
 	for ctx.Err() == nil {
+		started := time.Now()
 		err := e.listenOnce(ctx)
 		if ctx.Err() != nil {
 			return
+		}
+		if time.Since(started) >= time.Minute {
+			backoff = time.Second
 		}
 		e.log.Warn("job notification listener stopped; polling until reconnect", "err", err, "retry_in", backoff)
 		t := time.NewTimer(backoff)
@@ -732,11 +863,20 @@ func (e *Engine) handleNotification(payload string) {
 
 // recoveryLoop periodically recovers expired leases and deletes old jobs.
 func (e *Engine) recoveryLoop(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
 	t := time.NewTicker(e.cfg.RecoveryInterval.Duration)
 	defer t.Stop()
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		if _, _, err := e.RecoverExpired(ctx); err != nil && ctx.Err() == nil {
 			e.log.Error("recover expired jobs", "err", err)
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		if n, err := e.q.DeleteFinishedJobs(ctx, time.Now().Add(-e.cfg.Retention.Duration)); err != nil && ctx.Err() == nil {
 			e.log.Error("delete finished jobs", "err", err)

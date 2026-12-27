@@ -45,10 +45,10 @@ import (
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func run(args []string, stderr io.Writer) int {
+func run(args []string, stdout, stderr io.Writer) int {
 	cmd := "run"
 	if len(args) > 0 && (args[0] == "run" || args[0] == "version") {
 		cmd, args = args[0], args[1:]
@@ -64,7 +64,7 @@ func run(args []string, stderr io.Writer) int {
 		return 2
 	}
 	if cmd == "version" {
-		fmt.Fprintln(stderr, version.Version)
+		fmt.Fprintln(stdout, "zenitdeck-cluster-agent", version.String())
 		return 0
 	}
 	cfg, err := config.Load(*cfgPath)
@@ -184,7 +184,7 @@ func runAgent(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	log.Info("cluster agent started", "version", version.Version, "agent_id", material.Identity.AgentID,
+	log.Info("cluster agent started", "version", version.Version, "commit", version.Commit, "agent_id", material.Identity.AgentID,
 		"cluster_id", cfg.ClusterID, "mode", cfg.Mode)
 	return client.Run(ctx)
 }

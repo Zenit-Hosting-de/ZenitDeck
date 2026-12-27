@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { FormField, form, submit, validate } from '@angular/forms/signals';
 import {
   ZAlert,
@@ -40,6 +40,7 @@ export interface ClusterModel {
  */
 @Component({
   selector: 'app-cluster-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [FormField, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSelect],
   template: `
     <z-dialog [title]="title">

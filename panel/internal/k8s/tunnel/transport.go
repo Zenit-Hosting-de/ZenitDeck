@@ -61,7 +61,7 @@ func IsReadRequest(r *http.Request) bool {
 	default:
 		return false
 	}
-	if isUpgrade(r.Header) {
+	if hasUpgradeIntent(r.Header) {
 		return false
 	}
 	p := r.URL.Path
@@ -73,15 +73,70 @@ func IsReadRequest(r *http.Request) bool {
 	return true
 }
 
-func isUpgrade(h http.Header) bool {
-	for _, v := range h.Values("Connection") {
+func headerValuesCI(h http.Header, name string) []string {
+	var out []string
+	for k, vals := range h {
+		if strings.EqualFold(k, name) {
+			out = append(out, vals...)
+		}
+	}
+	return out
+}
+
+func headerHasTokenCI(h http.Header, name, token string) bool {
+	for _, v := range headerValuesCI(h, name) {
 		for _, t := range strings.Split(v, ",") {
-			if strings.EqualFold(strings.TrimSpace(t), "upgrade") {
+			if strings.EqualFold(strings.TrimSpace(t), token) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func hasNonEmptyHeaderCI(h http.Header, name string) bool {
+	for _, v := range headerValuesCI(h, name) {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func isPrintableASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < ' ' || s[i] > '~' {
+			return false
+		}
+	}
+	return true
+}
+
+func singleUpgradeValue(h http.Header) (string, bool) {
+	vals := headerValuesCI(h, "Upgrade")
+	if len(vals) != 1 {
+		return "", false
+	}
+	v := vals[0]
+	if strings.TrimSpace(v) == "" || strings.Contains(v, ",") || !isPrintableASCII(v) {
+		return "", false
+	}
+	return v, true
+}
+
+func hasUpgradeIntent(h http.Header) bool {
+	return headerHasTokenCI(h, "Connection", "upgrade") || hasNonEmptyHeaderCI(h, "Upgrade")
+}
+
+func isUpgrade(h http.Header) bool {
+	if !headerHasTokenCI(h, "Connection", "upgrade") {
+		return false
+	}
+	_, ok := singleUpgradeValue(h)
+	return ok
 }
 
 // RoundTrip implements http.RoundTripper.
@@ -112,11 +167,13 @@ func (t *Transport) roundTrip(req *http.Request) (*http.Response, error) {
 	upgrade := isUpgrade(req.Header)
 	// One request per tunnel.
 	out.Close = !upgrade
-	// Credentials and impersonation never come from the request.
-	out.Header.Del("Authorization")
+	// Credentials and impersonation never come from the request. Delete on
+	// case-insensitive matches so non-canonical map keys cannot bypass
+	// http.Header.Del and smuggle headers across the tunnel.
 	for k := range out.Header {
-		if strings.HasPrefix(strings.ToLower(k), "impersonate-") {
-			out.Header.Del(k)
+		lk := strings.ToLower(k)
+		if lk == "authorization" || strings.HasPrefix(lk, "impersonate-") || strings.HasPrefix(lk, "x-remote-") {
+			delete(out.Header, k)
 		}
 	}
 
@@ -179,8 +236,11 @@ func (t *Transport) roundTrip(req *http.Request) (*http.Response, error) {
 	}
 	resp := rr.resp
 	if resp.StatusCode == http.StatusSwitchingProtocols {
-		if !upgrade {
-			resp.Body.Close()
+		reqUp, reqOK := singleUpgradeValue(req.Header)
+		resUp, resOK := singleUpgradeValue(resp.Header)
+		if !upgrade || !headerHasTokenCI(resp.Header, "Connection", "upgrade") ||
+			!reqOK || !resOK || !strings.EqualFold(reqUp, resUp) {
+			_ = resp.Body.Close()
 			return fail(errors.New("tunnel: unexpected 101 response"))
 		}
 		resp.Body = &UpgradedConn{Conn: conn, r: br, stop: stopWatch}

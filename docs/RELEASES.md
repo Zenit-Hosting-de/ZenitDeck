@@ -1,6 +1,6 @@
 # ZenitDeck – Releases erstellen und verteilen
 
-Releases werden mit einem Klick in GitHub Actions gebaut und signiert (Abschnitt *Release erstellen*). Das Panel verteilt signierte Agent-Releases an `install.sh` (und später an das Agent-Selbst-Update). Es **signiert nichts selbst**: Der Release-Schlüssel liegt als GitHub-Actions-Secret in der CI (SECURITY.md 4.10), das Panel übernimmt nur fertige, signierte Artefakte mit `zenitdeck-panel releases import` (INSTALL-AGENT.md 3). Installation und Betrieb für Admins: [INSTALL.md](INSTALL.md) (Panel) und [INSTALL-AGENT.md](INSTALL-AGENT.md) (Agents).
+Releases werden mit einem Klick in GitHub Actions gebaut und signiert (Abschnitt *Release erstellen*). Das Panel verteilt signierte Agent-Releases an `install.sh` und an das Agent-Selbst-Update (INSTALL-AGENT.md 5.1). Es **signiert nichts selbst**: Der Release-Schlüssel liegt als GitHub-Actions-Secret in der CI (SECURITY.md 4.10), das Panel übernimmt nur fertige, signierte Artefakte mit `zenitdeck-panel releases import` (INSTALL-AGENT.md 3). Installation und Betrieb für Admins: [INSTALL.md](INSTALL.md) (Panel) und [INSTALL-AGENT.md](INSTALL-AGENT.md) (Agents).
 
 ## Release erstellen
 
@@ -117,16 +117,31 @@ Der Einzeiler vertraut dem Panel, das `install.sh` ausliefert. Wer das nicht wil
    ```
    Die Ausgabe muss exakt dem Fingerprint aus Schritt 1 entsprechen. Andernfalls abbrechen.
 4. Optional das Script lesen: Es lädt nur Dateien unter `/releases/agent/<version>/` und prüft sie vor der Installation gegen diesen Key.
-5. Ausführen, das Token in der Umgebung statt auf der Kommandozeile:
+5. Ausführen, das Token über Umgebung statt über Befehlszeilenargumente (vermeidet Leaks über `/proc/<pid>/cmdline`, vgl. INSTALL.md 10.3):
    ```bash
-   sudo env ZENITDECK_ENROLL_TOKEN=zdt_… bash install.sh --ca sha256:…
+   read -rs ZENITDECK_ENROLL_TOKEN && export ZENITDECK_ENROLL_TOKEN
+   sudo --preserve-env=ZENITDECK_ENROLL_TOKEN bash install.sh --ca sha256:…
+   unset ZENITDECK_ENROLL_TOKEN
    ```
 
 Beim Erzeugen eines Tokens liefert das Panel den Fingerprint (`release_key_fingerprint`) und diese Befehle fertig ausgefüllt (`verified_install_command`). Der Fingerprint kommt dann allerdings vom Panel selbst; die Prüfung schützt nur, wenn er mit einer unabhängigen Quelle verglichen wird. Die systemd-Unit, die das Script schreibt, und ihre Härtungsoptionen beschreibt SECURITY.md 4.3.
 
 ## Upgrade-Hinweise
 
-- **Agent-Update**: bis zum Selbst-Update per `install.sh --upgrade` auf jedem Server (prüft Signatur und Prüfsumme wie die Installation, behält Identität und Konfiguration, fällt bei einem nicht startenden Agent auf die vorherige Version zurück; INSTALL-AGENT.md 5). Vorher die neue Version mit `releases import` ins Panel übernehmen.
+- **Agent-Update**: Das signierte Selbst-Update ist umgesetzt (`zenitdeck servers agent-update` bzw. Weboberfläche; prüft die Ed25519-Signatur gegen den im laufenden Agent eingebetteten Release-Key, legt einen Rollback-Timer an und erzwingt für Downgrades sowohl `allow_downgrade` mit frischer 2FA im Panel als auch lokal `self_update.allow_downgrade: true`; INSTALL-AGENT.md 5.1). Vorher die neue Version mit `releases import` ins Panel übernehmen. Ältere Agents ohne Selbst-Update oder mit `policy.self_update = false` (fehlt der Schlüssel in einem bestehenden `policy`-Abschnitt, bleibt er aus) werden weiterhin per `install.sh --upgrade` aktualisiert (INSTALL-AGENT.md 5.2).
+
+- **Sicherheitshärtung auf diesem Stand** (Details in [SECURITY.md](SECURITY.md)):
+  - Backup-SQL-Restore mit Streaming-SQL-Filter, `--no-defaults`, MariaDB `--sandbox` und unprivilegierter Ausführung für TCP-Restores sowie fester Ausschlussliste (`DefaultDeniedPaths` inkl. `/var/lib/zenitdeck`).
+  - Strengere Compose-Policy (ausschließlich JSON ohne Tabs, Service-Schlüssel-Allowlist, Verbot von `$VAR`-Interpolation in geprüften Feldern, strenge Typprüfung für `driver`/`driver_opts`, `external`/`host`-Netzwerkprüfungen).
+  - Helm-SSRF-Schutz (Blockieren privater/reservierter/eingebetteter IP-Bereiche und DNS-Rebinding) sowie rekursive Schwärzung von Secret-Feldern und sensitiven Annotationen in Helm-Diffs.
+  - Domänenseparierte Ed25519-Signaturen für `ActionEnvelope`, `SigningKeySet` und `TunnelHeader` (Hinweis: Panel und Node-/Cluster-Agents müssen gemeinsam aktualisiert werden; gemischte Stände werden abgelehnt).
+  - Go-Toolchain `go1.27.5` (`go.work` und Dockerfiles) und `golang.org/x/net v0.64.0` in allen vier Go-Modulen.
+  - Getrennte Migrationszugangsdaten: eigener Einmal-Dienst `migrate` mit `migrate.env` unter Docker Compose sowie `migrations.enabled`, `existingSecret.migrationDatabaseUrlKey` und `migrationExistingSecret` im Helm-Chart (der laufende `panel`-Container erhält `ZENITDECK_MIGRATION_DATABASE_URL` nicht).
+  - Phase-II-Härtung (`audit`, `agent`, `kubeproxy`, `setup`, Skripte): keyset-paginiertes `audit.Logger.Verify` (`verifyBatchSize = 1000`); Mutex-Serialisierung, `context.WithoutCancel`-Rollback mit begrenztem Timeout, begrenzte Ausgaben und Secret-Schwärzung in `sysctl`, `timesync` und `clustertools`; append-only Nonce-Journal v2 (JSONL mit atomarer Kompaktierung und Crash-Tail-Recovery); `pkgmgr` (`--`-Trenner, `pacman -Rs`, Guard für abschließende Modifikatoren mit Ausnahme literaler C++-Pakete wie `g++`, `gcc-c++`, `clang++`, `libstdc++6`); beidseitige kubeproxy-Härtung (`cluster-agent` und `panel`: Löschen nicht-kanonischer `impersonate-*`/`x-remote-*`-Header, RFC-7230-Hop-by-Hop-Stripping, strikte `101`-Upgrade-Prüfung, `maxBytesTracker` für `413`); `setup`-Secret-Scrubbing (`scrub.go`) und `O_NOFOLLOW|O_NONBLOCK` (mit erhaltenem Symlink-Support für certbot `tls_key_file`); `install-panel.sh` (`umask 077` in der Redirect-Subshell für atomare `0600`/`0640`-Dateien) sowie `verify-release.sh` (strikte 64-Hex-Fingerprint-Prüfung und `sha256sum --`).
+  - Frontend-Performance und -Zuverlässigkeit: begrenzte `Intl`-Caches, `onVisibleInterval`, 100 % `OnPush`, `content-visibility: auto`, kanonisches `isSafePattern`, entfernte tote Routendateien sowie Wave-10B-Korrekturen (Details in [ARCHITECTURE.md](ARCHITECTURE.md) 2.5).
+  - Hinweis zu Roadmaps: `WebAuthn`, `OIDC`, `Vault`/`KMS`, S3-Ablage für Terminal-Aufzeichnungen und Audit-Syslog-Export sind weiterhin geplant und noch nicht umgesetzt (SECURITY.md).
+
+- **Datenbank-Migration `00021_retention_indexes.sql`**: Große Installationen sollten `zenitdeck-panel` vor `zenitdeck-panel migrate` stoppen, da die nicht-konkurrenten `CREATE INDEX`-Anweisungen auf `terminal_sessions`, `sessions` und `api_tokens` `SHARE`-Locks setzen und Schreibzugriffe bis zum Abschluss blockieren.
 
 - **Lokale Policy (`agent.json`)**: Die Fähigkeiten `policy.services` (Units und Journal) und `policy.system` (Sysctl, Zeitsynchronisation) kamen nach der ersten Version hinzu. Ein Agent, dessen `agent.json` bereits einen `policy`-Abschnitt ohne diese Schlüssel hat (z. B. von `enroll` geschrieben oder vorab restriktiv angelegt), lässt sie nach dem Update **aus** und meldet beim Start `capability disabled … key=policy.services`. Zum Freischalten die Schlüssel ausdrücklich auf `true` setzen und den Agent neu starten (SECURITY.md 4.3).
 - **Phase 3 (`containers`, `gameservers`, `backups`, `clustertools`)**: Für die neuen Fähigkeiten gilt dasselbe. Bestehende `policy`-Abschnitte ohne diese Schlüssel lassen sie aus; `clustertools` ist auch bei Neuinstallationen aus und wird nur auf Proxmox-, Ceph- oder HA-Knoten eingeschaltet. Container-Ereignisse (Neustart-Schleifen-Alarm) meldet der Agent nur mit `policy.containers = true`.

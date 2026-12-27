@@ -119,7 +119,7 @@ func (a *APT) refreshedAt() time.Time {
 // Upgrade implements Manager.
 func (a *APT) Upgrade(ctx context.Context, mode Mode, names []string, autoremove bool, progress func(string)) (*Report, error) {
 	if mode == ModeNames {
-		if err := ValidateNames(names); err != nil {
+		if err := ValidateStateNames(NameAPT, names); err != nil {
 			return nil, err
 		}
 	}
@@ -156,13 +156,26 @@ func (a *APT) Upgrade(ctx context.Context, mode Mode, names []string, autoremove
 	return f.do(ctx, mode, names, autoremove, progress)
 }
 
+// aptNameRe matches Debian binary package names (Debian Policy 5.6.1) with an
+// optional lowercase multi-arch qualifier.
+var aptNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]{0,127}(?::[a-z0-9][a-z0-9-]{0,31})?$`)
+
+// validAPTName reports whether s is a safe Debian package name for apt-get,
+// rejecting leading '-', trailing '-' or '+' modifiers (except literal "++"
+// suffixes preceded by an alphanumeric character such as g++ and clang++),
+// '=', '/', whitespace, control characters, and malformed architecture
+// qualifiers.
+func validAPTName(s string) bool {
+	return ValidName(s) && aptNameRe.MatchString(s)
+}
+
 func (a *APT) installOnlyUpgrade(ctx context.Context, names []string, onLine func(string)) (Result, error) {
 	for _, n := range names {
-		if !ValidName(n) {
+		if !validAPTName(n) {
 			return Result{}, fmt.Errorf("%w: %q", ErrInvalidName, n)
 		}
 	}
-	args := append(a.opts(), "install", "--only-upgrade")
+	args := append(a.opts(), "install", "--only-upgrade", "--")
 	args = append(args, names...)
 	return a.Sys.runIsolated(ctx, "apt-get", args, a.env(), onLine)
 }

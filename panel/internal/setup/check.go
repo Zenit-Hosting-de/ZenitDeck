@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,6 +23,8 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/migrations"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 )
+
+const maxMasterKeyFileSize = 4096
 
 // Level is the severity of a preflight finding.
 type Level string
@@ -64,7 +68,15 @@ func CheckFiles(cfg config.Config, o CheckOptions) []Finding {
 	}
 
 	if o.ConfigPath != "" {
-		if fi, err := os.Stat(o.ConfigPath); err == nil {
+		fi, err := os.Lstat(o.ConfigPath)
+		switch {
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
+			add(LevelError, "config", "%s", scrubError(err))
+		case err == nil && fi.Mode()&fs.ModeSymlink != 0:
+			add(LevelError, "config", "%s is a symlink (refusing to follow)", o.ConfigPath)
+		case err == nil && !fi.Mode().IsRegular():
+			add(LevelError, "config", "%s is not a regular file", o.ConfigPath)
+		case err == nil:
 			switch perm := fi.Mode().Perm(); {
 			case perm&0o002 != 0:
 				add(LevelError, "config", "%s is writable by all users (mode %04o)", o.ConfigPath, perm)
@@ -78,20 +90,29 @@ func CheckFiles(cfg config.Config, o CheckOptions) []Finding {
 	if o.EnvPath != "" && checkSecretFile(add, "environment file", o.EnvPath) {
 		// The service's EnvironmentFile is readable by the panel user: the schema
 		// owner's URL does not belong there (docs/INSTALL.md 3.3).
-		if b, err := os.ReadFile(o.EnvPath); err == nil { // #nosec G304 -- configured path
+		if b, err := readNoFollow(o.EnvPath, maxEnvFileSize); err == nil {
 			if _, ok := parseEnvValue(b, migrationEnvKey); ok {
 				add(LevelWarn, "environment file", "%s sets %s: the schema owner's password is readable by the panel user; move it to migrate.env (0600 root:root, read by zenitdeck-panelctl migrate|check)", o.EnvPath, migrationEnvKey)
 			}
+			clear(b)
 		}
 	}
 	if o.MigrationEnvPath != "" {
 		// The owner's password: not for the panel's group (docs/INSTALL.md 3.3).
 		// zenitdeck-panelctl refuses such a file (ReadRootOnlyEnv).
-		if fi, err := os.Stat(o.MigrationEnvPath); err != nil {
-			add(LevelError, "migration env", "%v", err)
-		} else if perm := fi.Mode().Perm(); perm&0o077 != 0 {
-			add(LevelError, "migration env", "%s has mode %04o; expected 0600 root:root (it holds the password of the schema owner)", o.MigrationEnvPath, perm)
-		} else {
+		fi, err := os.Lstat(o.MigrationEnvPath)
+		switch {
+		case err != nil:
+			add(LevelError, "migration env", "%s", scrubError(err))
+		case fi.Mode()&fs.ModeSymlink != 0:
+			add(LevelError, "migration env", "%s is a symlink (refusing to follow)", o.MigrationEnvPath)
+		case !fi.Mode().IsRegular():
+			add(LevelError, "migration env", "%s is not a regular file", o.MigrationEnvPath)
+		case fi.Mode()&(fs.ModeSetuid|fs.ModeSetgid) != 0:
+			add(LevelError, "migration env", "%s sets setuid/setgid bit; expected 0600 root:root (it holds the password of the schema owner)", o.MigrationEnvPath)
+		case fi.Mode().Perm()&0o077 != 0:
+			add(LevelError, "migration env", "%s has mode %04o; expected 0600 root:root (it holds the password of the schema owner)", o.MigrationEnvPath, fi.Mode().Perm())
+		default:
 			add(LevelOK, "migration env", "%s", o.MigrationEnvPath)
 		}
 	}
@@ -100,14 +121,21 @@ func CheckFiles(cfg config.Config, o CheckOptions) []Finding {
 	switch {
 	case cfg.Secrets.MasterKey != "":
 		if _, err := crypto.ParseKEK(cfg.Secrets.MasterKey); err != nil {
-			add(LevelError, "master key", "ZENITDECK_MASTER_KEY: %v", err)
+			add(LevelError, "master key", "ZENITDECK_MASTER_KEY: %s", scrubError(err))
 		} else {
 			add(LevelWarn, "master key", "taken from ZENITDECK_MASTER_KEY; prefer secrets.master_key_file (mode 0640 root:zenitdeck) so the key is not part of the process environment")
 		}
 	case cfg.Secrets.MasterKeyFile != "":
 		if checkSecretFile(add, "master key", cfg.Secrets.MasterKeyFile) {
-			if _, err := crypto.LoadKEK("", cfg.Secrets.MasterKeyFile); err != nil {
-				add(LevelError, "master key", "%v", err)
+			data, err := readNoFollow(cfg.Secrets.MasterKeyFile, maxMasterKeyFileSize)
+			if err != nil {
+				add(LevelError, "master key", "read master key file: %s", scrubError(err))
+			} else {
+				_, perr := crypto.ParseKEK(string(data))
+				clear(data)
+				if perr != nil {
+					add(LevelError, "master key", "%s", scrubError(perr))
+				}
 			}
 		}
 	default:
@@ -130,17 +158,19 @@ func CheckFiles(cfg config.Config, o CheckOptions) []Finding {
 	default:
 		add(LevelWarn, "tls", "no http.tls_cert_file: the panel serves a certificate of its internal CA, which browsers and curl do not trust (the install.sh one-liner fails); use an own certificate or a reverse proxy (docs/INSTALL.md)")
 	}
-	if strings.HasPrefix(cfg.PublicURL, "http://") {
-		add(LevelWarn, "public url", "%s is not https: enrollment tokens and sessions travel unencrypted", cfg.PublicURL)
+	if strings.HasPrefix(strings.ToLower(cfg.PublicURL), "http://") {
+		add(LevelWarn, "public url", "%s is not https: enrollment tokens and sessions travel unencrypted", scrubURL(cfg.PublicURL))
 	}
 
 	// Releases.
 	if d, err := web.LoadInstallScriptData(web.InstallScriptOptions{PanelURL: cfg.PublicURL, ReleasesDir: cfg.ReleasesDir, AgentVersion: cfg.AgentVersion}); err != nil {
-		add(LevelError, "releases", "%v: /install.sh answers 503 until a signed agent release is imported (zenitdeck-panel releases import)", err)
+		add(LevelError, "releases", "%s: /install.sh answers 503 until a signed agent release is imported (zenitdeck-panel releases import)", scrubError(err))
 	} else if fp, err := web.ReleaseKeyFingerprint(cfg.ReleasesDir); err != nil {
-		add(LevelError, "releases", "%v", err)
-	} else if _, err := os.Stat(filepath.Join(cfg.ReleasesDir, "agent", d.Version, "SHA256SUMS")); err != nil {
+		add(LevelError, "releases", "%s", scrubError(err))
+	} else if fi, err := os.Lstat(filepath.Join(cfg.ReleasesDir, "agent", d.Version, "SHA256SUMS")); err != nil {
 		add(LevelError, "releases", "agent version %s is not present in %s", d.Version, cfg.ReleasesDir)
+	} else if fi.Mode()&fs.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		add(LevelError, "releases", "agent version %s SHA256SUMS in %s is not a regular file", d.Version, cfg.ReleasesDir)
 	} else {
 		add(LevelOK, "releases", "agent %s, release key %s", d.Version, fp)
 	}
@@ -148,11 +178,19 @@ func CheckFiles(cfg config.Config, o CheckOptions) []Finding {
 }
 
 // checkSecretFile reports the mode of a secret file and returns whether it
-// exists and is readable.
+// exists, is a regular non-symlink file, and is readable.
 func checkSecretFile(add func(Level, string, string, ...any), check, p string) bool {
-	fi, err := os.Stat(p)
+	fi, err := os.Lstat(p)
 	if err != nil {
-		add(LevelError, check, "%v", err)
+		add(LevelError, check, "%s", scrubError(err))
+		return false
+	}
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		add(LevelError, check, "%s is a symlink (refusing to follow)", p)
+		return false
+	}
+	if !fi.Mode().IsRegular() {
+		add(LevelError, check, "%s is not a regular file", p)
 		return false
 	}
 	if problem := SecretModeProblem(fi.Mode()); problem != "" {
@@ -160,17 +198,44 @@ func checkSecretFile(add func(Level, string, string, ...any), check, p string) b
 	} else {
 		add(LevelOK, check, "%s (mode %04o)", p, fi.Mode().Perm())
 	}
-	f, err := os.Open(p) // #nosec G304 -- configured path
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304 -- configured path
 	if err != nil {
-		add(LevelError, check, "%v", err)
+		if errors.Is(err, syscall.ELOOP) {
+			add(LevelError, check, "%s is a symlink (refusing to follow)", p)
+		} else {
+			add(LevelError, check, "%s", scrubError(err))
+		}
 		return false
 	}
-	_ = f.Close()
+	defer func() { _ = f.Close() }()
+	ffi, err := f.Stat()
+	if err != nil {
+		add(LevelError, check, "%s", scrubError(err))
+		return false
+	}
+	if !ffi.Mode().IsRegular() || !os.SameFile(fi, ffi) {
+		add(LevelError, check, "%s changed while checking (refusing to use)", p)
+		return false
+	}
 	return true
+}
+
+func publicURLHost(publicURL string) string {
+	if u, err := url.Parse(publicURL); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	host := strings.TrimPrefix(strings.TrimPrefix(publicURL, "https://"), "http://")
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return host
 }
 
 func checkCert(add func(Level, string, string, ...any), certFile, keyFile, publicURL string, now time.Time) {
 	if keyFile != "" {
+		// Use os.Stat here because ACME clients (e.g. certbot) place symlinks
+		// in /etc/letsencrypt/live/ whose symlink mode is 0777 while the target
+		// private key carries the actual permissions.
 		if fi, err := os.Stat(keyFile); err == nil {
 			if p := SecretModeProblem(fi.Mode()); p != "" {
 				add(LevelError, "tls", "%s: %s", keyFile, p)
@@ -179,22 +244,21 @@ func checkCert(add func(Level, string, string, ...any), certFile, keyFile, publi
 	}
 	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
-		add(LevelError, "tls", "load certificate: %v", err)
+		add(LevelError, "tls", "load certificate: %s", scrubError(err))
 		return
 	}
 	leaf, err := x509.ParseCertificate(pair.Certificate[0])
 	if err != nil {
-		add(LevelError, "tls", "parse certificate: %v", err)
+		add(LevelError, "tls", "parse certificate: %s", scrubError(err))
 		return
 	}
-	host := strings.TrimPrefix(strings.TrimPrefix(publicURL, "https://"), "http://")
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
+	host := publicURLHost(publicURL)
 	if err := leaf.VerifyHostname(host); err != nil {
-		add(LevelError, "tls", "certificate does not cover %s: %v", host, err)
+		add(LevelError, "tls", "certificate does not cover %s: %s", scrubSecrets(host), scrubError(err))
 	}
 	switch left := leaf.NotAfter.Sub(now); {
+	case now.Before(leaf.NotBefore):
+		add(LevelError, "tls", "certificate is not valid until %s", leaf.NotBefore.Format(time.RFC3339))
 	case left <= 0:
 		add(LevelError, "tls", "certificate expired on %s", leaf.NotAfter.Format(time.RFC3339))
 	case left < 14*24*time.Hour:
@@ -221,7 +285,7 @@ func CheckDatabase(ctx context.Context, db Row) []Finding {
 	}
 	var verNum string
 	if err := db.QueryRow(ctx, "SHOW server_version_num").Scan(&verNum); err != nil {
-		add(LevelError, "database", "connect: %v", err)
+		add(LevelError, "database", "connect: %s", scrubError(err))
 		return out
 	}
 	if n, err := strconv.Atoi(verNum); err != nil || n < MinPostgresVersion {
@@ -235,7 +299,7 @@ func CheckDatabase(ctx context.Context, db Row) []Finding {
 		(SELECT default_version FROM pg_available_extensions WHERE name = 'timescaledb')`).Scan(&installed, &available)
 	switch {
 	case err != nil:
-		add(LevelError, "timescaledb", "%v", err)
+		add(LevelError, "timescaledb", "%s", scrubError(err))
 	case installed != nil:
 		add(LevelOK, "timescaledb", "extension %s installed", *installed)
 	case available != nil:
@@ -246,7 +310,7 @@ func CheckDatabase(ctx context.Context, db Row) []Finding {
 
 	want, err := EmbeddedSchemaVersion()
 	if err != nil {
-		add(LevelError, "schema", "%v", err)
+		add(LevelError, "schema", "%s", scrubError(err))
 		return out
 	}
 	// Two statements: a subquery on a missing table fails at planning time.
@@ -258,7 +322,7 @@ func CheckDatabase(ctx context.Context, db Row) []Finding {
 	}
 	switch {
 	case err != nil:
-		add(LevelError, "schema", "%v", err)
+		add(LevelError, "schema", "%s", scrubError(err))
 	case have == nil || *have == 0:
 		add(LevelWarn, "schema", "empty database: \"zenitdeck-panel migrate\" (or the first start) creates schema version %d", want)
 	case *have > want:
@@ -291,7 +355,7 @@ func CheckRoles(ctx context.Context, runtime, migrator Row) []Finding {
 		 WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p', 'v', 'm') AND pg_has_role(current_user, c.relowner, 'MEMBER'))`).
 		Scan(&role, &super, &ddlSchema, &ddlDB, &owned)
 	if err != nil {
-		add(LevelError, "runtime role: %v", err)
+		add(LevelError, "runtime role: %s", scrubError(err))
 		return out
 	}
 	if migrator == nil {
@@ -304,7 +368,7 @@ func CheckRoles(ctx context.Context, runtime, migrator Row) []Finding {
 	}
 	var mig string
 	if err := migrator.QueryRow(ctx, `SELECT current_user`).Scan(&mig); err != nil {
-		add(LevelError, "migration role (ZENITDECK_MIGRATION_DATABASE_URL): %v", err)
+		add(LevelError, "migration role (ZENITDECK_MIGRATION_DATABASE_URL): %s", scrubError(err))
 		return out
 	}
 	if mig == role {
@@ -338,7 +402,7 @@ func CheckRoles(ctx context.Context, runtime, migrator Row) []Finding {
 		       AND (c.relname = 'audit_log' OR (has_table_privilege($1, c.oid, 'UPDATE') AND has_table_privilege($1, c.oid, 'DELETE'))))))`, role).Scan(&missing)
 	switch {
 	case err != nil:
-		add(LevelError, "migration role: %v", err)
+		add(LevelError, "migration role: %s", scrubError(err))
 	case missing > 0:
 		add(LevelWarn, "runtime role %s lacks privileges on %d tables: run \"zenitdeck-panel migrate\" with ZENITDECK_MIGRATION_DATABASE_URL", role, missing)
 	case len(problems) == 0:

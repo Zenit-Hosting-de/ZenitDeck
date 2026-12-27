@@ -74,7 +74,9 @@ type Deps struct {
 	Config  Config
 	// HTTPClient optionally supplies the transport for repository downloads.
 	HTTPClient *http.Client
-	Log        *slog.Logger
+	// Users optionally overrides DB-backed actor re-resolution for async jobs.
+	Users UserResolver
+	Log   *slog.Logger
 }
 
 // Service is the Helm service.
@@ -83,6 +85,7 @@ type Service struct {
 	db       sqlc.DBTX
 	sealer   Sealer
 	audit    Auditor
+	users    UserResolver
 	log      *slog.Logger
 	fetch    *Fetcher
 	indexes  *indexCache
@@ -105,8 +108,12 @@ func New(d Deps) (*Service, error) {
 	}
 	// The Helm loader limits are process wide; the panel is their only user.
 	loaderLimitsOnce.Do(func() { loader.MaxDecompressedChartSize = d.Config.MaxChartDecompressedBytes })
+	users := d.Users
+	if users == nil {
+		users = dbUserResolver{db: d.DB}
+	}
 	return &Service{
-		cfg: d.Config, db: d.DB, sealer: d.Sealer, audit: d.Audit, log: d.Log,
+		cfg: d.Config, db: d.DB, sealer: d.Sealer, audit: d.Audit, users: users, log: d.Log,
 		fetch:    NewFetcher(d.Config, d.HTTPClient),
 		indexes:  newIndexCache(),
 		charts:   newChartCache(d.Config.ChartCacheEntries, d.Config.ChartCacheTTL.Duration),
@@ -177,7 +184,8 @@ func (s *Service) RefreshIndex(ctx context.Context, repoID uuid.UUID) (charts, v
 	}
 	ix, err := s.fetch.FetchIndex(ctx, r.URL, cred)
 	if err != nil {
-		msg := clip(err.Error(), 1000)
+		s.log.Error("refresh helm index failed", "repository", r.Name, "err", err)
+		msg := sanitizeIndexError(err)
 		if serr := s.q().SetHelmRepositoryIndexError(context.WithoutCancel(ctx), sqlc.SetHelmRepositoryIndexErrorParams{
 			RepositoryID: repoID, LastError: msg}); serr != nil {
 			s.log.Error("store helm index error", "repository", r.Name, "err", serr)

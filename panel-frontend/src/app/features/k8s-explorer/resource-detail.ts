@@ -1,5 +1,7 @@
 import {
+  ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   inject,
   input,
@@ -92,6 +94,7 @@ export function objectFacts(
  */
 @Component({
   selector: 'app-k8s-resource-detail',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ObjectEvents,
     PodExec,
@@ -249,6 +252,9 @@ export class ResourceDetail {
     computation: (tab, previous) => new Set([...(previous?.value ?? []), tab]),
   });
 
+  private destroyed = false;
+  private objectSeq = 0;
+
   protected readonly object = resource({
     params: () => ({
       clusterId: this.clusterId(),
@@ -256,13 +262,31 @@ export class ResourceDetail {
       namespace: this.namespace(),
       name: this.name(),
     }),
-    loader: ({ params, abortSignal }) =>
-      this.api.get(
+    loader: async ({ params, abortSignal }) => {
+      const seq = ++this.objectSeq;
+      const res = await this.api.get(
         params.clusterId,
         { gvr: params.gvr, namespace: params.namespace, name: params.name },
         abortSignal,
-      ),
+      );
+      if (
+        this.destroyed ||
+        abortSignal.aborted ||
+        seq !== this.objectSeq ||
+        !this.isCurrentParams(params)
+      ) {
+        throw abortSignal.reason ?? new DOMException('Aborted', 'AbortError');
+      }
+      return res;
+    },
   });
+
+  constructor() {
+    inject(DestroyRef).onDestroy(() => {
+      this.destroyed = true;
+      this.objectSeq++;
+    });
+  }
 
   protected readonly json = computed(() =>
     this.object.hasValue() ? this.object.value().json : '{}',
@@ -295,19 +319,34 @@ export class ResourceDetail {
   });
 
   protected async scale(): Promise<void> {
-    if (await this.actions.scale(this.target(), specReplicas(this.json()))) {
+    const target = this.target();
+    if (
+      (await this.actions.scale(target, specReplicas(this.json()))) &&
+      !this.destroyed &&
+      this.isCurrentTarget(target)
+    ) {
       this.object.reload();
     }
   }
 
   protected async restart(): Promise<void> {
-    if (await this.actions.restart(this.target())) {
+    const target = this.target();
+    if (
+      (await this.actions.restart(target)) &&
+      !this.destroyed &&
+      this.isCurrentTarget(target)
+    ) {
       this.object.reload();
     }
   }
 
   protected async remove(): Promise<void> {
-    if (await this.actions.delete(this.target())) {
+    const target = this.target();
+    if (
+      (await this.actions.delete(target)) &&
+      !this.destroyed &&
+      this.isCurrentTarget(target)
+    ) {
       this.back.emit();
     }
   }
@@ -319,5 +358,31 @@ export class ResourceDetail {
       namespace: this.namespace(),
       name: this.name(),
     };
+  }
+
+  private isCurrentParams(params: {
+    clusterId: string;
+    gvr: { group: string; version: string; resource: string };
+    namespace: string;
+    name: string;
+  }): boolean {
+    const gvr = this.type().gvr;
+    return (
+      this.clusterId() === params.clusterId &&
+      this.namespace() === params.namespace &&
+      this.name() === params.name &&
+      gvr.group === params.gvr.group &&
+      gvr.version === params.gvr.version &&
+      gvr.resource === params.gvr.resource
+    );
+  }
+
+  private isCurrentTarget(target: ReturnType<ResourceDetail['target']>): boolean {
+    return this.isCurrentParams({
+      clusterId: target.clusterId,
+      gvr: target.type.gvr,
+      namespace: target.namespace,
+      name: target.name,
+    });
   }
 }

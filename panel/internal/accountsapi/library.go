@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/accounts"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
@@ -33,12 +34,18 @@ type Library interface {
 
 var _ Library = (*accounts.Library)(nil)
 
+type auditWriter interface {
+	WriteAudit(ctx context.Context, e audit.Entry) error
+}
+
 // LibraryHandler implements apiv1connect.SSHKeyLibraryServiceHandler. Audit
 // entries are written by accounts.Library (atomically with the change).
 type LibraryHandler struct {
-	lib Library
-	log *slog.Logger
-	now func() time.Time
+	lib    Library
+	audit  auditWriter
+	window time.Duration
+	log    *slog.Logger
+	now    func() time.Time
 }
 
 var _ apiv1connect.SSHKeyLibraryServiceHandler = (*LibraryHandler)(nil)
@@ -51,7 +58,48 @@ func NewLibraryHandler(lib Library, log *slog.Logger) (*LibraryHandler, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &LibraryHandler{lib: lib, log: log.With("component", "accountsapi"), now: time.Now}, nil
+	window := accounts.DefaultConfig().FreshMFAWindow.Duration
+	if cp, ok := lib.(interface{ Config() accounts.Config }); ok {
+		cfg := cp.Config()
+		if err := cfg.Validate(); err != nil {
+			return nil, err
+		}
+		window = cfg.FreshMFAWindow.Duration
+	}
+	var al auditWriter
+	if aw, ok := lib.(auditWriter); ok {
+		al = aw
+	}
+	return &LibraryHandler{lib: lib, audit: al, window: window, log: log.With("component", "accountsapi"), now: time.Now}, nil
+}
+
+func targetAuditInfo(t *apiv1.SSHKeyTarget) (kind, id string) {
+	switch v := t.GetTarget().(type) {
+	case *apiv1.SSHKeyTarget_ServerId:
+		return "server", validIDOrEmpty(v.ServerId)
+	case *apiv1.SSHKeyTarget_LogicalClusterId:
+		return "logical_cluster", validIDOrEmpty(v.LogicalClusterId)
+	}
+	return "", ""
+}
+
+func (h *LibraryHandler) authorizeMutation(ctx context.Context, action, targetKind, targetID string) error {
+	if err := authorizeAdminFreshMFA(ctx, h.now(), h.window); err != nil {
+		if h.audit != nil {
+			e := actorEntry(ctx, action)
+			e.TargetKind, e.TargetID = targetKind, targetID
+			e.Result, e.Error = audit.ResultDenied, errorMessage(err)
+			actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			aerr := h.audit.WriteAudit(actx, e)
+			cancel()
+			if aerr != nil {
+				h.log.Error("audit write", "action", action, "err", aerr)
+				return connect.NewError(connect.CodeInternal, errors.New("audit failed"))
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 // ListKeys lists the library.
@@ -74,6 +122,9 @@ func (h *LibraryHandler) ListKeys(ctx context.Context, req *connect.Request[apiv
 
 // CreateKey adds a public key to the library.
 func (h *LibraryHandler) CreateKey(ctx context.Context, req *connect.Request[apiv1.CreateSSHKeyRequest]) (*connect.Response[apiv1.CreateSSHKeyResponse], error) {
+	if err := h.authorizeMutation(ctx, accounts.AuditKeyCreate, "ssh_key", ""); err != nil {
+		return nil, err
+	}
 	m := req.Msg
 	in := accounts.CreateKeyInput{Name: m.GetName(), PublicKey: m.GetPublicKey(), Comment: m.GetComment()}
 	if m.GetOwnerUserId() != "" {
@@ -101,6 +152,9 @@ func (h *LibraryHandler) CreateKey(ctx context.Context, req *connect.Request[api
 // UpdateKey changes name, owner, comment or expiry.
 func (h *LibraryHandler) UpdateKey(ctx context.Context, req *connect.Request[apiv1.UpdateSSHKeyRequest]) (*connect.Response[apiv1.UpdateSSHKeyResponse], error) {
 	m := req.Msg
+	if err := h.authorizeMutation(ctx, accounts.AuditKeyUpdate, "ssh_key", validIDOrEmpty(m.GetId())); err != nil {
+		return nil, err
+	}
 	id, err := parseID(m.GetId(), "key id")
 	if err != nil {
 		return nil, err
@@ -129,6 +183,9 @@ func (h *LibraryHandler) UpdateKey(ctx context.Context, req *connect.Request[api
 
 // DeleteKey removes a key and its assignments.
 func (h *LibraryHandler) DeleteKey(ctx context.Context, req *connect.Request[apiv1.DeleteSSHKeyRequest]) (*connect.Response[apiv1.DeleteSSHKeyResponse], error) {
+	if err := h.authorizeMutation(ctx, accounts.AuditKeyDelete, "ssh_key", validIDOrEmpty(req.Msg.GetId())); err != nil {
+		return nil, err
+	}
 	id, err := parseID(req.Msg.GetId(), "key id")
 	if err != nil {
 		return nil, err
@@ -171,6 +228,10 @@ func (h *LibraryHandler) ListAssignments(ctx context.Context, req *connect.Reque
 // AssignKey assigns a key to a unix user on a server or logical cluster.
 func (h *LibraryHandler) AssignKey(ctx context.Context, req *connect.Request[apiv1.AssignSSHKeyRequest]) (*connect.Response[apiv1.AssignSSHKeyResponse], error) {
 	m := req.Msg
+	tk, tid := targetAuditInfo(m.GetTarget())
+	if err := h.authorizeMutation(ctx, accounts.AuditKeyAssign, tk, tid); err != nil {
+		return nil, err
+	}
 	keyID, err := parseID(m.GetKeyId(), "key id")
 	if err != nil {
 		return nil, err
@@ -196,6 +257,10 @@ func (h *LibraryHandler) AssignKey(ctx context.Context, req *connect.Request[api
 // UnassignKey removes an assignment.
 func (h *LibraryHandler) UnassignKey(ctx context.Context, req *connect.Request[apiv1.UnassignSSHKeyRequest]) (*connect.Response[apiv1.UnassignSSHKeyResponse], error) {
 	m := req.Msg
+	tk, tid := targetAuditInfo(m.GetTarget())
+	if err := h.authorizeMutation(ctx, accounts.AuditKeyUnassign, tk, tid); err != nil {
+		return nil, err
+	}
 	keyID, err := parseID(m.GetKeyId(), "key id")
 	if err != nil {
 		return nil, err
@@ -213,6 +278,10 @@ func (h *LibraryHandler) UnassignKey(ctx context.Context, req *connect.Request[a
 
 // Sync starts a sync job for a target.
 func (h *LibraryHandler) Sync(ctx context.Context, req *connect.Request[apiv1.SyncSSHKeysRequest]) (*connect.Response[apiv1.SyncSSHKeysResponse], error) {
+	tk, tid := targetAuditInfo(req.Msg.GetTarget())
+	if err := h.authorizeMutation(ctx, accounts.AuditKeySync, tk, tid); err != nil {
+		return nil, err
+	}
 	t, err := targetFromProto(req.Msg.GetTarget(), true)
 	if err != nil {
 		return nil, err

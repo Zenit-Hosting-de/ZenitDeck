@@ -21,6 +21,44 @@ var (
 // streams are remembered: the current one and its predecessor (renewal).
 const maxSessionSerials = 2
 
+const (
+	// defaultIdentifyBurst allows a short burst of fresh DB checks for a
+	// previous certificate during a renewal transition so revocation is caught promptly.
+	defaultIdentifyBurst = 8
+	// defaultIdentifyRefillInterval caps sustained DB checks for a previous serial.
+	defaultIdentifyRefillInterval = time.Second
+	// defaultIdentifyErrorCooldown suppresses repeated DB checks after Unavailable.
+	defaultIdentifyErrorCooldown = 5 * time.Second
+)
+
+type identifyCall struct {
+	done chan struct{}
+	err  error
+}
+
+type serialIdentify struct {
+	inflight *identifyCall
+	tokens   float64
+	lastRef  time.Time
+	errUntil time.Time
+	lastErr  error
+}
+
+func (st *serialIdentify) allow(now time.Time, burst int, refill time.Duration) bool {
+	if st.lastRef.IsZero() {
+		st.tokens = float64(burst)
+		st.lastRef = now
+	} else if elapsed := now.Sub(st.lastRef); elapsed > 0 {
+		st.tokens = min(float64(burst), st.tokens+float64(elapsed)/float64(refill))
+		st.lastRef = now
+	}
+	if st.tokens < 1 {
+		return false
+	}
+	st.tokens--
+	return true
+}
+
 // agentSession groups the tunnels of one cluster agent identity (agent id
 // bound to its cluster). Unlike agentConn it outlives control stream
 // reconnects, including the reconnect after a certificate renewal, so that
@@ -47,6 +85,11 @@ type agentSession struct {
 	pmu     sync.Mutex
 	pending map[string]*pendingTunnel // by stream id, guarded by pmu
 
+	// imu guards identifies (never acquired while holding Gateway.mu, and
+	// Gateway.mu is never acquired while holding imu).
+	imu        sync.Mutex
+	identifies map[string]*serialIdentify
+
 	// Guarded by Gateway.mu.
 	ctrl    *agentConn  // current control stream, nil while orphaned
 	serials []string    // serials of the last control streams, newest last
@@ -63,7 +106,7 @@ type pendingTunnel struct {
 func newSession(agentID, clusterID uuid.UUID) *agentSession {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	return &agentSession{agentID: agentID, clusterID: clusterID, ctx: ctx, cancel: cancel,
-		pending: map[string]*pendingTunnel{}}
+		pending: map[string]*pendingTunnel{}, identifies: map[string]*serialIdentify{}}
 }
 
 // attachLocked makes c the current control stream (g.mu held).
@@ -168,6 +211,13 @@ func (s *agentSession) removePending(streamID string, p *pendingTunnel) {
 		ts.end()
 	default:
 	}
+}
+
+// hasPending reports whether at least one TunnelOpen awaits a stream.
+func (s *agentSession) hasPending() bool {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	return len(s.pending) > 0
 }
 
 // pendingCount returns the number of pending opens (tests).

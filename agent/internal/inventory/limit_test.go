@@ -3,6 +3,7 @@ package inventory
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -98,6 +99,45 @@ func TestLimit(t *testing.T) {
 	}
 }
 
+func TestLimitBoundsAndNilSafety(t *testing.T) {
+	Limit(nil, Limits{})
+
+	// Nil entries in Interfaces must be dropped without panicking.
+	inv := &agentv1.Inventory{
+		Interfaces: []*agentv1.NetworkInterface{
+			nil,
+			{Name: "eth0", Physical: true, Addresses: []string{"fe80::1/64", "203.0.113.1/24"}},
+			nil,
+		},
+	}
+	Limit(inv, Limits{MaxInterfaces: 10})
+	if len(inv.GetInterfaces()) != 1 || inv.GetInterfaces()[0].GetName() != "eth0" || inv.GetInterfacesOmitted() != 0 {
+		t.Fatalf("unexpected nil filtering result: %+v omitted=%d", inv.GetInterfaces(), inv.GetInterfacesOmitted())
+	}
+
+	// Limits above maximums must be clamped.
+	big := &agentv1.Inventory{
+		Interfaces:        dockerHost(MaxMaxInterfaces + 50),
+		InterfacesOmitted: math.MaxUint32 - 2,
+		AddressesOmitted:  math.MaxUint32 - 1,
+	}
+	addrs := make([]string, MaxMaxAddressesPerInterface+10)
+	for i := range addrs {
+		addrs[i] = fmt.Sprintf("10.0.%d.%d/32", i/256, i%256)
+	}
+	big.Interfaces[len(big.Interfaces)-1].Addresses = addrs
+	Limit(big, Limits{MaxInterfaces: MaxMaxInterfaces + 500, MaxAddressesPerInterface: MaxMaxAddressesPerInterface + 500})
+	if len(big.GetInterfaces()) != MaxMaxInterfaces {
+		t.Fatalf("interfaces len = %d, want clamped %d", len(big.GetInterfaces()), MaxMaxInterfaces)
+	}
+	if len(big.GetInterfaces()[0].GetAddresses()) != MaxMaxAddressesPerInterface {
+		t.Fatalf("addresses len = %d, want clamped %d", len(big.GetInterfaces()[0].GetAddresses()), MaxMaxAddressesPerInterface)
+	}
+	if big.GetInterfacesOmitted() != math.MaxUint32 || big.GetAddressesOmitted() != math.MaxUint32 {
+		t.Fatalf("expected saturating counters, got %d/%d", big.GetInterfacesOmitted(), big.GetAddressesOmitted())
+	}
+}
+
 func dockerHostCopy(in []*agentv1.NetworkInterface) []*agentv1.NetworkInterface {
 	out := make([]*agentv1.NetworkInterface, len(in))
 	for i, ni := range in {
@@ -121,7 +161,10 @@ func TestIsPhysical(t *testing.T) {
 		{"docker0", false},
 		{"missing", false},
 		{"..", false},
+		{".", false},
 		{"a/b", false},
+		{`a\b`, false},
+		{"eth0\x00", false},
 		{"", false},
 	}
 	for _, tt := range tests {

@@ -5,6 +5,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -363,4 +365,279 @@ func TestDispatcherRegister(t *testing.T) {
 	if got := d.Kinds(); len(got) != 1 || got[0] != "ping" {
 		t.Fatalf("kinds %v", got)
 	}
+}
+
+type funcHandler struct {
+	capFn      func() config.Capability
+	validateFn func(*agentv1.ActionEnvelope) error
+	execFn     func(context.Context, *agentv1.ActionEnvelope, ProgressFunc) (*agentv1.ActionResult, error)
+}
+
+func (f funcHandler) Capability() config.Capability {
+	if f.capFn != nil {
+		return f.capFn()
+	}
+	return config.CapabilityNone
+}
+
+func (f funcHandler) Validate(env *agentv1.ActionEnvelope) error {
+	if f.validateFn != nil {
+		return f.validateFn(env)
+	}
+	return nil
+}
+
+func (f funcHandler) Execute(ctx context.Context, env *agentv1.ActionEnvelope, p ProgressFunc) (*agentv1.ActionResult, error) {
+	if f.execFn != nil {
+		return f.execFn(ctx, env, p)
+	}
+	return nil, nil
+}
+
+func TestDispatcherNilAndRegisterNil(t *testing.T) {
+	var nilDisp *Dispatcher
+	if h, ok := nilDisp.Lookup("ping"); ok || h != nil {
+		t.Fatalf("nil Lookup = (%v, %v)", h, ok)
+	}
+	if kinds := nilDisp.Kinds(); len(kinds) != 0 {
+		t.Fatalf("nil Kinds = %v", kinds)
+	}
+	if got := Kind(nil); got != "" {
+		t.Fatalf("Kind(nil) = %q", got)
+	}
+	d := NewDispatcher()
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected panic on nil handler registration")
+		}
+	}()
+	d.Register("ping", nil)
+}
+
+func TestExecuteNilPanicAndDeadline(t *testing.T) {
+	f := newFixture(t)
+	env := f.env(nil)
+
+	t.Run("nil accepted", func(t *testing.T) {
+		r := Execute(context.Background(), nil, nil)
+		if r.GetStatus() != agentv1.ResultStatus_RESULT_STATUS_ERROR || r.GetError() == "" {
+			t.Fatalf("got %v", r)
+		}
+	})
+	t.Run("nil envelope", func(t *testing.T) {
+		r := Execute(context.Background(), &Accepted{Handler: PingHandler{}}, nil)
+		if r.GetStatus() != agentv1.ResultStatus_RESULT_STATUS_ERROR || r.GetError() == "" {
+			t.Fatalf("got %v", r)
+		}
+	})
+	t.Run("nil handler", func(t *testing.T) {
+		r := Execute(context.Background(), &Accepted{Envelope: env}, nil)
+		if r.GetActionId() != "act-1" || r.GetStatus() != agentv1.ResultStatus_RESULT_STATUS_ERROR {
+			t.Fatalf("got %v", r)
+		}
+	})
+	t.Run("nil ctx", func(t *testing.T) {
+		var nilCtx context.Context
+		r := Execute(nilCtx, &Accepted{Envelope: env, Handler: PingHandler{Now: func() time.Time { return f.now }}}, nil)
+		if r.GetStatus() != agentv1.ResultStatus_RESULT_STATUS_OK {
+			t.Fatalf("got %v", r)
+		}
+	})
+	t.Run("handler panic recovered without leaking secret", func(t *testing.T) {
+		h := funcHandler{execFn: func(context.Context, *agentv1.ActionEnvelope, ProgressFunc) (*agentv1.ActionResult, error) {
+			panic("SECRET_VALUE")
+		}}
+		r := Execute(context.Background(), &Accepted{Envelope: env, Handler: h}, nil)
+		if r.GetActionId() != "act-1" || r.GetStatus() != agentv1.ResultStatus_RESULT_STATUS_ERROR {
+			t.Fatalf("got %v", r)
+		}
+		if strings.Contains(r.GetError(), "SECRET_VALUE") || !strings.Contains(r.GetError(), "panicked") {
+			t.Fatalf("unexpected error %q", r.GetError())
+		}
+	})
+	t.Run("progress panic recovered", func(t *testing.T) {
+		h := funcHandler{execFn: func(_ context.Context, _ *agentv1.ActionEnvelope, p ProgressFunc) (*agentv1.ActionResult, error) {
+			p("step", 50)
+			return &agentv1.ActionResult{}, nil
+		}}
+		r := Execute(context.Background(), &Accepted{Envelope: env, Handler: h}, func(string, uint32) {
+			panic("PROGRESS_SECRET")
+		})
+		if r.GetStatus() != agentv1.ResultStatus_RESULT_STATUS_ERROR || strings.Contains(r.GetError(), "PROGRESS_SECRET") {
+			t.Fatalf("got %v", r)
+		}
+	})
+	t.Run("deadline exceeded reports error not canceled", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		h := funcHandler{execFn: func(ctx context.Context, _ *agentv1.ActionEnvelope, _ ProgressFunc) (*agentv1.ActionResult, error) {
+			return nil, errors.New("operation timed out")
+		}}
+		r := Execute(ctx, &Accepted{Envelope: env, Handler: h}, nil)
+		if r.GetStatus() != agentv1.ResultStatus_RESULT_STATUS_ERROR || r.GetError() != "operation timed out" {
+			t.Fatalf("got %v", r)
+		}
+	})
+	t.Run("inventory nil collector", func(t *testing.T) {
+		r := Execute(context.Background(), &Accepted{Envelope: env, Handler: InventoryHandler{}}, nil)
+		if r.GetStatus() != agentv1.ResultStatus_RESULT_STATUS_ERROR || !strings.Contains(r.GetError(), "not configured") {
+			t.Fatalf("got %v", r)
+		}
+	})
+	t.Run("inventory canceled skips collect", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		called := false
+		h := InventoryHandler{Collect: func(context.Context) *agentv1.Inventory {
+			called = true
+			return &agentv1.Inventory{}
+		}}
+		r := Execute(ctx, &Accepted{Envelope: env, Handler: h}, nil)
+		if called || r.GetStatus() != agentv1.ResultStatus_RESULT_STATUS_CANCELED {
+			t.Fatalf("called=%v result=%v", called, r)
+		}
+	})
+}
+
+func TestVerifyEdgeCases(t *testing.T) {
+	tests := []struct {
+		name       string
+		setup      func(t *testing.T, f *fixture) *Verifier
+		build      func(t *testing.T, f *fixture) *agentv1.SignedAction
+		wantReason string
+	}{
+		{
+			name:       "nil verifier",
+			setup:      func(t *testing.T, f *fixture) *Verifier { return nil },
+			build:      func(t *testing.T, f *fixture) *agentv1.SignedAction { return f.sign(t, f.env(nil)) },
+			wantReason: ReasonMalformed,
+		},
+		{
+			name: "nil keys",
+			setup: func(t *testing.T, f *fixture) *Verifier {
+				f.verifier.Keys = nil
+				return f.verifier
+			},
+			build:      func(t *testing.T, f *fixture) *agentv1.SignedAction { return f.sign(t, f.env(nil)) },
+			wantReason: ReasonUnknownKey,
+		},
+		{
+			name:       "nil signed action",
+			setup:      func(t *testing.T, f *fixture) *Verifier { return f.verifier },
+			build:      func(t *testing.T, f *fixture) *agentv1.SignedAction { return nil },
+			wantReason: ReasonMalformed,
+		},
+		{
+			name: "empty agent id fails closed",
+			setup: func(t *testing.T, f *fixture) *Verifier {
+				f.verifier.AgentID = ""
+				return f.verifier
+			},
+			build: func(t *testing.T, f *fixture) *agentv1.SignedAction {
+				return f.sign(t, f.env(func(e *agentv1.ActionEnvelope) { e.AgentId = "" }))
+			},
+			wantReason: ReasonWrongAgent,
+		},
+		{
+			name:  "invalid timestamp nanos",
+			setup: func(t *testing.T, f *fixture) *Verifier { return f.verifier },
+			build: func(t *testing.T, f *fixture) *agentv1.SignedAction {
+				return f.sign(t, f.env(func(e *agentv1.ActionEnvelope) {
+					e.IssuedAt = &timestamppb.Timestamp{Seconds: f.now.Unix(), Nanos: 1_000_000_000}
+				}))
+			},
+			wantReason: ReasonMalformed,
+		},
+		{
+			name: "nil nonces",
+			setup: func(t *testing.T, f *fixture) *Verifier {
+				f.verifier.Nonces = nil
+				return f.verifier
+			},
+			build:      func(t *testing.T, f *fixture) *agentv1.SignedAction { return f.sign(t, f.env(nil)) },
+			wantReason: ReasonNonceStore,
+		},
+		{
+			name: "nil dispatcher",
+			setup: func(t *testing.T, f *fixture) *Verifier {
+				f.verifier.Dispatcher = nil
+				return f.verifier
+			},
+			build:      func(t *testing.T, f *fixture) *agentv1.SignedAction { return f.sign(t, f.env(nil)) },
+			wantReason: ReasonUnsupported,
+		},
+		{
+			name: "negative skew and max lifetime use defaults",
+			setup: func(t *testing.T, f *fixture) *Verifier {
+				f.verifier.Skew = -time.Minute
+				f.verifier.MaxLifetime = -time.Minute
+				return f.verifier
+			},
+			build: func(t *testing.T, f *fixture) *agentv1.SignedAction { return f.sign(t, f.env(nil)) },
+		},
+		{
+			name: "validate panic rejected",
+			setup: func(t *testing.T, f *fixture) *Verifier {
+				d := NewDispatcher()
+				d.Register("ping", funcHandler{validateFn: func(*agentv1.ActionEnvelope) error { panic("VALIDATE_SECRET") }})
+				f.verifier.Dispatcher = d
+				return f.verifier
+			},
+			build:      func(t *testing.T, f *fixture) *agentv1.SignedAction { return f.sign(t, f.env(nil)) },
+			wantReason: ReasonInvalidParam,
+		},
+		{
+			name: "capability panic rejected",
+			setup: func(t *testing.T, f *fixture) *Verifier {
+				d := NewDispatcher()
+				d.Register("ping", funcHandler{capFn: func() config.Capability { panic("CAP_SECRET") }})
+				f.verifier.Dispatcher = d
+				return f.verifier
+			},
+			build:      func(t *testing.T, f *fixture) *agentv1.SignedAction { return f.sign(t, f.env(nil)) },
+			wantReason: ReasonUnsupported,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			v := tt.setup(t, f)
+			sa := tt.build(t, f)
+			acc, _, err := v.Verify(sa)
+			if tt.wantReason == "" {
+				if err != nil || acc == nil {
+					t.Fatalf("got (%v, %v), want accepted", acc, err)
+				}
+				return
+			}
+			var re *RejectError
+			if !errors.As(err, &re) || re.Reason != tt.wantReason {
+				t.Fatalf("err = %v, want RejectError(%q)", err, tt.wantReason)
+			}
+			if strings.Contains(err.Error(), "SECRET") {
+				t.Fatalf("error leaked panic detail: %q", err.Error())
+			}
+		})
+	}
+}
+
+func TestDispatcherConcurrentAccess(t *testing.T) {
+	d := NewDispatcher()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		d.Register("ping", PingHandler{})
+	}()
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 100 {
+				_, _ = d.Lookup("ping")
+				_ = d.Kinds()
+			}
+		}()
+	}
+	wg.Wait()
 }

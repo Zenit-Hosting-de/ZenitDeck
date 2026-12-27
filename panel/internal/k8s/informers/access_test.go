@@ -143,3 +143,52 @@ func TestAccessCacheTTL(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessForgetClusterAndInFlightRace(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	cs := kubefake.NewClientset()
+	cs.PrependReactor("create", "selfsubjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		r := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview).DeepCopy()
+		r.Status.Allowed = true
+		return true, r, nil
+	})
+	a := NewAccessChecker(testConfig(), &fakeClients{kube: cs})
+	c1, c2 := uuid.New(), uuid.New()
+	req := AccessRequest{ClusterID: c1, User: User{Name: "alice", Roles: []string{"readonly"}}, Verb: "list", GVR: podsGVR}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- a.Check(context.Background(), req)
+	}()
+	<-entered
+	a.ForgetCluster(c1)
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	n := len(a.entries)
+	a.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("in-flight review poisoned cache after ForgetCluster: %d entries", n)
+	}
+
+	// ForgetCluster only removes the targeted cluster.
+	a.mu.Lock()
+	a.entries[AccessRequest{ClusterID: c1, User: req.User, Verb: "list", GVR: podsGVR}.key()] = accessEntry{allowed: true, expires: time.Now().Add(time.Minute)}
+	a.entries[AccessRequest{ClusterID: c2, User: req.User, Verb: "list", GVR: podsGVR}.key()] = accessEntry{allowed: true, expires: time.Now().Add(time.Minute)}
+	a.mu.Unlock()
+	a.ForgetCluster(c1)
+	a.mu.Lock()
+	remaining := len(a.entries)
+	a.mu.Unlock()
+	if remaining != 1 {
+		t.Fatalf("remaining entries after ForgetCluster(c1) = %d, want 1", remaining)
+	}
+}

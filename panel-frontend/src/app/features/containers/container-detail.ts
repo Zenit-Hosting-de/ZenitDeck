@@ -1,4 +1,15 @@
-import { Component, computed, inject, input, output, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  resource,
+  signal,
+  untracked,
+} from '@angular/core';
 import {
   ZAlert,
   ZBadge,
@@ -23,6 +34,8 @@ import { shortId, stateView } from './container-rows';
 import { ContainersApi } from './containers-api';
 import { containersError } from './containers-errors';
 import { TEXTE } from '../../i18n/texte';
+
+type DetailTab = 'overview' | 'env' | 'mounts' | 'logs' | 'terminal';
 
 /** Facts of the overview tab. Environment values are never part of it (the panel redacts them). */
 export function detailFacts(d: ContainerDetails, locale: string): ZSpecItem[] {
@@ -65,6 +78,7 @@ export function detailFacts(d: ContainerDetails, locale: string): ZSpecItem[] {
  */
 @Component({
   selector: 'app-container-detail',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ContainerExec,
     ContainerLogs,
@@ -101,7 +115,7 @@ export function detailFacts(d: ContainerDetails, locale: string): ZSpecItem[] {
       </button>
       @if (details.error(); as err) {
         <z-alert status="danger" icon="error" [title]="T.ladeFehler">{{ errorText(err) }}</z-alert>
-      } @else if (details.hasValue() && details.value(); as d) {
+      } @else if (detail(); as d) {
         @if (d.privileged) {
           <z-alert status="warning" icon="gpp_maybe">{{ T.privilegiertWarnung }}</z-alert>
         }
@@ -211,27 +225,69 @@ export class ContainerDetail {
 
   protected readonly tab = signal('overview');
   /** Tabs opened once stay rendered (keepAlive), so a running log stream survives tab switches. */
-  protected readonly opened = computed(() => {
-    this.seen.add(this.tab());
-    return new Set(this.seen);
-  });
-  private readonly seen = new Set<string>();
+  protected readonly opened = signal<ReadonlySet<DetailTab>>(new Set());
+  private lastServerId = '';
+  private lastContainerId = '';
 
-  protected readonly details = resource({
+  constructor() {
+    effect(() => {
+      const serverId = this.serverId();
+      const containerId = this.containerId();
+      const current = this.tab();
+      untracked(() => {
+        const targetChanged =
+          serverId !== this.lastServerId || containerId !== this.lastContainerId;
+        if (targetChanged) {
+          this.lastServerId = serverId;
+          this.lastContainerId = containerId;
+          this.opened.set(
+            current === 'logs' || current === 'terminal' ? new Set([current]) : new Set(),
+          );
+          return;
+        }
+        if ((current === 'logs' || current === 'terminal') && !this.opened().has(current)) {
+          this.opened.update((prev) => new Set([...prev, current]));
+        }
+      });
+    });
+  }
+
+  protected readonly details = resource<
+    {
+      readonly serverId: string;
+      readonly containerId: string;
+      readonly data: ContainerDetails | undefined;
+    },
+    { readonly serverId: string; readonly id: string; readonly rev: number }
+  >({
     params: () => ({ serverId: this.serverId(), id: this.containerId(), rev: this.revision() }),
-    loader: ({ params, abortSignal }) => this.api.inspect(params.serverId, params.id, abortSignal),
+    loader: async ({ params, abortSignal }) => ({
+      serverId: params.serverId,
+      containerId: params.id,
+      data: await this.api.inspect(params.serverId, params.id, abortSignal),
+    }),
+  });
+
+  protected readonly detail = computed(() => {
+    if (!this.details.hasValue()) {
+      return undefined;
+    }
+    const loaded = this.details.value();
+    return loaded.serverId === this.serverId() && loaded.containerId === this.containerId()
+      ? loaded.data
+      : undefined;
   });
 
   protected readonly name = computed(() => {
-    const c = this.details.hasValue() ? this.details.value()?.container : undefined;
+    const c = this.detail()?.container;
     return c?.name || this.containerName() || shortId(this.containerId());
   });
   protected readonly running = computed(() => {
-    const c = this.details.hasValue() ? this.details.value()?.container : undefined;
+    const c = this.detail()?.container;
     return c?.state.toLowerCase() === 'running';
   });
   protected readonly facts = computed(() => {
-    const d = this.details.hasValue() ? this.details.value() : undefined;
+    const d = this.detail();
     return d ? detailFacts(d, this.locale) : [];
   });
 

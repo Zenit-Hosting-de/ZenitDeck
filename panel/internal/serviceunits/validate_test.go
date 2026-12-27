@@ -3,6 +3,7 @@ package serviceunits
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -125,5 +126,20 @@ func TestValidateOperation(t *testing.T) {
 	}
 	if ValidateOperation(agentv1.UnitOperation(42)) == nil {
 		t.Fatal("unknown op accepted")
+	}
+}
+
+func TestValidateCleanErrors(t *testing.T) {
+	dirty := strings.Repeat("a", 63) + "é\x00\xff"
+	for name, err := range map[string]error{
+		"pattern": ValidatePatterns([]string{dirty}),
+		"state":   ValidateStates([]string{dirty}),
+	} {
+		if err == nil {
+			t.Fatalf("%s: expected error", name)
+		}
+		if !utf8.ValidString(err.Error()) || strings.ContainsRune(err.Error(), 0) {
+			t.Fatalf("%s: error not clean UTF-8 without NUL: %q", name, err.Error())
+		}
 	}
 }

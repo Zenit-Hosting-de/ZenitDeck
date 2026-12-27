@@ -8,7 +8,8 @@
 //	ListServerUsers, ListServerGroups, ListAuthorizedKeys,
 //	ListKeys, ListAssignments                                    readonly
 //	SetAuthorizedKeys, CreateKey, UpdateKey, DeleteKey,
-//	AssignKey, UnassignKey, Sync                                 operator
+//	AssignKey, UnassignKey, Sync                                 admin + fresh second factor
+//	                                                             (dangerous API tokens only)
 //	CreateServerUser, ModifyServerUser, SetServerSudo            admin (+ fresh second factor,
 //	                                                             accounts.fresh_mfa_for_user_changes)
 //	DeleteServerUser                                             admin + confirm_name + fresh second factor
@@ -39,13 +40,12 @@ import (
 // into api.Policy() (default deny for missing procedures).
 func Policy() map[string]auth.Access {
 	ro := auth.Access{MinRole: auth.RoleReadonly}
-	op := auth.Access{MinRole: auth.RoleOperator}
 	admin := auth.Access{MinRole: auth.RoleAdmin}
 	return map[string]auth.Access{
 		apiv1connect.AccountServiceListServerUsersProcedure:    ro,
 		apiv1connect.AccountServiceListServerGroupsProcedure:   ro,
 		apiv1connect.AccountServiceListAuthorizedKeysProcedure: ro,
-		apiv1connect.AccountServiceSetAuthorizedKeysProcedure:  op,
+		apiv1connect.AccountServiceSetAuthorizedKeysProcedure:  admin,
 		apiv1connect.AccountServiceCreateServerUserProcedure:   admin,
 		apiv1connect.AccountServiceModifyServerUserProcedure:   admin,
 		apiv1connect.AccountServiceSetServerSudoProcedure:      admin,
@@ -53,12 +53,12 @@ func Policy() map[string]auth.Access {
 
 		apiv1connect.SSHKeyLibraryServiceListKeysProcedure:        ro,
 		apiv1connect.SSHKeyLibraryServiceListAssignmentsProcedure: ro,
-		apiv1connect.SSHKeyLibraryServiceCreateKeyProcedure:       op,
-		apiv1connect.SSHKeyLibraryServiceUpdateKeyProcedure:       op,
-		apiv1connect.SSHKeyLibraryServiceDeleteKeyProcedure:       op,
-		apiv1connect.SSHKeyLibraryServiceAssignKeyProcedure:       op,
-		apiv1connect.SSHKeyLibraryServiceUnassignKeyProcedure:     op,
-		apiv1connect.SSHKeyLibraryServiceSyncProcedure:            op,
+		apiv1connect.SSHKeyLibraryServiceCreateKeyProcedure:       admin,
+		apiv1connect.SSHKeyLibraryServiceUpdateKeyProcedure:       admin,
+		apiv1connect.SSHKeyLibraryServiceDeleteKeyProcedure:       admin,
+		apiv1connect.SSHKeyLibraryServiceAssignKeyProcedure:       admin,
+		apiv1connect.SSHKeyLibraryServiceUnassignKeyProcedure:     admin,
+		apiv1connect.SSHKeyLibraryServiceSyncProcedure:            admin,
 	}
 }
 
@@ -71,6 +71,35 @@ var _ Auditor = (*audit.Logger)(nil)
 
 func freshMFA(p auth.Principal, now time.Time, window time.Duration) bool {
 	return p.FreshMFA(now, window)
+}
+
+// freshMFACtx checks Principal.FreshMFA and additionally rejects non-dangerous
+// API tokens even if a caller constructed a principal with a recent MFAAt.
+func freshMFACtx(ctx context.Context, p auth.Principal, now time.Time, window time.Duration) bool {
+	if tok, ok := auth.APITokenFrom(ctx); ok && !tok.Dangerous {
+		return false
+	}
+	return freshMFA(p, now, window)
+}
+
+// authorizeAdminFreshMFA enforces RoleAdmin, a fresh second factor, and the
+// dangerous flag for API-token-authenticated callers.
+func authorizeAdminFreshMFA(ctx context.Context, now time.Time, window time.Duration) error {
+	p, _ := auth.PrincipalFrom(ctx)
+	if p.Role < auth.RoleAdmin {
+		return connect.NewError(connect.CodePermissionDenied, errors.New("admin role required"))
+	}
+	if !freshMFACtx(ctx, p, now, window) {
+		return auth.FreshMFAError()
+	}
+	return nil
+}
+
+func validIDOrEmpty(s string) string {
+	if id, err := uuid.Parse(s); err == nil && id != uuid.Nil {
+		return id.String()
+	}
+	return ""
 }
 
 func actor(ctx context.Context) accounts.Actor {

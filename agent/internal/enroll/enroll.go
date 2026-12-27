@@ -243,7 +243,74 @@ func NewHTTPClient(panelURL, fingerprint string, systemRoots *x509.CertPool) (*h
 		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: 60 * time.Second,
 	}
-	return &http.Client{Transport: transport}, nil
+	client := &http.Client{
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			const maxRedirects = 5
+			if len(via) >= maxRedirects {
+				return errors.New("too many redirects")
+			}
+			origURL := u
+			prevURL := u
+			if len(via) > 0 {
+				origURL = via[0].URL
+				prevURL = via[len(via)-1].URL
+			}
+			origScheme := strings.ToLower(origURL.Scheme)
+			prevScheme := strings.ToLower(prevURL.Scheme)
+			reqScheme := strings.ToLower(req.URL.Scheme)
+			if prevScheme == "https" && reqScheme != "https" {
+				return fmt.Errorf("refusing redirect from https to %s", reqScheme)
+			}
+			if reqScheme != "https" && (origScheme != "http" || reqScheme != "http") {
+				return fmt.Errorf("refusing redirect to non-https scheme %q", reqScheme)
+			}
+			if !sameOrigin(origURL, req.URL) || !sameOrigin(prevURL, req.URL) {
+				if req.Method != http.MethodGet && req.Method != http.MethodHead {
+					return errors.New("refusing cross-origin redirect for non-idempotent request")
+				}
+				stripSensitiveHeaders(req.Header)
+			}
+			return nil
+		},
+	}
+	return client, nil
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		effectivePort(a) == effectivePort(b)
+}
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
+}
+
+func stripSensitiveHeaders(h http.Header) {
+	for k := range h {
+		lk := strings.ToLower(k)
+		if strings.Contains(lk, "authorization") ||
+			strings.Contains(lk, "cookie") ||
+			strings.Contains(lk, "token") ||
+			lk == "x-api-key" ||
+			lk == "api-key" {
+			h.Del(k)
+		}
+	}
 }
 
 // VerifyPeer accepts the presented chain if the leaf verifies for host against

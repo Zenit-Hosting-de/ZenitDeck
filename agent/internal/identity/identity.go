@@ -16,15 +16,22 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/fsutil"
 	"github.com/zenit-hosting-de/zenitdeck/proto/security"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
+
+// maxIdentityFileBytes bounds files read from or written to the identity store.
+const maxIdentityFileBytes = 1 << 20
 
 // File names inside the state directory.
 const (
@@ -82,15 +89,15 @@ func SigningKeysFromProto(keys []*agentv1.SigningKey) []SigningKey {
 func (id Identity) Proto() []*agentv1.SigningKey {
 	out := make([]*agentv1.SigningKey, 0, len(id.SigningKeys))
 	for _, k := range id.SigningKeys {
-		out = append(out, &agentv1.SigningKey{KeyId: k.KeyID, PublicKey: k.PublicKey})
+		out = append(out, &agentv1.SigningKey{KeyId: k.KeyID, PublicKey: append([]byte(nil), k.PublicKey...)})
 	}
 	return out
 }
 
 // Enrolled reports whether an identity exists in the store.
 func (s *Store) Enrolled() bool {
-	_, err := os.Stat(s.path(IdentityFile))
-	return err == nil
+	fi, err := os.Lstat(s.path(IdentityFile))
+	return err == nil && fi.Mode().IsRegular()
 }
 
 // NewKey generates a fresh Ed25519 private key (not yet stored).
@@ -113,6 +120,9 @@ func (s *Store) GenerateKey() (ed25519.PrivateKey, error) {
 
 // SaveKey stores key as PKCS#8 PEM with mode 0600.
 func (s *Store) SaveKey(key ed25519.PrivateKey) error {
+	if len(key) != ed25519.PrivateKeySize {
+		return errors.New("private key: invalid ed25519 private key length")
+	}
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return err
@@ -126,7 +136,7 @@ func (s *Store) SaveKey(key ed25519.PrivateKey) error {
 
 // LoadKey reads the private key.
 func (s *Store) LoadKey() (ed25519.PrivateKey, error) {
-	data, err := os.ReadFile(s.path(KeyFile))
+	data, err := readRegularFile(s.path(KeyFile), maxIdentityFileBytes, 0o077)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNotEnrolled
 	}
@@ -152,6 +162,12 @@ func (s *Store) LoadKey() (ed25519.PrivateKey, error) {
 // ("CERTIFICATE REQUEST") for key. The panel sets the final subject itself;
 // commonName is informational.
 func CreateCSR(key ed25519.PrivateKey, commonName string) ([]byte, error) {
+	if len(key) != ed25519.PrivateKeySize {
+		return nil, errors.New("create CSR: invalid ed25519 private key length")
+	}
+	if !utf8.ValidString(commonName) || strings.ContainsRune(commonName, 0) {
+		return nil, errors.New("create CSR: invalid common name")
+	}
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
 		Subject: pkix.Name{CommonName: commonName},
 	}, key)
@@ -164,6 +180,9 @@ func CreateCSR(key ed25519.PrivateKey, commonName string) ([]byte, error) {
 // SaveCertificate validates and stores the client certificate. The certificate
 // must belong to the stored private key.
 func (s *Store) SaveCertificate(certPEM []byte) error {
+	if len(certPEM) > maxIdentityFileBytes {
+		return fmt.Errorf("certificate exceeds maximum size (%d bytes)", maxIdentityFileBytes)
+	}
 	key, err := s.LoadKey()
 	if err != nil {
 		return err
@@ -177,6 +196,9 @@ func (s *Store) SaveCertificate(certPEM []byte) error {
 // ParseClientCertificate parses the first certificate in certPEM and checks
 // that its public key matches key.
 func ParseClientCertificate(certPEM []byte, key ed25519.PrivateKey) (*x509.Certificate, error) {
+	if len(key) != ed25519.PrivateKeySize {
+		return nil, errors.New("certificate: invalid ed25519 private key length")
+	}
 	certs, err := security.ParseCertificatesPEM(certPEM)
 	if err != nil {
 		return nil, fmt.Errorf("certificate: %w", err)
@@ -190,7 +212,7 @@ func ParseClientCertificate(certPEM []byte, key ed25519.PrivateKey) (*x509.Certi
 
 // LoadCertificate returns the stored client certificate.
 func (s *Store) LoadCertificate() (*x509.Certificate, error) {
-	data, err := os.ReadFile(s.path(CertFile))
+	data, err := readRegularFile(s.path(CertFile), maxIdentityFileBytes, 0o022)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNotEnrolled
 	}
@@ -206,14 +228,17 @@ func (s *Store) LoadCertificate() (*x509.Certificate, error) {
 
 // TLSCertificate returns key and certificate as a tls.Certificate for mTLS.
 func (s *Store) TLSCertificate() (tls.Certificate, error) {
-	certPEM, err := os.ReadFile(s.path(CertFile))
+	certPEM, err := readRegularFile(s.path(CertFile), maxIdentityFileBytes, 0o022)
 	if errors.Is(err, os.ErrNotExist) {
 		return tls.Certificate{}, ErrNotEnrolled
 	}
 	if err != nil {
 		return tls.Certificate{}, err
 	}
-	keyPEM, err := os.ReadFile(s.path(KeyFile))
+	keyPEM, err := readRegularFile(s.path(KeyFile), maxIdentityFileBytes, 0o077)
+	if errors.Is(err, os.ErrNotExist) {
+		return tls.Certificate{}, ErrNotEnrolled
+	}
 	if err != nil {
 		return tls.Certificate{}, err
 	}
@@ -222,6 +247,9 @@ func (s *Store) TLSCertificate() (tls.Certificate, error) {
 
 // SaveCABundle stores the CA bundle (PEM). It must contain at least one certificate.
 func (s *Store) SaveCABundle(bundlePEM []byte) error {
+	if len(bundlePEM) > maxIdentityFileBytes {
+		return fmt.Errorf("CA bundle exceeds maximum size (%d bytes)", maxIdentityFileBytes)
+	}
 	if _, err := security.ParseCertificatesPEM(bundlePEM); err != nil {
 		return fmt.Errorf("CA bundle: %w", err)
 	}
@@ -230,7 +258,7 @@ func (s *Store) SaveCABundle(bundlePEM []byte) error {
 
 // LoadCABundle returns the certificates of the stored CA bundle.
 func (s *Store) LoadCABundle() ([]*x509.Certificate, error) {
-	data, err := os.ReadFile(s.path(CAFile))
+	data, err := readRegularFile(s.path(CAFile), maxIdentityFileBytes, 0o022)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNotEnrolled
 	}
@@ -255,6 +283,9 @@ func PinnedPool(certs []*x509.Certificate, fingerprint string) (*x509.CertPool, 
 	pool := x509.NewCertPool()
 	n := 0
 	for _, c := range certs {
+		if c == nil {
+			continue
+		}
 		if security.FingerprintMatches(c.Raw, fingerprint) {
 			pool.AddCert(c)
 			n++
@@ -268,24 +299,23 @@ func PinnedPool(certs []*x509.Certificate, fingerprint string) (*x509.CertPool, 
 
 // SaveIdentity writes identity.json (0600).
 func (s *Store) SaveIdentity(id Identity) error {
-	if id.AgentID == "" {
-		return errors.New("identity without agent id")
-	}
-	for _, k := range id.SigningKeys {
-		if k.KeyID == "" || len(k.PublicKey) != ed25519.PublicKeySize {
-			return fmt.Errorf("invalid signing key %q", k.KeyID)
-		}
+	if err := validateIdentity(id); err != nil {
+		return err
 	}
 	data, err := json.MarshalIndent(id, "", "  ")
 	if err != nil {
 		return err
 	}
-	return fsutil.WriteFileAtomic(s.path(IdentityFile), append(data, '\n'), 0o600)
+	data = append(data, '\n')
+	if len(data) > maxIdentityFileBytes {
+		return fmt.Errorf("identity exceeds maximum size (%d bytes)", maxIdentityFileBytes)
+	}
+	return fsutil.WriteFileAtomic(s.path(IdentityFile), data, 0o600)
 }
 
 // LoadIdentity reads identity.json.
 func (s *Store) LoadIdentity() (Identity, error) {
-	data, err := os.ReadFile(s.path(IdentityFile))
+	data, err := readRegularFile(s.path(IdentityFile), maxIdentityFileBytes, 0o022)
 	if errors.Is(err, os.ErrNotExist) {
 		return Identity{}, ErrNotEnrolled
 	}
@@ -296,10 +326,54 @@ func (s *Store) LoadIdentity() (Identity, error) {
 	if err := json.Unmarshal(data, &id); err != nil {
 		return Identity{}, fmt.Errorf("parse identity: %w", err)
 	}
-	if id.AgentID == "" {
-		return Identity{}, errors.New("identity without agent id")
+	if err := validateIdentity(id); err != nil {
+		return Identity{}, err
 	}
 	return id, nil
+}
+
+func validateIdentity(id Identity) error {
+	if id.AgentID == "" {
+		return errors.New("identity without agent id")
+	}
+	if !utf8.ValidString(id.AgentID) || strings.ContainsRune(id.AgentID, 0) {
+		return errors.New("identity has invalid agent id")
+	}
+	for _, k := range id.SigningKeys {
+		if k.KeyID == "" || !utf8.ValidString(k.KeyID) || strings.ContainsRune(k.KeyID, 0) || len(k.PublicKey) != ed25519.PublicKeySize {
+			return fmt.Errorf("invalid signing key %q", k.KeyID)
+		}
+	}
+	return nil
+}
+
+func readRegularFile(path string, maxBytes int64, forbidPerm os.FileMode) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0) //nolint:gosec // G304: path is a fixed file name inside the store directory
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	if forbidPerm != 0 && fi.Mode().Perm()&forbidPerm != 0 {
+		return nil, fmt.Errorf("%s has overly permissive mode %04o", path, fi.Mode().Perm())
+	}
+	if fi.Size() > maxBytes {
+		return nil, fmt.Errorf("%s exceeds maximum size (%d bytes)", path, maxBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%s exceeds maximum size (%d bytes)", path, maxBytes)
+	}
+	return data, nil
 }
 
 // RenewalDue reports whether a certificate valid from notBefore to notAfter
@@ -310,5 +384,10 @@ func RenewalDue(notBefore, notAfter, now time.Time) bool {
 
 // RenewalTime returns the point in time at two thirds of the certificate lifetime.
 func RenewalTime(notBefore, notAfter time.Time) time.Time {
-	return notBefore.Add(notAfter.Sub(notBefore) * 2 / 3)
+	d := notAfter.Sub(notBefore)
+	if d <= 0 {
+		return notBefore
+	}
+	q, r := d/3, d%3
+	return notBefore.Add(q*2 + (r*2)/3)
 }

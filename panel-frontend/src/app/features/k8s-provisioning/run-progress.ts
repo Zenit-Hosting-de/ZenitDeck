@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   computed,
   DestroyRef,
@@ -40,6 +41,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-k8s-run-progress',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ZAlert,
     ZBadge,

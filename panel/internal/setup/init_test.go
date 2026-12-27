@@ -182,7 +182,7 @@ func TestInit(t *testing.T) {
 	if err := os.Chmod(filepath.Join(dir, "etc", "master.key"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Init(o); err == nil || !strings.Contains(err.Error(), "all users") {
+	if _, err := Init(o); err == nil || (!strings.Contains(err.Error(), "all users") && !strings.Contains(err.Error(), "unsafe permissions")) {
 		t.Fatalf("err = %v, want unsafe mode error", err)
 	}
 }
@@ -205,12 +205,159 @@ func TestSecretModeProblem(t *testing.T) {
 	}{
 		{0o600, true}, {0o640, true}, {0o400, true}, {0o440, true},
 		{0o644, false}, {0o660, false}, {0o602, false}, {0o666, false}, {0o604, false},
+		{0o600 | os.ModeSymlink, false}, {0o600 | os.ModeDir, false}, {0o600 | os.ModeSetgid, false},
 	}
 	for _, tt := range tests {
 		if got := SecretModeProblem(tt.mode) == ""; got != tt.ok {
 			t.Errorf("mode %04o: ok = %v, want %v", tt.mode, got, tt.ok)
 		}
 	}
+}
+
+func TestRenderConfigScrubsCredentials(t *testing.T) {
+	for _, raw := range []string{
+		"https://admin:supersecret@deck.example.org",
+		"postgres://owner:dbsecret@db.internal:5432/zenitdeck",
+	} {
+		_, err := RenderConfig(InitOptions{PublicURL: raw})
+		if err == nil {
+			t.Fatalf("expected error for %q", raw)
+		}
+		if strings.Contains(err.Error(), "supersecret") || strings.Contains(err.Error(), "dbsecret") {
+			t.Fatalf("RenderConfig leaked credentials in error: %v", err)
+		}
+	}
+}
+
+func TestInitSecurityEdges(t *testing.T) {
+	t.Run("no temp files left behind", func(t *testing.T) {
+		dir := t.TempDir()
+		etc := filepath.Join(dir, "etc")
+		o := InitOptions{
+			ConfigPath:    filepath.Join(etc, "panel.json"),
+			ReleasesDir:   filepath.Join(dir, "releases"),
+			PublicURL:     "https://deck.example.org",
+			DatabaseURL:   "postgres://app@127.0.0.1/zenitdeck",
+			ConfigOwner:   NoOwner,
+			ReleasesOwner: NoOwner,
+		}
+		if _, err := Init(o); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(etc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if strings.Contains(e.Name(), ".tmp-") {
+				t.Fatalf("leftover temp file %s", e.Name())
+			}
+		}
+	})
+
+	t.Run("duplicate target paths refused", func(t *testing.T) {
+		dir := t.TempDir()
+		shared := filepath.Join(dir, "shared.env")
+		o := InitOptions{
+			ConfigPath:           filepath.Join(dir, "panel.json"),
+			EnvPath:              shared,
+			MigrationEnvPath:     shared,
+			ReleasesDir:          filepath.Join(dir, "releases"),
+			PublicURL:            "https://deck.example.org",
+			DatabaseURL:          "postgres://app@127.0.0.1/zenitdeck",
+			MigrationDatabaseURL: "postgres://owner@127.0.0.1/zenitdeck",
+			ConfigOwner:          NoOwner,
+			ReleasesOwner:        NoOwner,
+		}
+		if _, err := Init(o); err == nil || !strings.Contains(err.Error(), "same path") {
+			t.Fatalf("err = %v, want duplicate path error", err)
+		}
+	})
+
+	t.Run("symlinks refused for config dir, releases dir, and files", func(t *testing.T) {
+		dir := t.TempDir()
+		realDir := filepath.Join(dir, "real")
+		_ = os.Mkdir(realDir, 0o750)
+		linkDir := filepath.Join(dir, "etc-link")
+		_ = os.Symlink(realDir, linkDir)
+		o := InitOptions{
+			ConfigPath:    filepath.Join(linkDir, "panel.json"),
+			ReleasesDir:   filepath.Join(dir, "releases"),
+			PublicURL:     "https://deck.example.org",
+			ConfigOwner:   NoOwner,
+			ReleasesOwner: NoOwner,
+		}
+		if _, err := Init(o); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("symlink config dir err = %v", err)
+		}
+
+		etc := filepath.Join(dir, "etc")
+		_ = os.Mkdir(etc, 0o750)
+		target := filepath.Join(dir, "secret-target")
+		_ = os.WriteFile(target, []byte("keep"), 0o600)
+		_ = os.Symlink(target, filepath.Join(etc, "master.key"))
+		o.ConfigPath = filepath.Join(etc, "panel.json")
+		if _, err := Init(o); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("symlink master.key err = %v", err)
+		}
+
+		// Dangling symlink must also be refused, not treated as ErrExists.
+		etc2 := filepath.Join(dir, "etc2")
+		_ = os.Mkdir(etc2, 0o750)
+		_ = os.Symlink(filepath.Join(dir, "does-not-exist"), filepath.Join(etc2, "panel.env"))
+		o2 := InitOptions{
+			ConfigPath:    filepath.Join(etc2, "panel.json"),
+			ReleasesDir:   filepath.Join(dir, "releases2"),
+			PublicURL:     "https://deck.example.org",
+			ConfigOwner:   NoOwner,
+			ReleasesOwner: NoOwner,
+		}
+		if _, err := Init(o2); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("dangling symlink panel.env err = %v", err)
+		}
+
+		// Symlink releases dir refused.
+		etc3 := filepath.Join(dir, "etc3")
+		relLink := filepath.Join(dir, "rel-link")
+		_ = os.Symlink(realDir, relLink)
+		o3 := InitOptions{
+			ConfigPath:    filepath.Join(etc3, "panel.json"),
+			ReleasesDir:   relLink,
+			PublicURL:     "https://deck.example.org",
+			ConfigOwner:   NoOwner,
+			ReleasesOwner: NoOwner,
+		}
+		if _, err := Init(o3); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("symlink releases dir err = %v", err)
+		}
+	})
+
+	t.Run("unsafe existing env and migration env modes rejected", func(t *testing.T) {
+		dir := t.TempDir()
+		o := InitOptions{
+			ConfigPath:           filepath.Join(dir, "etc", "panel.json"),
+			ReleasesDir:          filepath.Join(dir, "releases"),
+			PublicURL:            "https://deck.example.org",
+			DatabaseURL:          "postgres://app@127.0.0.1/zenitdeck",
+			MigrationDatabaseURL: "postgres://owner@127.0.0.1/zenitdeck",
+			ConfigOwner:          NoOwner,
+			ReleasesOwner:        NoOwner,
+		}
+		if _, err := Init(o); err != nil {
+			t.Fatal(err)
+		}
+		envPath := filepath.Join(dir, "etc", "panel.env")
+		_ = os.Chmod(envPath, 0o644)
+		if _, err := Init(o); err == nil || !strings.Contains(err.Error(), "environment file") {
+			t.Fatalf("unsafe panel.env err = %v", err)
+		}
+		_ = os.Chmod(envPath, SecretFileMode)
+		migPath := filepath.Join(dir, "etc", "migrate.env")
+		_ = os.Chmod(migPath, 0o640)
+		if _, err := Init(o); err == nil || !strings.Contains(err.Error(), "migration env") {
+			t.Fatalf("unsafe migrate.env err = %v", err)
+		}
+	})
 }
 
 func TestInitMigrationEnv(t *testing.T) {

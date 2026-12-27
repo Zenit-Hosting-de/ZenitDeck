@@ -1,9 +1,11 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
   inject,
   input,
+  linkedSignal,
   output,
   resource,
   signal,
@@ -35,6 +37,7 @@ import type { K8sNodeItem } from '../../../gen/zenitdeck/api/v1/k8snodes_pb';
 import { Session } from '../../core/auth/session';
 import { formatDateTime, formatNumber, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { K8sNodesApi } from './k8s-nodes-api';
 import { K8S_NODES_SETTINGS } from './k8s-nodes-settings';
 import { LabelsDialog, type LabelsDialogData, type LabelsDialogResult } from './labels-dialog';
@@ -73,6 +76,7 @@ interface MetricView {
  */
 @Component({
   selector: 'app-k8s-node-detail',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     RouterLink,
     ZAlert,
@@ -112,16 +116,35 @@ export class K8sNodeDetail {
 
   protected readonly T = TEXTE.k8sNodes;
   protected readonly D = TEXTE.k8sNodes.detail;
-  protected readonly busy = signal(false);
-  protected readonly podPage = signal(1);
+  private readonly nodeKey = computed(() => `${this.clusterId()}:${this.nodeName()}`);
+  protected readonly busy = linkedSignal({
+    source: this.nodeKey,
+    computation: () => false,
+  });
+  protected readonly podPage = linkedSignal({
+    source: this.nodeKey,
+    computation: () => 1,
+  });
   private readonly now = signal(new Date());
   /** Node returned by an action, shown until the next load. */
-  private readonly updated = signal<K8sNodeItem | undefined>(undefined);
+  private readonly updated = linkedSignal<string, K8sNodeItem | undefined>({
+    source: this.nodeKey,
+    computation: () => undefined,
+  });
+
+  private destroyed = false;
+  private dataSeq = 0;
+  private actionSeq = 0;
 
   protected readonly data = resource({
     params: () => ({ clusterId: this.clusterId(), name: this.nodeName() }),
     loader: async ({ params, abortSignal }) => {
+      const seq = ++this.dataSeq;
+      const key = `${params.clusterId}:${params.name}`;
       const res = await this.api.getNode(params.clusterId, params.name, abortSignal);
+      if (abortSignal.aborted || this.destroyed || seq !== this.dataSeq || key !== this.nodeKey()) {
+        throw abortSignal.reason ?? new DOMException('Aborted', 'AbortError');
+      }
       this.now.set(new Date());
       this.updated.set(undefined);
       return res;
@@ -223,15 +246,21 @@ export class K8sNodeDetail {
   });
 
   constructor() {
-    const ms = this.settings.detailRefreshMs;
-    if (ms > 0) {
-      const timer = setInterval(() => {
+    const destroyRef = inject(DestroyRef);
+    onVisibleInterval(
+      this.settings.detailRefreshMs,
+      () => {
         if (!this.data.isLoading() && !this.busy()) {
           this.data.reload();
         }
-      }, ms);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+      },
+      { destroyRef },
+    );
+    destroyRef.onDestroy(() => {
+      this.destroyed = true;
+      this.dataSeq++;
+      this.actionSeq++;
+    });
   }
 
   protected reload(): void {
@@ -239,18 +268,24 @@ export class K8sNodeDetail {
   }
 
   protected async cordon(): Promise<void> {
-    await this.run(() => this.actions.cordon(this.clusterId(), this.nodeName()));
+    const clusterId = this.clusterId();
+    const nodeName = this.nodeName();
+    await this.run(clusterId, nodeName, () => this.actions.cordon(clusterId, nodeName));
   }
 
   protected async uncordon(): Promise<void> {
-    await this.run(() => this.actions.uncordon(this.clusterId(), this.nodeName()));
+    const clusterId = this.clusterId();
+    const nodeName = this.nodeName();
+    await this.run(clusterId, nodeName, () => this.actions.uncordon(clusterId, nodeName));
   }
 
   protected async drain(): Promise<void> {
+    const clusterId = this.clusterId();
+    const nodeName = this.nodeName();
     const pods = this.data.hasValue() ? this.data.value().pods : [];
-    await this.run(async () => {
-      await this.actions.drain(this.clusterId(), this.nodeName(), drainImpact(pods));
-      return undefined;
+    await this.run(clusterId, nodeName, async () => {
+      const jobId = await this.actions.drain(clusterId, nodeName, drainImpact(pods));
+      return jobId ? undefined : false;
     });
   }
 
@@ -259,11 +294,14 @@ export class K8sNodeDetail {
     if (!n) {
       return;
     }
+    const clusterId = this.clusterId();
+    const nodeName = this.nodeName();
+    const key = `${clusterId}:${nodeName}`;
     const ref = this.dialog.open<LabelsDialogResult, LabelsDialogData>(LabelsDialog, {
-      data: { clusterId: this.clusterId(), nodeName: n.name, labels: n.labels },
+      data: { clusterId, nodeName: n.name, labels: n.labels },
     });
     const node = await firstValueFrom(ref.closed, { defaultValue: undefined });
-    if (node) {
+    if (node && !this.destroyed && this.nodeKey() === key) {
       this.updated.set(node);
     }
   }
@@ -273,21 +311,30 @@ export class K8sNodeDetail {
     if (!n) {
       return;
     }
+    const clusterId = this.clusterId();
+    const nodeName = this.nodeName();
+    const key = `${clusterId}:${nodeName}`;
     const ref = this.dialog.open<TaintsDialogResult, TaintsDialogData>(TaintsDialog, {
-      data: { clusterId: this.clusterId(), nodeName: n.name, taints: n.taints },
+      data: { clusterId, nodeName: n.name, taints: n.taints },
     });
     const node = await firstValueFrom(ref.closed, { defaultValue: undefined });
-    if (node) {
+    if (node && !this.destroyed && this.nodeKey() === key) {
       this.updated.set(node);
     }
   }
 
   /** Runs an action; an updated node is shown at once, then the detail reloads. */
-  private async run(action: () => Promise<K8sNodeItem | undefined | false>): Promise<void> {
+  private async run(
+    clusterId: string,
+    nodeName: string,
+    action: () => Promise<K8sNodeItem | undefined | false>,
+  ): Promise<void> {
+    const key = `${clusterId}:${nodeName}`;
+    const seq = ++this.actionSeq;
     this.busy.set(true);
     try {
       const result = await action();
-      if (result === false) {
+      if (this.destroyed || this.nodeKey() !== key || seq !== this.actionSeq || result === false) {
         return;
       }
       if (result) {
@@ -295,7 +342,9 @@ export class K8sNodeDetail {
       }
       this.data.reload();
     } finally {
-      this.busy.set(false);
+      if (!this.destroyed && this.nodeKey() === key && seq === this.actionSeq) {
+        this.busy.set(false);
+      }
     }
   }
 }

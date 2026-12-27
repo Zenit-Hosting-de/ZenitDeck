@@ -1,6 +1,9 @@
 import { PlaybookRunStatus, PlaybookStepStatus } from '../../../gen/zenitdeck/api/v1/playbooks_pb';
+import { isSafePattern } from '../../core/validation/safe-regex';
 import type { BadgeView } from '../rollouts/rollout-view';
 import { TEXTE } from '../../i18n/texte';
+
+export { isSafePattern };
 
 /**
  * Client side view of a playbook definition (the JSON of
@@ -331,6 +334,9 @@ export function initialParamValues(params: readonly ParamDef[]): ParamValues {
 const E = TEXTE.playbooks.wizard.fehler;
 
 function fullMatch(pattern: string, s: string): boolean {
+  if (!isSafePattern(pattern)) {
+    return true; // the panel validates with RE2
+  }
   try {
     return new RegExp(`^(?:${pattern})$`, 'u').test(s);
   } catch {

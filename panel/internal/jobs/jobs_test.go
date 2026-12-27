@@ -7,11 +7,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 func TestConfigValidate(t *testing.T) {
@@ -39,6 +43,8 @@ func TestConfigValidate(t *testing.T) {
 		{"metrics query timeout too long", func(c *Config) { c.MetricsQueryTimeout.Duration = time.Hour }, "metrics_query_timeout"},
 		{"channel upper", func(c *Config) { c.NotifyChannel = "Jobs" }, "notify_channel"},
 		{"instance id", func(c *Config) { c.InstanceID = strings.Repeat("x", 200) }, "instance_id"},
+		{"instance id nul", func(c *Config) { c.InstanceID = "node\x001" }, "instance_id"},
+		{"instance id invalid utf8", func(c *Config) { c.InstanceID = "node\xff1" }, "instance_id"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -169,12 +175,19 @@ func TestSanitizeTruncate(t *testing.T) {
 		{"hello", 10, "hello"},
 		{"a\x1b[31mred\x1b[0m", 100, "a[31mred[0m"},
 		{"tab\there\r\n", 100, "tab here"},
+		{"a\x00b\xffc", 100, "ab" + textutil.Replacement + "c"},
 		{"äöü", 3, "ä…"},
 		{"abcdef", 3, "abc…"},
+		{"abcdef", 0, ""},
+		{"abcdef", -5, ""},
 	}
 	for _, tt := range tests {
-		if got := truncateUTF8(sanitize(tt.in), tt.n); got != tt.want {
+		got := truncateUTF8(sanitize(tt.in), tt.n)
+		if got != tt.want {
 			t.Errorf("sanitize+truncate(%q, %d) = %q, want %q", tt.in, tt.n, got, tt.want)
+		}
+		if !textutil.IsClean(got) {
+			t.Errorf("sanitize+truncate(%q, %d) produced unclean string %q", tt.in, tt.n, got)
 		}
 	}
 }
@@ -211,5 +224,157 @@ func TestStateFinal(t *testing.T) {
 		if s.Final() != want {
 			t.Errorf("%s.Final() = %v", s, !want)
 		}
+	}
+}
+
+func TestBackoffOverflow(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.RetryBackoffBase.Duration = math.MaxInt64 / 3
+	cfg.RetryBackoffMax.Duration = math.MaxInt64
+	e, err := New(nil, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		if d := e.backoff(10); d <= 0 {
+			t.Fatalf("backoff overflowed to %v", d)
+		}
+	}
+}
+
+func TestNewAutoInstanceIDClean(t *testing.T) {
+	e, err := New(nil, DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := e.InstanceID(); id == "" || len(id) > 128 || !textutil.IsClean(id) {
+		t.Fatalf("unexpected instance id %q", id)
+	}
+}
+
+func TestJSONNULAndMarshalResult(t *testing.T) {
+	if containsJSONNUL([]byte(`{"msg":"ok"}`)) {
+		t.Fatal("clean JSON falsely flagged")
+	}
+	if containsJSONNUL([]byte(`{"msg":"literal \\u0000"}`)) {
+		t.Fatal("escaped backslash literal \\u0000 falsely flagged")
+	}
+	if !containsJSONNUL([]byte(`{"msg":"a\u0000b"}`)) {
+		t.Fatal("NUL value not detected")
+	}
+	if !containsJSONNUL([]byte(`{"k\u0000":1}`)) {
+		t.Fatal("NUL key not detected")
+	}
+	if !containsJSONNUL([]byte(`{"nested":[{"x":"\u0000"}]}`)) {
+		t.Fatal("nested NUL not detected")
+	}
+
+	cleaned := cleanJSONNUL([]byte(`{"k\u0000":"a\u0000b","lit":"\\u0000","big":9007199254740993}`))
+	want := `{"big":9007199254740993,"k":"ab","lit":"\\u0000"}`
+	if string(cleaned) != want {
+		t.Fatalf("cleanJSONNUL = %s, want %s", cleaned, want)
+	}
+	escapedOnly := []byte(`{"lit":"\\u0000"}`)
+	if got := cleanJSONNUL(escapedOnly); string(got) != string(escapedOnly) {
+		t.Fatalf("escaped literal changed: %s", got)
+	}
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	e, err := New(nil, DefaultConfig(), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e.marshalResult(log, json.RawMessage(`{bad`)); got != nil {
+		t.Fatalf("invalid RawMessage result = %q, want nil", got)
+	}
+	if got := e.marshalResult(log, map[string]string{"x": "a\x00b"}); string(got) != `{"x":"ab"}` {
+		t.Fatalf("sanitized result = %s, want {\"x\":\"ab\"}", got)
+	}
+}
+
+func TestEnqueueAndCancelQueuedRejectUnclean(t *testing.T) {
+	e, err := New(nil, DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Register("test.clean", func(context.Context, *Job) (any, error) { return nil, nil }, KindOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name    string
+		payload any
+		opts    EnqueueOptions
+	}{
+		{"dedupe nul", nil, EnqueueOptions{DedupeKey: "k\x00"}},
+		{"target kind invalid utf8", nil, EnqueueOptions{TargetKind: "srv\xff"}},
+		{"target id nul", nil, EnqueueOptions{TargetID: "id\x00"}},
+		{"created by invalid utf8", nil, EnqueueOptions{CreatedBy: "bob\xff"}},
+		{"payload nul", map[string]string{"x": "a\x00b"}, EnqueueOptions{}},
+		{"raw payload nul", json.RawMessage(`{"x":"\u0000"}`), EnqueueOptions{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := e.Enqueue(context.Background(), nil, "test.clean", tc.payload, tc.opts); !errors.Is(err, ErrInvalidOptions) {
+				t.Fatalf("Enqueue err = %v, want ErrInvalidOptions", err)
+			}
+		})
+	}
+	if _, err := e.CancelQueuedForTarget(context.Background(), nil, "srv\x00", "1", "alice", "gone"); !errors.Is(err, ErrInvalidOptions) {
+		t.Fatalf("CancelQueuedForTarget unclean targetKind err = %v, want ErrInvalidOptions", err)
+	}
+	if _, err := e.CancelQueuedForTarget(context.Background(), nil, "srv", "1\xff", "alice", "gone"); !errors.Is(err, ErrInvalidOptions) {
+		t.Fatalf("CancelQueuedForTarget unclean targetID err = %v, want ErrInvalidOptions", err)
+	}
+}
+
+func TestRecoveryLoopAndHeartbeatCancel(t *testing.T) {
+	e, err := New(nil, DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	// nil pool proves recoveryLoop returns immediately without querying.
+	e.recoveryLoop(ctx)
+
+	done := make(chan struct{})
+	hbCtx, hbCancel := context.WithCancel(context.Background())
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		e.heartbeat(hbCtx, uuid.New(), func(error) {}, done)
+	}()
+	close(done)
+	hbCancel()
+	select {
+	case <-exited:
+	case <-time.After(time.Second):
+		t.Fatal("heartbeat did not exit promptly after done closed")
+	}
+}
+
+func TestHubConcurrent(t *testing.T) {
+	h := newHub()
+	id := uuid.New()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 100 {
+				ch, unsub := h.subscribe(id)
+				h.publish(id)
+				select {
+				case <-ch:
+				default:
+				}
+				unsub()
+				unsub() // idempotent
+			}
+		}()
+	}
+	wg.Wait()
+	if h.count(id) != 0 {
+		t.Fatalf("subscriptions leaked: %d", h.count(id))
 	}
 }

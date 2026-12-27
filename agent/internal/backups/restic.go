@@ -152,27 +152,59 @@ func parseSummary(out []byte) (resticSummary, error) {
 	return sum, nil
 }
 
-// summaryWriter keeps only "summary" lines of the JSON progress output.
+const (
+	maxSummaryLineBytes = 1 << 20
+	maxSummaryKeepBytes = 1 << 20
+)
+
+// summaryWriter keeps only "summary" lines of the JSON progress output, with
+// bounded line and retained buffers.
 type summaryWriter struct {
-	buf  bytes.Buffer
-	keep bytes.Buffer
+	buf      bytes.Buffer
+	keep     bytes.Buffer
+	dropLine bool
 }
 
 func (w *summaryWriter) Write(p []byte) (int, error) {
-	w.buf.Write(p)
-	for {
-		i := bytes.IndexByte(w.buf.Bytes(), '\n')
-		if i < 0 {
-			if w.buf.Len() > 1<<20 {
-				w.buf.Reset()
+	total := len(p)
+	for len(p) > 0 {
+		nl := bytes.IndexByte(p, '\n')
+		if w.dropLine {
+			if nl < 0 {
+				return total, nil
 			}
-			return len(p), nil
+			w.dropLine = false
+			p = p[nl+1:]
+			continue
 		}
-		line := w.buf.Next(i + 1)
-		if bytes.Contains(line, []byte(`"summary"`)) {
-			w.keep.Write(line)
+		chunk := p
+		hasNL := nl >= 0
+		if hasNL {
+			chunk = p[:nl+1]
+			p = p[nl+1:]
+		} else {
+			p = nil
+		}
+		if w.buf.Len()+len(chunk) > maxSummaryLineBytes {
+			w.buf.Reset()
+			if !hasNL {
+				w.dropLine = true
+			}
+			continue
+		}
+		w.buf.Write(chunk)
+		if hasNL {
+			line := w.buf.Bytes()
+			if bytes.Contains(line, []byte(`"summary"`)) && len(line) <= maxSummaryKeepBytes {
+				if w.keep.Len()+len(line) > maxSummaryKeepBytes {
+					w.keep.Reset()
+				}
+				w.keep.Write(line)
+			}
+			w.buf.Reset()
 		}
 	}
+	return total, nil
 }
 
 func (e *resticEngine) Run(ctx context.Context, r *agentv1.RunBackup, progress ProgressFunc) (*agentv1.BackupRunResult, error) {
@@ -187,7 +219,7 @@ func (e *resticEngine) Run(ctx context.Context, r *agentv1.RunBackup, progress P
 		if len(created) > 0 {
 			cctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
-			_ = e.cmd(cctx, append([]string{"forget"}, created...), nil, nil)
+			_ = e.cmd(cctx, append([]string{"forget", "--"}, created...), nil, nil)
 		}
 		return nil, err
 	}
@@ -200,12 +232,15 @@ func (e *resticEngine) Run(ctx context.Context, r *agentv1.RunBackup, progress P
 		switch v := src.GetSource().(type) {
 		case *agentv1.BackupSource_Directory:
 			d := v.Directory
-			resolved, err := resolveUnder(d.GetPath(), e.s.cfg.AllowedRoots)
+			resolved, err := resolveUnderDenied(d.GetPath(), e.s.cfg.AllowedRoots, e.s.cfg.deniedPaths())
 			if err != nil {
 				return fail(fmt.Errorf("source %s: %w", src.GetLabel(), err))
 			}
 			args = append([]string{"backup", "--json", "--host", host}, e.tags(r.GetSnapshotId(), src.GetLabel(), d.GetPath())...)
 			if len(d.GetInclude()) == 0 {
+				for _, x := range deniedExcludePatterns(e.s.cfg.deniedPaths()) {
+					args = append(args, "--exclude", x)
+				}
 				for _, x := range d.GetExclude() {
 					args = append(args, "--exclude", x)
 				}
@@ -263,7 +298,9 @@ func (e *resticEngine) Run(ctx context.Context, r *agentv1.RunBackup, progress P
 		if err != nil {
 			return fail(fmt.Errorf("source %s: %w", src.GetLabel(), err))
 		}
-		created = append(created, sum.SnapshotID)
+		if resticIDRe.MatchString(sum.SnapshotID) {
+			created = append(created, sum.SnapshotID)
+		}
 		res.Files += sum.Files
 		res.Bytes += sum.Bytes
 		res.StoredBytes += sum.DataAdded
@@ -286,9 +323,16 @@ func (e *resticEngine) fileList(ctx context.Context, root string, include, exclu
 	}
 	w := bufio.NewWriter(f)
 	count := 0
+	expandedDenied := expandDeniedPaths(e.s.cfg.deniedPaths())
 	werr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if isDeniedPath(p, expandedDenied) {
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		if err != nil {
 			if d != nil && d.IsDir() && p != root {
@@ -382,6 +426,9 @@ func (e *resticEngine) snapshots(ctx context.Context) ([]zdSnapshot, error) {
 	}
 	groups := map[string]*zdSnapshot{}
 	for _, s := range list {
+		if !resticIDRe.MatchString(s.ID) {
+			continue
+		}
 		id := s.tag("zd-snap:")
 		if !uuidRe.MatchString(id) {
 			continue
@@ -474,25 +521,45 @@ func (e *resticEngine) Restore(ctx context.Context, r *agentv1.RestoreBackup, pr
 		if err != nil {
 			return nil, err
 		}
-		root, resolved, err := prepareTarget(r.GetTargetPath(), e.s.cfg.RestoreRoots, r.GetOverwrite())
+		root, resolved, err := prepareTargetWithDenied(r.GetTargetPath(), e.s.cfg.RestoreRoots, e.s.cfg.deniedPaths(), r.GetOverwrite())
 		if err != nil {
 			return nil, err
 		}
-		root.Close()
+		defer root.Close()
 		for _, p := range dirs {
 			label := p.tag("zd-src:")
+			if !resticIDRe.MatchString(p.ID) {
+				return nil, fmt.Errorf("restore %s: invalid snapshot id", label)
+			}
 			progress("restore "+label, 0)
 			target := resolved
+			useRoot := root
 			if len(dirs) > 1 {
-				target = filepath.Join(resolved, safeLabel(label))
-				if err := os.Mkdir(target, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+				name := safeLabel(label)
+				sr, err := subRoot(root, label, true)
+				if err != nil {
 					return nil, err
 				}
+				target = filepath.Join(resolved, name)
+				useRoot = sr
 			}
-			if err := e.cmd(ctx, []string{"restore", p.ID + ":" + p.tag("zd-path:"), "--target", target}, nil, nil); err != nil {
+			if err := verifyDirIdentity(target, useRoot); err != nil {
+				if useRoot != root {
+					useRoot.Close()
+				}
 				return nil, fmt.Errorf("restore %s: %w", label, err)
 			}
-			files, bytes := countTree(target)
+			err := e.cmd(ctx, []string{"restore", "--target", target, "--", p.ID + ":" + p.tag("zd-path:")}, nil, nil)
+			if err != nil {
+				if useRoot != root {
+					useRoot.Close()
+				}
+				return nil, fmt.Errorf("restore %s: %w", label, err)
+			}
+			files, bytes := countRootTree(useRoot)
+			if useRoot != root {
+				useRoot.Close()
+			}
 			res.Files += files
 			res.Bytes += bytes
 		}
@@ -525,7 +592,13 @@ func (e *resticEngine) loadDB(ctx context.Context, p resticSnapshot, conn *agent
 	pr, pw := io.Pipe()
 	errc := make(chan error, 1)
 	go func() {
-		err := e.cmd(ctx, []string{"dump", p.ID, "/" + strings.TrimPrefix(firstPath(p), "/")}, nil, pw)
+		if !resticIDRe.MatchString(p.ID) {
+			err := errors.New("invalid restic snapshot id")
+			pw.CloseWithError(err)
+			errc <- err
+			return
+		}
+		err := e.cmd(ctx, []string{"dump", "--", p.ID, "/" + strings.TrimPrefix(firstPath(p), "/")}, nil, pw)
 		pw.CloseWithError(err)
 		errc <- err
 	}()
@@ -575,6 +648,37 @@ func resticDBPart(s zdSnapshot, label string) (resticSnapshot, error) {
 		}
 	}
 	return resticSnapshot{}, fmt.Errorf("snapshot has no database source %q", label)
+}
+
+func verifyDirIdentity(path string, root *os.Root) error {
+	lfi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !lfi.IsDir() || lfi.Mode()&os.ModeSymlink != 0 {
+		return invalidf("restore target %q is not a directory", path)
+	}
+	rfi, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(lfi, rfi) {
+		return invalidf("restore target %q changed before restore", path)
+	}
+	return nil
+}
+
+func countRootTree(root *os.Root) (files, bytes uint64) {
+	_ = fs.WalkDir(root.FS(), ".", func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			files++
+			if fi, err := d.Info(); err == nil {
+				bytes += uint64(fi.Size())
+			}
+		}
+		return nil
+	})
+	return
 }
 
 func countTree(dir string) (files, bytes uint64) {
@@ -630,8 +734,13 @@ func (e *resticEngine) RestoreTest(ctx context.Context, r *agentv1.BackupRestore
 		progress("verify "+label, uint32(i*100/len(snap.Parts)))
 		c := &agentv1.BackupCheck{Label: label}
 		if dir := p.tag("zd-path:"); dir != "" {
+			if !resticIDRe.MatchString(p.ID) {
+				c.Message = "invalid restic snapshot id"
+				add(c)
+				continue
+			}
 			target := filepath.Join(tmp, fmt.Sprint(i))
-			if err := e.cmd(ctx, []string{"restore", p.ID + ":" + dir, "--target", target, "--verify"}, nil, nil); err != nil {
+			if err := e.cmd(ctx, []string{"restore", "--target", target, "--verify", "--", p.ID + ":" + dir}, nil, nil); err != nil {
 				c.Message = err.Error()
 			} else {
 				c.Files, c.Bytes = countTree(target)
@@ -643,8 +752,13 @@ func (e *resticEngine) RestoreTest(ctx context.Context, r *agentv1.BackupRestore
 		conn := conns[label]
 		c.Files = 1
 		if conn == nil {
+			if !resticIDRe.MatchString(p.ID) {
+				c.Message = "invalid restic snapshot id"
+				add(c)
+				continue
+			}
 			cw := &countWriter{}
-			if err := e.cmd(ctx, []string{"dump", p.ID, firstPath(p)}, nil, cw); err != nil {
+			if err := e.cmd(ctx, []string{"dump", "--", p.ID, firstPath(p)}, nil, cw); err != nil {
 				c.Message = err.Error()
 			} else {
 				c.Ok, c.Bytes, c.Message = true, cw.n, "dump read and verified by restic (no test database configured)"

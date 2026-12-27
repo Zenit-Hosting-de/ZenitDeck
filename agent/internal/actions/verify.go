@@ -86,20 +86,29 @@ type Verifier struct {
 // On rejection the envelope may still be returned (if it could be decoded)
 // so the caller can reference the action_id in the ActionAck.
 func (v *Verifier) Verify(sa *agentv1.SignedAction) (*Accepted, *agentv1.ActionEnvelope, error) {
+	if v == nil {
+		return nil, nil, reject(ReasonMalformed, errors.New("verifier not configured"))
+	}
 	now := time.Now
 	if v.Now != nil {
 		now = v.Now
 	}
 	skew := v.Skew
-	if skew == 0 {
+	if skew <= 0 {
 		skew = DefaultSkew
 	}
 	maxLife := v.MaxLifetime
-	if maxLife == 0 {
+	if maxLife <= 0 {
 		maxLife = DefaultMaxLifetime
 	}
 
 	// 1. Signature.
+	if v.Keys == nil {
+		return nil, nil, reject(ReasonUnknownKey, errors.New("signing key verifier not configured"))
+	}
+	if sa == nil {
+		return nil, nil, reject(ReasonMalformed, errors.New("missing signed action"))
+	}
 	env, err := v.Keys.Verify(sa)
 	switch {
 	case errors.Is(err, security.ErrUnknownKey):
@@ -114,13 +123,19 @@ func (v *Verifier) Verify(sa *agentv1.SignedAction) (*Accepted, *agentv1.ActionE
 	}
 
 	// 2. Target agent.
-	if env.GetAgentId() != v.AgentID {
+	if v.AgentID == "" || env.GetAgentId() != v.AgentID {
 		return nil, env, reject(ReasonWrongAgent, fmt.Errorf("got %q", env.GetAgentId()))
 	}
 
 	// 3. Time window.
 	if env.GetIssuedAt() == nil || env.GetExpiresAt() == nil {
 		return nil, env, reject(ReasonMalformed, errors.New("missing issued_at/expires_at"))
+	}
+	if err := env.GetIssuedAt().CheckValid(); err != nil {
+		return nil, env, reject(ReasonMalformed, fmt.Errorf("invalid issued_at: %w", err))
+	}
+	if err := env.GetExpiresAt().CheckValid(); err != nil {
+		return nil, env, reject(ReasonMalformed, fmt.Errorf("invalid expires_at: %w", err))
 	}
 	issued := env.GetIssuedAt().AsTime()
 	expires := env.GetExpiresAt().AsTime()
@@ -139,6 +154,9 @@ func (v *Verifier) Verify(sa *agentv1.SignedAction) (*Accepted, *agentv1.ActionE
 	if n := len(env.GetNonce()); n < MinNonceLen || n > MaxNonceLen {
 		return nil, env, reject(ReasonMalformed, fmt.Errorf("nonce length %d", n))
 	}
+	if v.Nonces == nil {
+		return nil, env, reject(ReasonNonceStore, errors.New("nonce cache not configured"))
+	}
 	if err := v.Nonces.Use(env.GetNonce(), expires.Add(skew), t); err != nil {
 		if errors.Is(err, nonce.ErrReplay) {
 			return nil, env, reject(ReasonReplay, nil)
@@ -149,16 +167,38 @@ func (v *Verifier) Verify(sa *agentv1.SignedAction) (*Accepted, *agentv1.ActionE
 	// 5. Local policy (unknown actions are rejected here as well).
 	kind := Kind(env)
 	h, ok := v.Dispatcher.Lookup(kind)
-	if !ok {
+	if !ok || h == nil {
 		return nil, env, reject(ReasonUnsupported, fmt.Errorf("%q", kind))
 	}
-	if !v.Policy.Allows(h.Capability()) {
-		return nil, env, reject(ReasonPolicy, fmt.Errorf("capability %q disabled", h.Capability()))
+	capName, err := actionCapability(h)
+	if err != nil {
+		return nil, env, reject(ReasonUnsupported, err)
+	}
+	if !v.Policy.Allows(capName) {
+		return nil, env, reject(ReasonPolicy, fmt.Errorf("capability %q disabled", capName))
 	}
 
 	// 6. Parameters.
-	if err := h.Validate(env); err != nil {
+	if err := validateAction(h, env); err != nil {
 		return nil, env, reject(ReasonInvalidParam, err)
 	}
 	return &Accepted{Envelope: env, Kind: kind, Handler: h}, env, nil
+}
+
+func actionCapability(h Handler) (capName config.Capability, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("handler capability panicked (%T)", r)
+		}
+	}()
+	return h.Capability(), nil
+}
+
+func validateAction(h Handler, env *agentv1.ActionEnvelope) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("validation panicked (%T)", r)
+		}
+	}()
+	return h.Validate(env)
 }

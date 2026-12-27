@@ -178,7 +178,7 @@ func (s *Service) PveStatus(ctx context.Context) (*agentv1.PveClusterStatus, err
 		if notClustered(res) {
 			return &agentv1.PveClusterStatus{Clustered: false}, nil
 		}
-		return nil, fmt.Errorf("pvecm status exited with code %d: %s", res.ExitCode, lastLine(res))
+		return nil, fmt.Errorf("pvecm status exited with code %d: %s", res.ExitCode, lastLineRedacted(res, nil))
 	}
 	st, err := ParsePvecmStatus(string(res.Stdout))
 	if err != nil {
@@ -217,6 +217,11 @@ func (s *Service) requireNotClustered(ctx context.Context) error {
 
 // PveCreate creates a cluster on this node.
 func (s *Service) PveCreate(ctx context.Context, op *agentv1.PveCreate) (*agentv1.ClusterToolCommandResult, error) {
+	unlock, err := acquire(ctx, s.pveMu)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if err := s.requireNotClustered(ctx); err != nil {
 		return nil, err
 	}
@@ -228,7 +233,7 @@ func (s *Service) PveCreate(ctx context.Context, op *agentv1.PveCreate) (*agentv
 	if err != nil {
 		return nil, err
 	}
-	return cmdResult("pvecm", "create", res), nil
+	return s.cmdResult("pvecm", "create", res), nil
 }
 
 // PveJoinArgs returns the pvecm arguments and stdin of a join. The password
@@ -247,24 +252,42 @@ func PveJoinArgs(op *agentv1.PveJoin) ([]string, []byte) {
 	return args, []byte(op.GetPassword() + "\n")
 }
 
+func pveJoinSecrets(op *agentv1.PveJoin) []string {
+	if p := op.GetPassword(); p != "" {
+		return []string{p}
+	}
+	return nil
+}
+
 // PveJoin joins this node to an existing cluster.
 func (s *Service) PveJoin(ctx context.Context, op *agentv1.PveJoin) (*agentv1.ClusterToolCommandResult, error) {
-	if err := s.requireNotClustered(ctx); err != nil {
+	unlock, err := acquire(ctx, s.pveMu)
+	if err != nil {
 		return nil, err
+	}
+	defer unlock()
+	secrets := pveJoinSecrets(op)
+	if err := s.requireNotClustered(ctx); err != nil {
+		return nil, redactErr(err, secrets)
 	}
 	args, stdin := PveJoinArgs(op)
 	c := s.pvecm(args...)
 	c.Stdin = stdin
-	res, err := s.runOK(ctx, s.joinTimeout(), c)
+	res, err := s.runOKWithSecrets(ctx, s.joinTimeout(), c, secrets)
 	if err != nil {
-		return nil, err
+		return nil, redactErr(err, secrets)
 	}
-	return cmdResult("pvecm", "join", res), nil
+	return s.cmdResultWithSecrets("pvecm", "join", res, secrets), nil
 }
 
 // PveDelNode removes a node from the cluster. It refuses without quorum, for
 // the local node and for nodes that are still online.
 func (s *Service) PveDelNode(ctx context.Context, op *agentv1.PveDelNode) (*agentv1.ClusterToolCommandResult, error) {
+	unlock, err := acquire(ctx, s.pveMu)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	st, err := s.PveStatus(ctx)
 	if err != nil {
 		return nil, err
@@ -276,7 +299,7 @@ func (s *Service) PveDelNode(ctx context.Context, op *agentv1.PveDelNode) (*agen
 	if err != nil {
 		return nil, err
 	}
-	return cmdResult("pvecm", "delnode", res), nil
+	return s.cmdResult("pvecm", "delnode", res), nil
 }
 
 // CheckDelNode checks the quorum preconditions of removing node.
@@ -303,8 +326,4 @@ func CheckDelNode(st *agentv1.PveClusterStatus, node string) error {
 		return fmt.Errorf("node %q not found (node names unavailable: %s)", node, st.GetWarnings()[0])
 	}
 	return fmt.Errorf("node %q is not a member of the cluster", node)
-}
-
-func cmdResult(tool, op string, r RunResult) *agentv1.ClusterToolCommandResult {
-	return &agentv1.ClusterToolCommandResult{Tool: tool, Operation: op, Output: combined(r), Truncated: r.Truncated}
 }

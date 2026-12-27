@@ -9,9 +9,11 @@
     }
 
     @if (error()) {
-      <z-alert status="danger" icon="error" [title]="T.fehlerTitel">{{ error() }}</z-alert>
-    } @else if (grund() === REASON_EXPIRED) {
-      <z-alert status="info" icon="info" [title]="APP.sitzungAbgelaufen" />
+      <z-alert status="danger" icon="error" role="alert" [title]="T.fehlerTitel">{{
+        error()
+      }}</z-alert>
+    } @else if (grund() === REASON_EXPIRED && step() === 'credentials') {
+      <z-alert status="info" icon="info" role="status" [title]="APP.sitzungAbgelaufen" />
     }
 
     <z-panel>
@@ -23,10 +25,12 @@
             [error]="fieldError(credentialsForm.username())"
           >
             <input
+              #usernameInput
               zInput
               id="login-username"
               autocomplete="username"
               autocapitalize="none"
+              autocorrect="off"
               spellcheck="false"
               [formField]="credentialsForm.username"
             />
@@ -37,6 +41,7 @@
             [error]="fieldError(credentialsForm.password())"
           >
             <input
+              #passwordInput
               zInput
               id="login-password"
               type="password"
@@ -52,11 +57,16 @@
         <form class="z-stack" novalidate (submit)="submitTotp($event)">
           <z-field [label]="T.totpCode" for="login-totp" [error]="fieldError(totpForm.code())">
             <input
+              #totpInput
               zInput
               mono
               id="login-totp"
+              type="text"
               inputmode="numeric"
               autocomplete="one-time-code"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
               [formField]="totpForm.code"
             />
           </z-field>

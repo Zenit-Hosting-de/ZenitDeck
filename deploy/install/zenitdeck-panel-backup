@@ -110,6 +110,14 @@ ts=$(date -u +%Y%m%dT%H%M%SZ)
 target="$dest/$ts"
 install -d -m 0700 "$dest"
 mkdir -m 0700 "$target"
+backup_done=0
+# shellcheck disable=SC2329 # invoked by the EXIT trap
+cleanup() {
+	local rc=$?
+	[ "$backup_done" -eq 1 ] || rm -rf -- "$target" || true
+	return "$rc"
+}
+trap cleanup EXIT
 fail() {
 	rm -rf -- "$target"
 	die "$*"
@@ -118,8 +126,8 @@ fail() {
 pgrun "$db_pw" pg_dump --format=custom --compress=6 --no-password --file="$target/panel.dump" --dbname="$db_url" ||
 	fail "pg_dump failed"
 
-tar -C "$(dirname "$conf_dir")" --exclude="$(basename "$conf_dir")/master.key" --exclude='*.key.new' \
-	-czf "$target/config.tar.gz" "$(basename "$conf_dir")" || fail "config archive failed"
+tar -C "$(dirname -- "$conf_dir")" --exclude="$(basename -- "$conf_dir")/master.key" --exclude='*.key.new' \
+	-czf "$target/config.tar.gz" "$(basename -- "$conf_dir")" || fail "config archive failed"
 
 if [ "$with_releases" -eq 1 ]; then
 	rel=$(sed -n 's/^ *"releases_dir": *"\([^"]*\)".*/\1/p' "$conf_dir/panel.json" | head -n 1)
@@ -139,7 +147,8 @@ fi
 		fail "could not read database metadata"
 } >"$target/meta.txt"
 
-(cd "$target" && sha256sum -- * >SHA256SUMS)
+(cd -- "$target" && sha256sum -- * >SHA256SUMS)
+backup_done=1
 printf 'backup written to %s\n' "$target"
 
 # Keep the newest $keep backups (directories named by timestamp only).

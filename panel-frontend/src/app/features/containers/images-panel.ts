@@ -1,4 +1,12 @@
-import { Component, computed, inject, input, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  input,
+  resource,
+  signal,
+} from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
@@ -35,6 +43,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-container-images',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ZAlert,
     ZAlertAction,

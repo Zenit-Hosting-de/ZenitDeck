@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
@@ -368,10 +369,35 @@ func TestSudoersDirChecks(t *testing.T) {
 	root := newTestRoot(t)
 	m, _ := newTestManager(t, root, nil)
 	dir := filepath.Join(root, "etc/sudoers.d")
+	set := ua(&agentv1.UserAction_SetSudo{Name: "alice", Level: agentv1.SudoLevel_SUDO_LEVEL_FULL})
+
+	// Non-root owner must be rejected.
+	if os.Geteuid() != 0 {
+		plain, err := New(m.cfg, Options{Root: root, Runner: &fakeRunner{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := plain.DoUserAction(context.Background(), set); err == nil || !strings.Contains(err.Error(), "owned by uid") {
+			t.Fatalf("non-root sudoers dir err = %v, want owned by uid error", err)
+		}
+	}
+	m.sudoersStat = func(string) (unix.Stat_t, error) {
+		return unix.Stat_t{Mode: unix.S_IFDIR | 0o750, Uid: 4242}, nil
+	}
+	if _, err := m.DoUserAction(context.Background(), set); err == nil || !strings.Contains(err.Error(), "owned by uid 4242") {
+		t.Fatalf("uid 4242 sudoers dir err = %v, want owned by uid 4242", err)
+	}
+	m.sudoersStat = func(path string) (unix.Stat_t, error) {
+		st, err := lstatSudoers(path)
+		if err == nil && st.Uid == uint32(os.Geteuid()) {
+			st.Uid = 0
+		}
+		return st, err
+	}
+
 	if err := os.Chmod(dir, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	set := ua(&agentv1.UserAction_SetSudo{Name: "alice", Level: agentv1.SudoLevel_SUDO_LEVEL_FULL})
 	if _, err := m.DoUserAction(context.Background(), set); err == nil {
 		t.Fatal("world writable sudoers dir accepted")
 	}
@@ -383,6 +409,26 @@ func TestSudoersDirChecks(t *testing.T) {
 	}
 	if _, err := m.DoUserAction(context.Background(), set); err == nil {
 		t.Fatal("symlinked sudoers dir accepted")
+	}
+}
+
+func TestDefaultDenyMemberGroupsEnforced(t *testing.T) {
+	root := newTestRoot(t)
+	var groupLines strings.Builder
+	fmt.Fprintf(&groupLines, "root:x:0:\nalice:x:%d:\n", testGID())
+	for i, g := range []string{"sudo", "wheel", "admin", "docker", "lxd", "kvm", "adm", "shadow", "disk", "libvirt"} {
+		fmt.Fprintf(&groupLines, "%s:x:%d:\n", g, 100+i)
+	}
+	writeFile(t, filepath.Join(root, "etc/group"), groupLines.String(), 0o644)
+	m, fr := newTestManager(t, root, nil)
+	for _, g := range DefaultConfig().DenyMemberGroups {
+		err := m.ValidateUserAction(ua(&agentv1.UserAction_ModifyUser{Name: "alice", AddGroups: []string{g}}))
+		if !errors.Is(err, ErrProtected) {
+			t.Fatalf("group %q err = %v, want ErrProtected", g, err)
+		}
+	}
+	if len(fr.commands()) != 0 {
+		t.Fatalf("unexpected commands: %q", fr.commands())
 	}
 }
 

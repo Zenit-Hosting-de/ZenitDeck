@@ -38,13 +38,15 @@ type fakeNodes struct {
 
 func (f *fakeNodes) Config() nodes.Config { return nodes.DefaultConfig() }
 
-func (f *fakeNodes) ListNodes(context.Context, uuid.UUID) (nodes.List, error) {
+func (f *fakeNodes) ListNodesForUser(_ context.Context, _ uuid.UUID, a nodes.Actor) (nodes.List, error) {
+	f.lastActor = a
 	return nodes.List{Cluster: nodes.Cluster{ID: clusterID, Readonly: true}, Nodes: []nodes.NodeView{{Name: "n1", Ready: true,
 		Taints: []nodes.Taint{{Key: "node.kubernetes.io/unschedulable", Effect: "NoSchedule", Protected: true}},
 		Server: &nodes.LinkedServer{ServerID: userID, ServerName: "srv", HasMetrics: true, CPUPercent: 12}}}}, f.err
 }
 
-func (f *fakeNodes) GetNode(_ context.Context, _ uuid.UUID, name string) (nodes.Detail, error) {
+func (f *fakeNodes) GetNodeForUser(_ context.Context, _ uuid.UUID, a nodes.Actor, name string) (nodes.Detail, error) {
+	f.lastActor = a
 	return nodes.Detail{Node: nodes.NodeView{Name: name}, Pods: []nodes.PodView{{Namespace: "a", Name: "p", Restarts: 3}}}, f.err
 }
 
@@ -289,13 +291,28 @@ func TestReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantActor := nodes.Actor{Username: "alice", Role: "operator"}
 	n := l.Msg.GetNodes()[0]
-	if !l.Msg.GetReadonly() || n.GetName() != "n1" || !n.GetTaints()[0].GetProtected() || n.GetServer().GetCpuPercent() != 12 {
-		t.Fatalf("list = %+v", l.Msg)
+	if !l.Msg.GetReadonly() || n.GetName() != "n1" || !n.GetTaints()[0].GetProtected() || n.GetServer().GetCpuPercent() != 12 || fn.lastActor != wantActor {
+		t.Fatalf("list = %+v actor = %+v", l.Msg, fn.lastActor)
 	}
+	fn.lastActor = nodes.Actor{}
 	g, err := s.GetNode(ctx, connect.NewRequest(&apiv1.GetK8SNodeRequest{ClusterId: clusterID.String(), Name: "n1"}))
-	if err != nil || g.Msg.GetPods()[0].GetRestarts() != 3 {
-		t.Fatalf("get = %+v %v", g, err)
+	if err != nil || g.Msg.GetPods()[0].GetRestarts() != 3 || fn.lastActor != wantActor {
+		t.Fatalf("get = %+v actor = %+v err = %v", g, fn.lastActor, err)
+	}
+	fn.err = nodes.ErrForbidden
+	if _, err := s.ListNodes(ctx, connect.NewRequest(&apiv1.ListK8SNodesRequest{ClusterId: clusterID.String()})); code(err) != connect.CodePermissionDenied {
+		t.Fatalf("forbidden list code = %v", code(err))
+	}
+	if _, err := s.GetNode(ctx, connect.NewRequest(&apiv1.GetK8SNodeRequest{ClusterId: clusterID.String(), Name: "n1"})); code(err) != connect.CodePermissionDenied {
+		t.Fatalf("forbidden get code = %v", code(err))
+	}
+	if _, err := s.ListNodes(context.Background(), connect.NewRequest(&apiv1.ListK8SNodesRequest{ClusterId: clusterID.String()})); code(err) != connect.CodeUnauthenticated {
+		t.Fatalf("unauthenticated list code = %v", code(err))
+	}
+	if _, err := s.GetNode(context.Background(), connect.NewRequest(&apiv1.GetK8SNodeRequest{ClusterId: clusterID.String(), Name: "n1"})); code(err) != connect.CodeUnauthenticated {
+		t.Fatalf("unauthenticated get code = %v", code(err))
 	}
 	fn.err = nodes.ErrClusterNotFound
 	if _, err := s.ListNodes(ctx, connect.NewRequest(&apiv1.ListK8SNodesRequest{ClusterId: clusterID.String()})); code(err) != connect.CodeNotFound {

@@ -92,4 +92,58 @@ func TestUnavailable(t *testing.T) {
 			}
 		})
 	}
+	if _, err := Pods(context.Background(), fakeGetter{err: &StatusError{Code: 404}}, uuid.New()); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Pods 404 err = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestEdgeCasesAndConcurrency(t *testing.T) {
+	if _, err := (TunnelGetter{}).GetRaw(context.Background(), uuid.New(), NodesPath); err == nil {
+		t.Fatal("nil Factory must error")
+	}
+	// Overflowing, negative, and NUL-containing entries must be skipped.
+	nodesBody := `{"items":[
+		{"metadata":{"name":"neg-cpu"},"usage":{"cpu":"-1m","memory":"1Gi"}},
+		{"metadata":{"name":"neg-mem"},"usage":{"cpu":"1m","memory":"-1Gi"}},
+		{"metadata":{"name":"big-mem"},"usage":{"cpu":"1m","memory":"99999999999999999999999999"}},
+		{"metadata":{"name":"big-cpu"},"usage":{"cpu":"99999999999999999999","memory":"1Gi"}},
+		{"metadata":{"name":"bad\u0000name"},"usage":{"cpu":"1m","memory":"1Gi"}},
+		{"metadata":{"name":"ok"},"usage":{"cpu":"500m","memory":"2Gi"}}
+	]}`
+	nodes, err := ParseNodes([]byte(nodesBody))
+	if err != nil || len(nodes) != 1 || nodes["ok"].CPUCores != 0.5 || nodes["ok"].MemoryBytes != 2<<30 {
+		t.Fatalf("nodes = %+v, err = %v", nodes, err)
+	}
+	// Pod memory sum must saturate at MaxInt64 instead of wrapping negative; NUL names skipped.
+	podsBody := `{"items":[
+		{"metadata":{"name":"p","namespace":"ns"},"containers":[
+			{"name":"a","usage":{"cpu":"100m","memory":"5Ei"}},
+			{"name":"b","usage":{"cpu":"100m","memory":"5Ei"}}]},
+		{"metadata":{"name":"p\u0000x","namespace":"ns"},"containers":[{"name":"a","usage":{"cpu":"1m","memory":"1Mi"}}]},
+		{"metadata":{"name":"p","namespace":"ns\u0000x"},"containers":[{"name":"a","usage":{"cpu":"1m","memory":"1Mi"}}]}
+	]}`
+	pods, err := ParsePods([]byte(podsBody))
+	if err != nil || len(pods) != 1 {
+		t.Fatalf("pods = %+v, err = %v", pods, err)
+	}
+	if u := pods[PodKey{"ns", "p"}]; u.MemoryBytes != 9223372036854775807 {
+		t.Fatalf("expected saturated MaxInt64, got %d", u.MemoryBytes)
+	}
+	done := make(chan struct{})
+	for i := 0; i < 8; i++ {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			for j := 0; j < 100; j++ {
+				if _, err := ParseNodes([]byte(nodesBody)); err != nil {
+					t.Errorf("ParseNodes: %v", err)
+				}
+				if _, err := ParsePods([]byte(podsBody)); err != nil {
+					t.Errorf("ParsePods: %v", err)
+				}
+			}
+		}()
+	}
+	for i := 0; i < 8; i++ {
+		<-done
+	}
 }

@@ -19,6 +19,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	clusteragentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/clusteragent/v1"
@@ -26,6 +27,10 @@ import (
 
 // DefaultFrameBytes is the default maximum payload of one TunnelData frame.
 const DefaultFrameBytes = 32 << 10
+
+// defaultCloseSendTimeout bounds how long CloseWithError waits for sendMu and
+// a best-effort TunnelClose frame before closing done and invoking OnClose.
+const defaultCloseSendTimeout = 200 * time.Millisecond
 
 // Stream is the common subset of the gRPC client and server streams of
 // ClusterAgentGatewayService.Tunnel.
@@ -64,9 +69,11 @@ type Conn struct {
 	errMu   sync.Mutex
 	recvErr error // error to return after data is drained (nil = io.EOF)
 
-	sendMu      sync.Mutex
-	writeClosed bool
-	closeOnce   sync.Once
+	sendMu       sync.Mutex
+	writeClosed  bool
+	closing      atomic.Bool
+	closeOnce    sync.Once
+	closeTimeout time.Duration
 
 	readDeadline deadline
 }
@@ -96,6 +103,7 @@ func NewConn(s Stream, streamID string, opts Options) *Conn {
 	c := &Conn{
 		s: s, streamID: streamID, opts: opts,
 		data: make(chan []byte, 8), done: make(chan struct{}), recvDone: make(chan struct{}),
+		closeTimeout: defaultCloseSendTimeout,
 		readDeadline: makeDeadline(),
 	}
 	go c.recvLoop()
@@ -198,11 +206,14 @@ func (c *Conn) Read(p []byte) (int, error) {
 func (c *Conn) Write(p []byte) (int, error) {
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
-	if c.writeClosed {
+	if c.writeClosed || c.closing.Load() {
 		return 0, net.ErrClosed
 	}
 	n := 0
 	for len(p) > 0 {
+		if c.closing.Load() {
+			return n, net.ErrClosed
+		}
 		chunk := p
 		if len(chunk) > c.opts.FrameBytes {
 			chunk = chunk[:c.opts.FrameBytes]
@@ -224,6 +235,9 @@ func (c *Conn) Write(p []byte) (int, error) {
 func (c *Conn) CloseWrite() error {
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
+	if c.closing.Load() {
+		return net.ErrClosed
+	}
 	if c.writeClosed {
 		return nil
 	}
@@ -242,21 +256,57 @@ func (c *Conn) Close() error { return c.CloseWithError("") }
 func (c *Conn) CloseWithError(msg string) error {
 	var err error
 	c.closeOnce.Do(func() {
-		c.sendMu.Lock()
-		if !c.writeClosed || msg != "" {
-			err = c.s.Send(&clusteragentv1.TunnelFrame{
-				StreamId: c.streamID,
-				Frame:    &clusteragentv1.TunnelFrame_Close{Close: &clusteragentv1.TunnelClose{Error: msg}},
-			})
-		}
-		c.writeClosed = true
-		c.sendMu.Unlock()
+		c.closing.Store(true)
+		err = c.sendCloseFrame(msg)
+		c.readDeadline.stop()
 		close(c.done)
 		if c.opts.OnClose != nil {
 			c.opts.OnClose()
 		}
 	})
 	return err
+}
+
+func (c *Conn) sendCloseFrame(msg string) error {
+	// Wait up to closeSendTimeout for sendMu and a best-effort TunnelClose
+	// frame. If a writer or Send is blocked (e.g. HTTP/2 flow control),
+	// proceed to close done and invoke OnClose so shutdown never deadlocks.
+	var state atomic.Int32 // 0 = pending, 1 = sending/finished, 2 = timed out
+	done := make(chan error, 1)
+	go func() {
+		c.sendMu.Lock()
+		var err error
+		sent := false
+		func() {
+			defer c.sendMu.Unlock()
+			if !state.CompareAndSwap(0, 1) {
+				c.writeClosed = true
+				return
+			}
+			needSend := !c.writeClosed || msg != ""
+			c.writeClosed = true
+			sent = true
+			if !needSend {
+				return
+			}
+			err = c.s.Send(&clusteragentv1.TunnelFrame{
+				StreamId: c.streamID,
+				Frame:    &clusteragentv1.TunnelFrame_Close{Close: &clusteragentv1.TunnelClose{Error: msg}},
+			})
+		}()
+		if sent {
+			done <- err
+		}
+	}()
+	t := time.NewTimer(c.closeTimeout)
+	defer t.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-t.C:
+		state.CompareAndSwap(0, 2)
+		return nil
+	}
 }
 
 // LocalAddr implements net.Conn.
@@ -313,6 +363,15 @@ func (d *deadline) set(t time.Time) {
 	if !closed {
 		close(d.cancel)
 	}
+}
+
+func (d *deadline) stop() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.timer != nil && !d.timer.Stop() {
+		<-d.cancel
+	}
+	d.timer = nil
 }
 
 func (d *deadline) wait() chan struct{} {

@@ -97,7 +97,7 @@
     "commands": {},
     "protected_users": ["root"],
     "protected_groups": ["root", "sudo", "wheel", "adm", "admin"],
-    "deny_member_groups": ["root", "shadow", "disk"],
+    "deny_member_groups": ["root", "sudo", "wheel", "admin", "adm", "shadow", "disk", "docker", "lxd", "kvm", "libvirt"],
     "allow_system_accounts": false,
     "service_user": "",
     "home_roots": ["/home"],
@@ -120,6 +120,7 @@
     "command_timeout_seconds": 30,
     "raw_max_bytes": 262144,
     "firewalld_zone": "",
+    "nftables_persist_path": "/etc/nftables.d/zenitdeck.nft",
     "ssh_ports": [],
     "sshd_configs": ["/etc/ssh/sshd_config"],
     "kubernetes_ports": [

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
+
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
 
@@ -23,6 +25,7 @@ var (
 	ErrNotConnected = errors.New("agent not connected")
 	ErrRejected     = errors.New("rejected by agent")
 	ErrBusy         = errors.New("a run of this kind is already queued or running")
+	ErrForbidden    = errors.New("permission denied")
 )
 
 func invalidf(format string, args ...any) error {
@@ -106,6 +109,9 @@ var (
 )
 
 func hasControl(s string) bool {
+	if !textutil.IsClean(s) {
+		return true
+	}
 	for _, r := range s {
 		if unicode.IsControl(r) {
 			return true

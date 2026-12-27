@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   computed,
   inject,
@@ -9,7 +10,9 @@ import {
   signal,
 } from '@angular/core';
 import { ZAlert, ZButton, ZField, ZIcon, ZPanel, ZSelect, ZToast } from 'zenit-ui';
+import { Role } from '../../../gen/zenitdeck/api/v1/auth_pb';
 import type { HelmPlan } from '../../../gen/zenitdeck/api/v1/helm_pb';
+import { Session } from '../../core/auth/session';
 import { formatBytes } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { PhCodeEditor } from '../../placeholders/code-editor/code-editor';
@@ -36,6 +39,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-helm-upgrade-panel',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     HelmApplyOptionsForm,
     HelmPlanView,
@@ -99,18 +103,20 @@ import { TEXTE } from '../../i18n/texte';
             </z-select>
           </z-field>
         </div>
-        <div class="z-cluster">
-          <button
-            zBtn="secondary"
-            size="sm"
-            type="button"
-            [loading]="loadingValues()"
-            (click)="loadValues()"
-          >
-            <z-icon name="history" />{{ T.werteLaden }}
-          </button>
-          <span class="caption z-subtle">{{ TR.werteHinweis }}</span>
-        </div>
+        @if (canReadValues()) {
+          <div class="z-cluster">
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="loadingValues()"
+              (click)="loadValues()"
+            >
+              <z-icon name="history" />{{ T.werteLaden }}
+            </button>
+            <span class="caption z-subtle">{{ TR.werteHinweis }}</span>
+          </div>
+        }
         <app-ph-code-editor
           [label]="TI.werte"
           [hint]="TI.werteHinweis"
@@ -168,9 +174,12 @@ export class HelmUpgradePanel {
   readonly canceled = output<void>();
 
   private readonly api = inject(HelmApi);
+  private readonly session = inject(Session);
   private readonly stepUp = inject(StepUp);
   private readonly toast = inject(ZToast);
   protected readonly settings = inject(HELM_SETTINGS);
+
+  protected readonly canReadValues = computed(() => this.session.user()?.role === Role.ADMIN);
 
   protected readonly T = TEXTE.helm.upgrade;
   protected readonly TI = TEXTE.helm.installation;
@@ -226,13 +235,18 @@ export class HelmUpgradePanel {
 
   /** Loads the user supplied values of the deployed revision (audited). */
   async loadValues(): Promise<void> {
+    if (!this.canReadValues()) {
+      return;
+    }
     this.loadingValues.set(true);
     try {
-      const res = await this.api.getRelease(this.release(), 0, true);
+      const res = await this.stepUp.run(() => this.api.getRelease(this.release(), 0, true));
       this.values.set(res.valuesYaml);
       this.toast.info(this.T.werteGeladen);
     } catch (err) {
-      this.toast.error(helmErrorText(err), { title: this.TR.werteFehler });
+      if (!(err instanceof StepUpCanceledError)) {
+        this.toast.error(helmErrorText(err), { title: this.TR.werteFehler });
+      }
     } finally {
       this.loadingValues.set(false);
     }

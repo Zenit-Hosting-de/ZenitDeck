@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -68,12 +68,9 @@ func (g GatewayAgent) Do(ctx context.Context, c Call, a *agentv1.BackupAction) (
 }
 
 func truncate(s string, n int) string {
+	s = textutil.Clean(s, 0)
 	if len(s) <= n {
 		return s
 	}
-	s = s[:n]
-	for len(s) > 0 && !utf8.ValidString(s) {
-		s = s[:len(s)-1]
-	}
-	return s + "…"
+	return textutil.Truncate(s, n) + "…"
 }

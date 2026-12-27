@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   computed,
   effect,
@@ -74,6 +75,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-firewall-tab',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ApplyStatus,
     PlanView,

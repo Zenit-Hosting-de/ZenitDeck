@@ -2,9 +2,9 @@
 // (proto/zenitdeck/api/v1/k8snodes.proto) on top of panel/internal/k8s/nodes.
 //
 // Access (Policy): ListNodes, GetNode readonly; CordonNode, UncordonNode,
-// DrainNode, SetNodeLabels, SetNodeTaints operator. Every change is
-// impersonated as the acting user (Kubernetes RBAC decides as well) and
-// audited with its result (denied/error included). DrainNode needs
+// DrainNode, SetNodeLabels, SetNodeTaints operator. Every read and change is
+// impersonated as the acting user (Kubernetes RBAC decides as well); changes
+// are audited with their result (denied/error included). DrainNode needs
 // confirm_name = node name and runs as job k8s.node_drain (progress via
 // UpdateService.WatchJob); the job writes a second audit entry with the
 // result (k8s.node.drain_result), linked by audit_id.
@@ -52,8 +52,8 @@ func Policy() map[string]auth.Access {
 // NodeService is the node management (*nodes.Service).
 type NodeService interface {
 	Config() nodes.Config
-	ListNodes(ctx context.Context, clusterID uuid.UUID) (nodes.List, error)
-	GetNode(ctx context.Context, clusterID uuid.UUID, name string) (nodes.Detail, error)
+	ListNodesForUser(ctx context.Context, clusterID uuid.UUID, a nodes.Actor) (nodes.List, error)
+	GetNodeForUser(ctx context.Context, clusterID uuid.UUID, a nodes.Actor, name string) (nodes.Detail, error)
 	SetSchedulable(ctx context.Context, clusterID uuid.UUID, a nodes.Actor, name string, unschedulable bool) (nodes.NodeView, error)
 	SetLabels(ctx context.Context, clusterID uuid.UUID, a nodes.Actor, name string, ch nodes.LabelChange) (nodes.NodeView, error)
 	SetTaints(ctx context.Context, clusterID uuid.UUID, a nodes.Actor, name string, desired []corev1.Taint) (nodes.NodeView, error)
@@ -192,11 +192,15 @@ func (s *Service) toConnect(err error) error {
 
 // ListNodes implements K8sNodeService.ListNodes.
 func (s *Service) ListNodes(ctx context.Context, req *connect.Request[apiv1.ListK8SNodesRequest]) (*connect.Response[apiv1.ListK8SNodesResponse], error) {
+	p := principal(ctx)
+	if p.Username == "" || p.Role == auth.RoleNone {
+		return nil, connect.NewError(connect.CodeUnauthenticated, auth.ErrUnauthenticated)
+	}
 	id, err := parseCluster(req.Msg.GetClusterId())
 	if err != nil {
 		return nil, err
 	}
-	l, err := s.d.Nodes.ListNodes(ctx, id)
+	l, err := s.d.Nodes.ListNodesForUser(ctx, id, nodes.Actor{Username: p.Username, Role: p.Role.String()})
 	if err != nil {
 		return nil, s.toConnect(err)
 	}
@@ -209,11 +213,15 @@ func (s *Service) ListNodes(ctx context.Context, req *connect.Request[apiv1.List
 
 // GetNode implements K8sNodeService.GetNode.
 func (s *Service) GetNode(ctx context.Context, req *connect.Request[apiv1.GetK8SNodeRequest]) (*connect.Response[apiv1.GetK8SNodeResponse], error) {
+	p := principal(ctx)
+	if p.Username == "" || p.Role == auth.RoleNone {
+		return nil, connect.NewError(connect.CodeUnauthenticated, auth.ErrUnauthenticated)
+	}
 	id, err := parseCluster(req.Msg.GetClusterId())
 	if err != nil {
 		return nil, err
 	}
-	d, err := s.d.Nodes.GetNode(ctx, id, req.Msg.GetName())
+	d, err := s.d.Nodes.GetNodeForUser(ctx, id, nodes.Actor{Username: p.Username, Role: p.Role.String()}, req.Msg.GetName())
 	if err != nil {
 		return nil, s.toConnect(err)
 	}

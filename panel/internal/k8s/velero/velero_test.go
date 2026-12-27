@@ -3,6 +3,9 @@ package velero
 import (
 	"context"
 	"errors"
+	"math"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,13 +22,21 @@ import (
 )
 
 type fakeClients struct {
+	mu        sync.Mutex
 	installed bool
+	nilRes    bool
 	dyn       *fakedyn.FakeDynamicClient
 	users     []Actor
 }
 
 func (f *fakeClients) Discovery(uuid.UUID) (discovery.DiscoveryInterface, error) {
 	d := &fakedisc.FakeDiscovery{Fake: &k8stesting.Fake{}}
+	if f.nilRes {
+		d.PrependReactor("get", "resource", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, nil
+		})
+		return d, nil
+	}
 	if f.installed {
 		d.Resources = []*metav1.APIResourceList{{GroupVersion: GroupVersion, APIResources: []metav1.APIResource{
 			{Name: "backups", Namespaced: true, Kind: "Backup"}, {Name: "restores", Namespaced: true, Kind: "Restore"},
@@ -35,7 +46,9 @@ func (f *fakeClients) Discovery(uuid.UUID) (discovery.DiscoveryInterface, error)
 }
 
 func (f *fakeClients) ForUser(_ uuid.UUID, a Actor) (dynamic.Interface, error) {
+	f.mu.Lock()
 	f.users = append(f.users, a)
+	f.mu.Unlock()
 	return f.dyn, nil
 }
 
@@ -186,4 +199,93 @@ func TestConfigValidate(t *testing.T) {
 	if c.Validate() == nil {
 		t.Fatal("invalid namespace accepted")
 	}
+	c.Namespace = "velero"
+	c.MaxItems = 10001
+	if c.Validate() == nil {
+		t.Fatal("excessive max_items accepted")
+	}
+	c.MaxItems = 100
+	c.RequestTimeoutSeconds = 601
+	if c.Validate() == nil {
+		t.Fatal("excessive timeout accepted")
+	}
+}
+
+func TestEdgeCasesAndConcurrency(t *testing.T) {
+	var tc TunnelClients
+	if _, err := tc.Discovery(uuid.New()); err == nil {
+		t.Fatal("nil Factory Discovery must error")
+	}
+	if _, err := tc.ForUser(uuid.New(), user); err == nil {
+		t.Fatal("nil Factory ForUser must error")
+	}
+
+	// nil discovery resource list does not panic.
+	fc := newFake(false)
+	fc.nilRes = true
+	if ok, err := newSvc(fc).Installed(context.Background(), uuid.New()); err != nil || ok {
+		t.Fatalf("nilRes Installed = (%v, %v)", ok, err)
+	}
+
+	// num clamps negative, NaN, Inf, and overflowing values; backupFrom cleans UTF-8/NUL.
+	dirty := obj("Backup", "bk\x00\xff", map[string]any{
+		"storageLocation":    "loc\x00\xff",
+		"includedNamespaces": []any{"ns\x00\xff"},
+	}, map[string]any{
+		"phase":    "Completed\x00\xff" + strings.Repeat("ä", 300),
+		"errors":   int64(math.MaxInt64),
+		"warnings": float64(-5),
+	}, time.Now())
+	dirty.SetLabels(map[string]string{"velero.io/schedule-name": "sched\x00\xff"})
+	b := backupFrom(dirty)
+	if b.Errors != math.MaxInt32 || b.Warnings != 0 {
+		t.Fatalf("num clamping failed: errors=%d warnings=%d", b.Errors, b.Warnings)
+	}
+	if strings.ContainsRune(b.Name, 0) || strings.ContainsRune(b.Phase, 0) || len(b.Phase) > 512 ||
+		strings.ContainsRune(b.StorageLocation, 0) || strings.ContainsRune(b.ScheduleName, 0) ||
+		strings.ContainsRune(b.IncludedNamespaces[0], 0) {
+		t.Fatalf("dirty fields not cleaned: %+v", b)
+	}
+	for name, val := range map[string]any{"nan": math.NaN(), "pinf": math.Inf(1), "ninf": math.Inf(-1), "bigf": float64(1e20)} {
+		u := &unstructured.Unstructured{Object: map[string]any{"n": val}}
+		got := num(u, "n")
+		if (name == "pinf" || name == "bigf") && got != math.MaxInt32 {
+			t.Errorf("%s: got %d, want MaxInt32", name, got)
+		}
+		if (name == "nan" || name == "ninf") && got != 0 {
+			t.Errorf("%s: got %d, want 0", name, got)
+		}
+	}
+
+	// Long backup name restore truncation keeps valid DNS-1123 name <= 63 chars.
+	longName := strings.Repeat("a", 39) + "-extra-suffix"
+	bk := obj("Backup", longName, map[string]any{}, map[string]any{"phase": "Completed"}, time.Now())
+	rf := newFake(true, bk)
+	rs, err := newSvc(rf).Restore(context.Background(), uuid.New(), user, RestoreInput{BackupName: longName})
+	if err != nil {
+		t.Fatalf("Restore long name: %v", err)
+	}
+	if len(rs.Name) > 63 || !dns1123Subdomain.MatchString(rs.Name) {
+		t.Fatalf("bad truncated restore name: %q", rs.Name)
+	}
+
+	// Concurrent reads against the same Service are race-free.
+	f := newFake(true, dirty)
+	s := newSvc(f)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				if _, _, err := s.ListBackups(context.Background(), uuid.New(), user); err != nil {
+					t.Errorf("ListBackups: %v", err)
+				}
+				if _, _, err := s.ListSchedules(context.Background(), uuid.New(), user); err != nil {
+					t.Errorf("ListSchedules: %v", err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

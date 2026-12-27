@@ -11,6 +11,7 @@ import (
 	"helm.sh/helm/v3/pkg/release"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/helm"
 
@@ -104,6 +105,18 @@ func (s *Service) GetRelease(ctx context.Context, req *connect.Request[apiv1.Get
 		}
 		return err
 	}
+	if withValues {
+		p := principal(ctx)
+		if p.Role < auth.RoleAdmin {
+			return nil, failValues(connect.NewError(connect.CodePermissionDenied, errors.New("reading release values requires the admin role")))
+		}
+		if tok, ok := auth.APITokenFrom(ctx); ok && !tok.Dangerous {
+			return nil, failValues(auth.FreshMFAError())
+		}
+		if !p.FreshMFA(s.now(), s.freshMFAWindow) {
+			return nil, failValues(auth.FreshMFAError())
+		}
+	}
 	c, err := s.cluster(ctx, m.GetClusterId(), false)
 	if err != nil {
 		return nil, failValues(err)
@@ -133,18 +146,27 @@ func (s *Service) GetRelease(ctx context.Context, req *connect.Request[apiv1.Get
 	}
 	out.ValuesKeys, _ = helm.KeyPaths(rel.Config, helm.MaxAuditKeys)
 	if withValues {
-		v, err := helm.ValuesYAML(rel)
-		if err != nil {
-			return nil, failValues(s.toConnect("encode values", err))
+		if err := s.attachReleaseValues(ctx, entry, rel, cfg, out); err != nil {
+			return nil, err
 		}
-		if len(v) > cfg.MaxValuesBytes*2 {
-			return nil, failValues(connect.NewError(connect.CodeResourceExhausted, errors.New("values are too large")))
-		}
-		out.ValuesYaml = v
-		entry.Details["revision"] = rel.Version
-		s.writeAudit(ctx, entry)
 	}
 	return connect.NewResponse(out), nil
+}
+
+func (s *Service) attachReleaseValues(ctx context.Context, entry audit.Entry, rel *release.Release, cfg helm.Config, out *apiv1.GetHelmReleaseResponse) error {
+	v, err := helm.ValuesYAML(rel)
+	if err != nil {
+		return s.fail(ctx, entry, s.toConnect("encode values", err))
+	}
+	if len(v) > cfg.MaxValuesBytes*2 {
+		return s.fail(ctx, entry, connect.NewError(connect.CodeResourceExhausted, errors.New("values are too large")))
+	}
+	entry.Details["revision"] = rel.Version
+	if err := s.writeAuditErr(ctx, entry); err != nil {
+		return connect.NewError(connect.CodeInternal, errors.New("audit failed"))
+	}
+	out.ValuesYaml = v
+	return nil
 }
 
 // --- plans -----------------------------------------------------------------------

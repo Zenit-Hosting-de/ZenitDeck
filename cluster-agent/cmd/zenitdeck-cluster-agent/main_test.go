@@ -18,25 +18,37 @@ func TestRunArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 	tests := []struct {
-		name     string
-		args     []string
-		wantCode int
-		wantOut  string
+		name       string
+		args       []string
+		wantCode   int
+		wantStdout string
+		wantStderr string
 	}{
-		{"version", []string{"version"}, 0, "dev"},
-		{"unknown flag", []string{"--nope"}, 2, "flag provided but not defined"},
-		{"extra argument", []string{"run", "x"}, 2, "unexpected arguments"},
-		{"missing config", []string{"--config", filepath.Join(dir, "missing.json")}, 1, "config:"},
-		{"invalid config", []string{"run", "--config", bad}, 1, "panel_url"},
+		{"version", []string{"version"}, 0, "zenitdeck-cluster-agent dev (commit unknown", ""},
+		{"unknown flag", []string{"--nope"}, 2, "", "flag provided but not defined"},
+		{"extra argument", []string{"run", "x"}, 2, "", "unexpected arguments"},
+		{"missing config", []string{"--config", filepath.Join(dir, "missing.json")}, 1, "", "config:"},
+		{"invalid config", []string{"run", "--config", bad}, 1, "", "panel_url"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var out bytes.Buffer
-			if code := run(tt.args, &out); code != tt.wantCode {
-				t.Fatalf("code %d, output %s", code, out.String())
+			var stdout, stderr bytes.Buffer
+			if code := run(tt.args, &stdout, &stderr); code != tt.wantCode {
+				t.Fatalf("code %d, stdout %s, stderr %s", code, stdout.String(), stderr.String())
 			}
-			if !strings.Contains(out.String(), tt.wantOut) {
-				t.Fatalf("output %q, want %q", out.String(), tt.wantOut)
+			if tt.wantStdout == "" {
+				if stdout.Len() != 0 {
+					t.Fatalf("unexpected stdout %q", stdout.String())
+				}
+			} else if !strings.Contains(stdout.String(), tt.wantStdout) {
+				t.Fatalf("stdout %q, want %q", stdout.String(), tt.wantStdout)
+			}
+			if tt.wantStderr == "" {
+				if stderr.Len() != 0 {
+					t.Fatalf("unexpected stderr %q", stderr.String())
+				}
+			} else if !strings.Contains(stderr.String(), tt.wantStderr) {
+				t.Fatalf("stderr %q, want %q", stderr.String(), tt.wantStderr)
 			}
 		})
 	}

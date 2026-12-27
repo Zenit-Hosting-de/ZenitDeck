@@ -4,7 +4,9 @@ import type { Server } from '../../../gen/zenitdeck/api/v1/server_pb';
 import {
   formatBytes,
   formatDateTime,
+  formatDecimal,
   formatDuration,
+  formatInteger,
   formatLoad,
   formatPercent,
   formatRate,
@@ -126,7 +128,7 @@ export interface MetricItem {
 /** The "current values" row of the detail page, built from the latest sample. */
 export function liveItems(v: SampleView, locale: string): MetricItem[] {
   const M = TEXTE.detail.metrik;
-  const decimal = (n: number) => new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(n);
+  const decimal = (n: number) => formatDecimal(n, locale, 1);
   const usedOf = (used: bigint, total: bigint, percent: number | null, label: string): MetricItem =>
     percent === null
       ? { label, value: NONE, unit: '', percent: null, sub: '' }
@@ -166,7 +168,7 @@ export function liveItems(v: SampleView, locale: string): MetricItem[] {
     { label: M.laufzeit, value: formatDuration(v.uptimeSeconds), unit: '', percent: null, sub: '' },
     {
       label: M.prozesse,
-      value: new Intl.NumberFormat(locale).format(v.processCount),
+      value: formatInteger(v.processCount, locale),
       unit: '',
       percent: null,
       sub: v.time ? TEXTE.detail.stand(formatDateTime(v.time, locale)) : '',

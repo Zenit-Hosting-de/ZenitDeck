@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -225,4 +226,97 @@ func TestRulesetProtoRoundTrip(t *testing.T) {
 			t.Errorf("bad ruleset %d accepted", i)
 		}
 	}
+}
+
+func TestHardeningAndConcurrency(t *testing.T) {
+	// Constructor rejects missing collaborators or non-positive FreshMFAWindow.
+	if _, err := NewService(nil, nil, nil, nil, quietLog(), Options{FreshMFAWindow: time.Minute}); err == nil {
+		t.Fatal("missing collaborators must error")
+	}
+
+	svc, st, al, ag, server := newUnitService(t)
+	if _, err := NewService(nil, svc.m, st, al, quietLog(), Options{FreshMFAWindow: 0}); err == nil {
+		t.Fatal("non-positive FreshMFAWindow must error")
+	}
+	// nil pool fails cleanly instead of panicking if inTx is invoked.
+	nilPoolSvc, err := NewService(nil, svc.m, st, al, quietLog(), Options{FreshMFAWindow: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nilPoolSvc.inTx(context.Background(), func(pgx.Tx) error { return nil }); err == nil {
+		t.Fatal("nil pool inTx must error")
+	}
+
+	// RBAC defense-in-depth: readonly denied on all mutating procedures.
+	roCtx := auth.WithPrincipal(context.Background(), auth.Principal{UserID: uuid.New(), Username: "ro", Role: auth.RoleReadonly})
+	lockout := protoRuleset(apiv1.FirewallPolicy_FIREWALL_POLICY_DROP)
+	if _, err := svc.ApplyFirewall(roCtx, connect.NewRequest(&apiv1.ApplyFirewallRequest{ServerId: server.String(), Ruleset: lockout})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("readonly apply: %v", err)
+	}
+	if _, err := svc.RollbackFirewall(roCtx, connect.NewRequest(&apiv1.RollbackFirewallRequest{ServerId: server.String(), ApplyId: uuid.NewString()})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("readonly rollback: %v", err)
+	}
+	if _, err := svc.CreateTemplate(roCtx, connect.NewRequest(&apiv1.CreateFirewallTemplateRequest{Name: "t", Ruleset: lockout})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("readonly create template: %v", err)
+	}
+	if _, err := svc.UpdateTemplate(roCtx, connect.NewRequest(&apiv1.UpdateFirewallTemplateRequest{Id: uuid.NewString(), Name: "t", Ruleset: lockout})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("readonly update template: %v", err)
+	}
+	if _, err := svc.DeleteTemplate(roCtx, connect.NewRequest(&apiv1.DeleteFirewallTemplateRequest{Id: uuid.NewString()})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("readonly delete template: %v", err)
+	}
+	if e := al.last(); e.Result != audit.ResultDenied {
+		t.Fatalf("expected denied audit entry, got %+v", e)
+	}
+
+	// Non-dangerous API token refused on forced apply with lockout warnings even with fresh MFAAt.
+	freshOp := auth.Principal{UserID: uuid.New(), Username: "op", Role: auth.RoleOperator, MFA: true, MFAAt: time.Now()}
+	tokCtx := auth.WithAPIToken(auth.WithPrincipal(context.Background(), freshOp), auth.APITokenInfo{Dangerous: false})
+	if _, err := svc.ApplyFirewall(tokCtx, connect.NewRequest(&apiv1.ApplyFirewallRequest{
+		ServerId: server.String(), Ruleset: lockout, Force: true, ConfirmName: "web-1",
+	})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("non-dangerous token allowed: %v", err)
+	}
+
+	// Empty server name fails closed on forced apply with lockout warnings.
+	emptySrv := uuid.New()
+	st.mu.Lock()
+	st.servers[emptySrv] = sqlc.Server{ID: emptySrv, Name: ""}
+	st.mu.Unlock()
+	opCtx := auth.WithPrincipal(context.Background(), freshOp)
+	if _, err := svc.ApplyFirewall(opCtx, connect.NewRequest(&apiv1.ApplyFirewallRequest{
+		ServerId: emptySrv.String(), Ruleset: lockout, Force: true, ConfirmName: "",
+	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("empty server name must fail closed: %v", err)
+	}
+	if ag.applies != 0 {
+		t.Fatal("agent received unexpected apply")
+	}
+
+	// ListApplies rejects limit > 200.
+	if _, err := svc.ListApplies(roCtx, connect.NewRequest(&apiv1.ListFirewallAppliesRequest{ServerId: server.String(), Limit: 201})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("limit 201: %v", err)
+	}
+
+	// Concurrent plans and gated applies under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				if _, err := svc.PlanFirewall(roCtx, connect.NewRequest(&apiv1.PlanFirewallRequest{
+					ServerId: server.String(), Ruleset: protoRuleset(apiv1.FirewallPolicy_FIREWALL_POLICY_DROP, sshRule()),
+				})); err != nil {
+					t.Errorf("PlanFirewall: %v", err)
+				}
+				if _, err := svc.ApplyFirewall(roCtx, connect.NewRequest(&apiv1.ApplyFirewallRequest{
+					ServerId: server.String(), Ruleset: lockout,
+				})); connect.CodeOf(err) != connect.CodePermissionDenied {
+					t.Errorf("ApplyFirewall readonly: %v", err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

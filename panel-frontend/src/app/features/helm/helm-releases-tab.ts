@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -27,6 +28,7 @@ import {
 } from 'zenit-ui';
 import { Session } from '../../core/auth/session';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { HelmApi } from './helm-api';
 import { helmError } from './helm-errors';
 import { HelmReleaseDetail } from './helm-release-detail';
@@ -44,6 +46,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-helm-releases-tab',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     HelmReleaseDetail,
     RouterLink,
@@ -254,15 +257,15 @@ export class HelmReleasesTab {
   });
 
   constructor() {
-    const ms = this.settings.releasesRefreshMs;
-    if (ms > 0) {
-      const timer = setInterval(() => {
+    onVisibleInterval(
+      this.settings.releasesRefreshMs,
+      () => {
         if (!this.releases.isLoading() && !this.selected()) {
           this.releases.reload();
         }
-      }, ms);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+      },
+      { destroyRef: inject(DestroyRef) },
+    );
   }
 
   protected open(namespace: string, name: string): void {

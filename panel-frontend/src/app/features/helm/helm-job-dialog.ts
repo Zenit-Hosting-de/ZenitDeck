@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { ZButton, ZDialogActions, ZDialogLayout } from 'zenit-ui';
 import type { JobState } from '../../../gen/zenitdeck/api/v1/updates_pb';
 import { JobProgress } from '../updates/job-progress';
@@ -18,6 +18,7 @@ export interface HelmJobDialogData {
  */
 @Component({
   selector: 'app-helm-job-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [JobProgress, ZButton, ZDialogActions, ZDialogLayout],
   template: `
     <z-dialog [title]="data.title">

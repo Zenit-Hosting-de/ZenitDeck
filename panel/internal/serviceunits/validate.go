@@ -10,6 +10,8 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
+
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
 
@@ -55,10 +57,10 @@ func ValidatePatterns(patterns []string) error {
 	}
 	for _, p := range patterns {
 		if p == "" || len(p) > MaxUnitNameLen || !patternRe.MatchString(p) {
-			return fmt.Errorf("invalid pattern %q", truncate(p, 64))
+			return fmt.Errorf("invalid pattern %q", textutil.Clean(p, 64))
 		}
 		if _, err := path.Match(p, ""); err != nil {
-			return fmt.Errorf("invalid pattern %q", truncate(p, 64))
+			return fmt.Errorf("invalid pattern %q", textutil.Clean(p, 64))
 		}
 	}
 	return nil
@@ -71,7 +73,7 @@ func ValidateStates(states []string) error {
 	}
 	for _, s := range states {
 		if !stateRe.MatchString(s) {
-			return fmt.Errorf("invalid state %q", truncate(s, 64))
+			return fmt.Errorf("invalid state %q", textutil.Clean(s, 64))
 		}
 	}
 	return nil
@@ -136,11 +138,4 @@ func validateRange(since, until *timestamppb.Timestamp) error {
 		return errors.New("until is before since")
 	}
 	return nil
-}
-
-func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
-	}
-	return s
 }

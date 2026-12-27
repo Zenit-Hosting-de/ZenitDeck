@@ -17,13 +17,15 @@ import (
 
 // fakeBackend keeps the "kernel" ruleset in memory.
 type fakeBackend struct {
-	mu         sync.Mutex
-	current    *agentv1.FirewallRuleset
-	applies    int
-	restores   int
-	applyErr   error
-	restoreErr error
-	active     bool
+	mu                sync.Mutex
+	current           *agentv1.FirewallRuleset
+	applies           int
+	restores          int
+	applyErr          error
+	restoreErr        error
+	active            bool
+	lastRestoreCtxErr error
+	lastRestoreHasDL  bool
 }
 
 func newFakeBackend() *fakeBackend {
@@ -66,10 +68,12 @@ func (f *fakeBackend) Snapshot(context.Context) (*Snapshot, error) {
 	}
 	return &Snapshot{Backend: "fake", Present: true, Text: strings.Join(ids, ",")}, nil
 }
-func (f *fakeBackend) Restore(_ context.Context, s *Snapshot) error {
+func (f *fakeBackend) Restore(ctx context.Context, s *Snapshot) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.restores++
+	f.lastRestoreCtxErr = ctx.Err()
+	_, f.lastRestoreHasDL = ctx.Deadline()
 	if f.restoreErr != nil {
 		return f.restoreErr
 	}
@@ -328,6 +332,21 @@ func TestRollbackGuard(t *testing.T) {
 			}
 			if h.b.ids() != "old" || pendingExists(t, h.stateDir) {
 				t.Fatalf("ids=%q", h.b.ids())
+			}
+		}},
+		{"failed apply with canceled context still rolls back", func(t *testing.T, h *harness) {
+			ctx, cancel := context.WithCancel(h.conn())
+			cancel()
+			h.b.applyErr = context.Canceled
+			_, err := h.m.Apply(ctx, &agentv1.FirewallApply{Ruleset: newRuleset(), ApplyId: id})
+			if err == nil || !strings.Contains(err.Error(), "previous state restored") {
+				t.Fatalf("Apply = %v", err)
+			}
+			if h.b.lastRestoreCtxErr != nil || !h.b.lastRestoreHasDL {
+				t.Fatalf("restore ctx err=%v hasDeadline=%v", h.b.lastRestoreCtxErr, h.b.lastRestoreHasDL)
+			}
+			if h.b.ids() != "old" || pendingExists(t, h.stateDir) {
+				t.Fatalf("ids=%q pending=%v", h.b.ids(), pendingExists(t, h.stateDir))
 			}
 		}},
 		{"failed restore is retried", func(t *testing.T, h *harness) {

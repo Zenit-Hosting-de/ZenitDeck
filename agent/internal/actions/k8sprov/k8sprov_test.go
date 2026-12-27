@@ -118,7 +118,7 @@ func TestHandler(t *testing.T) {
 		{"install agent", agentOp, "install:agent", nil},
 		{"token", &agentv1.KubernetesAction{Op: &agentv1.KubernetesAction_ReadJoinToken{ReadJoinToken: &agentv1.KubernetesReadJoinToken{Distribution: k3s}}}, "token",
 			func(t *testing.T, res *agentv1.ActionResult) {
-				if res.GetKubernetesJoinToken().GetToken() != secret || !ContainsSecret(res) {
+				if res.GetKubernetesJoinToken().GetToken() != secret || !ContainsSecret(res) || !(Handler{}).ContainsSecret(res) {
 					t.Errorf("res = %v", res)
 				}
 			}},

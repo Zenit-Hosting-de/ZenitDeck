@@ -3,6 +3,7 @@ package drift
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -38,10 +39,13 @@ type SchedulerDeps struct {
 	Now func() time.Time
 }
 
+const maxSchedulerErrors = 16
+
 // Scheduler enqueues the periodic drift checks (drift.check_interval).
 type Scheduler struct {
-	d      SchedulerDeps
-	checks *Checker
+	d            SchedulerDeps
+	checks       *Checker
+	tickInterval time.Duration // optional override for tests; 0 uses pollInterval
 }
 
 // NewScheduler creates the scheduler for the checker's configuration.
@@ -72,6 +76,9 @@ func (s *Scheduler) EnqueueDue(ctx context.Context) (int, error) {
 	if interval <= 0 {
 		return 0, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	now := s.d.Now()
 	due, err := s.d.Store.ListClustersDueForDriftCheck(ctx, now.Add(-interval))
 	if err != nil {
@@ -79,14 +86,28 @@ func (s *Scheduler) EnqueueDue(ctx context.Context) (int, error) {
 	}
 	n := 0
 	var errs []error
+	suppressed := 0
+	addErr := func(err error) {
+		if len(errs) < maxSchedulerErrors {
+			errs = append(errs, err)
+		} else {
+			suppressed++
+		}
+	}
 	for _, id := range due {
 		if ctx.Err() != nil {
 			break
 		}
 		members, err := s.d.Store.ListClusterMembers(ctx, id)
 		if err != nil {
-			errs = append(errs, err)
+			if ctx.Err() != nil {
+				break
+			}
+			addErr(err)
 			continue
+		}
+		if ctx.Err() != nil {
+			break
 		}
 		available := 0
 		for _, m := range members {
@@ -104,13 +125,18 @@ func (s *Scheduler) EnqueueDue(ctx context.Context) (int, error) {
 		switch {
 		case errors.As(err, &dup):
 		case err != nil:
-			errs = append(errs, err)
+			if ctx.Err() == nil {
+				addErr(err)
+			}
 		default:
 			n++
 		}
 	}
 	if n > 0 {
 		s.d.Log.Info("periodic drift checks enqueued", "count", n)
+	}
+	if suppressed > 0 {
+		errs = append(errs, fmt.Errorf("and %d more errors", suppressed))
 	}
 	if err := ctx.Err(); err != nil {
 		errs = append(errs, err)
@@ -122,14 +148,25 @@ func (s *Scheduler) EnqueueDue(ctx context.Context) (int, error) {
 // It returns at once when drift.check_interval is zero.
 func (s *Scheduler) Run(ctx context.Context) {
 	interval := s.checks.cfg.CheckInterval.Duration
-	if interval <= 0 {
+	if interval <= 0 || ctx.Err() != nil {
 		return
 	}
-	t := time.NewTicker(pollInterval(interval))
+	poll := pollInterval(interval)
+	tick := s.tickInterval
+	if tick <= 0 {
+		tick = poll
+	}
+	t := time.NewTicker(tick)
 	defer t.Stop()
 	for {
-		if _, err := s.EnqueueDue(ctx); err != nil && ctx.Err() == nil {
-			s.d.Log.Warn("periodic drift check", "err", err)
+		if ctx.Err() != nil {
+			return
+		}
+		pctx, cancel := context.WithTimeout(ctx, poll)
+		_, err := s.EnqueueDue(pctx)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			s.d.Log.Warn("periodic drift check", "err", cleanMsg(err.Error(), maxMsgLen))
 		}
 		select {
 		case <-ctx.Done():

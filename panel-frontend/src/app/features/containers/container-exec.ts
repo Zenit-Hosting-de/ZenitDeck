@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -46,6 +47,7 @@ export type ExecStatus = 'idle' | 'connecting' | 'open' | 'ended' | 'error';
  */
 @Component({
   selector: 'app-container-exec',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [PhTerminal, ZAlert, ZBadge, ZButton, ZCombobox, ZField, ZIcon, ZInput],
   template: `
     <div class="z-stack">
@@ -117,10 +119,12 @@ export type ExecStatus = 'idle' | 'connecting' | 'open' | 'ended' | 'error';
             zBtn="secondary"
             size="sm"
             type="button"
-            [disabled]="status() !== 'open'"
+            [attr.data-testid]="status() === 'connecting' ? 'ct-exec-cancel' : 'ct-exec-disconnect'"
             (click)="disconnect()"
           >
-            <z-icon name="link_off" />{{ T.trennen }}
+            <z-icon [name]="status() === 'connecting' ? 'close' : 'link_off'" />{{
+              status() === 'connecting' ? cancelLabel : T.trennen
+            }}
           </button>
         }
       </div>
@@ -160,6 +164,7 @@ export class ContainerExec {
   private readonly terminal = viewChild.required(PhTerminal);
 
   protected readonly T = TEXTE.container.terminal;
+  protected readonly cancelLabel = 'Abbrechen';
   protected readonly endText = streamEndMessage;
   protected readonly regular = regularEnd;
   protected readonly commandOptions: readonly ZComboOption[] = this.settings.commandOptions.map(
@@ -212,6 +217,9 @@ export class ContainerExec {
   });
 
   private destroyed = false;
+  private connectAttempt = 0;
+  private connectAbort: AbortController | undefined;
+  private lastTarget: string | undefined;
 
   constructor() {
     effect(() => {
@@ -226,9 +234,21 @@ export class ContainerExec {
         });
       }
     });
+    effect(() => {
+      const target = `${this.serverId()}\0${this.containerId()}`;
+      untracked(() => {
+        if (this.lastTarget !== undefined && this.lastTarget !== target) {
+          this.disconnect();
+          this.stream.set(undefined);
+          this.error.set(undefined);
+          this.canceled.set(false);
+        }
+        this.lastTarget = target;
+      });
+    });
     inject(DestroyRef).onDestroy(() => {
       this.destroyed = true;
-      this.stream()?.close();
+      this.disconnect();
     });
   }
 
@@ -236,14 +256,17 @@ export class ContainerExec {
   async connect(event?: Event): Promise<void> {
     event?.preventDefault();
     const args = this.args();
-    if (!args || this.userInvalid() || this.requesting()) {
+    if (!args || this.userInvalid() || this.requesting() || this.destroyed) {
       return;
     }
-    this.stream()?.close();
+    this.disconnect();
     this.stream.set(undefined);
     this.error.set(undefined);
     this.canceled.set(false);
     this.requesting.set(true);
+    const attempt = ++this.connectAttempt;
+    const abort = new AbortController();
+    this.connectAbort = abort;
     const term = this.terminal();
     term.clear();
     const size = term.measure() ?? {
@@ -257,13 +280,17 @@ export class ContainerExec {
         { command: args, user: this.user().trim(), cols: size.cols, rows: size.rows },
         (data) => term.write(data),
         this.terminalSettings.maxSize,
+        abort.signal,
       );
-      if (this.destroyed) {
+      if (this.destroyed || attempt !== this.connectAttempt || abort.signal.aborted) {
         stream.close();
         return;
       }
       this.stream.set(stream);
     } catch (err) {
+      if (this.destroyed || attempt !== this.connectAttempt || abort.signal.aborted) {
+        return;
+      }
       if (err instanceof StepUpCanceledError) {
         this.canceled.set(true);
       } else if (err instanceof Error && err.message.startsWith('invalid WebSocket path')) {
@@ -272,11 +299,18 @@ export class ContainerExec {
         this.error.set(containersError(err));
       }
     } finally {
-      this.requesting.set(false);
+      if (attempt === this.connectAttempt) {
+        this.connectAbort = undefined;
+        this.requesting.set(false);
+      }
     }
   }
 
   protected disconnect(): void {
+    this.connectAttempt++;
+    this.connectAbort?.abort();
+    this.connectAbort = undefined;
+    this.requesting.set(false);
     this.stream()?.close();
   }
 }

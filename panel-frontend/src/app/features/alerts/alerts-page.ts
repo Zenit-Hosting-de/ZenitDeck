@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject } from '@angular/core';
 import { Router, RouterLink, RouterOutlet, isActive } from '@angular/router';
 import { ZBadge, ZPageHeader, ZTab, ZTabs, ZTooltip } from 'zenit-ui';
 import { AlertsLive } from './alerts-live';
@@ -20,6 +20,7 @@ const TABS = [
  */
 @Component({
   selector: 'app-alerts-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, RouterOutlet, ZBadge, ZPageHeader, ZTab, ZTabs, ZTooltip],
   template: `
     <div class="z-stack">

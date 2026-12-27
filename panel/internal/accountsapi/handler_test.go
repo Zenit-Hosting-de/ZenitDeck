@@ -108,12 +108,16 @@ func (g *gw) Execute(_ context.Context, r gateway.Request) (*agentv1.ActionResul
 type auditor struct {
 	mu      sync.Mutex
 	entries []audit.Entry
+	err     error
 }
 
 func (a *auditor) Write(_ context.Context, e audit.Entry) error {
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.err != nil {
+		return a.err
+	}
 	a.entries = append(a.entries, e)
-	a.mu.Unlock()
 	return nil
 }
 
@@ -209,20 +213,173 @@ func TestPolicyCoversAllProcedures(t *testing.T) {
 	want := map[string]auth.Role{
 		"/zenitdeck.api.v1.AccountService/ListServerUsers":       auth.RoleReadonly,
 		"/zenitdeck.api.v1.AccountService/ListAuthorizedKeys":    auth.RoleReadonly,
-		"/zenitdeck.api.v1.AccountService/SetAuthorizedKeys":     auth.RoleOperator,
+		"/zenitdeck.api.v1.AccountService/SetAuthorizedKeys":     auth.RoleAdmin,
 		"/zenitdeck.api.v1.AccountService/CreateServerUser":      auth.RoleAdmin,
 		"/zenitdeck.api.v1.AccountService/DeleteServerUser":      auth.RoleAdmin,
 		"/zenitdeck.api.v1.AccountService/SetServerSudo":         auth.RoleAdmin,
 		"/zenitdeck.api.v1.SSHKeyLibraryService/ListKeys":        auth.RoleReadonly,
-		"/zenitdeck.api.v1.SSHKeyLibraryService/CreateKey":       auth.RoleOperator,
-		"/zenitdeck.api.v1.SSHKeyLibraryService/Sync":            auth.RoleOperator,
-		"/zenitdeck.api.v1.SSHKeyLibraryService/AssignKey":       auth.RoleOperator,
+		"/zenitdeck.api.v1.SSHKeyLibraryService/CreateKey":       auth.RoleAdmin,
+		"/zenitdeck.api.v1.SSHKeyLibraryService/UpdateKey":       auth.RoleAdmin,
+		"/zenitdeck.api.v1.SSHKeyLibraryService/DeleteKey":       auth.RoleAdmin,
+		"/zenitdeck.api.v1.SSHKeyLibraryService/Sync":            auth.RoleAdmin,
+		"/zenitdeck.api.v1.SSHKeyLibraryService/AssignKey":       auth.RoleAdmin,
+		"/zenitdeck.api.v1.SSHKeyLibraryService/UnassignKey":     auth.RoleAdmin,
 		"/zenitdeck.api.v1.SSHKeyLibraryService/ListAssignments": auth.RoleReadonly,
 	}
 	for proc, role := range want {
 		if pol[proc].MinRole != role {
 			t.Errorf("%s: role %v, want %v", proc, pol[proc].MinRole, role)
 		}
+	}
+}
+
+type fakeLibrary struct {
+	mu      sync.Mutex
+	calls   []string
+	entries []audit.Entry
+	auditEr error
+	cfg     accounts.Config
+}
+
+func (l *fakeLibrary) Config() accounts.Config { return l.cfg }
+func (l *fakeLibrary) WriteAudit(_ context.Context, e audit.Entry) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.auditEr != nil {
+		return l.auditEr
+	}
+	l.entries = append(l.entries, e)
+	return nil
+}
+func (l *fakeLibrary) ListKeys(context.Context, uuid.NullUUID, bool) ([]accounts.KeyView, error) {
+	return nil, nil
+}
+func (l *fakeLibrary) GetKey(context.Context, uuid.UUID) (sqlc.SshKey, error) {
+	return sqlc.SshKey{}, nil
+}
+func (l *fakeLibrary) CreateKey(context.Context, accounts.Actor, accounts.CreateKeyInput) (sqlc.SshKey, error) {
+	l.calls = append(l.calls, "create")
+	return sqlc.SshKey{ID: uuid.New(), CreatedAt: time.Now(), UpdatedAt: time.Now()}, nil
+}
+func (l *fakeLibrary) UpdateKey(context.Context, accounts.Actor, accounts.UpdateKeyInput) (sqlc.SshKey, []uuid.UUID, error) {
+	l.calls = append(l.calls, "update")
+	return sqlc.SshKey{ID: uuid.New(), CreatedAt: time.Now(), UpdatedAt: time.Now()}, nil, nil
+}
+func (l *fakeLibrary) DeleteKey(context.Context, accounts.Actor, uuid.UUID, bool) ([]uuid.UUID, error) {
+	l.calls = append(l.calls, "delete")
+	return nil, nil
+}
+func (l *fakeLibrary) ListAssignments(context.Context, accounts.AssignmentFilter) ([]sqlc.ListSSHKeyAssignmentsFilteredRow, error) {
+	return nil, nil
+}
+func (l *fakeLibrary) Assign(context.Context, accounts.Actor, uuid.UUID, accounts.Target, string, bool) (sqlc.CreateSSHKeyAssignmentRow, uuid.UUID, error) {
+	l.calls = append(l.calls, "assign")
+	return sqlc.CreateSSHKeyAssignmentRow{KeyID: uuid.New(), TargetKind: accounts.TargetServer, TargetID: uuid.New(), UnixUser: "deploy"}, uuid.Nil, nil
+}
+func (l *fakeLibrary) Unassign(context.Context, accounts.Actor, uuid.UUID, accounts.Target, string, bool) (uuid.UUID, error) {
+	l.calls = append(l.calls, "unassign")
+	return uuid.Nil, nil
+}
+func (l *fakeLibrary) Sync(context.Context, accounts.Actor, accounts.Target, []string) (uuid.UUID, error) {
+	l.calls = append(l.calls, "sync")
+	return uuid.New(), nil
+}
+
+func TestSSHKeyMutationsStepUp(t *testing.T) {
+	sid := uuid.NewString()
+	kid := uuid.NewString()
+	srvTarget := &apiv1.SSHKeyTarget{Target: &apiv1.SSHKeyTarget_ServerId{ServerId: sid}}
+	opCtx := auth.WithPrincipal(context.Background(), auth.Principal{UserID: uuid.New(), Username: "op", Role: auth.RoleOperator, MFA: true, MFAAt: time.Now()})
+	nonDangerousTokenCtx := auth.WithAPIToken(adminCtx(true), auth.APITokenInfo{ID: uuid.New(), Dangerous: false})
+	dangerousTokenCtx := auth.WithAPIToken(adminCtx(true), auth.APITokenInfo{ID: uuid.New(), Dangerous: true})
+
+	authCases := []struct {
+		name     string
+		ctx      context.Context
+		auditErr error
+		wantCode connect.Code
+		wantCall bool
+	}{
+		{"operator denied", opCtx, nil, connect.CodePermissionDenied, false},
+		{"admin stale mfa denied", adminCtx(false), nil, connect.CodePermissionDenied, false},
+		{"non-dangerous api token denied", nonDangerousTokenCtx, nil, connect.CodePermissionDenied, false},
+		{"audit write failure fails closed", adminCtx(false), errors.New("audit down"), connect.CodeInternal, false},
+		{"dangerous api token allowed", dangerousTokenCtx, nil, 0, true},
+		{"admin fresh mfa allowed", adminCtx(true), nil, 0, true},
+	}
+
+	t.Run("SetAuthorizedKeys", func(t *testing.T) {
+		for _, tc := range authCases {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFixture(t)
+				f.audit.err = tc.auditErr
+				_, err := f.h.SetAuthorizedKeys(tc.ctx, connect.NewRequest(&apiv1.SetAuthorizedKeysRequest{ServerId: sid, User: "deploy"}))
+				if codeOf(err) != tc.wantCode {
+					t.Fatalf("code = %v (%v), want %v", codeOf(err), err, tc.wantCode)
+				}
+				if tc.wantCode == connect.CodePermissionDenied {
+					if e := f.audit.last(); e.Action != accounts.AuditAuthorizedSet || e.Result != audit.ResultDenied || e.TargetID != sid {
+						t.Fatalf("audit = %+v", e)
+					}
+				}
+			})
+		}
+	})
+
+	mutations := []struct {
+		name   string
+		action string
+		call   func(h *LibraryHandler, ctx context.Context) error
+	}{
+		{"CreateKey", accounts.AuditKeyCreate, func(h *LibraryHandler, ctx context.Context) error {
+			_, err := h.CreateKey(ctx, connect.NewRequest(&apiv1.CreateSSHKeyRequest{Name: "k"}))
+			return err
+		}},
+		{"UpdateKey", accounts.AuditKeyUpdate, func(h *LibraryHandler, ctx context.Context) error {
+			_, err := h.UpdateKey(ctx, connect.NewRequest(&apiv1.UpdateSSHKeyRequest{Id: kid}))
+			return err
+		}},
+		{"DeleteKey", accounts.AuditKeyDelete, func(h *LibraryHandler, ctx context.Context) error {
+			_, err := h.DeleteKey(ctx, connect.NewRequest(&apiv1.DeleteSSHKeyRequest{Id: kid}))
+			return err
+		}},
+		{"AssignKey", accounts.AuditKeyAssign, func(h *LibraryHandler, ctx context.Context) error {
+			_, err := h.AssignKey(ctx, connect.NewRequest(&apiv1.AssignSSHKeyRequest{KeyId: kid, Target: srvTarget, UnixUser: "deploy"}))
+			return err
+		}},
+		{"UnassignKey", accounts.AuditKeyUnassign, func(h *LibraryHandler, ctx context.Context) error {
+			_, err := h.UnassignKey(ctx, connect.NewRequest(&apiv1.UnassignSSHKeyRequest{KeyId: kid, Target: srvTarget, UnixUser: "deploy"}))
+			return err
+		}},
+		{"Sync", accounts.AuditKeySync, func(h *LibraryHandler, ctx context.Context) error {
+			_, err := h.Sync(ctx, connect.NewRequest(&apiv1.SyncSSHKeysRequest{Target: srvTarget}))
+			return err
+		}},
+	}
+	for _, m := range mutations {
+		t.Run(m.name, func(t *testing.T) {
+			for _, tc := range authCases {
+				t.Run(tc.name, func(t *testing.T) {
+					lib := &fakeLibrary{cfg: accounts.DefaultConfig(), auditEr: tc.auditErr}
+					h, err := NewLibraryHandler(lib, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					err = m.call(h, tc.ctx)
+					if codeOf(err) != tc.wantCode {
+						t.Fatalf("code = %v (%v), want %v", codeOf(err), err, tc.wantCode)
+					}
+					if called := len(lib.calls) > 0; called != tc.wantCall {
+						t.Fatalf("library called = %v, want %v (%v)", called, tc.wantCall, lib.calls)
+					}
+					if tc.wantCode == connect.CodePermissionDenied {
+						if len(lib.entries) != 1 || lib.entries[0].Action != m.action || lib.entries[0].Result != audit.ResultDenied {
+							t.Fatalf("audit = %+v", lib.entries)
+						}
+					}
+				})
+			}
+		})
 	}
 }
 

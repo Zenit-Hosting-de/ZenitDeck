@@ -122,6 +122,7 @@ func TestTruncate(t *testing.T) {
 		{"toolong", 4, "tool…"},
 		{"ääää", 3, "ä…"}, // 3 bytes would split the second rune
 		{"ä", 1, "…"},
+		{"a\x00b\x00c", 5, "abc"},
 	}
 	for _, tt := range tests {
 		got := truncate(tt.in, tt.n)
@@ -523,4 +524,292 @@ func TestRunSchedulerDisabled(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("RunScheduler did not return although the update check is disabled")
 	}
+}
+
+func TestPublicAndPortsStripNUL(t *testing.T) {
+	s := catalogService(t)
+	tpl, err := s.Template("minecraft-java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, keys := publicFromAgent(tpl, &agentv1.GameserverInstance{
+		Settings:   map[string]string{"motd": "hi\x00there"},
+		SecretKeys: []string{"rcon_password"},
+	})
+	if pub["motd"] != "hithere" || len(keys) != 1 || keys[0] != "rcon_password" {
+		t.Fatalf("pub=%v keys=%v", pub, keys)
+	}
+	ports := portsFromAgent([]*agentv1.GameserverPort{{Name: "ga\x00me", Protocol: "tc\x00p", Port: 25565}})
+	if ports[0].Name != "game" || ports[0].Protocol != "tcp" {
+		t.Fatalf("ports=%+v", ports)
+	}
+}
+
+// fakeRow / fakeRows / fakeTx / fakeDB simulate the exact SQL calls made by
+// UpdateSettings so we can assert no transaction or advisory lock is held
+// during the synchronous agent RPC even without Docker.
+type fakeRow struct {
+	scanFn func(dest ...any) error
+}
+
+func (r fakeRow) Scan(dest ...any) error { return r.scanFn(dest...) }
+
+type fakeRows struct {
+	pgx.Rows
+	idx  int
+	rows [][]any
+	err  error
+}
+
+func (r *fakeRows) Close()                                       {}
+func (r *fakeRows) Err() error                                   { return r.err }
+func (r *fakeRows) CommandTag() pgconn.CommandTag                { return pgconn.CommandTag{} }
+func (r *fakeRows) FieldDescriptions() []pgconn.FieldDescription { return nil }
+func (r *fakeRows) Next() bool                                   { r.idx++; return r.idx <= len(r.rows) }
+func (r *fakeRows) Values() ([]any, error)                       { return r.rows[r.idx-1], nil }
+func (r *fakeRows) RawValues() [][]byte                          { return nil }
+func (r *fakeRows) Conn() *pgx.Conn                              { return nil }
+func (r *fakeRows) Scan(dest ...any) error {
+	row := r.rows[r.idx-1]
+	for i := range dest {
+		switch d := dest[i].(type) {
+		case *uuid.UUID:
+			*d = row[i].(uuid.UUID)
+		case *string:
+			*d = row[i].(string)
+		case *[]byte:
+			*d = row[i].([]byte)
+		default:
+			return fmt.Errorf("unexpected scan dest %T", dest[i])
+		}
+	}
+	return nil
+}
+
+type fakeUpdateDB struct {
+	activeTx     int
+	lockCalls    int
+	serverLocked bool
+	txCount      int
+	commitCount  int
+	rollbackCnt  int
+	updateCalls  int
+	row          sqlc.GameserverInstance
+	onUpdate     func()
+}
+
+func (d *fakeUpdateDB) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if strings.Contains(sql, "pg_advisory_xact_lock") {
+		d.lockCalls++
+		d.serverLocked = true
+	}
+	return pgconn.CommandTag{}, nil
+}
+
+func (d *fakeUpdateDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "SELECT id, name, ports FROM gameserver_instances") {
+		return &fakeRows{rows: [][]any{{d.row.ID, d.row.Name, d.row.Ports}}}, nil
+	}
+	return &fakeRows{}, nil
+}
+
+func (d *fakeUpdateDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return fakeRow{scanFn: func(dest ...any) error {
+		switch {
+		case strings.Contains(sql, "UPDATE gameserver_instances\nSET settings"):
+			d.updateCalls++
+			d.row.Version++
+			d.row.Settings = args[0].([]byte)
+			d.row.SecretKeys = args[1].([]string)
+			d.row.Ports = args[2].([]byte)
+			if d.onUpdate != nil {
+				d.onUpdate()
+			}
+		case strings.Contains(sql, "UPDATE gameserver_instances\nSET status"):
+			d.row.Status = args[0].(string)
+		case strings.Contains(sql, "RETURNING"):
+			return errors.New("not implemented")
+		}
+		// Scan all 24 columns of sqlc.GameserverInstance.
+		r := d.row
+		*(dest[0].(*uuid.UUID)) = r.ID
+		*(dest[1].(*uuid.UUID)) = r.ServerID
+		*(dest[2].(*string)) = r.Name
+		*(dest[3].(*string)) = r.TemplateID
+		*(dest[4].(*string)) = r.GameVersion
+		*(dest[5].(*[]byte)) = r.Settings
+		*(dest[6].(*[]string)) = r.SecretKeys
+		*(dest[7].(*[]byte)) = r.Ports
+		*(dest[8].(*string)) = r.State
+		*(dest[9].(*string)) = r.Status
+		*(dest[13].(*string)) = r.InstalledBuild
+		*(dest[14].(*string)) = r.LatestBuild
+		*(dest[15].(*bool)) = r.UpdateAvailable
+		*(dest[18].(*string)) = r.Error
+		*(dest[19].(*int32)) = r.Version
+		*(dest[20].(*string)) = r.CreatedBy
+		return nil
+	}}
+}
+
+func (d *fakeUpdateDB) Begin(ctx context.Context) (pgx.Tx, error) {
+	d.activeTx++
+	d.txCount++
+	return &fakeUpdateTx{db: d, snap: d.row}, nil
+}
+
+type fakeUpdateTx struct {
+	db     *fakeUpdateDB
+	snap   sqlc.GameserverInstance
+	closed bool
+}
+
+func (t *fakeUpdateTx) Begin(context.Context) (pgx.Tx, error) { return nil, errors.New("nested tx") }
+func (t *fakeUpdateTx) Commit(context.Context) error {
+	if t.closed {
+		return pgx.ErrTxClosed
+	}
+	t.closed = true
+	t.db.activeTx--
+	t.db.serverLocked = false
+	t.db.commitCount++
+	return nil
+}
+func (t *fakeUpdateTx) Rollback(context.Context) error {
+	if t.closed {
+		return nil
+	}
+	t.closed = true
+	t.db.row = t.snap
+	t.db.activeTx--
+	t.db.serverLocked = false
+	t.db.rollbackCnt++
+	return nil
+}
+func (t *fakeUpdateTx) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {
+	return 0, nil
+}
+func (t *fakeUpdateTx) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults { return nil }
+func (t *fakeUpdateTx) LargeObjects() pgx.LargeObjects                         { return pgx.LargeObjects{} }
+func (t *fakeUpdateTx) Prepare(context.Context, string, string) (*pgconn.StatementDescription, error) {
+	return nil, nil
+}
+func (t *fakeUpdateTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return t.db.Exec(ctx, sql, args...)
+}
+func (t *fakeUpdateTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return t.db.Query(ctx, sql, args...)
+}
+func (t *fakeUpdateTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return t.db.QueryRow(ctx, sql, args...)
+}
+func (t *fakeUpdateTx) Conn() *pgx.Conn { return nil }
+
+type callbackAgent struct {
+	do func(ctx context.Context, c Call, a *agentv1.GameserverAction) (*agentv1.ActionResult, error)
+}
+
+func (a callbackAgent) IsConnected(uuid.UUID) bool { return true }
+func (a callbackAgent) Do(ctx context.Context, c Call, act *agentv1.GameserverAction) (*agentv1.ActionResult, error) {
+	return a.do(ctx, c, act)
+}
+
+func TestUpdateSettingsNoDBLockAcrossAgentRPC(t *testing.T) {
+	newRow := func() sqlc.GameserverInstance {
+		return sqlc.GameserverInstance{
+			ID: uuid.New(), ServerID: uuid.New(), Name: "mc1", TemplateID: "minecraft-java",
+			Settings: []byte(`{"eula":"true","port":"25565","rcon_port":"25575"}`), SecretKeys: []string{},
+			Ports: []byte(`[{"name":"game","protocol":"tcp","port":25565},{"name":"rcon","protocol":"tcp","port":25575}]`),
+			State: StateInstalled, Status: StatusStopped, Version: 1,
+		}
+	}
+	okResp := func() (*agentv1.ActionResult, error) {
+		return &agentv1.ActionResult{Status: agentv1.ResultStatus_RESULT_STATUS_OK,
+			Result: &agentv1.ActionResult_GameserverInstance{GameserverInstance: &agentv1.GameserverInstance{
+				State: agentv1.GameserverRunState_GAMESERVER_RUN_STATE_RUNNING, Settings: map[string]string{"motd": "new\x00motd"},
+				Ports: []*agentv1.GameserverPort{{Name: "game", Protocol: "tcp", Port: 25565}},
+			}}}, nil
+	}
+
+	t.Run("releases tx and advisory lock before RPC", func(t *testing.T) {
+		db := &fakeUpdateDB{row: newRow()}
+		s := catalogService(t)
+		s.o.DB = db
+		s.q = sqlc.New(db)
+		var sawActiveTx int
+		var sawLocked bool
+		s.o.Agent = callbackAgent{do: func(context.Context, Call, *agentv1.GameserverAction) (*agentv1.ActionResult, error) {
+			sawActiveTx = db.activeTx
+			sawLocked = db.serverLocked
+			return okResp()
+		}}
+		out, err := s.UpdateSettings(context.Background(), UpdateInput{ID: db.row.ID, ExpectedVersion: 1, Settings: map[string]string{"motd": "hello"}}, Call{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sawActiveTx != 0 || sawLocked {
+			t.Fatalf("held DB state across agent RPC: activeTx=%d serverLocked=%v", sawActiveTx, sawLocked)
+		}
+		if db.txCount != 2 || db.commitCount != 2 || db.lockCalls != 2 || out.Version != 2 || out.SettingsMap["motd"] != "newmotd" {
+			t.Fatalf("unexpected tx/lock/out: tx=%d commit=%d locks=%d out=%+v", db.txCount, db.commitCount, db.lockCalls, out)
+		}
+		s.lockMu.Lock()
+		leaked := len(s.instLocks)
+		s.lockMu.Unlock()
+		if leaked != 0 {
+			t.Fatalf("instLocks leaked %d entries", leaked)
+		}
+	})
+
+	t.Run("detects concurrent version change in commit tx", func(t *testing.T) {
+		db := &fakeUpdateDB{row: newRow()}
+		s := catalogService(t)
+		s.o.DB = db
+		s.q = sqlc.New(db)
+		s.o.Agent = callbackAgent{do: func(context.Context, Call, *agentv1.GameserverAction) (*agentv1.ActionResult, error) {
+			db.row.Version = 2
+			return okResp()
+		}}
+		_, err := s.UpdateSettings(context.Background(), UpdateInput{ID: db.row.ID, ExpectedVersion: 1, Settings: map[string]string{"motd": "hello"}}, Call{}, nil)
+		if !errors.Is(err, ErrStale) || db.updateCalls != 0 {
+			t.Fatalf("err=%v updates=%d, want ErrStale with 0 updates", err, db.updateCalls)
+		}
+	})
+
+	t.Run("audit error rolls back commit tx", func(t *testing.T) {
+		db := &fakeUpdateDB{row: newRow()}
+		s := catalogService(t)
+		s.o.DB = db
+		s.q = sqlc.New(db)
+		s.o.Agent = callbackAgent{do: func(context.Context, Call, *agentv1.GameserverAction) (*agentv1.ActionResult, error) {
+			return okResp()
+		}}
+		boom := errors.New("audit down")
+		_, err := s.UpdateSettings(context.Background(), UpdateInput{ID: db.row.ID, Settings: map[string]string{"motd": "hello"}}, Call{},
+			func(pgx.Tx, Instance) error { return boom })
+		if !errors.Is(err, boom) || db.row.Version != 1 || db.rollbackCnt != 1 {
+			t.Fatalf("err=%v version=%d rollbacks=%d", err, db.row.Version, db.rollbackCnt)
+		}
+	})
+
+	t.Run("lockInstance cancels cleanly without leak", func(t *testing.T) {
+		s := catalogService(t)
+		id := uuid.New()
+		unlock, err := s.lockInstance(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := s.lockInstance(ctx, id); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err=%v, want Canceled", err)
+		}
+		unlock()
+		s.lockMu.Lock()
+		leaked := len(s.instLocks)
+		s.lockMu.Unlock()
+		if leaked != 0 {
+			t.Fatalf("instLocks leaked %d entries", leaked)
+		}
+	})
 }

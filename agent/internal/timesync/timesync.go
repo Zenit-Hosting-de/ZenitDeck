@@ -38,14 +38,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/fsutil"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/pkgmgr"
@@ -153,8 +159,18 @@ type Status struct {
 	Timezone      string
 }
 
+const (
+	// maxCommandStdout and maxCommandStderr bound captured command output so
+	// misbehaving tools cannot exhaust agent memory.
+	maxCommandStdout = 256 << 10 // 256 KiB
+	maxCommandStderr = 64 << 10  // 64 KiB
+	rollbackTimeout  = 30 * time.Second
+	execKillDelay    = 5 * time.Second
+)
+
 // TimeSync implements status and configuration.
 type TimeSync struct {
+	mu  sync.Mutex
 	Sys *pkgmgr.System
 	Cfg Config
 }
@@ -172,16 +188,125 @@ func New(sys *pkgmgr.System, cfg Config) (*TimeSync, error) {
 
 func (t *TimeSync) path(p string) string { return filepath.Join(t.Sys.Root, p) }
 
-// run runs a program found in the fixed search path. ok is false if the
-// program is not installed.
+func (t *TimeSync) commandTimeout() time.Duration {
+	if s := t.Cfg.CommandTimeoutSeconds; s > 0 {
+		return time.Duration(s) * time.Second
+	}
+	return rollbackTimeout
+}
+
+func (t *TimeSync) rollbackTimeout() time.Duration {
+	if s := t.Cfg.CommandTimeoutSeconds; s > 0 {
+		return max(time.Duration(s)*time.Second, rollbackTimeout)
+	}
+	return rollbackTimeout
+}
+
+// limitedBuffer captures at most max bytes and discards the rest so a
+// misbehaving command cannot exhaust memory.
+type limitedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if room := b.max - b.buf.Len(); room > 0 {
+		if len(p) > room {
+			b.buf.Write(p[:room])
+			b.truncated = true
+		} else {
+			b.buf.Write(p)
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// runBoundedExec executes path directly with bounded stdout and stderr buffers
+// and process-group termination on cancellation.
+func runBoundedExec(ctx context.Context, path string, args []string, maxStdout, maxStderr int) (pkgmgr.Result, error) {
+	if !filepath.IsAbs(path) {
+		return pkgmgr.Result{}, errors.New("timesync: command path must be absolute")
+	}
+	cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- absolute path from fixed SearchPath, arguments built by this package
+	cmd.Env = pkgmgr.BaseEnv()
+	cmd.Dir = "/"
+	cmd.Stdin = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil || cmd.Process.Pid <= 0 {
+			return nil
+		}
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	cmd.WaitDelay = execKillDelay
+
+	outBuf := &limitedBuffer{max: maxStdout}
+	errBuf := &limitedBuffer{max: maxStderr}
+	cmd.Stdout = outBuf
+	cmd.Stderr = errBuf
+	if err := cmd.Start(); err != nil {
+		return pkgmgr.Result{}, err
+	}
+	werr := cmd.Wait()
+
+	res := pkgmgr.Result{
+		Stdout: outBuf.String(),
+		Stderr: errBuf.String(),
+	}
+	if cmd.ProcessState != nil {
+		res.ExitCode = cmd.ProcessState.ExitCode()
+	}
+	if ctx.Err() != nil {
+		return res, ctx.Err()
+	}
+	var ee *exec.ExitError
+	if werr != nil && !errors.As(werr, &ee) {
+		return res, werr
+	}
+	return res, nil
+}
+
+// run runs a program found in the fixed search path with bounded stdout and
+// stderr buffers. ok is false if the program is not installed.
 func (t *TimeSync) run(ctx context.Context, name string, args ...string) (pkgmgr.Result, bool, error) {
 	p, found := t.Sys.LookPath(name)
 	if !found {
 		return pkgmgr.Result{}, false, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(t.Cfg.CommandTimeoutSeconds)*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, t.commandTimeout())
 	defer cancel()
-	res, err := t.Sys.Runner.Run(ctx, pkgmgr.Command{Path: p, Args: args})
+	var (
+		res pkgmgr.Result
+		err error
+	)
+	switch t.Sys.Runner.(type) {
+	case pkgmgr.ExecRunner, *pkgmgr.ExecRunner:
+		res, err = runBoundedExec(ctx, p, args, maxCommandStdout, maxCommandStderr)
+	default:
+		res, err = t.Sys.Runner.Run(ctx, pkgmgr.Command{Path: p, Args: args})
+		if len(res.Stdout) > maxCommandStdout {
+			res.Stdout = res.Stdout[:maxCommandStdout]
+		}
+		if len(res.Stderr) > maxCommandStderr {
+			res.Stderr = res.Stderr[:maxCommandStderr]
+		}
+	}
 	return res, true, err
 }
 
@@ -337,9 +462,14 @@ func ValidServer(s string) bool {
 }
 
 // Configure sets the servers of the active service and returns the status
-// afterwards.
+// afterwards. Concurrent calls are serialized.
 func (t *TimeSync) Configure(ctx context.Context, servers []string) (*Status, error) {
 	if err := ValidateServers(servers); err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	svc, _, err := t.detect(ctx)
@@ -360,6 +490,9 @@ func (t *TimeSync) Configure(ctx context.Context, servers []string) (*Status, er
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnsupported, svc)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	backups, err := t.apply(changes)
 	if err != nil {
 		if rerr := t.restore(backups); rerr != nil {
@@ -368,10 +501,18 @@ func (t *TimeSync) Configure(ctx context.Context, servers []string) (*Status, er
 		return nil, err
 	}
 	if err := t.restart(ctx, unit); err != nil {
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), t.rollbackTimeout())
+		defer cancel()
 		rerr := t.restore(backups)
-		_ = t.restart(ctx, unit)
+		rrErr := t.restart(rollbackCtx, unit)
 		if rerr != nil {
+			if rrErr != nil {
+				return nil, fmt.Errorf("%w (restoring the previous configuration failed: %w; rollback restart failed: %w)", err, rerr, rrErr)
+			}
 			return nil, fmt.Errorf("%w (restoring the previous configuration failed: %w)", err, rerr)
+		}
+		if rrErr != nil {
+			return nil, fmt.Errorf("%w (previous configuration restored; rollback restart failed: %w)", err, rrErr)
 		}
 		return nil, fmt.Errorf("%w (previous configuration restored)", err)
 	}
@@ -419,7 +560,7 @@ type backup struct {
 }
 
 // apply writes the changes atomically and returns backups of the previous
-// state (also of the changes written before a failure).
+// state (also of the changes written before a failure). Caller must hold t.mu.
 func (t *TimeSync) apply(changes []fileChange) ([]backup, error) {
 	var bs []backup
 	for _, c := range changes {
@@ -452,6 +593,7 @@ func (t *TimeSync) apply(changes []fileChange) ([]backup, error) {
 	return bs, nil
 }
 
+// restore reverts backups in reverse order. Caller must hold t.mu.
 func (t *TimeSync) restore(bs []backup) error {
 	var errs []error
 	for i := len(bs) - 1; i >= 0; i-- {
@@ -638,6 +780,56 @@ type ChronyTracking struct {
 	LeapStatus    string
 }
 
+// maxAbsOffsetSeconds rejects implausibly large or overflowing offsets (~285
+// years) while accommodating realistic dead-RTC-battery clock skew (e.g. 1970
+// vs. current year).
+const maxAbsOffsetSeconds = 9e9
+
+func normalizeZero(v float64) float64 {
+	if v == 0 {
+		return 0
+	}
+	return v
+}
+
+func isASCIIDigit(b byte) bool { return b >= '0' && b <= '9' }
+
+// normalizeDecimalComma converts a single localized decimal comma between
+// digits (e.g. "-2,500") to a dot when no dot is present.
+func normalizeDecimalComma(s string) string {
+	if strings.ContainsRune(s, '.') {
+		return s
+	}
+	idx := strings.IndexByte(s, ',')
+	if idx <= 0 || idx >= len(s)-1 || strings.IndexByte(s[idx+1:], ',') >= 0 {
+		return s
+	}
+	if isASCIIDigit(s[idx-1]) && isASCIIDigit(s[idx+1]) {
+		return s[:idx] + "." + s[idx+1:]
+	}
+	return s
+}
+
+func parseFiniteDecimal(s string) (float64, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.ContainsAny(s, "_xX") {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	return v, true
+}
+
+func truncateForErr(s string) string {
+	const maxLen = 256
+	if len(s) > maxLen {
+		return s[:maxLen] + "..."
+	}
+	return s
+}
+
 // ParseChronyTracking parses the CSV tracking report (14 fields: ref ID,
 // name, stratum, ref time, system time correction, last offset, RMS offset,
 // frequency, residual frequency, skew, root delay, root dispersion, update
@@ -645,19 +837,26 @@ type ChronyTracking struct {
 func ParseChronyTracking(out string) (*ChronyTracking, error) {
 	line := strings.TrimSpace(out)
 	if i := strings.IndexByte(line, '\n'); i >= 0 {
-		line = line[:i]
+		line = strings.TrimSpace(line[:i])
 	}
 	f := strings.Split(line, ",")
 	if len(f) < 14 {
-		return nil, fmt.Errorf("unexpected chronyc tracking output %q", line)
+		return nil, fmt.Errorf("unexpected chronyc tracking output %q", truncateForErr(line))
 	}
-	corr, err := strconv.ParseFloat(f[4], 64)
-	if err != nil {
-		return nil, fmt.Errorf("unexpected chronyc tracking offset %q", f[4])
+	for i := range f {
+		f[i] = strings.TrimSpace(f[i])
 	}
-	tr := &ChronyTracking{RefID: f[0], LeapStatus: f[13], OffsetSeconds: -corr}
-	tr.Synchronized = tr.LeapStatus != "Not synchronised" && //nolint:misspell // chronyc output
-		f[0] != "00000000" && f[0] != "7F7F0101"
+	if f[0] == "" || f[13] == "" {
+		return nil, fmt.Errorf("unexpected chronyc tracking output %q", truncateForErr(line))
+	}
+	corr, ok := parseFiniteDecimal(f[4])
+	if !ok || math.Abs(corr) > maxAbsOffsetSeconds {
+		return nil, fmt.Errorf("unexpected chronyc tracking offset %q", truncateForErr(f[4]))
+	}
+	tr := &ChronyTracking{RefID: f[0], LeapStatus: f[13], OffsetSeconds: normalizeZero(-corr)}
+	tr.Synchronized = !strings.EqualFold(tr.LeapStatus, "Not synchronised") && //nolint:misspell // chronyc output
+		!strings.EqualFold(tr.LeapStatus, "Not synchronized") &&
+		f[0] != "00000000" && !strings.EqualFold(f[0], "7F7F0101")
 	return tr, nil
 }
 
@@ -667,8 +866,11 @@ func ParseChronySources(out string) []string {
 	var res []string
 	for _, l := range strings.Split(out, "\n") {
 		f := strings.Split(strings.TrimSpace(l), ",")
-		if len(f) >= 3 && (f[0] == "^" || f[0] == "=") && f[2] != "" {
-			res = append(res, f[2])
+		if len(f) >= 3 {
+			mode, name := strings.TrimSpace(f[0]), strings.TrimSpace(f[2])
+			if (mode == "^" || mode == "=") && name != "" {
+				res = append(res, name)
+			}
 		}
 	}
 	return unique(res)
@@ -704,6 +906,119 @@ func TimesyncdServers(p map[string]string) []string {
 	return nil
 }
 
+var timespanUnitSeconds = map[string]float64{
+	"ns":    1e-9,
+	"us":    1e-6,
+	"µs":    1e-6, // U+00B5 micro sign
+	"μs":    1e-6, // U+03BC Greek small letter mu
+	"ms":    1e-3,
+	"s":     1,
+	"sec":   1,
+	"m":     60,
+	"min":   60,
+	"h":     3600,
+	"d":     86400,
+	"w":     7 * 86400,
+	"month": 2629800,  // systemd USEC_PER_MONTH (30.4375 days)
+	"y":     31557600, // systemd USEC_PER_YEAR (365.25 days)
+}
+
+func skipSpace(s string, i int) int {
+	for i < len(s) {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		i += size
+	}
+	return i
+}
+
+// parseTimespanSeconds parses Go duration strings and systemd format_timespan
+// values (including compound spans like "-1min 23.456s", unexpected spacing,
+// and localized decimal commas) into seconds.
+func parseTimespanSeconds(raw string) (float64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	sign := 1.0
+	i := 0
+	if s[i] == '+' || s[i] == '-' {
+		if s[i] == '-' {
+			sign = -1.0
+		}
+		i = skipSpace(s, i+1)
+		if i >= len(s) {
+			return 0, false
+		}
+	}
+	if s[i:] == "0" {
+		return 0, true
+	}
+	var total float64
+	parsedAny := false
+	for i < len(s) {
+		i = skipSpace(s, i)
+		if i >= len(s) {
+			break
+		}
+		numStart := i
+		intDigits := 0
+		for i < len(s) && isASCIIDigit(s[i]) {
+			i++
+			intDigits++
+		}
+		fracDigits := 0
+		sep := byte(0)
+		if i < len(s) && (s[i] == '.' || s[i] == ',') {
+			sep = s[i]
+			i++
+			for i < len(s) && isASCIIDigit(s[i]) {
+				i++
+				fracDigits++
+			}
+		}
+		if intDigits == 0 && fracDigits == 0 {
+			return 0, false
+		}
+		if sep == ',' && (intDigits == 0 || fracDigits == 0) {
+			return 0, false
+		}
+		numStr := s[numStart:i]
+		if sep == ',' {
+			numStr = strings.Replace(numStr, ",", ".", 1)
+		}
+		val, err := strconv.ParseFloat(numStr, 64)
+		if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val < 0 {
+			return 0, false
+		}
+		i = skipSpace(s, i)
+		unitStart := i
+		for i < len(s) {
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsSpace(r) || (r >= '0' && r <= '9') || r == '.' || r == ',' {
+				break
+			}
+			i += size
+		}
+		factor, ok := timespanUnitSeconds[s[unitStart:i]]
+		if !ok {
+			return 0, false
+		}
+		part := val * factor
+		if math.IsNaN(part) || math.IsInf(part, 0) || total > maxAbsOffsetSeconds-part {
+			return 0, false
+		}
+		total += part
+		parsedAny = true
+	}
+	if !parsedAny {
+		return 0, false
+	}
+	return normalizeZero(sign * total), true
+}
+
 // ParseTimesyncOffset extracts "Offset: -1.264ms" from
 // "timedatectl timesync-status" and converts it to "local clock ahead"
 // seconds.
@@ -713,11 +1028,11 @@ func ParseTimesyncOffset(out string) (float64, bool) {
 		if !ok || strings.TrimSpace(k) != "Offset" {
 			continue
 		}
-		d, err := time.ParseDuration(strings.TrimSpace(v))
-		if err != nil {
+		off, ok := parseTimespanSeconds(v)
+		if !ok {
 			return 0, false
 		}
-		return -d.Seconds(), true
+		return normalizeZero(-off), true
 	}
 	return 0, false
 }
@@ -728,19 +1043,36 @@ func ParseTimesyncOffset(out string) (float64, bool) {
 // peer; its offset column is in milliseconds (positive: server ahead).
 func ParseNTPQ(out string) (synced bool, offset float64, servers []string) {
 	for _, l := range strings.Split(out, "\n") {
-		if len(l) < 2 || strings.HasPrefix(l, "=") || strings.HasPrefix(strings.TrimSpace(l), "remote") {
+		l = strings.TrimRight(l, "\r")
+		trimmedLine := strings.TrimSpace(l)
+		if len(l) < 2 || trimmedLine == "" || strings.HasPrefix(trimmedLine, "=") || strings.HasPrefix(trimmedLine, "remote") {
 			continue
 		}
-		tally := l[0]
-		f := strings.Fields(l[1:])
-		if len(f) < 9 || !strings.ContainsRune(" *+-#ox.", rune(tally)) {
+		r, size := utf8.DecodeRuneInString(l)
+		if size == 0 || (!strings.ContainsRune("*+-#ox.", r) && !unicode.IsSpace(r)) {
+			continue
+		}
+		tally := r
+		rest := l[size:]
+		if unicode.IsSpace(tally) {
+			indented := strings.TrimLeftFunc(l, unicode.IsSpace)
+			if len(indented) > 1 && strings.ContainsRune("*+-#", rune(indented[0])) {
+				tally = rune(indented[0])
+				rest = indented[1:]
+			}
+		}
+		f := strings.Fields(rest)
+		if len(f) < 9 {
 			continue
 		}
 		servers = append(servers, f[0])
 		if tally == '*' || tally == 'o' {
 			synced = true
-			if ms, err := strconv.ParseFloat(f[8], 64); err == nil {
-				offset = -ms / 1000
+			if ms, ok := parseFiniteDecimal(normalizeDecimalComma(f[8])); ok {
+				off := -ms / 1000
+				if !math.IsNaN(off) && !math.IsInf(off, 0) && math.Abs(off) <= maxAbsOffsetSeconds {
+					offset = normalizeZero(off)
+				}
 			}
 		}
 	}

@@ -1,5 +1,6 @@
 import { CdkMenuTrigger } from '@angular/cdk/menu';
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -40,6 +41,7 @@ import {
 import type { Unit } from '../../../gen/zenitdeck/agent/v1/services_pb';
 import { ServerApi } from '../../core/api/server-api';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { capabilityState, mayRequest } from '../../shared/capabilities/capability-state';
 import { fieldError } from '../../shared/forms';
 import { ServicesApi } from './services-api';
@@ -78,6 +80,7 @@ const DESTRUCTIVE: ReadonlySet<UnitOp> = new Set<UnitOp>(['stop', 'disable']);
  */
 @Component({
   selector: 'app-services-tab',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CdkMenuTrigger,
     FormField,
@@ -140,11 +143,20 @@ export class ServicesTab {
   });
 
   /** Unit whose details are open. */
-  protected readonly selected = signal<string | undefined>(undefined);
+  protected readonly selected = linkedSignal<string, string | undefined>({
+    source: this.serverId,
+    computation: () => undefined,
+  });
   /** Bumped after an operation on the selected unit, so its status reloads. */
-  protected readonly detailRevision = signal(0);
+  protected readonly detailRevision = linkedSignal<string, number>({
+    source: this.serverId,
+    computation: () => 0,
+  });
   /** Units with an operation in flight. */
-  protected readonly busy = signal<ReadonlySet<string>>(new Set());
+  protected readonly busy = linkedSignal<string, ReadonlySet<string>>({
+    source: this.serverId,
+    computation: () => new Set(),
+  });
   /** Reference time of the "since" column, advanced with every refresh. */
   private readonly now = signal(new Date());
 
@@ -200,10 +212,9 @@ export class ServicesTab {
   });
 
   constructor() {
-    if (this.settings.unitListRefreshMs > 0) {
-      const timer = setInterval(() => this.refresh(), this.settings.unitListRefreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    onVisibleInterval(this.settings.unitListRefreshMs, () => this.refresh(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   /** Reloads the list unless a load is already running. */
@@ -251,13 +262,20 @@ export class ServicesTab {
 
   /** Runs an operation on a unit, after a confirmation for stop and disable. */
   async run(row: UnitRow, op: UnitOp): Promise<void> {
+    const serverId = this.serverId();
     if (CONFIRMED_OPS.has(op) && !(await this.confirm(row.name, op))) {
+      return;
+    }
+    if (serverId !== this.serverId()) {
       return;
     }
     const name = row.name;
     this.busy.update((set) => new Set(set).add(name));
     try {
-      const unit = await this.api.controlUnit(this.serverId(), name, UNIT_OPERATIONS[op]);
+      const unit = await this.api.controlUnit(serverId, name, UNIT_OPERATIONS[op]);
+      if (serverId !== this.serverId()) {
+        return;
+      }
       if (unit) {
         this.unitList.update((list) => replaceUnit(list, unit));
       }
@@ -266,14 +284,18 @@ export class ServicesTab {
         this.detailRevision.update((n) => n + 1);
       }
     } catch (err) {
-      const view = servicesError(err);
-      this.toast.error(view.message, { title: TEXTE.dienste.fehlerTitel[op](name) });
+      if (serverId === this.serverId()) {
+        const view = servicesError(err);
+        this.toast.error(view.message, { title: TEXTE.dienste.fehlerTitel[op](name) });
+      }
     } finally {
-      this.busy.update((set) => {
-        const next = new Set(set);
-        next.delete(name);
-        return next;
-      });
+      if (serverId === this.serverId()) {
+        this.busy.update((set) => {
+          const next = new Set(set);
+          next.delete(name);
+          return next;
+        });
+      }
     }
   }
 

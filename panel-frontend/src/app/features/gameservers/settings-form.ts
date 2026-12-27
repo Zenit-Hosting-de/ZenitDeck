@@ -1,4 +1,4 @@
-import { Component, computed, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
 import { ZButton, ZCheckbox, ZField, ZIcon, ZInput, ZSelect } from 'zenit-ui';
 import {
   GameserverSettingType,
@@ -29,6 +29,7 @@ interface FieldView {
  */
 @Component({
   selector: 'app-gameserver-settings-form',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZButton, ZCheckbox, ZField, ZIcon, ZInput, ZSelect],
   template: `
     <div class="z-stack" data-testid="settings-form">

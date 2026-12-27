@@ -200,9 +200,57 @@ describe('firewall model', () => {
     expect(secondsLeft(new Date('2026-12-07T11:59:00Z'), now)).toBe(0);
     expect(formatCountdown(65)).toBe('1:05');
     expect(formatCountdown(9)).toBe('0:09');
+    expect(formatCountdown(0)).toBe('0:00');
+    expect(formatCountdown(-5)).toBe('0:00');
     expect(formatSeconds(30)).toBe('30 Sekunden');
     expect(formatSeconds(60)).toBe('1 Minute');
     expect(formatSeconds(300)).toBe('5 Minuten');
     expect(formatSeconds(90)).toBe('90 Sekunden');
+  });
+
+  it('handles accept/unspecified policies, drop/reject/empty-port rows, PANEL lockout, and forwardPolicyChanged', () => {
+    const d = toDraft(
+      testRuleset({
+        inputPolicy: FirewallPolicy.ACCEPT,
+        forwardPolicy: FirewallPolicy.ACCEPT,
+        rules: [
+          testRule({ id: 'r1', direction: 0, action: 0, protocol: 0, ports: [] }),
+          testRule({ id: 'r2', action: 2, ports: [] }),
+          testRule({ id: 'r3', action: 3, ports: [{ from: 8000, to: 8010 }] }),
+        ],
+      }),
+    );
+    expect(d.inputPolicy).toBe('accept');
+    expect(d.forwardPolicy).toBe('accept');
+    expect(d.rules[0]).toEqual(
+      expect.objectContaining({ direction: 'in', action: 'accept', protocol: 'any' }),
+    );
+    expect(sameDraft(d, { ...d, forwardPolicy: 'unchanged' })).toBe(false);
+    expect(sameDraft(d, { ...d, rules: d.rules.map((r, i) => (i === 0 ? { ...r, log: true } : r)) })).toBe(
+      false,
+    );
+    expect(sameDraft(d, { ...d, rules: d.rules.map((r, i) => (i === 0 ? { ...r, iface: 'eth1' } : r)) })).toBe(
+      false,
+    );
+
+    const rows = toRuleRows(d.rules);
+    expect(rows[0]?.ports).toBe('–');
+    expect(rows[1]).toEqual(expect.objectContaining({ actionStatus: 'danger', ports: 'alle' }));
+    expect(rows[2]).toEqual(expect.objectContaining({ actionStatus: 'warning', ports: '8000-8010' }));
+
+    const [panelWarn] = toWarningViews([
+      testWarning({
+        code: 'panel_restricted',
+        kind: FirewallWarningKind.PANEL,
+        severity: FirewallWarningSeverity.RESTRICTED,
+      }),
+    ]);
+    expect(panelWarn?.lockout).toBe(true);
+    expect(diffSummary({ forwardPolicyChanged: true, added: [], removed: [] } as never)).toBe(
+      'Weiterleitungs-Richtlinie ändert sich',
+    );
+    expect(applyStateView(99 as FirewallApplyState)).toEqual(
+      expect.objectContaining({ key: 'unknown', badge: 'neutral', final: false }),
+    );
   });
 });

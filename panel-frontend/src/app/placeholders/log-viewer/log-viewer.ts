@@ -49,6 +49,36 @@ export function priorityStatus(priority: number): ZBadgeStatus {
 /** Slack in pixels below which the view still counts as "at the end". */
 const BOTTOM_SLACK_PX = 4;
 
+/** Maximum number of cached Intl.DateTimeFormat instances across log viewers. */
+const MAX_FORMAT_CACHE = 32;
+const timeFormatCache = new Map<string, Intl.DateTimeFormat>();
+
+function getTimeFormat(locale: string): Intl.DateTimeFormat {
+  const cached = timeFormatCache.get(locale);
+  if (cached) {
+    return cached;
+  }
+  const formatter = new Intl.DateTimeFormat(locale, {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  if (timeFormatCache.size >= MAX_FORMAT_CACHE) {
+    const oldest = timeFormatCache.keys().next().value;
+    if (oldest !== undefined) {
+      timeFormatCache.delete(oldest);
+    }
+  }
+  timeFormatCache.set(locale, formatter);
+  return formatter;
+}
+
+function isAtBottom(el: HTMLElement): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK_PX;
+}
+
 /**
  * PLACEHOLDER for a zenit-ui log viewer, which the library does not offer yet
  * (requested in docs/zenit-ui-requests.md, "Log-Viewer"). `z-console` always
@@ -83,7 +113,12 @@ const BOTTOM_SLACK_PX = 4;
       (scroll)="onScroll()"
     >
       @for (line of lines(); track line.key) {
-        <div class="ph-log__line" [class]="'ph-log__line--' + line.status" data-testid="log-line">
+        <div
+          class="ph-log__line"
+          [class]="'ph-log__line--' + line.status"
+          [class.ph-log__line--no-unit]="!showUnit()"
+          data-testid="log-line"
+        >
           <time class="ph-log__time mono-sm z-subtle" [attr.datetime]="line.iso">{{ line.time }}</time>
           <z-badge class="ph-log__prio" [status]="line.status">{{ line.priority }}</z-badge>
           @if (showUnit()) {
@@ -123,6 +158,9 @@ const BOTTOM_SLACK_PX = 4;
       gap: var(--space-2);
       align-items: baseline;
       padding-block: calc(var(--space-1) / 2);
+    }
+    .ph-log__line--no-unit {
+      grid-template-columns: auto auto minmax(0, 1fr);
     }
     .ph-log__msg {
       white-space: pre-wrap;
@@ -171,16 +209,7 @@ export class PhLogViewer {
 
   private readonly log = viewChild.required<ElementRef<HTMLElement>>('log');
 
-  private readonly timeFormat = computed(
-    () =>
-      new Intl.DateTimeFormat(this.locale(), {
-        day: '2-digit',
-        month: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      }),
-  );
+  private readonly timeFormat = computed(() => getTimeFormat(this.locale()));
 
   protected readonly lines = computed(() => {
     const all = this.entries();
@@ -206,15 +235,16 @@ export class PhLogViewer {
         this.lines();
         if (this.follow()) {
           const el = this.log().nativeElement;
-          el.scrollTop = el.scrollHeight;
+          if (!isAtBottom(el)) {
+            el.scrollTop = el.scrollHeight;
+          }
         }
       },
     });
   }
 
   protected onScroll(): void {
-    const el = this.log().nativeElement;
-    const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK_PX;
+    const atEnd = isAtBottom(this.log().nativeElement);
     if (atEnd !== this.follow()) {
       this.follow.set(atEnd);
     }

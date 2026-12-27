@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { FormField, apply, disabled, form, schema, submit } from '@angular/forms/signals';
 import {
   ZButton,
@@ -37,6 +37,7 @@ export interface RuleDialogData {
  */
 @Component({
   selector: 'app-firewall-rule-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormField,
     ZButton,

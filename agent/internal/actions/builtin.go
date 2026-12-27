@@ -2,6 +2,7 @@ package actions
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -60,6 +61,12 @@ func (InventoryHandler) Validate(*agentv1.ActionEnvelope) error { return nil }
 
 // Execute implements Handler.
 func (h InventoryHandler) Execute(ctx context.Context, _ *agentv1.ActionEnvelope, _ ProgressFunc) (*agentv1.ActionResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if h.Collect == nil {
+		return nil, errors.New("inventory collector not configured")
+	}
 	inv := h.Collect(ctx)
 	if err := ctx.Err(); err != nil {
 		return nil, err

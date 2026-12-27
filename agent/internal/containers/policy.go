@@ -168,10 +168,24 @@ func (c *checker) check(root map[string]any) {
 			if net == nil {
 				continue
 			}
-			if !c.pol.AllowHostNetwork && (str(net["driver"]) == "host" || str(net["name"]) == "host") {
+			extName := ""
+			extTrue := false
+			switch ext := net["external"].(type) {
+			case bool:
+				extTrue = ext
+			case string:
+				extTrue = strings.EqualFold(strings.TrimSpace(ext), "true") || strings.EqualFold(strings.TrimSpace(ext), "yes") || strings.TrimSpace(ext) == "1"
+			case map[string]any:
+				extTrue = true
+				extName = str(ext["name"])
+				c.noInterpolation("network "+n+" external.name", ext["name"])
+			}
+			c.noInterpolation("network "+n, net["driver"], net["name"], net["external"])
+			drv := strings.ToLower(strings.TrimSpace(str(net["driver"])))
+			netName := strings.ToLower(strings.TrimSpace(str(net["name"])))
+			if !c.pol.AllowHostNetwork && (drv == "host" || netName == "host" || strings.ToLower(strings.TrimSpace(extName)) == "host" || (extTrue && netName == "" && extName == "" && strings.ToLower(strings.TrimSpace(n)) == "host")) {
 				c.fail("network %q: host network is not allowed", n)
 			}
-			c.noInterpolation("network "+n, net["driver"], net["name"])
 		}
 	}
 	if vols, ok := root["volumes"].(map[string]any); ok {
@@ -180,11 +194,34 @@ func (c *checker) check(root map[string]any) {
 			if vol == nil {
 				continue
 			}
-			if opts, ok := vol["driver_opts"].(map[string]any); ok {
+			if drv, exists := vol["driver"]; exists && drv != nil {
+				c.noInterpolation("volume "+n+" driver", drv)
+				if _, ok := drv.(string); !ok {
+					c.fail("volume %q: driver must be a string", n)
+					continue
+				}
+			}
+			if rawOpts, exists := vol["driver_opts"]; exists && rawOpts != nil {
+				opts, ok := rawOpts.(map[string]any)
+				if !ok {
+					c.fail("volume %q: driver_opts must be an object", n)
+					continue
+				}
+				bad := false
 				for _, k := range sortedKeys(opts) {
+					switch opts[k].(type) {
+					case string, bool, json.Number, nil:
+					default:
+						c.fail("volume %q: driver_opts.%s must be a scalar value", n, k)
+						bad = true
+						continue
+					}
 					if strings.Contains(str(opts[k]), "$") {
 						c.fail("volume %q: driver_opts.%s must not use interpolation", n, k)
 					}
+				}
+				if bad {
+					continue
 				}
 				c.volumeDevice(n, str(vol["driver"]), opts)
 			}
@@ -209,23 +246,32 @@ func (c *checker) service(name string, svc map[string]any) {
 		}
 	}
 	c.privileged(where, svc["privileged"])
-	if nm, ok := svc["network_mode"]; ok {
+	if nm, ok := svc["network_mode"]; ok && nm != nil {
 		c.noInterpolation(where+" network_mode", nm)
-		if !c.pol.AllowHostNetwork && str(nm) == "host" {
-			c.fail("%s: network_mode host is not allowed", where)
+		if s, ok := nm.(string); !ok {
+			c.fail("%s: network_mode must be a string", where)
+		} else {
+			if !c.pol.AllowHostNetwork && strings.ToLower(strings.TrimSpace(s)) == "host" {
+				c.fail("%s: network_mode host is not allowed", where)
+			}
+			c.namespaceRef(where, "network_mode", s, c.pol.AllowHostNetwork)
 		}
-		c.namespaceRef(where, "network_mode", str(nm), c.pol.AllowHostNetwork)
 	}
 	for _, k := range []string{"pid", "ipc", "uts", "userns_mode", "cgroup"} {
 		v, ok := svc[k]
-		if !ok {
+		if !ok || v == nil {
 			continue
 		}
 		c.noInterpolation(where+" "+k, v)
-		if !c.pol.AllowHostNamespaces && str(v) == "host" {
+		s, ok := v.(string)
+		if !ok {
+			c.fail("%s: %s must be a string", where, k)
+			continue
+		}
+		if !c.pol.AllowHostNamespaces && strings.ToLower(strings.TrimSpace(s)) == "host" {
 			c.fail("%s: %s host is not allowed", where, k)
 		}
-		c.namespaceRef(where, k, str(v), c.pol.AllowHostNamespaces)
+		c.namespaceRef(where, k, s, c.pol.AllowHostNamespaces)
 	}
 	if vf, ok := svc["volumes_from"]; ok {
 		c.volumesFrom(where, vf)
@@ -252,7 +298,15 @@ func (c *checker) service(name string, svc map[string]any) {
 			c.fail("%s: cap_add must be a list", where)
 		}
 		for _, cp := range list {
-			s := str(cp)
+			c.noInterpolation(where+" cap_add", cp)
+			s, ok := cp.(string)
+			if !ok {
+				c.fail("%s: cap_add entries must be strings", where)
+				continue
+			}
+			if strings.Contains(s, "$") {
+				continue
+			}
 			norm := strings.TrimPrefix(strings.ToUpper(s), "CAP_")
 			if !slices.ContainsFunc(c.pol.AllowedCapabilities, func(a string) bool {
 				return strings.TrimPrefix(strings.ToUpper(a), "CAP_") == norm
@@ -267,7 +321,15 @@ func (c *checker) service(name string, svc map[string]any) {
 			c.fail("%s: security_opt must be a list", where)
 		}
 		for _, o := range list {
-			s := str(o)
+			c.noInterpolation(where+" security_opt", o)
+			s, ok := o.(string)
+			if !ok {
+				c.fail("%s: security_opt entries must be strings", where)
+				continue
+			}
+			if strings.Contains(s, "$") {
+				continue
+			}
 			if !slices.Contains(alwaysAllowedSecurityOpts, s) && !slices.Contains(c.pol.AllowedSecurityOpts, s) {
 				c.fail("%s: security_opt %q is not allowed", where, s)
 			}
@@ -276,17 +338,52 @@ func (c *checker) service(name string, svc map[string]any) {
 	if b, ok := svc["build"]; ok {
 		if !c.pol.AllowBuild {
 			c.fail("%s: build is not allowed", where)
-		} else {
-			ctx := b
-			if m, ok := b.(map[string]any); ok {
-				ctx = m["context"]
-				if _, ok := m["additional_contexts"]; ok {
-					c.fail("%s: build.additional_contexts is not allowed", where)
+		} else if m, ok := b.(map[string]any); ok {
+			if _, ok := m["additional_contexts"]; ok {
+				c.fail("%s: build.additional_contexts is not allowed", where)
+			}
+			c.privileged(where+" build", m["privileged"])
+			if _, ok := m["secrets"]; ok {
+				c.fail("%s: build.secrets is not allowed", where)
+			}
+			if _, ok := m["ssh"]; ok {
+				c.fail("%s: build.ssh is not allowed", where)
+			}
+			if _, ok := m["entitlements"]; ok {
+				c.fail("%s: build.entitlements is not allowed", where)
+			}
+			if net, ok := m["network"]; ok && net != nil {
+				c.noInterpolation(where+" build.network", net)
+				if ns, ok := net.(string); !ok {
+					c.fail("%s: build.network must be a string", where)
+				} else {
+					if !c.pol.AllowHostNetwork && strings.ToLower(strings.TrimSpace(ns)) == "host" {
+						c.fail("%s: build.network host is not allowed", where)
+					}
+					c.namespaceRef(where, "build.network", ns, c.pol.AllowHostNetwork)
 				}
 			}
-			if ctx != nil {
-				c.projectFile(where+" build context", ctx)
+			ctxDir := ""
+			if ctx, exists := m["context"]; exists && ctx != nil {
+				if s, ok := c.checkProjectFile(where+" build context", ctx); ok {
+					ctxDir = s
+					c.paths = append(c.paths, hostPathRef{where: where + " build context", src: s, kind: pathProjectFile})
+				}
 			}
+			if df, exists := m["dockerfile"]; exists && df != nil {
+				if s, ok := c.checkProjectFile(where+" build dockerfile", df); ok {
+					target := s
+					if ctxDir != "" {
+						target = filepath.Join(ctxDir, s)
+						if !c.inProject(target) {
+							c.fail("%s: build.dockerfile %q leaves the project directory", where, s)
+						}
+					}
+					c.paths = append(c.paths, hostPathRef{where: where + " build dockerfile", src: target, kind: pathProjectFile})
+				}
+			}
+		} else if b != nil {
+			c.projectFile(where+" build context", b)
 		}
 	}
 	if ext, ok := svc["extends"]; ok {
@@ -294,6 +391,9 @@ func (c *checker) service(name string, svc map[string]any) {
 			if _, ok := m["file"]; ok {
 				c.fail("%s: extends.file is not allowed", where)
 			}
+			c.noInterpolation(where+" extends", m["service"])
+		} else {
+			c.noInterpolation(where+" extends", ext)
 		}
 	}
 	for _, k := range []string{"env_file", "label_file"} {
@@ -333,23 +433,34 @@ func (c *checker) service(name string, svc map[string]any) {
 	}
 }
 
-// namespaceRef checks a "container:<name>" or "service:<name>" namespace
-// reference. Joining the namespace of a container outside the project is
-// treated like "host" (allowed only with the matching policy switch): the
-// other container may hold host binds or the engine socket, reachable for
-// example through /proc/<pid>/root of a shared PID namespace. A service
-// reference must name a service of the same project (checked by this
-// policy itself).
+// namespaceRef checks a namespace reference. Joining the namespace of a
+// container outside the project ("container:<name>") or a host namespace path
+// ("ns:<path>", supported by Podman) is treated like "host" (allowed only
+// with the matching policy switch): the other container or namespace may hold
+// host binds or the engine socket, reachable for example through
+// /proc/<pid>/root of a shared PID namespace. A "service:<name>" reference
+// must name a service of the same project (checked by this policy itself).
+// Any other scheme containing ":" is rejected.
 func (c *checker) namespaceRef(where, key, v string, allowed bool) {
-	switch {
-	case strings.HasPrefix(v, "container:"):
+	scheme, rest, hasColon := strings.Cut(v, ":")
+	if !hasColon {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "container":
 		if !allowed {
 			c.fail("%s: %s %q joins a container outside the project, which is not allowed", where, key, v)
 		}
-	case strings.HasPrefix(v, "service:"):
-		if !c.services[strings.TrimPrefix(v, "service:")] {
+	case "ns":
+		if !allowed {
+			c.fail("%s: %s %q joins a host namespace path, which is not allowed", where, key, v)
+		}
+	case "service":
+		if !c.services[rest] {
 			c.fail("%s: %s %q does not name a service of this project", where, key, v)
 		}
+	default:
+		c.fail("%s: %s %q uses an unsupported namespace scheme", where, key, v)
 	}
 }
 
@@ -387,42 +498,122 @@ func (c *checker) volumesFrom(where string, v any) {
 // path (remote shares, tmpfs).
 var networkFSTypes = []string{"nfs", "nfs4", "cifs", "smb3", "tmpfs"}
 
-// volumeDevice checks driver_opts.device of a top-level volume. With the
-// local driver the device is passed to mount(2) unchanged, so a relative
-// device resolves against dockerd's working directory ("/" under systemd):
-// for bind mounts (o=bind, type none) and block file systems it must be an
-// absolute path that passes the bind policy.
+// volumeDevice checks driver, driver_opts.type, driver_opts.o and
+// driver_opts.device of a top-level volume even when device is absent. With
+// the local driver, type is restricted to an explicit allowlist (overlay and
+// kernel pseudo/block filesystems are rejected), mount options in o cannot
+// carry path-bearing keys, and bind/rbind requires an absolute device path
+// that passes the bind policy.
 func (c *checker) volumeDevice(name, driver string, opts map[string]any) {
-	dev, ok := opts["device"]
-	if !ok {
-		return
-	}
-	s := str(dev)
-	where := "volume " + name + " driver_opts.device"
-	if driver != "" && driver != "local" {
-		if strings.HasPrefix(s, "/") || strings.HasPrefix(s, ".") || strings.HasPrefix(s, "~") {
-			c.hostPath(where, s)
+	where := "volume " + name + " driver_opts"
+	drv := strings.ToLower(strings.TrimSpace(driver))
+	isLocal := drv == "" || drv == "local"
+
+	var typRaw, oRaw, devRaw string
+	var hasDev bool
+	seenKeys := map[string]string{}
+	for _, k := range sortedKeys(opts) {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if prev, dup := seenKeys[lk]; dup {
+			c.fail("%s: duplicate option %q (conflicts with %q)", where, k, prev)
+			return
 		}
+		seenKeys[lk] = k
+		switch lk {
+		case "type":
+			typRaw = str(opts[k])
+		case "o":
+			oRaw = str(opts[k])
+		case "device":
+			devRaw = str(opts[k])
+			hasDev = true
+		}
+	}
+
+	typ := strings.ToLower(strings.TrimSpace(typRaw))
+	if isLocal {
+		safeType := typ == "" || typ == "none" || typ == "bind" || typ == "rbind" || slices.Contains(networkFSTypes, typ)
+		if !safeType {
+			c.fail("%s: filesystem type %q is not allowed", where, typRaw)
+			return
+		}
+	}
+
+	if strings.ContainsAny(oRaw, "\r\n") {
+		c.fail("%s.o: must not contain newlines", where)
 		return
 	}
-	typ := strings.ToLower(str(opts["type"]))
-	bind := typ == "none" || typ == "bind" || typ == "rbind"
-	for _, o := range strings.Split(strings.ToLower(str(opts["o"])), ",") {
-		if o = strings.TrimSpace(o); o == "bind" || o == "rbind" {
+	bind := isLocal && (typ == "none" || typ == "bind" || typ == "rbind")
+	for _, tok := range strings.Split(oRaw, ",") {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		k, _, hasVal := strings.Cut(tok, "=")
+		k = strings.ToLower(strings.TrimSpace(k))
+		kNoPlus := strings.TrimSuffix(k, "+")
+		switch kNoPlus {
+		case "bind", "rbind":
 			bind = true
+		case "lowerdir", "upperdir", "workdir", "datadir", "device", "source":
+			c.fail("%s.o: option %q is not allowed", where, k)
+			return
+		case "credentials", "cred":
+			if hasVal {
+				c.fail("%s.o: option %q is not allowed", where, k)
+				return
+			}
 		}
 	}
-	if !bind && slices.Contains(networkFSTypes, typ) {
-		if strings.HasPrefix(s, "/") || strings.HasPrefix(s, ".") || strings.HasPrefix(s, "~") {
-			c.hostPath(where, s)
+
+	devWhere := where + ".device"
+	if bind {
+		if !hasDev {
+			c.fail("%s: bind mount requires an explicit absolute host path", devWhere)
+			return
+		}
+		if !strings.HasPrefix(devRaw, "/") {
+			c.fail("%s: %q must be an absolute host path", devWhere, devRaw)
+			return
+		}
+		c.hostPath(devWhere, devRaw)
+		return
+	}
+	if !hasDev {
+		return
+	}
+	if !isLocal || slices.Contains(networkFSTypes, typ) {
+		if isVolumeHostPath(devRaw, typ, isLocal) {
+			if isLocal && !strings.HasPrefix(devRaw, "/") {
+				c.fail("%s: %q must be an absolute host path", devWhere, devRaw)
+				return
+			}
+			c.hostPath(devWhere, devRaw)
 		}
 		return
 	}
-	if !strings.HasPrefix(s, "/") {
-		c.fail("%s: %q must be an absolute host path", where, s)
+	if !strings.HasPrefix(devRaw, "/") {
+		c.fail("%s: %q must be an absolute host path", devWhere, devRaw)
 		return
 	}
-	c.hostPath(where, s)
+	c.hostPath(devWhere, devRaw)
+}
+
+func isVolumeHostPath(s, typ string, isLocal bool) bool {
+	if strings.HasPrefix(s, ".") || strings.HasPrefix(s, "~") || strings.HasPrefix(s, "$") {
+		return true
+	}
+	if !strings.Contains(s, "/") {
+		return false
+	}
+	// Remote share specs (e.g. ":/export/data" or "10.0.0.1:/export/data")
+	// and non-local driver URIs place ":" before the first "/".
+	if (!isLocal || (typ != "" && typ != "tmpfs")) && !strings.HasPrefix(s, "/") {
+		if colon := strings.IndexByte(s, ':'); colon >= 0 && colon < strings.IndexByte(s, '/') {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *checker) privileged(where string, v any) {
@@ -463,8 +654,13 @@ func (c *checker) volume(where string, v any) {
 		switch typ {
 		case "bind":
 			c.hostPath(where+" volume", str(t["source"]))
-		case "volume", "tmpfs", "image", "":
-			if s := str(t["source"]); typ == "" && isPathLike(s) {
+		case "volume":
+			if s := str(t["source"]); isPathLike(s) {
+				c.fail("%s: volume source %q must be a volume name, not a path", where, s)
+			}
+		case "tmpfs", "image":
+		case "":
+			if s := str(t["source"]); isPathLike(s) {
 				c.hostPath(where+" volume", s)
 			}
 		default:
@@ -476,36 +672,53 @@ func (c *checker) volume(where string, v any) {
 }
 
 func isPathLike(s string) bool {
-	return strings.HasPrefix(s, "/") || strings.HasPrefix(s, ".") || strings.HasPrefix(s, "~") || strings.HasPrefix(s, "$")
+	return strings.HasPrefix(s, ".") || strings.HasPrefix(s, "~") || strings.HasPrefix(s, "$") || strings.Contains(s, "/")
 }
 
 // noInterpolation rejects interpolated values in policy-relevant fields.
 func (c *checker) noInterpolation(where string, vals ...any) {
 	for _, v := range vals {
-		if s, ok := v.(string); ok && strings.Contains(s, "$") {
-			c.fail("%s: interpolation (\"$\") is not allowed here", where)
-			return
+		switch t := v.(type) {
+		case nil, bool:
+		case string:
+			if strings.Contains(t, "$") {
+				c.fail("%s: interpolation (\"$\") is not allowed here", where)
+				return
+			}
+		default:
+			if strings.Contains(str(t), "$") {
+				c.fail("%s: interpolation (\"$\") is not allowed here", where)
+				return
+			}
 		}
 	}
+}
+
+// checkProjectFile validates that v is a relative path staying inside the
+// project directory without interpolation or URL schemes.
+func (c *checker) checkProjectFile(where string, v any) (string, bool) {
+	s, ok := v.(string)
+	if !ok || s == "" {
+		c.fail("%s: must be a relative path", where)
+		return "", false
+	}
+	if strings.Contains(s, "$") {
+		c.fail("%s: interpolation (\"$\") is not allowed here", where)
+		return "", false
+	}
+	if strings.Contains(s, "://") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~") || !c.inProject(s) {
+		c.fail("%s: %q must be a relative path inside the project directory", where, s)
+		return "", false
+	}
+	return s, true
 }
 
 // projectFile allows only relative paths that stay inside the project
 // directory.
 func (c *checker) projectFile(where string, v any) {
-	s, ok := v.(string)
-	if !ok || s == "" {
-		c.fail("%s: must be a relative path", where)
-		return
+	if s, ok := c.checkProjectFile(where, v); ok {
+		c.paths = append(c.paths, hostPathRef{where: where, src: s, kind: pathProjectFile})
 	}
-	if strings.Contains(s, "$") {
-		c.fail("%s: interpolation (\"$\") is not allowed here", where)
-		return
-	}
-	if strings.Contains(s, "://") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~") || !c.inProject(s) {
-		c.fail("%s: %q must be a relative path inside the project directory", where, s)
-		return
-	}
-	c.paths = append(c.paths, hostPathRef{where: where, src: s, kind: pathProjectFile})
 }
 
 func (c *checker) inProject(rel string) bool {

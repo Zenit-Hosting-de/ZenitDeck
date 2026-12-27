@@ -273,6 +273,9 @@ func (s *Service) validateDirectory(d *agentv1.BackupDirectorySource) error {
 	if !underAny(p, s.cfg.AllowedRoots) {
 		return invalidf("path %q is outside the allowed roots", p)
 	}
+	if isDeniedPath(p, s.cfg.deniedPaths()) {
+		return invalidf("path %q is denied by security policy", p)
+	}
 	n := len(d.GetInclude()) + len(d.GetExclude())
 	if n > s.cfg.MaxPatterns {
 		return invalidf("at most %d include/exclude patterns", s.cfg.MaxPatterns)
@@ -371,6 +374,9 @@ func (s *Service) validateTargetSyntax(p string) error {
 	if !underAny(p, s.cfg.RestoreRoots) {
 		return invalidf("restore target %q is outside the restore roots", p)
 	}
+	if isDeniedPath(p, s.cfg.deniedPaths()) {
+		return invalidf("restore target %q is denied by security policy", p)
+	}
 	for _, r := range s.cfg.RestoreRoots {
 		if p == r {
 			return invalidf("restore target must be a directory below %q, not the root itself", r)
@@ -405,10 +411,13 @@ func hasControl(s string) bool {
 	return false
 }
 
-// resolveUnder resolves symlinks of p (the deepest existing ancestor for
-// paths that do not exist yet) and checks that the result is still below one
-// of roots, so a symlink cannot redirect a source or restore target.
-func resolveUnder(p string, roots []string) (string, error) {
+func hasGlob(p string) bool {
+	return strings.ContainsAny(p, "*?[")
+}
+
+// resolveAncestor resolves symlinks of the deepest existing ancestor of p and
+// re-appends the missing trailing components.
+func resolveAncestor(p string) (string, error) {
 	existing := p
 	var rest []string
 	for {
@@ -428,7 +437,100 @@ func resolveUnder(p string, roots []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	full := filepath.Join(append([]string{resolved}, rest...)...)
+	return filepath.Join(append([]string{resolved}, rest...)...), nil
+}
+
+// expandDeniedPaths returns deduplicated lexical and symlink-resolved forms of
+// denied entries so per-file checks during directory walks avoid filesystem calls.
+func expandDeniedPaths(denied []string) []string {
+	seen := make(map[string]bool, len(denied)*2)
+	out := make([]string, 0, len(denied)*2)
+	add := func(s string) {
+		s = filepath.ToSlash(filepath.Clean(s))
+		if s == "" || s == "." || seen[s] {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	for _, pat := range denied {
+		if pat == "" {
+			continue
+		}
+		add(pat)
+		if hasGlob(pat) {
+			dir := filepath.Dir(pat)
+			if !hasGlob(dir) {
+				if rdir, err := resolveAncestor(dir); err == nil {
+					add(filepath.Join(rdir, filepath.Base(pat)))
+				}
+			}
+			continue
+		}
+		if rpat, err := resolveAncestor(pat); err == nil {
+			add(rpat)
+		}
+	}
+	return out
+}
+
+func deniedExcludePatterns(denied []string) []string {
+	return expandDeniedPaths(denied)
+}
+
+// isDeniedPath reports whether p matches or lies below any entry in denied.
+// It performs no filesystem access; callers walking real paths should pass the
+// result of expandDeniedPaths.
+func isDeniedPath(p string, denied []string) bool {
+	if len(denied) == 0 {
+		return false
+	}
+	cp := filepath.ToSlash(filepath.Clean(p))
+	for _, pat := range denied {
+		if pat == "" {
+			continue
+		}
+		cpat := filepath.ToSlash(filepath.Clean(pat))
+		if hasGlob(cpat) {
+			if matchesGlobOrParent(cp, cpat) {
+				return true
+			}
+			continue
+		}
+		if cp == cpat || strings.HasPrefix(cp, strings.TrimSuffix(cpat, "/")+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesGlobOrParent(cp, pat string) bool {
+	cur := cp
+	for {
+		if ok, err := path.Match(pat, cur); err == nil && ok {
+			return true
+		}
+		parent := path.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
+}
+
+func resolveUnderDenied(p string, roots, denied []string) (string, error) {
+	full, _, err := resolveUnderEx(p, roots, denied, false)
+	return full, err
+}
+
+// resolveUnderEx resolves p and returns both the resolved path and the
+// resolved root containing it. When strict is true, p must resolve strictly
+// below the resolved roots (never equal to any root itself).
+func resolveUnderEx(p string, roots, denied []string, strict bool) (string, string, error) {
+	full, err := resolveAncestor(p)
+	if err != nil {
+		return "", "", err
+	}
 	var realRoots []string
 	for _, r := range roots {
 		rr, err := filepath.EvalSymlinks(r)
@@ -437,10 +539,22 @@ func resolveUnder(p string, roots []string) (string, error) {
 		}
 		realRoots = append(realRoots, rr)
 	}
-	if !underAny(full, realRoots) {
-		return "", invalidf("path %q resolves to %q outside the permitted roots", p, full)
+	matched := ""
+	for _, rr := range realRoots {
+		if strict && full == rr {
+			return "", "", invalidf("path %q resolves to restore root %q itself", p, rr)
+		}
+		if matched == "" && (full == rr || strings.HasPrefix(full, strings.TrimSuffix(rr, "/")+"/")) {
+			matched = rr
+		}
 	}
-	return full, nil
+	if matched == "" {
+		return "", "", invalidf("path %q resolves to %q outside the permitted roots", p, full)
+	}
+	if isDeniedPath(full, expandDeniedPaths(denied)) {
+		return "", "", invalidf("path %q resolves to denied path %q", p, full)
+	}
+	return full, matched, nil
 }
 
 func cloneDB(d *agentv1.BackupDatabaseSource) *agentv1.BackupDatabaseSource {

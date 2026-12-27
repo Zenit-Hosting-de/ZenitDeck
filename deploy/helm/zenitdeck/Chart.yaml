@@ -4,7 +4,8 @@ description: ZenitDeck panel - self-hosted management for Linux servers and Kube
 type: application
 # Chart version; bumped independently of the application.
 version: 0.1.0
-# Default image tag (overridable via image.tag). Set by the release workflow.
+# Default image tag (overridable via image.tag). Bumped manually on release;
+# .github/workflows/release.yml logs a non-blocking warning if it differs from the release tag.
 appVersion: "0.1.0"
 home: https://github.com/zenit-hosting-de/zenitdeck
 sources:

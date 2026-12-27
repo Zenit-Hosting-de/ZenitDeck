@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { ZAlert, ZButton, ZCheckbox, ZDialogActions, ZDialogLayout } from 'zenit-ui';
 import type { ProvPlan } from '../../../gen/zenitdeck/api/v1/provisioning_pb';
 import { roleText } from './members-model';
@@ -37,6 +37,7 @@ export function initServerId(nodes: readonly ProvisionedNode[]): string {
  */
 @Component({
   selector: 'app-k8s-remove-nodes-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZAlert, ZButton, ZCheckbox, ZDialogActions, ZDialogLayout],
   template: `
     <z-dialog [title]="K.entfernenTitel(data.clusterName)">

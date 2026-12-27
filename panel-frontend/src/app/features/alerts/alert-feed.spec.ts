@@ -196,4 +196,162 @@ describe('AlertFeed', () => {
     expect(h.feed.lists().open[0]?.acknowledgedBy).toBe('ada');
     h.feed.stop();
   });
+
+  it('queues events arriving before the initial snapshot completes and applies them after', async () => {
+    let resolveSnapshot!: (alerts: Alert[]) => void;
+    const h = setup();
+    const deps: AlertFeedDeps = {
+      listAlerts: (states) =>
+        states.includes(AlertState.FIRING)
+          ? new Promise<Alert[]>((resolve) => {
+              resolveSnapshot = resolve;
+            })
+          : Promise.resolve([]),
+      watch: ({ signal, onOpen }) => {
+        const stream = new FakeStream();
+        h.streams.push(stream);
+        onOpen();
+        return stream.iterate(signal);
+      },
+      sleep: async () => Promise.resolve(),
+      now: () => 0,
+      onUnauthenticated: () => undefined,
+    };
+    const feed = new AlertFeed(deps, CONFIG);
+    feed.start();
+    await flush();
+
+    h.streams[0]?.push(testEvent(AlertEventType.FIRING, testAlert({ id: 'a2' })));
+    await flush();
+    expect(feed.loaded()).toBe(false);
+    expect(openIds(feed)).toEqual([]);
+
+    resolveSnapshot([testAlert({ id: 'a1' })]);
+    await flush();
+    expect(feed.loaded()).toBe(true);
+    expect(openIds(feed).sort()).toEqual(['a1', 'a2']);
+    feed.stop();
+  });
+
+  it('stores snapshot errors, clears them on reload, and expires on snapshot Unauthenticated', async () => {
+    const expired = vi.fn();
+    let behavior: 'fail' | 'ok' | 'unauth' = 'fail';
+    const feed = new AlertFeed(
+      {
+        listAlerts: async () => {
+          if (behavior === 'fail') {
+            throw new ConnectError('db down', Code.Unavailable);
+          }
+          if (behavior === 'unauth') {
+            throw new ConnectError('expired', Code.Unauthenticated);
+          }
+          return [testAlert({ id: 'a1' })];
+        },
+        // eslint-disable-next-line require-yield
+        async *watch() {
+          throw new ConnectError('no stream', Code.Unimplemented);
+        },
+        sleep: async (_ms, signal) => {
+          await new Promise<void>((resolve) => {
+            signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+        },
+        now: () => 0,
+        onUnauthenticated: expired,
+      },
+      CONFIG,
+    );
+    feed.start();
+    await flush();
+    expect(feed.mode()).toBe('polling');
+    expect(feed.error()).toBeInstanceOf(ConnectError);
+
+    behavior = 'ok';
+    await feed.reload();
+    expect(feed.error()).toBeUndefined();
+    expect(feed.loaded()).toBe(true);
+    expect(openIds(feed)).toEqual(['a1']);
+
+    behavior = 'unauth';
+    await feed.reload();
+    expect(expired).toHaveBeenCalledTimes(1);
+    expect(feed.mode()).toBe('stopped');
+    expect(feed.running).toBe(false);
+  });
+
+  it('clears retryAt when stopped during backoff sleep and retries the stream after streamRetryMs', async () => {
+    const h = setup();
+    const broken = new ConnectError('down', Code.Unavailable);
+    h.failNext.push(broken, broken, broken);
+    h.feed.start();
+    await flush(80);
+    // 1000 + 2000 (backoff) + 4 x 15000 (polling) advances clock past streamRetryMs (60000).
+    expect(h.sleeps.slice(0, 3)).toEqual([1000, 2000, 15000]);
+    expect(h.streams.length).toBeGreaterThanOrEqual(1);
+    expect(h.feed.mode()).toBe('live');
+    h.feed.stop();
+    expect(h.feed.retryAt()).toBeUndefined();
+
+    // Stop during reconnecting backoff clears retryAt.
+    const h2 = setup();
+    let releaseSleep!: () => void;
+    const feed2 = new AlertFeed(
+      {
+        listAlerts: async () => [],
+        // eslint-disable-next-line require-yield
+        async *watch() {
+          throw broken;
+        },
+        sleep: () =>
+          new Promise<void>((resolve) => {
+            releaseSleep = resolve;
+          }),
+        now: () => 100,
+        onUnauthenticated: () => undefined,
+      },
+      CONFIG,
+    );
+    feed2.start();
+    await flush();
+    expect(feed2.mode()).toBe('reconnecting');
+    expect(feed2.retryAt()).toBe(1100);
+    feed2.stop();
+    expect(feed2.mode()).toBe('stopped');
+    expect(feed2.retryAt()).toBeUndefined();
+    releaseSleep();
+    await flush();
+    h2.feed.stop();
+  });
+
+  it('replays queued events even after stop() aborts an in-flight snapshot (documents current bug)', async () => {
+    let resolveSnapshot!: (alerts: Alert[]) => void;
+    const stream = new FakeStream();
+    const feed = new AlertFeed(
+      {
+        listAlerts: (states) =>
+          states.includes(AlertState.FIRING)
+            ? new Promise<Alert[]>((resolve) => {
+                resolveSnapshot = resolve;
+              })
+            : Promise.resolve([]),
+        watch: ({ signal, onOpen }) => {
+          onOpen();
+          return stream.iterate(signal);
+        },
+        sleep: async () => Promise.resolve(),
+        now: () => 0,
+        onUnauthenticated: () => undefined,
+      },
+      CONFIG,
+    );
+    feed.start();
+    await flush();
+    stream.push(testEvent(AlertEventType.FIRING, testAlert({ id: 'queued-after-stop' })));
+    await flush();
+    feed.stop();
+    resolveSnapshot([]);
+    await flush();
+    expect(feed.mode()).toBe('stopped');
+    expect(openIds(feed)).toEqual(['queued-after-stop']);
+  });
 });

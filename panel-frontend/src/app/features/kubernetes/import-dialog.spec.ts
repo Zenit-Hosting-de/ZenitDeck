@@ -1,7 +1,9 @@
 import { DialogRef } from '@angular/cdk/dialog';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
 import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
+import { Subject } from 'rxjs';
 import { ZToast } from 'zenit-ui';
 import {
   K8sAgentMode,
@@ -10,6 +12,7 @@ import {
   type CreateK8sImportRequest,
 } from '../../../gen/zenitdeck/api/v1/kubernetes_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
+import { PhCodeBlock } from '../../placeholders/code-block/code-block';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { buttonByText, settle, typeInto } from '../clusters/spec-helpers';
 import { ImportDialog } from './import-dialog';
@@ -29,7 +32,9 @@ const pending = testK8sCluster({
   readyNodeCount: 0,
 });
 
-async function setup(opts: { failCreate?: boolean; expiresAt?: string } = {}) {
+async function setup(
+  opts: { failCreate?: boolean; failPoll?: boolean; expiresAt?: string; importPollMs?: number } = {},
+) {
   const requests: CreateK8sImportRequest[] = [];
   let connected = false;
   let polls = 0;
@@ -50,6 +55,9 @@ async function setup(opts: { failCreate?: boolean; expiresAt?: string } = {}) {
       },
       getCluster: () => {
         polls++;
+        if (opts.failPoll) {
+          throw new ConnectError('transient', Code.Unavailable);
+        }
         return {
           cluster: connected
             ? testK8sCluster({ id: 'k9', name: 'edge', version: 'v1.31.2', nodeCount: 2 })
@@ -58,7 +66,7 @@ async function setup(opts: { failCreate?: boolean; expiresAt?: string } = {}) {
       },
     }),
   );
-  const ref = { close: vi.fn() };
+  const ref = { close: vi.fn(), closed: new Subject<string | undefined>() };
   const toast = { success: vi.fn(), error: vi.fn() };
   const stepUp = { run: vi.fn(<R>(action: () => Promise<R>) => action()) };
   TestBed.configureTestingModule({
@@ -70,7 +78,7 @@ async function setup(opts: { failCreate?: boolean; expiresAt?: string } = {}) {
       { provide: StepUp, useValue: stepUp },
       {
         provide: KUBERNETES_SETTINGS,
-        useValue: { ...DEFAULT_KUBERNETES_SETTINGS, importPollMs: 10 },
+        useValue: { ...DEFAULT_KUBERNETES_SETTINGS, importPollMs: opts.importPollMs ?? 10 },
       },
     ],
   });
@@ -176,5 +184,107 @@ describe('ImportDialog', () => {
     expect(requests).toEqual([]);
     expect(text(el)).not.toContain(T.fehler);
     expect(el.querySelector('#k8s-import-name')).not.toBeNull();
+  });
+
+  it('stops polling when destroyed or closed externally', async () => {
+    const { el, fixture, submitForm, polls, ref } = await setup();
+    typeInto(el.querySelector<HTMLInputElement>('#k8s-import-name')!, 'edge');
+    await settle(fixture);
+    await submitForm();
+    await new Promise((r) => setTimeout(r, 30));
+    const beforeClose = polls();
+    expect(beforeClose).toBeGreaterThan(0);
+
+    ref.closed.next(undefined);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(polls()).toBe(beforeClose);
+    fixture.destroy();
+  });
+
+  it('does not start polling if createImport resolves after destroy', async () => {
+    const { el, fixture, submitForm, polls, stepUp } = await setup();
+    let resolveCreate!: (v: unknown) => void;
+    stepUp.run.mockReturnValue(new Promise<unknown>((r) => (resolveCreate = r)) as Promise<never>);
+
+    typeInto(el.querySelector<HTMLInputElement>('#k8s-import-name')!, 'edge');
+    await settle(fixture);
+    await submitForm();
+
+    fixture.destroy();
+    resolveCreate({
+      cluster: pending,
+      token: 'zdi_x',
+      expiresAt: ts(new Date(Date.now() + 3_600_000).toISOString()),
+      manifestUrl: 'https://deck.example.org/import/zdi_x.yaml',
+      kubectlCommand: 'kubectl apply -f https://deck.example.org/import/zdi_x.yaml',
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(polls()).toBe(0);
+  });
+
+  it('defaults to full mode, shows poll errors and handles copy feedback', async () => {
+    const { el, fixture, submitForm, requests, toast } = await setup({
+      failPoll: true,
+      importPollMs: 0,
+    });
+    typeInto(el.querySelector<HTMLInputElement>('#k8s-import-name')!, 'edge');
+    await settle(fixture);
+    await submitForm();
+    expect(requests[0].mode).toBe(K8sAgentMode.FULL);
+    expect(text(el.querySelector('[data-testid="import-status"]'))).toContain(T.abfrageFehler);
+
+    const block = fixture.debugElement.query(By.directive(PhCodeBlock))
+      .componentInstance as PhCodeBlock;
+    block.copied.emit();
+    block.copyFailed.emit(new Error('denied'));
+    expect(toast.success).toHaveBeenCalledWith(T.kopiert);
+    expect(toast.error).toHaveBeenCalledWith(T.kopierenFehler);
+  });
+
+  it('pauses polling while hidden, resumes when visible and cleans up on destroy', async () => {
+    let visibilityState: DocumentVisibilityState = 'visible';
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { el, fixture, submitForm, polls } = await setup({ importPollMs: 1000 });
+      typeInto(el.querySelector<HTMLInputElement>('#k8s-import-name')!, 'edge');
+      await settle(fixture);
+      await submitForm();
+      expect(polls()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle(fixture);
+      expect(polls()).toBe(2);
+
+      visibilityState = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(5000);
+      await settle(fixture);
+      expect(polls()).toBe(2);
+
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle(fixture);
+      expect(polls()).toBe(3);
+
+      fixture.destroy();
+      await vi.advanceTimersByTimeAsync(3000);
+      visibilityState = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(polls()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+      if (descriptor) {
+        Object.defineProperty(document, 'visibilityState', descriptor);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+    }
   });
 });

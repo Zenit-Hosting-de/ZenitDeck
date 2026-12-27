@@ -386,23 +386,36 @@ func TestListJobsPaging(t *testing.T) {
 
 func TestCancelJob(t *testing.T) {
 	runnerID := uuid.New()
+	neverPayload, _ := json.Marshal(InstallPayload{RebootPolicy: RebootNever})
 	tests := []struct {
 		name      string
 		id        string
 		kind      string // stored job kind ("" = not stored)
+		payload   json.RawMessage
+		role      auth.Role
+		mfaAgo    time.Duration
 		err       error
 		wantCode  connect.Code
 		wantAudit string
 		wantMsg   string
 	}{
-		{name: "rollout runner refused", id: runnerID.String(), kind: "rollout.run", wantCode: connect.CodeFailedPrecondition,
-			wantAudit: audit.ResultError, wantMsg: "AbortRollout"},
-		{name: "other stored kind ok", id: uuid.NewString(), kind: KindInstall, wantAudit: audit.ResultOK},
-		{name: "ok", id: uuid.NewString(), wantAudit: audit.ResultOK},
-		{name: "not found", id: uuid.NewString(), err: jobs.ErrNotFound, wantCode: connect.CodeNotFound, wantAudit: audit.ResultError},
-		{name: "finished", id: uuid.NewString(), err: jobs.ErrNotCancelable, wantCode: connect.CodeFailedPrecondition, wantAudit: audit.ResultError},
-		{name: "db error", id: uuid.NewString(), err: errors.New("boom"), wantCode: connect.CodeInternal, wantAudit: audit.ResultError},
-		{name: "bad id", id: "x", wantCode: connect.CodeInvalidArgument},
+		{name: "rollout runner refused for admin", id: runnerID.String(), kind: "rollout.run", role: auth.RoleAdmin, mfaAgo: time.Minute,
+			wantCode: connect.CodeFailedPrecondition, wantAudit: audit.ResultError, wantMsg: "AbortRollout"},
+		{name: "rollout runner denied for operator", id: runnerID.String(), kind: "rollout.run", role: auth.RoleOperator, mfaAgo: time.Minute,
+			wantCode: connect.CodePermissionDenied, wantAudit: audit.ResultDenied},
+		{name: "install never reboot ok for operator", id: uuid.NewString(), kind: KindInstall, payload: neverPayload,
+			role: auth.RoleOperator, mfaAgo: time.Hour, wantAudit: audit.ResultOK},
+		{name: "refresh ok for operator", id: uuid.NewString(), kind: KindRefresh,
+			role: auth.RoleOperator, mfaAgo: time.Hour, wantAudit: audit.ResultOK},
+		{name: "missing job on get returns not found", id: uuid.NewString(),
+			role: auth.RoleOperator, mfaAgo: time.Hour, wantCode: connect.CodeNotFound, wantAudit: audit.ResultError},
+		{name: "not found on cancel", id: uuid.NewString(), kind: KindRefresh, role: auth.RoleOperator, mfaAgo: time.Hour,
+			err: jobs.ErrNotFound, wantCode: connect.CodeNotFound, wantAudit: audit.ResultError},
+		{name: "finished", id: uuid.NewString(), kind: KindRefresh, role: auth.RoleOperator, mfaAgo: time.Hour,
+			err: jobs.ErrNotCancelable, wantCode: connect.CodeFailedPrecondition, wantAudit: audit.ResultError},
+		{name: "db error", id: uuid.NewString(), kind: KindRefresh, role: auth.RoleOperator, mfaAgo: time.Hour,
+			err: errors.New("boom"), wantCode: connect.CodeInternal, wantAudit: audit.ResultError},
+		{name: "bad id", id: "x", role: auth.RoleOperator, mfaAgo: time.Hour, wantCode: connect.CodeInvalidArgument},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -411,11 +424,11 @@ func TestCancelJob(t *testing.T) {
 			env.queue.cancelErr = tt.err
 			if tt.kind != "" {
 				id := uuid.MustParse(tt.id)
-				env.queue.records[id] = jobs.Record{ID: id, Kind: tt.kind, State: "running"}
+				env.queue.records[id] = jobs.Record{ID: id, Kind: tt.kind, Payload: tt.payload, State: "running"}
 			}
-			resp, err := env.s.CancelJob(env.ctx(auth.RoleOperator, time.Hour), connect.NewRequest(&apiv1.CancelJobRequest{JobId: tt.id}))
+			resp, err := env.s.CancelJob(env.ctx(tt.role, tt.mfaAgo), connect.NewRequest(&apiv1.CancelJobRequest{JobId: tt.id}))
 			if code(err) != tt.wantCode {
-				t.Fatalf("err = %v", err)
+				t.Fatalf("err = %v, want %v", err, tt.wantCode)
 			}
 			if tt.wantMsg != "" && !strings.Contains(err.Error(), tt.wantMsg) {
 				t.Fatalf("err = %v, want hint %q", err, tt.wantMsg)
@@ -435,6 +448,79 @@ func TestCancelJob(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCancelJobAuthorizationAndAudit(t *testing.T) {
+	rebootPayload, _ := json.Marshal(InstallPayload{RebootPolicy: RebootAlways})
+	ifReqPayload, _ := json.Marshal(InstallPayload{RebootPolicy: RebootIfRequired})
+	neverPayload, _ := json.Marshal(InstallPayload{RebootPolicy: RebootNever})
+	privileged := []struct {
+		name    string
+		kind    string
+		payload json.RawMessage
+	}{
+		{"updates.reboot", KindReboot, nil},
+		{"updates.agent", KindAgentUpdate, nil},
+		{"updates.install always reboot", KindInstall, rebootPayload},
+		{"updates.install if_required reboot", KindInstall, ifReqPayload},
+		{"updates.install corrupt payload", KindInstall, json.RawMessage(`{`)},
+		{"k8s.provision", "k8s.provision", nil},
+		{"backups.restore", "backups.restore", nil},
+		{"containers.compose_deploy", "containers.compose_deploy", nil},
+		{"gameservers.uninstall", "gameservers.uninstall", nil},
+		{"firewall.apply", "firewall.apply", nil},
+		{"playbook.server", "playbook.server", nil},
+		{"accounts.ssh_keys.sync", "accounts.ssh_keys.sync", nil},
+		{"unknown future kind", "future.destructive", nil},
+	}
+	for _, job := range privileged {
+		t.Run(job.name, func(t *testing.T) {
+			cases := []struct {
+				name     string
+				ctx      func(e *svcEnv) context.Context
+				auditErr error
+				wantCode connect.Code
+			}{
+				{"operator denied", func(e *svcEnv) context.Context { return e.ctx(auth.RoleOperator, time.Minute) }, nil, connect.CodePermissionDenied},
+				{"admin stale mfa denied", func(e *svcEnv) context.Context { return e.ctx(auth.RoleAdmin, time.Hour) }, nil, connect.CodePermissionDenied},
+				{"non-dangerous api token denied", func(e *svcEnv) context.Context {
+					return auth.WithAPIToken(e.ctx(auth.RoleAdmin, time.Minute), auth.APITokenInfo{ID: uuid.New(), Dangerous: false})
+				}, nil, connect.CodePermissionDenied},
+				{"dangerous api token allowed", func(e *svcEnv) context.Context {
+					return auth.WithAPIToken(e.ctx(auth.RoleAdmin, time.Minute), auth.APITokenInfo{ID: uuid.New(), Dangerous: true})
+				}, nil, 0},
+				{"admin fresh mfa allowed", func(e *svcEnv) context.Context { return e.ctx(auth.RoleAdmin, time.Minute) }, nil, 0},
+				{"audit failure fails closed", func(e *svcEnv) context.Context { return e.ctx(auth.RoleAdmin, time.Minute) }, errors.New("audit down"), connect.CodeInternal},
+			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					env := newSvcEnv(t)
+					id := uuid.New()
+					env.queue.records[id] = jobs.Record{ID: id, Kind: job.kind, Payload: job.payload, State: "running"}
+					env.audit.err = tc.auditErr
+					_, err := env.s.CancelJob(tc.ctx(env), connect.NewRequest(&apiv1.CancelJobRequest{JobId: id.String()}))
+					if code(err) != tc.wantCode {
+						t.Fatalf("code = %v (%v), want %v", code(err), err, tc.wantCode)
+					}
+					if tc.wantCode == connect.CodePermissionDenied {
+						if a := env.audit.last(); a.Result != audit.ResultDenied || a.Details["kind"] != job.kind {
+							t.Fatalf("audit = %+v", a)
+						}
+					}
+				})
+			}
+		})
+	}
+	t.Run("audit failure fails closed on operator cancel", func(t *testing.T) {
+		env := newSvcEnv(t)
+		id := uuid.New()
+		env.queue.records[id] = jobs.Record{ID: id, Kind: KindInstall, Payload: neverPayload, State: "queued"}
+		env.audit.err = errors.New("audit down")
+		_, err := env.s.CancelJob(env.ctx(auth.RoleOperator, time.Hour), connect.NewRequest(&apiv1.CancelJobRequest{JobId: id.String()}))
+		if code(err) != connect.CodeInternal || !strings.Contains(err.Error(), "audit failed") {
+			t.Fatalf("err = %v, want Internal audit failed", err)
+		}
+	})
 }
 
 func TestGetAndWatchJob(t *testing.T) {

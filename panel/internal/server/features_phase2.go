@@ -72,6 +72,7 @@ type phase2Features struct {
 	Helm            *helm.Service
 	HelmAPI         *helmapi.Service
 	K8sInformers    *informers.Manager
+	k8sAccess       *informers.AccessChecker
 	K8sResourcesAPI *k8sresourcesapi.Service
 	K8sExecWS       *terminal.WSHandler
 
@@ -277,6 +278,14 @@ func (a *App) buildKubernetes(types *clustertypes.Registry) error {
 			if a.K8sInformers != nil {
 				a.K8sInformers.StopCluster(id)
 			}
+			if a.K8sMonitor != nil {
+				a.K8sMonitor.ForgetCluster(id)
+			}
+		},
+		OnRBACChanged: func(id uuid.UUID) {
+			if a.k8sAccess != nil {
+				a.k8sAccess.ForgetCluster(id)
+			}
 		},
 	}); err != nil {
 		return fmt.Errorf("kubernetes: %w", err)
@@ -342,7 +351,8 @@ func (a *App) buildKubernetes(types *clustertypes.Registry) error {
 	if err := a.Helm.RegisterJobs(a.Jobs); err != nil {
 		return fmt.Errorf("helm: %w", err)
 	}
-	if a.HelmAPI, err = helmapi.New(helmapi.Deps{Pool: d.Pool, Audit: d.Audit, Helm: a.Helm, Jobs: a.Jobs, Log: apiLog}); err != nil {
+	if a.HelmAPI, err = helmapi.New(helmapi.Deps{Pool: d.Pool, Audit: d.Audit, Helm: a.Helm, Jobs: a.Jobs,
+		FreshMFAWindow: cfg.Auth.FreshMFAWindow.Duration, Log: apiLog}); err != nil {
 		return fmt.Errorf("helm: %w", err)
 	}
 
@@ -351,15 +361,21 @@ func (a *App) buildKubernetes(types *clustertypes.Registry) error {
 	if a.K8sInformers, err = informers.NewManager(cfg.KubernetesInformers, clients, d.Log.With("component", "k8s.informers")); err != nil {
 		return fmt.Errorf("kubernetes informers: %w", err)
 	}
+	disc := informers.NewDiscovery(cfg.KubernetesInformers, clients)
+	access := informers.NewAccessChecker(cfg.KubernetesInformers, clients)
+	a.k8sAccess = access
+	a.K8sInformers.SetDiscovery(disc)
+	a.K8sInformers.SetAccessChecker(access)
 	rc := cfg.KubernetesResources
 	execTickets := terminal.NewTicketStore(cfg.Terminal.TicketTTL.Duration, cfg.Terminal.MaxTickets, cfg.Terminal.MaxTicketsPerUser)
 	execTargets := k8sresourcesapi.NewExecTargets(rc.Exec.TargetTTL.Duration, rc.Exec.MaxPendingTargets)
 	if a.K8sResourcesAPI, err = k8sresourcesapi.New(k8sresourcesapi.Deps{
 		Config: rc, Clients: clients, Watcher: a.K8sInformers,
-		Discovery: informers.NewDiscovery(cfg.KubernetesInformers, clients),
-		Access:    informers.NewAccessChecker(cfg.KubernetesInformers, clients),
+		Discovery: disc,
+		Access:    access,
 		Clusters:  k8sresourcesapi.PGClusters{Pool: d.Pool}, Agents: a.K8sGateway, Audit: d.Audit, Log: apiLog,
-		FreshMFAWindow: cfg.Auth.FreshMFAWindow.Duration, ExecTickets: execTickets, ExecTargets: execTargets,
+		PrincipalRevalidator: k8sresourcesapi.PGPrincipalRevalidator{Pool: d.Pool},
+		FreshMFAWindow:       cfg.Auth.FreshMFAWindow.Duration, ExecTickets: execTickets, ExecTargets: execTargets,
 	}); err != nil {
 		return fmt.Errorf("kubernetes resources: %w", err)
 	}
@@ -415,6 +431,13 @@ func (a *App) runPhase2(ctx context.Context, bg *sync.WaitGroup) {
 	// Single panel instance: no cluster agent is connected yet.
 	if err := a.Q.SetAllK8sClustersOffline(ctx); err != nil {
 		log.Warn("mark kubernetes clusters offline", "err", err)
+	}
+	if a.Firewall != nil {
+		if n, err := a.Firewall.RecoverOrphanedApplies(ctx); err != nil {
+			log.Warn("recover orphaned firewall applies", "err", err)
+		} else if n > 0 {
+			log.Warn("recovered orphaned firewall applies", "count", n)
+		}
 	}
 	bg.Go(func() {
 		if err := a.AccountsSweeper.Run(ctx); err != nil && ctx.Err() == nil {

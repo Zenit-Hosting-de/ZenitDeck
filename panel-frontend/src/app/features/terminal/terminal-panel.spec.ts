@@ -55,6 +55,7 @@ describe('TerminalPanel', () => {
     socket.open();
     socket.serverText({ type: 'ready', session_id: 'sess-1' });
     socket.serverBinary('root@web-01:~# ');
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     await settle();
     expect(status()).toContain('Verbunden');
     expect(el.querySelector('[data-testid="terminal-recording"]')?.textContent).toContain(
@@ -145,6 +146,134 @@ describe('TerminalPanel', () => {
     button('Verbinden')!.click();
     await settle();
     expect(el.textContent).toContain(TEXTE.terminal.ende.abgebrochen);
+  });
+
+  it('cancels a hanging WebSocket handshake and allows reconnecting', async () => {
+    const { el, sockets, status, button, settle } = setup();
+    button('Verbinden')!.click();
+    await settle();
+    expect(status()).toContain('Verbindet');
+
+    const cancelBtn = el.querySelector<HTMLButtonElement>('[data-testid="terminal-disconnect"]')!;
+    expect(cancelBtn).not.toBeNull();
+    expect(cancelBtn.disabled).toBe(false);
+    expect(cancelBtn.textContent).toContain('Abbrechen');
+
+    cancelBtn.click();
+    await settle();
+    expect(sockets[0].closeCalls).toEqual([{ code: 1000, reason: 'closed by user' }]);
+    expect(el.querySelector('[data-testid="terminal-ended"]')?.textContent).toContain(
+      TEXTE.terminal.ende.getrennt,
+    );
+    expect(button('Erneut verbinden')).toBeDefined();
+  });
+
+  it('cancels an in-flight ticket request and closes any late connection', async () => {
+    const sockets = fakeSocketFactory();
+    let resolveOpen!: (conn: TerminalConnection) => void;
+    let capturedSignal: AbortSignal | undefined;
+    const { el, status, button, settle } = setup((params) => {
+      capturedSignal = params.signal;
+      return new Promise<TerminalConnection>((resolve) => {
+        resolveOpen = resolve;
+      });
+    });
+    button('Verbinden')!.click();
+    await settle();
+    expect(status()).toContain('Verbindet');
+
+    const cancelBtn = el.querySelector<HTMLButtonElement>('[data-testid="terminal-disconnect"]')!;
+    expect(cancelBtn.disabled).toBe(false);
+    cancelBtn.click();
+    await settle();
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(status()).toContain('Nicht verbunden');
+
+    const lateConn = new TerminalConnection(sockets.factory, 'wss://x/ws/terminal?ticket=late', {
+      output: () => undefined,
+    });
+    resolveOpen(lateConn);
+    await settle();
+    expect(sockets.sockets[0].closeCalls).toEqual([{ code: 1000, reason: 'closed by user' }]);
+    expect(status()).toContain('Nicht verbunden');
+  });
+
+  it('closes a hanging handshake and aborts an in-flight request on destroy', async () => {
+    const first = setup();
+    first.button('Verbinden')!.click();
+    await first.settle();
+    first.fixture.destroy();
+    expect(first.sockets[0].closeCalls).toEqual([{ code: 1000, reason: 'closed by user' }]);
+
+    TestBed.resetTestingModule();
+    let capturedSignal: AbortSignal | undefined;
+    const second = setup((params) => {
+      capturedSignal = params.signal;
+      return new Promise<TerminalConnection>(() => undefined);
+    });
+    second.button('Verbinden')!.click();
+    await second.settle();
+    second.fixture.destroy();
+    expect(capturedSignal?.aborted).toBe(true);
+  });
+
+  it('pauses the duration ticker while hidden, updates on visible, and stops on disconnect', async () => {
+    let visibilityState: DocumentVisibilityState = 'visible';
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(new Date('2026-12-27T12:00:00Z'));
+    try {
+      const { el, sockets, button, settle } = setup();
+      const duration = () =>
+        el.querySelector('[data-testid="terminal-duration"]')?.textContent ?? '';
+
+      button('Verbinden')!.click();
+      await settle();
+      sockets[0].open();
+      sockets[0].serverText({ type: 'ready', session_id: 'sess-1' });
+      await settle();
+      expect(duration()).toContain('Dauer 0:00');
+
+      await vi.advanceTimersByTimeAsync(2000);
+      await settle();
+      expect(duration()).toContain('Dauer 0:02');
+
+      visibilityState = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(5000);
+      await settle();
+      expect(duration()).toContain('Dauer 0:02');
+
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle();
+      expect(duration()).toContain('Dauer 0:07');
+
+      const removeSpy = vi.spyOn(document, 'removeEventListener');
+      button('Trennen')!.click();
+      await settle();
+      expect(removeSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+
+      await vi.advanceTimersByTimeAsync(3000);
+      visibilityState = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      visibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle();
+      expect(duration()).toContain('Dauer 0:07');
+    } finally {
+      vi.useRealTimers();
+      if (descriptor) {
+        Object.defineProperty(document, 'visibilityState', descriptor);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+      vi.restoreAllMocks();
+    }
   });
 });
 

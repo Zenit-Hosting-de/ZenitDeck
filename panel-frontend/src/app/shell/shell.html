@@ -1,11 +1,18 @@
-<a zSkipLink class="body-sm" href="#inhalt">{{ T.app.skipLink }}</a>
+<a zSkipLink class="body-sm" href="#inhalt" (click)="skipToMain($event)">{{ T.app.skipLink }}</a>
 
 <div class="z-container">
-  <z-app-header [navLabel]="T.app.hauptnavigation">
-    <a zBrand routerLink="/servers">{{ T.app.name }}</a>
+  <z-app-header
+    [navLabel]="T.app.hauptnavigation"
+    [(open)]="menuOpen"
+    (focusout)="onHeaderFocusOut($event)"
+  >
+    <a zBrand class="shell__brand" routerLink="/servers" (click)="closeMenuOnPlainClick($event)">{{
+      T.app.name
+    }}</a>
     @for (area of areas; track area.path) {
       <a
         zHeaderLink
+        class="shell__link"
         [routerLink]="['/', area.path]"
         [active]="area.active()"
         >{{ area.label }}
@@ -15,7 +22,7 @@
       </a>
     }
     <app-alert-badge zHeaderEnd />
-    <span zHeaderEnd class="body-sm z-muted" [title]="T.app.angemeldetAls(userName())">
+    <span zHeaderEnd class="body-sm z-muted shell__user" [title]="T.app.angemeldetAls(userName())">
       {{ userName() }} · {{ roleName() }}
     </span>
     <button
@@ -31,7 +38,7 @@
   </z-app-header>
 </div>
 
-<main id="inhalt" tabindex="-1" class="z-container shell__main">
+<main #mainContent id="inhalt" tabindex="-1" class="z-container shell__main">
   <router-outlet />
 </main>
 

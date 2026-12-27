@@ -156,7 +156,7 @@ func (p *Pacman) Upgrade(ctx context.Context, mode Mode, names []string, autorem
 			if len(orphans) == 0 {
 				return Result{}, nil
 			}
-			return p.Sys.runIsolated(ctx, "pacman", append([]string{"-Rns", "--noconfirm", "--noprogressbar"}, orphans...), nil, onLine)
+			return p.Sys.runIsolated(ctx, "pacman", append([]string{"-Rs", "--noconfirm", "--noprogressbar", "--"}, orphans...), nil, onLine)
 		},
 	}
 	return f.do(ctx, mode, names, autoremove, progress)

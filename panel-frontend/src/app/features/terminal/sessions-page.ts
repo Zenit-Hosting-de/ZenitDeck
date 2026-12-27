@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -41,6 +42,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-terminal-sessions-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     RouterLink,
     ZAlert,

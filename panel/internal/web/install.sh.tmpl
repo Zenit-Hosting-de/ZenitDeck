@@ -458,7 +458,7 @@ BASE="$PANEL_URL/releases/agent/$VERSION"
 BINARY="zenitdeck-agent-linux-$ARCH"
 
 download() {
-	curl -fsSL --proto "$CURL_PROTO" --retry 3 -o "$TMP/$1" "$BASE/$1" || die "download of $BASE/$1 failed"
+	curl -fsSL --proto "$CURL_PROTO" --proto-redir "$CURL_PROTO" --tlsv1.2 --retry 3 -o "$TMP/$1" "$BASE/$1" || die "download of $BASE/$1 failed"
 }
 
 info "downloading ZenitDeck agent $VERSION ($ARCH) from $PANEL_URL"

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -331,13 +332,22 @@ func TestRolloutToProto(t *testing.T) {
 type fakeAudit struct {
 	mu      sync.Mutex
 	entries []audit.Entry
+	err     error
+	ctxErr  error
+	hasDL   bool
+	dlLeft  time.Duration
 }
 
-func (f *fakeAudit) Write(_ context.Context, e audit.Entry) error {
+func (f *fakeAudit) Write(ctx context.Context, e audit.Entry) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.entries = append(f.entries, e)
-	return nil
+	f.ctxErr = ctx.Err()
+	if dl, ok := ctx.Deadline(); ok {
+		f.hasDL = true
+		f.dlLeft = time.Until(dl)
+	}
+	return f.err
 }
 
 func (f *fakeAudit) WriteTx(ctx context.Context, _ pgx.Tx, e audit.Entry) error {
@@ -348,21 +358,27 @@ func TestCheckRebootAllowed(t *testing.T) {
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	reboot := rollout.Action{Type: rollout.ActionReboot, Reboot: &rollout.Reboot{}}
 	restart := rollout.Action{Type: rollout.ActionRestartUnit, RestartUnit: &rollout.RestartUnit{Unit: "a.service"}}
+	withTok := func(p auth.Principal, dangerous bool) context.Context {
+		return auth.WithAPIToken(auth.WithPrincipal(context.Background(), p), auth.APITokenInfo{ID: uuid.New(), Dangerous: dangerous})
+	}
 	tests := []struct {
 		name      string
-		p         auth.Principal
+		ctx       context.Context
 		action    rollout.Action
 		dryRun    bool
 		requireAd bool
 		want      connect.Code
+		wantMsg   string
 	}{
-		{"operator restart", auth.Principal{Role: auth.RoleOperator}, restart, false, true, 0},
-		{"operator reboot", auth.Principal{Role: auth.RoleOperator}, reboot, false, true, connect.CodePermissionDenied},
-		{"operator reboot dry run", auth.Principal{Role: auth.RoleOperator}, reboot, true, true, 0},
-		{"admin without mfa", auth.Principal{Role: auth.RoleAdmin}, reboot, false, true, connect.CodePermissionDenied},
-		{"admin stale mfa", auth.Principal{Role: auth.RoleAdmin, MFA: true, MFAAt: now.Add(-time.Hour)}, reboot, false, true, connect.CodePermissionDenied},
-		{"admin fresh mfa", auth.Principal{Role: auth.RoleAdmin, MFA: true, MFAAt: now.Add(-time.Minute)}, reboot, false, true, 0},
-		{"rule disabled", auth.Principal{Role: auth.RoleOperator}, reboot, false, false, 0},
+		{"operator restart", auth.WithPrincipal(context.Background(), auth.Principal{Role: auth.RoleOperator}), restart, false, true, 0, ""},
+		{"operator reboot", auth.WithPrincipal(context.Background(), auth.Principal{Role: auth.RoleOperator}), reboot, false, true, connect.CodePermissionDenied, "admin role"},
+		{"operator reboot dry run", auth.WithPrincipal(context.Background(), auth.Principal{Role: auth.RoleOperator}), reboot, true, true, 0, ""},
+		{"admin without mfa", auth.WithPrincipal(context.Background(), auth.Principal{Role: auth.RoleAdmin}), reboot, false, true, connect.CodePermissionDenied, auth.FreshMFAMessage},
+		{"admin stale mfa", auth.WithPrincipal(context.Background(), auth.Principal{Role: auth.RoleAdmin, MFA: true, MFAAt: now.Add(-time.Hour)}), reboot, false, true, connect.CodePermissionDenied, auth.FreshMFAMessage},
+		{"admin fresh mfa", auth.WithPrincipal(context.Background(), auth.Principal{Role: auth.RoleAdmin, MFA: true, MFAAt: now.Add(-time.Minute)}), reboot, false, true, 0, ""},
+		{"non-dangerous admin token with fresh mfa", withTok(auth.Principal{Role: auth.RoleAdmin, MFA: true, MFAAt: now.Add(-time.Minute)}, false), reboot, false, true, connect.CodePermissionDenied, auth.FreshMFAMessage},
+		{"dangerous admin token with fresh mfa", withTok(auth.Principal{Role: auth.RoleAdmin, MFA: true, MFAAt: now.Add(-time.Minute)}, true), reboot, false, true, 0, ""},
+		{"rule disabled", auth.WithPrincipal(context.Background(), auth.Principal{Role: auth.RoleOperator}), reboot, false, false, 0, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -370,9 +386,9 @@ func TestCheckRebootAllowed(t *testing.T) {
 			rc := rollout.DefaultConfig()
 			rc.RebootRequiresAdmin = tt.requireAd
 			s := &Service{d: Deps{Audit: fa}, cfg: DefaultConfig(), rbCfg: rc, log: discard, now: func() time.Time { return now }}
-			err := s.checkRebootAllowed(auth.WithPrincipal(context.Background(), tt.p), tt.action, tt.dryRun)
-			if code(err) != tt.want {
-				t.Fatalf("err = %v, want code %v", err, tt.want)
+			err := s.checkRebootAllowed(tt.ctx, tt.action, tt.dryRun)
+			if code(err) != tt.want || (tt.wantMsg != "" && !strings.Contains(err.Error(), tt.wantMsg)) {
+				t.Fatalf("err = %v, want code %v containing %q", err, tt.want, tt.wantMsg)
 			}
 			if tt.want != 0 && (len(fa.entries) != 1 || fa.entries[0].Result != audit.ResultDenied || fa.entries[0].Action != "rollout.start") {
 				t.Fatalf("audit = %+v", fa.entries)
@@ -381,6 +397,142 @@ func TestCheckRebootAllowed(t *testing.T) {
 				t.Fatalf("unexpected audit %+v", fa.entries)
 			}
 		})
+	}
+	// Resume path audits under rollout.resume and fails closed on audit error.
+	fa := &fakeAudit{err: errors.New("audit down")}
+	s := &Service{d: Deps{Audit: fa}, cfg: DefaultConfig(), rbCfg: rollout.DefaultConfig(), log: discard, now: func() time.Time { return now }}
+	err := s.checkRebootAllowedAction(auth.WithPrincipal(context.Background(), auth.Principal{Role: auth.RoleOperator}), "rollout.resume", reboot, false)
+	if code(err) != connect.CodeInternal || len(fa.entries) != 1 || fa.entries[0].Action != "rollout.resume" {
+		t.Fatalf("resume audit fail closed: err=%v entries=%+v", err, fa.entries)
+	}
+}
+
+func TestDeleteClusterRBACAndFreshMFA(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	mk := func(p auth.Principal, tok *auth.APITokenInfo) context.Context {
+		ctx := auth.WithPrincipal(context.Background(), p)
+		if tok != nil {
+			ctx = auth.WithAPIToken(ctx, *tok)
+		}
+		return ctx
+	}
+	tests := []struct {
+		name     string
+		ctx      context.Context
+		wantCode connect.Code
+		wantMsg  string
+	}{
+		{"readonly denied", mk(auth.Principal{Role: auth.RoleReadonly}, nil), connect.CodePermissionDenied, "admin role"},
+		{"operator denied", mk(auth.Principal{Role: auth.RoleOperator, MFA: true, MFAAt: now}, nil), connect.CodePermissionDenied, "admin role"},
+		{"admin without mfa denied", mk(auth.Principal{Role: auth.RoleAdmin}, nil), connect.CodePermissionDenied, auth.FreshMFAMessage},
+		{"admin stale mfa denied", mk(auth.Principal{Role: auth.RoleAdmin, MFA: true, MFAAt: now.Add(-time.Hour)}, nil), connect.CodePermissionDenied, auth.FreshMFAMessage},
+		{"non-dangerous admin token denied", mk(auth.Principal{Role: auth.RoleAdmin, MFA: true, MFAAt: now}, &auth.APITokenInfo{ID: uuid.New(), Dangerous: false}), connect.CodePermissionDenied, auth.FreshMFAMessage},
+		{"dangerous admin token passes guard", mk(auth.Principal{Role: auth.RoleAdmin, MFA: true, MFAAt: now}, &auth.APITokenInfo{ID: uuid.New(), Dangerous: true}), connect.CodeInvalidArgument, "invalid cluster id"},
+		{"admin fresh mfa passes guard", mk(auth.Principal{Role: auth.RoleAdmin, MFA: true, MFAAt: now.Add(-time.Minute)}, nil), connect.CodeInvalidArgument, "invalid cluster id"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fa := &fakeAudit{}
+			s := &Service{d: Deps{Audit: fa}, cfg: DefaultConfig(), log: discard, now: func() time.Time { return now }}
+			_, err := s.DeleteCluster(tt.ctx, connect.NewRequest(&apiv1.DeleteClusterRequest{ClusterId: "bad", ConfirmName: "c"}))
+			if code(err) != tt.wantCode || !strings.Contains(err.Error(), tt.wantMsg) {
+				t.Fatalf("got %v, want %v containing %q", err, tt.wantCode, tt.wantMsg)
+			}
+			if len(fa.entries) != 1 || fa.entries[0].Action != "cluster.delete" || fa.entries[0].Result != audit.ResultDenied {
+				t.Fatalf("audit = %+v", fa.entries)
+			}
+		})
+	}
+	// Audit failure must return CodeInternal (fail closed).
+	fa := &fakeAudit{err: errors.New("audit down")}
+	s := &Service{d: Deps{Audit: fa}, cfg: DefaultConfig(), log: discard, now: func() time.Time { return now }}
+	if _, err := s.DeleteCluster(mk(auth.Principal{Role: auth.RoleOperator}, nil), connect.NewRequest(&apiv1.DeleteClusterRequest{ClusterId: "bad"})); code(err) != connect.CodeInternal {
+		t.Fatalf("audit failure: got %v, want Internal", err)
+	}
+}
+
+func TestRoleDefenseInDepthAndSanitization(t *testing.T) {
+	ro := auth.WithPrincipal(context.Background(), auth.Principal{Role: auth.RoleReadonly, Username: "viewer"})
+	fa := &fakeAudit{}
+	s := &Service{d: Deps{Audit: fa}, cfg: DefaultConfig(), rbCfg: rollout.DefaultConfig(), log: discard, now: time.Now}
+	calls := []struct {
+		name string
+		fn   func() error
+	}{
+		{"CreateCluster", func() error {
+			_, err := s.CreateCluster(ro, connect.NewRequest(&apiv1.CreateClusterRequest{Name: "web\x00bad"}))
+			return err
+		}},
+		{"UpdateCluster", func() error {
+			_, err := s.UpdateCluster(ro, connect.NewRequest(&apiv1.UpdateClusterRequest{ClusterId: "x\x00"}))
+			return err
+		}},
+		{"AddMembers", func() error {
+			_, err := s.AddMembers(ro, connect.NewRequest(&apiv1.AddMembersRequest{}))
+			return err
+		}},
+		{"RemoveMembers", func() error {
+			_, err := s.RemoveMembers(ro, connect.NewRequest(&apiv1.RemoveMembersRequest{}))
+			return err
+		}},
+		{"UpdateMemberRoles", func() error {
+			_, err := s.UpdateMemberRoles(ro, connect.NewRequest(&apiv1.UpdateMemberRolesRequest{}))
+			return err
+		}},
+		{"PutConfigItem", func() error {
+			_, err := s.PutConfigItem(ro, connect.NewRequest(&apiv1.PutConfigItemRequest{}))
+			return err
+		}},
+		{"DeleteConfigItem", func() error {
+			_, err := s.DeleteConfigItem(ro, connect.NewRequest(&apiv1.DeleteConfigItemRequest{}))
+			return err
+		}},
+		{"CheckDrift", func() error {
+			_, err := s.CheckDrift(ro, connect.NewRequest(&apiv1.CheckDriftRequest{}))
+			return err
+		}},
+		{"Reconcile", func() error {
+			_, err := s.Reconcile(ro, connect.NewRequest(&apiv1.ReconcileRequest{}))
+			return err
+		}},
+		{"StartRollout", func() error {
+			_, err := s.StartRollout(ro, connect.NewRequest(&apiv1.StartRolloutRequest{}))
+			return err
+		}},
+		{"PauseRollout", func() error {
+			_, err := s.PauseRollout(ro, connect.NewRequest(&apiv1.PauseRolloutRequest{}))
+			return err
+		}},
+		{"ResumeRollout", func() error {
+			_, err := s.ResumeRollout(ro, connect.NewRequest(&apiv1.ResumeRolloutRequest{}))
+			return err
+		}},
+		{"AbortRollout", func() error {
+			_, err := s.AbortRollout(ro, connect.NewRequest(&apiv1.AbortRolloutRequest{}))
+			return err
+		}},
+		{"SetMaintenance", func() error {
+			_, err := s.SetMaintenance(ro, connect.NewRequest(&apiv1.SetMaintenanceRequest{}))
+			return err
+		}},
+		{"ClearMaintenance", func() error {
+			_, err := s.ClearMaintenance(ro, connect.NewRequest(&apiv1.ClearMaintenanceRequest{}))
+			return err
+		}},
+	}
+	for _, tc := range calls {
+		if err := tc.fn(); code(err) != connect.CodePermissionDenied {
+			t.Errorf("%s: got %v, want PermissionDenied", tc.name, err)
+		}
+	}
+	if len(fa.entries) != len(calls) {
+		t.Fatalf("audits = %d, want %d", len(fa.entries), len(calls))
+	}
+	if name, _ := fa.entries[0].Details["name"].(string); strings.ContainsRune(name, 0) {
+		t.Errorf("NUL byte leaked into CreateCluster audit name: %q", name)
+	}
+	if strings.ContainsRune(fa.entries[1].TargetID, 0) {
+		t.Errorf("NUL byte leaked into UpdateCluster audit TargetID: %q", fa.entries[1].TargetID)
 	}
 }
 
@@ -401,5 +553,16 @@ func TestFailAuditResult(t *testing.T) {
 		if len(fa.entries) != 1 || fa.entries[0].Result != tt.want {
 			t.Errorf("fail(%v): %+v", tt.err, fa.entries)
 		}
+	}
+	// Fail-closed: audit write error returns CodeInternal and uses WithoutCancel + 5s timeout.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	fa := &fakeAudit{err: errors.New("db down")}
+	s := &Service{d: Deps{Audit: fa}, log: discard}
+	if err := s.fail(cctx, audit.Entry{Action: "x"}, invalidf("bad")); code(err) != connect.CodeInternal {
+		t.Fatalf("audit failure: got %v, want Internal", err)
+	}
+	if fa.ctxErr != nil || !fa.hasDL || fa.dlLeft <= 0 || fa.dlLeft > 6*time.Second {
+		t.Fatalf("audit ctx: err=%v hasDL=%v left=%v", fa.ctxErr, fa.hasDL, fa.dlLeft)
 	}
 }

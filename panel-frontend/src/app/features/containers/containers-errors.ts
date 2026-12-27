@@ -1,12 +1,22 @@
 import { Code } from '@connectrpc/connect';
-import { errorCode, errorDetail, errorMessage, isNetworkError } from '../../core/api/errors';
+import {
+  errorCode,
+  errorDetail,
+  errorMessage,
+  isFreshMfaRequired,
+  isNetworkError,
+} from '../../core/api/errors';
 import { TEXTE } from '../../i18n/texte';
+
+const FRESH_MFA_MESSAGE =
+  'Für diese Aktion ist eine frische Bestätigung mit dem zweiten Faktor nötig. Versuche es erneut und gib den Einmalcode ein.';
 
 /** Why a container call failed, as far as the UI distinguishes it. */
 export type ContainersErrorKind =
   | 'offline'
   | 'rejected'
   | 'forbidden'
+  | 'freshMfa'
   | 'invalid'
   | 'notFound'
   | 'conflict'
@@ -41,7 +51,9 @@ export function containersError(err: unknown): ContainersErrorView {
     case Code.FailedPrecondition:
       return { kind: 'rejected', message: F.abgelehnt, detail };
     case Code.PermissionDenied:
-      return { kind: 'forbidden', message: F.keineBerechtigung, detail };
+      return isFreshMfaRequired(err)
+        ? { kind: 'freshMfa', message: FRESH_MFA_MESSAGE, detail }
+        : { kind: 'forbidden', message: F.keineBerechtigung, detail };
     case Code.InvalidArgument:
       return { kind: 'invalid', message: F.ungueltig, detail };
     case Code.NotFound:

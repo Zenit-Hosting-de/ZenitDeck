@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -40,6 +41,7 @@ import { injectLiveFeed } from '../../core/metrics/live-metrics';
 import { liveStatusView } from '../../core/metrics/live-status';
 import { Session } from '../../core/auth/session';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { TEXTE } from '../../i18n/texte';
 import { fieldError } from '../../shared/forms';
 import { ClusterFilter, filterByMembers } from '../../features/clusters/cluster-filter';
@@ -61,6 +63,7 @@ const SKELETON_DELAY_MS = 300;
  */
 @Component({
   selector: 'app-server-list',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ClusterFilter,
     EnrollTokens,
@@ -191,9 +194,9 @@ export class ServerList {
 
   constructor() {
     this.feed.start([]);
-    // Plain timer handle: nothing reads it, so it stays outside the signal graph.
-    const timer = setInterval(() => this.refresh(), this.settings.serverListRefreshMs);
-    inject(DestroyRef).onDestroy(() => clearInterval(timer));
+    onVisibleInterval(this.settings.serverListRefreshMs, () => this.refresh(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   /** Reloads the list unless a load is already running. */

@@ -42,7 +42,7 @@ func (c *Checker) Check(ctx context.Context) *clusteragentv1.Health {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	h := &clusteragentv1.Health{}
-	v, err := c.client.Discovery().ServerVersion()
+	v, err := c.client.Discovery().ServerVersionWithContext(ctx)
 	if err != nil {
 		h.Error = truncate("version: " + err.Error())
 	} else {

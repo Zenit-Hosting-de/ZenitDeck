@@ -143,3 +143,47 @@ func TestSystemdQuote(t *testing.T) {
 		t.Error("control character accepted")
 	}
 }
+
+func TestRenderUnitEnvironmentFile(t *testing.T) {
+	base := UnitSpec{InstanceID: "box", TemplateID: "custom", TemplateName: "Custom", User: "zd-gs-box",
+		Dir: "/srv/gs/box", WorkDir: "/srv/gs/box/server", Command: "/srv/gs/box/server/run",
+		Env:             []gamecatalog.EnvVar{{Name: "PUBLIC", Value: "1"}},
+		EnvironmentFile: "/var/lib/zenitdeck/gameservers/box.env"}
+	unit, err := RenderUnit(base)
+	if err != nil {
+		t.Fatalf("RenderUnit: %v", err)
+	}
+	if !strings.Contains(unit, "Environment=\"PUBLIC=1\"\nEnvironmentFile=/var/lib/zenitdeck/gameservers/box.env\n") {
+		t.Fatalf("unexpected unit:\n%s", unit)
+	}
+	for _, bad := range []string{"relative.env", "/tmp/bad path.env", "/tmp/a\nExecStart=/bin/sh"} {
+		u := base
+		u.EnvironmentFile = bad
+		if _, err := RenderUnit(u); err == nil {
+			t.Errorf("accepted bad EnvironmentFile %q", bad)
+		}
+	}
+}
+
+func TestRenderEnvFile(t *testing.T) {
+	got, err := RenderEnvFile([]gamecatalog.EnvVar{
+		{Name: "A", Value: "plain"},
+		{Name: "B", Value: `100% $HOME "q" \slash`},
+	})
+	if err != nil {
+		t.Fatalf("RenderEnvFile: %v", err)
+	}
+	want := "A=\"plain\"\nB=\"100% $HOME \\\"q\\\" \\\\slash\"\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	for _, bad := range []gamecatalog.EnvVar{
+		{Name: "BAD=NAME", Value: "x"},
+		{Name: "NL", Value: "a\nb"},
+		{Name: "TAB", Value: "a\tb"},
+	} {
+		if _, err := RenderEnvFile([]gamecatalog.EnvVar{bad}); err == nil {
+			t.Errorf("accepted bad env %+v", bad)
+		}
+	}
+}

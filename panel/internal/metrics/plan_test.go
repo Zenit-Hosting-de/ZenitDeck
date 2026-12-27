@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 )
@@ -128,5 +129,22 @@ func TestAlignDown(t *testing.T) {
 		if got := alignDown(tt.in, tt.step); !got.Equal(tt.want) {
 			t.Errorf("alignDown(%v, %v) = %v, want %v", tt.in.Unix(), tt.step, got.Unix(), tt.want.Unix())
 		}
+	}
+}
+
+func TestCeilDivOverflow(t *testing.T) {
+	got := ceilDiv(math.MaxInt64, 500)
+	if got <= 0 {
+		t.Fatalf("ceilDiv(MaxInt64, 500) = %d, must be positive", got)
+	}
+	if s := autoStep(math.MaxInt64, 500); s <= 0 || s%day != 0 {
+		t.Fatalf("autoStep(MaxInt64, 500) = %v, want positive multiple of day", s)
+	}
+	p, err := PlanRange(testNow, testNow.Add(-100*day), testNow.AddDate(500, 0, 0), 0, DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Step < day {
+		t.Fatalf("extreme range step = %v, want >= 1d", p.Step)
 	}
 }

@@ -150,8 +150,13 @@ func TestIntegrationFirewall(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO servers (id, name, status) VALUES ($1, 'web-2', 'online')`, server2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO firewall_applies (id, server_id, ruleset, ruleset_hash, rollback_after_seconds)
-		VALUES ($1, $2, '{"input_policy":"accept","rules":[]}', 'x', 60)`, uuid.New(), server2); err != nil {
+	activeJob := uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO jobs (id, kind, state, payload, dedupe_key) VALUES ($1, $2, 'queued', '{}', $3)`,
+		activeJob, firewall.KindApply, "firewall.apply:"+server2.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO firewall_applies (id, server_id, ruleset, ruleset_hash, rollback_after_seconds, job_id)
+		VALUES ($1, $2, '{"input_policy":"accept","rules":[]}', 'x', 60, $3)`, uuid.New(), server2, activeJob); err != nil {
 		t.Fatal(err)
 	}
 	_, err = svc.ApplyFirewall(uctx, connect.NewRequest(&apiv1.ApplyFirewallRequest{ServerId: server2.String(), TemplateName: "webserver"}))

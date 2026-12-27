@@ -1,6 +1,7 @@
-import { Component, DestroyRef, computed, inject, input, resource } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, resource } from '@angular/core';
 import { ZBadge, ZSkeleton } from 'zenit-ui';
 import { K8sHealthState } from '../../../gen/zenitdeck/api/v1/k8smonitoring_pb';
+import { onVisibleInterval } from '../../core/visibility';
 import { K8sMonitoringApi } from './k8s-monitoring-api';
 import { K8S_MONITORING_SETTINGS } from './k8s-monitoring-settings';
 import { healthStateView, kindText } from './monitoring-view';
@@ -19,6 +20,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-k8s-cluster-health',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZBadge, ZSkeleton],
   host: { class: 'z-cluster' },
   template: `
@@ -70,14 +72,14 @@ export class ClusterHealthWidget {
   });
 
   constructor() {
-    const ms = this.settings.widgetRefreshMs;
-    if (ms > 0) {
-      const timer = setInterval(() => {
+    onVisibleInterval(
+      this.settings.widgetRefreshMs,
+      () => {
         if (!this.health.isLoading()) {
           this.health.reload();
         }
-      }, ms);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+      },
+      { destroyRef: inject(DestroyRef) },
+    );
   }
 }

@@ -11,7 +11,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/version"
+	"k8s.io/client-go/discovery"
 	fakediscovery "k8s.io/client-go/discovery/fake"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -63,5 +65,44 @@ func TestCheck(t *testing.T) {
 				t.Fatal("result not cached")
 			}
 		})
+	}
+}
+
+type ctxDiscovery struct {
+	discovery.DiscoveryInterfaces
+	gotCtx context.Context
+}
+
+func (d *ctxDiscovery) ServerVersionWithContext(ctx context.Context) (*version.Info, error) {
+	d.gotCtx = ctx
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return &version.Info{GitVersion: "v1.34.2"}, nil
+}
+
+type ctxClientset struct {
+	kubernetes.Interface
+	disc *ctxDiscovery
+}
+
+func (c *ctxClientset) Discovery() discovery.DiscoveryInterfaces { return c.disc }
+
+func TestCheckPassesContextToDiscovery(t *testing.T) {
+	base := fake.NewClientset()
+	disc := &ctxDiscovery{DiscoveryInterfaces: base.Discovery()}
+	checker := New(&ctxClientset{Interface: base, disc: disc}, 250*time.Millisecond, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	h := checker.Check(ctx)
+	if disc.gotCtx == nil {
+		t.Fatal("ServerVersionWithContext was not called")
+	}
+	if _, hasDeadline := disc.gotCtx.Deadline(); !hasDeadline {
+		t.Fatal("discovery call context missing checker timeout deadline")
+	}
+	if h.GetApiServerReachable() || !strings.Contains(h.GetError(), context.Canceled.Error()) {
+		t.Fatalf("expected canceled discovery error, got %v", h)
 	}
 }

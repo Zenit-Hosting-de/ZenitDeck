@@ -141,7 +141,8 @@ func (s *Service) unitPath(id string) string {
 func (s *Service) socketPath(id string) string {
 	return filepath.Join(s.cfg.UnitDir, gamecatalog.SocketUnitName(id))
 }
-func (s *Service) fifoPath(id string) string { return filepath.Join(s.cfg.ConsoleDir, id+".fifo") }
+func (s *Service) fifoPath(id string) string    { return filepath.Join(s.cfg.ConsoleDir, id+".fifo") }
+func (s *Service) envFilePath(id string) string { return filepath.Join(s.cfg.StateDir, id+".env") }
 
 func (s *Service) builtins(id string) gamecatalog.Builtins {
 	d := s.instanceDir(id)
@@ -487,9 +488,19 @@ func (s *Service) applyConfig(ctx context.Context, t *gamecatalog.Template, st *
 			return fmt.Errorf("write %s: %w", f.Path, err)
 		}
 	}
+	publicEnv, secretEnv := splitEnvVars(t, r.Env)
+	envPath := s.envFilePath(st.InstanceID)
 	spec := UnitSpec{InstanceID: st.InstanceID, TemplateID: t.ID, TemplateName: unitSafeName(t.Name),
 		User: gamecatalog.UserName(st.InstanceID), Dir: s.instanceDir(st.InstanceID), WorkDir: s.installDir(st.InstanceID),
-		Command: r.Command, Args: r.Args, Env: r.Env, StopSignal: t.Start.StopSignal, StopTimeout: t.Start.StopTimeoutSeconds}
+		Command: r.Command, Args: r.Args, Env: publicEnv, StopSignal: t.Start.StopSignal, StopTimeout: t.Start.StopTimeoutSeconds}
+	var envContent string
+	if len(secretEnv) > 0 {
+		envContent, err = RenderEnvFile(secretEnv)
+		if err != nil {
+			return err
+		}
+		spec.EnvironmentFile = envPath
+	}
 	if t.Console.Type == gamecatalog.ConsoleStdin {
 		if err := os.MkdirAll(s.cfg.ConsoleDir, 0o755); err != nil { //nolint:gosec // G301: root-owned, the instance user opens its own pipe
 			return err
@@ -507,6 +518,16 @@ func (s *Service) applyConfig(ctx context.Context, t *gamecatalog.Template, st *
 	if err != nil {
 		return err
 	}
+	if len(secretEnv) > 0 {
+		if err := s.states.ensure(); err != nil {
+			return err
+		}
+		if err := fsutil.WriteFileAtomic(envPath, []byte(envContent), 0o600); err != nil {
+			return err
+		}
+	} else if err := os.Remove(envPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	if err := fsutil.WriteFileAtomic(s.unitPath(st.InstanceID), []byte(unit), 0o644); err != nil {
 		return err
 	}
@@ -514,7 +535,39 @@ func (s *Service) applyConfig(ctx context.Context, t *gamecatalog.Template, st *
 	return s.systemctl(ctx, "daemon-reload")
 }
 
-var unitNameCleanRe = regexp.MustCompile(`[^A-Za-z0-9 ()._+-]`)
+var (
+	unitNameCleanRe   = regexp.MustCompile(`[^A-Za-z0-9 ()._+-]`)
+	placeholderNameRe = regexp.MustCompile(`\{\{([^{}|]+)(?:\|[^{}]*)?\}\}`)
+	secretEnvNameRe   = regexp.MustCompile(`(?i)(^|_)(PASSWORD|PASSWD|PASS|SECRET|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|AUTH_KEY)($|_)`)
+)
+
+func splitEnvVars(t *gamecatalog.Template, env []gamecatalog.EnvVar) (public, secret []gamecatalog.EnvVar) {
+	secretSettings := map[string]bool{}
+	for _, k := range t.SecretKeys() {
+		secretSettings[k] = true
+	}
+	for _, e := range env {
+		if isSecretEnv(t, secretSettings, e.Name) {
+			secret = append(secret, e)
+		} else {
+			public = append(public, e)
+		}
+	}
+	return public, secret
+}
+
+func isSecretEnv(t *gamecatalog.Template, secretSettings map[string]bool, name string) bool {
+	if secretEnvNameRe.MatchString(name) {
+		return true
+	}
+	tmpl := t.Start.Env[name]
+	for _, m := range placeholderNameRe.FindAllStringSubmatch(tmpl, -1) {
+		if secretSettings[m[1]] {
+			return true
+		}
+	}
+	return false
+}
 
 func unitSafeName(n string) string {
 	n = unitNameCleanRe.ReplaceAllString(n, "")
@@ -619,7 +672,7 @@ func (s *Service) Uninstall(ctx context.Context, in *agentv1.GameserverUninstall
 			return nil, err
 		}
 	}
-	for _, p := range []string{s.unitPath(id), s.socketPath(id)} {
+	for _, p := range []string{s.unitPath(id), s.socketPath(id), s.envFilePath(id)} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}

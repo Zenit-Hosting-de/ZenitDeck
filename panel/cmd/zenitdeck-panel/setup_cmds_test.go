@@ -13,8 +13,10 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/config"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/setup"
 )
 
 // newTestEnv returns an env with an explicit configuration path.
@@ -153,5 +155,110 @@ func TestRuntimeRoleHint(t *testing.T) {
 	other := errors.New("connection refused")
 	if err := runtimeRoleHint(single, other); !errors.Is(err, other) || err.Error() != other.Error() {
 		t.Fatalf("hint on other error: %v", err)
+	}
+}
+
+func TestCheckAndCheckRolesScrubDBErrors(t *testing.T) {
+	const (
+		runtimeSecret = "RtPassw0rd!99"
+		migSecret     = "MigPassw0rd!88"
+		kvSecret      = "KvPassw0rd!77"
+	)
+	runtimeURL := "postgres://zenitdeck_app:" + runtimeSecret + "@db.internal:5432/zenitdeck?sslmode=verify-full"
+	migURL := "postgres://zenitdeck_owner:" + migSecret + "@db.internal:5432/zenitdeck?sslmode=verify-full"
+
+	origOpenPool := openPool
+	origOpenMig := openMigrationDB
+	t.Cleanup(func() {
+		openPool = origOpenPool
+		openMigrationDB = origOpenMig
+	})
+
+	t.Run("check scrubs openPool error", func(t *testing.T) {
+		openPool = func(context.Context, config.DBConfig) (*pgxpool.Pool, error) {
+			return nil, fmt.Errorf("connect %s failed (password=%s, raw=%s)", runtimeURL, kvSecret, runtimeSecret)
+		}
+		cfgPath := filepath.Join(t.TempDir(), "panel.json")
+		if err := os.WriteFile(cfgPath, []byte(`{"http":{"listen":"127.0.0.1:8080","insecure":true}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		e, stdout, _ := newTestEnv(cfgPath, map[string]string{
+			"ZENITDECK_DATABASE_URL":           runtimeURL,
+			"ZENITDECK_MIGRATION_DATABASE_URL": migURL,
+		})
+		err := e.check(context.Background(), nil)
+		if err == nil {
+			t.Fatal("expected preflight error")
+		}
+		out := stdout.String()
+		if !strings.Contains(out, "[error] database") {
+			t.Fatalf("missing database error finding:\n%s", out)
+		}
+		for _, secret := range []string{runtimeSecret, migSecret, kvSecret} {
+			if strings.Contains(out, secret) {
+				t.Errorf("check output leaked secret %q:\n%s", secret, out)
+			}
+		}
+	})
+
+	t.Run("checkRoles scrubs migration DB error", func(t *testing.T) {
+		openMigrationDB = func(context.Context, string, int32) (*pgxpool.Pool, error) {
+			return nil, fmt.Errorf("dial %s failed: user=zenitdeck_owner password='%s' query=https://h?token=%s bare=%s", migURL, kvSecret, "Tok3nVal", migSecret)
+		}
+		cfg := config.Config{DB: config.DBConfig{URL: runtimeURL, MigrationURL: migURL}}
+		findings := checkRoles(context.Background(), cfg, nil)
+		if len(findings) != 1 || findings[0].Level != setup.LevelError || findings[0].Check != "database roles" {
+			t.Fatalf("unexpected findings: %+v", findings)
+		}
+		msg := findings[0].Message
+		for _, secret := range []string{migSecret, kvSecret, "Tok3nVal"} {
+			if strings.Contains(msg, secret) {
+				t.Errorf("checkRoles finding leaked secret %q: %s", secret, msg)
+			}
+		}
+		if !strings.Contains(msg, "[redacted]") {
+			t.Errorf("expected [redacted] placeholder in finding: %s", msg)
+		}
+	})
+}
+
+func TestScrubDBErrorSpecialPasswordChars(t *testing.T) {
+	cases := []struct {
+		name string
+		url  string
+		err  string
+		leak []string
+	}{
+		{
+			name: "whitespace quote and paren in password",
+			url:  "postgres://zenitdeck_app:pa%29ss%20%27word%22@db.internal:5432/zd",
+			err:  "dial postgres://zenitdeck_app:pa)ss 'word\"@db.internal:5432/zd failed: pa%29ss%20%27word%22 and pa%29ss+%27word%22",
+			leak: []string{"pa)ss 'word\"", "pa%29ss%20%27word%22", "pa%29ss+%27word%22", "'word\""},
+		},
+		{
+			name: "path escaped password variant",
+			url:  "postgres://zenitdeck_app:my%20secret%29pass@db.internal:5432/zd",
+			err:  "auth failed for my%20secret%29pass and my secret)pass",
+			leak: []string{"my%20secret%29pass", "my secret)pass"},
+		},
+		{
+			name: "password with paren inside parens",
+			url:  "postgres://zenitdeck_app:sec)ret99@db.internal:5432/zd",
+			err:  "connect (postgres://zenitdeck_app:sec)ret99@db.internal:5432/zd) password=sec)ret99",
+			leak: []string{"sec)ret99", "ret99"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := scrubDBError(errors.New(tc.err), tc.url)
+			for _, l := range tc.leak {
+				if strings.Contains(got, l) {
+					t.Errorf("scrubDBError leaked %q: %q", l, got)
+				}
+			}
+			if !strings.Contains(got, "[redacted]") {
+				t.Errorf("expected [redacted] in %q", got)
+			}
+		})
 	}
 }

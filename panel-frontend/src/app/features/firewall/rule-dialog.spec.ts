@@ -1,5 +1,6 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { TestBed } from '@angular/core/testing';
+import { FirewallDirection } from '../../../gen/zenitdeck/api/v1/firewall_pb';
 import { toDraftRule, type DraftRule } from './firewall-model';
 import { RuleDialog, type RuleDialogData } from './rule-dialog';
 import { buttonByText, find, settle, typeInto } from './spec-helpers';
@@ -95,6 +96,42 @@ describe('RuleDialog', () => {
     await submit();
     expect(ref.close).not.toHaveBeenCalled();
     expect(el.textContent).toContain(D.fehler.familien);
+  });
+
+  it('shows firewalld outgoing hint, auto-opens advanced section with summary, and validates interface', async () => {
+    const rule = toDraftRule(
+      testRule({
+        direction: FirewallDirection.OUT,
+        destinations: ['10.0.0.1'],
+        interface: 'eth0',
+        log: true,
+      }),
+    );
+    const { fixture, el, ref, submit } = await setup({ rule, number: 1, backend: 'firewalld' });
+    expect(el.textContent).toContain('10.0.0.1, eth0, protokolliert');
+    typeInto(find<HTMLSelectElement>(el, '#fw-rule-direction'), 'out');
+    await settle(fixture);
+    expect(el.textContent).toContain(D.backendHinweisAusgehend);
+
+    typeInto(find(el, '#fw-rule-iface'), 'bad iface');
+    await settle(fixture);
+    await submit();
+    expect(ref.close).not.toHaveBeenCalled();
+    expect(el.textContent).toContain(D.fehler.schnittstelle);
+
+    typeInto(find(el, '#fw-rule-iface'), 'wg0');
+    typeInto(find<HTMLSelectElement>(el, '#fw-rule-protocol'), 'any');
+    await settle(fixture);
+    expect(find<HTMLInputElement>(el, '#fw-rule-ports').disabled).toBe(true);
+    await submit();
+    expect(ref.close).toHaveBeenCalledWith(
+      expect.objectContaining({ direction: 'out', protocol: 'any', ports: [], iface: 'wg0', log: true }),
+    );
+  });
+
+  it('shows empty advanced summary for a new rule', async () => {
+    const { el } = await setup();
+    expect(el.textContent).toContain(D.erweitertLeer);
   });
 
   it('closes without a result on cancel', async () => {

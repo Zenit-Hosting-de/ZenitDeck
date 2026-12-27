@@ -252,7 +252,7 @@ func TestInstallJob(t *testing.T) {
 			connected: true,
 			hooks:     []recHook{{name: "k8s"}, {name: "lb", failPre: true}},
 			wantErr:   "pre-reboot lb", wantOps: []string{"upgrade", "list", "reboot_status"},
-			wantHooks: []string{"before:k8s", "before:lb", "after:k8s"}, wantStatus: "succeeded",
+			wantHooks: []string{"before:k8s", "before:lb", "after:k8s"}, wantStatus: "failed",
 		},
 		{
 			name: "server does not come back",
@@ -263,7 +263,7 @@ func TestInstallJob(t *testing.T) {
 			connected: true, noReboot: true,
 			hooks:   []recHook{{name: "k8s"}},
 			wantErr: "did not come back", wantOps: []string{"upgrade", "list", "reboot_status", "reboot"},
-			wantHooks: []string{"before:k8s"}, wantStatus: "succeeded",
+			wantHooks: []string{"before:k8s"}, wantStatus: "failed",
 		},
 		{
 			name: "failed packages: error, no reboot",

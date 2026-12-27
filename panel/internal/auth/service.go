@@ -74,6 +74,11 @@ func (p Principal) FreshMFA(now time.Time, window time.Duration) bool {
 	return age >= -MaxMFAClockSkew && age <= window
 }
 
+// TxBeginner starts transactions (*pgxpool.Pool).
+type TxBeginner interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
 // Options configures the service.
 type Options struct {
 	IdleTimeout       time.Duration
@@ -83,6 +88,9 @@ type Options struct {
 	LockoutBase       time.Duration
 	Argon2            Argon2Params
 	Issuer            string // shown in authenticator apps
+	// DB starts transactions for multi-statement operations such as CreateUser
+	// (*pgxpool.Pool). When nil, CreateUser writes directly through q.
+	DB TxBeginner
 }
 
 // Lockout stages: the factor whose failure locked the account.
@@ -177,10 +185,6 @@ func (s *Service) CreateUser(ctx context.Context, username, displayName, passwor
 	if err != nil {
 		return CreateUserResult{}, err
 	}
-	u, err := s.q.CreateUser(ctx, sqlc.CreateUserParams{ID: id, Username: username, DisplayName: displayName, PasswordHash: hash, Role: role.String()})
-	if err != nil {
-		return CreateUserResult{}, fmt.Errorf("create user: %w", err)
-	}
 	key, err := totp.Generate(totp.GenerateOpts{Issuer: s.opts.Issuer, AccountName: username})
 	if err != nil {
 		return CreateUserResult{}, err
@@ -190,7 +194,28 @@ func (s *Service) CreateUser(ctx context.Context, username, displayName, passwor
 		return CreateUserResult{}, err
 	}
 	now := s.now()
-	if err := s.q.UpsertUserTOTP(ctx, sqlc.UpsertUserTOTPParams{UserID: id, SecretEnc: sealed, ConfirmedAt: &now}); err != nil {
+	var u sqlc.User
+	insert := func(q *sqlc.Queries) error {
+		var err error
+		u, err = q.CreateUser(ctx, sqlc.CreateUserParams{ID: id, Username: username, DisplayName: displayName, PasswordHash: hash, Role: role.String()})
+		if err != nil {
+			return fmt.Errorf("create user: %w", err)
+		}
+		return q.UpsertUserTOTP(ctx, sqlc.UpsertUserTOTPParams{UserID: id, SecretEnc: sealed, ConfirmedAt: &now})
+	}
+	if s.opts.DB != nil {
+		tx, err := s.opts.DB.Begin(ctx)
+		if err != nil {
+			return CreateUserResult{}, fmt.Errorf("begin create user tx: %w", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if err := insert(s.q.WithTx(tx)); err != nil {
+			return CreateUserResult{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return CreateUserResult{}, fmt.Errorf("commit create user tx: %w", err)
+		}
+	} else if err := insert(s.q); err != nil {
 		return CreateUserResult{}, err
 	}
 	return CreateUserResult{User: u, TOTPURL: key.URL(), TOTPSecret: key.Secret()}, nil

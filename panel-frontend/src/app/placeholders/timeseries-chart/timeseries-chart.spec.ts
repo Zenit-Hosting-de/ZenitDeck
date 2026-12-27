@@ -43,4 +43,28 @@ describe('PhTimeseriesChart', () => {
     expect(el.querySelector('svg')).toBeNull();
     expect(el.textContent).toContain('Keine Daten');
   });
+
+  it('marks legend swatches as dashed starting from the fifth series', () => {
+    const series: ChartSeries[] = Array.from({ length: 5 }, (_, i) => ({
+      label: `S${i + 1}`,
+      points: [{ time: at(0), value: i + 1 }],
+    }));
+    const el = render(series);
+    const swatches = [...el.querySelectorAll('.ph-chart__swatch')];
+    const paths = [...el.querySelectorAll('path')];
+    expect(swatches).toHaveLength(5);
+    expect(swatches[0].classList.contains('ph-chart__swatch--dashed')).toBe(false);
+    expect(paths[0].classList.contains('ph-chart__dashed')).toBe(false);
+    expect(swatches[4].classList.contains('ph-chart__swatch--dashed')).toBe(true);
+    expect(paths[4].classList.contains('ph-chart__dashed')).toBe(true);
+  });
+
+  it('handles large series without stack overflow', () => {
+    const points = Array.from({ length: 200_000 }, (_, i) => ({
+      time: new Date(FROM.getTime() + (i / 200_000) * 3_600_000),
+      value: i === 150_000 ? 95 : 10,
+    }));
+    const el = render([{ label: 'Big', points }]);
+    expect(el.textContent).toContain('100');
+  });
 });

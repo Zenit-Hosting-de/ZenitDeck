@@ -109,4 +109,12 @@ describe('rule form', () => {
     expect(rule.ports).toEqual([]);
     expect(rule.comment).toBe('ping');
   });
+
+  it('handles invalid destinations, invalid sources, and empty comment edge cases', () => {
+    expect(destinationsError('10.0.0.0/8', 'bad-dst', 8)).toContain('keine gültige Adresse');
+    expect(destinationsError('bad-src', '2001:db8::1', 8)).toBeUndefined();
+    expect(portsError('80', 'any', 4)).toContain('Ports gibt es nur für TCP und UDP.');
+    expect(commentError('', 64)).toBeUndefined();
+    expect(commentError('   ', 64)).toBeUndefined();
+  });
 });

@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, effect, inject, resource, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, resource, signal, untracked } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -22,6 +22,7 @@ import {
 } from 'zenit-ui';
 import type { LogicalCluster } from '../../../gen/zenitdeck/api/v1/clusters_pb';
 import { Session } from '../../core/auth/session';
+import { onVisibleInterval } from '../../core/visibility';
 import { apiError } from '../rollouts/api-errors';
 import { ClusterDialog, type ClusterDialogData } from './cluster-dialog';
 import {
@@ -42,6 +43,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-cluster-list',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     RouterLink,
     ZAlert,
@@ -107,10 +109,9 @@ export class ClusterList {
       const list = this.clusters.value().clusters;
       untracked(() => void this.loadHealth(list));
     });
-    if (this.settings.listRefreshMs > 0) {
-      const timer = setInterval(() => this.reload(), this.settings.listRefreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    onVisibleInterval(this.settings.listRefreshMs, () => this.reload(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   protected reload(): void {

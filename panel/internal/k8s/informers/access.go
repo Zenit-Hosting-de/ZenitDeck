@@ -57,6 +57,7 @@ type AccessChecker struct {
 
 	mu      sync.Mutex
 	entries map[string]accessEntry
+	gen     uint64
 }
 
 type accessEntry struct {
@@ -113,6 +114,7 @@ func (a *AccessChecker) Allowed(ctx context.Context, r AccessRequest) (bool, str
 	key := r.key()
 	now := a.now()
 	a.mu.Lock()
+	startGen := a.gen
 	if e, ok := a.entries[key]; ok && now.Before(e.expires) {
 		a.mu.Unlock()
 		return e.allowed, e.reason, nil
@@ -125,10 +127,12 @@ func (a *AccessChecker) Allowed(ctx context.Context, r AccessRequest) (bool, str
 	}
 	if a.ttl > 0 {
 		a.mu.Lock()
-		if len(a.entries) >= a.max {
-			a.evictLocked(now)
+		if a.gen == startGen {
+			if len(a.entries) >= a.max {
+				a.evictLocked(now)
+			}
+			a.entries[key] = accessEntry{allowed: allowed, reason: reason, expires: now.Add(a.ttl)}
 		}
-		a.entries[key] = accessEntry{allowed: allowed, reason: reason, expires: now.Add(a.ttl)}
 		a.mu.Unlock()
 	}
 	return allowed, reason, nil
@@ -150,8 +154,22 @@ func (a *AccessChecker) evictLocked(now time.Time) {
 func (a *AccessChecker) Forget(username string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.gen++
 	for k := range a.entries {
 		if parts := strings.SplitN(k, "\x00", 3); len(parts) > 1 && parts[1] == username {
+			delete(a.entries, k)
+		}
+	}
+}
+
+// ForgetCluster drops the cached answers of a cluster (e.g. after deletion).
+func (a *AccessChecker) ForgetCluster(clusterID uuid.UUID) {
+	prefix := clusterID.String() + "\x00"
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.gen++
+	for k := range a.entries {
+		if strings.HasPrefix(k, prefix) {
 			delete(a.entries, k)
 		}
 	}

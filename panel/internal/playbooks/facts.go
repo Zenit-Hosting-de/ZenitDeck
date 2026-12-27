@@ -8,6 +8,8 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
+
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
 
@@ -47,8 +49,11 @@ func FactsFrom(inventoryJSON, capabilitiesJSON []byte) Facts {
 		f["firewall_backend"] = caps.GetFirewallBackend()
 	}
 	for k, v := range f {
+		v = textutil.Clean(v, 0)
 		if v == "" {
 			delete(f, k)
+		} else {
+			f[k] = v
 		}
 	}
 	return f

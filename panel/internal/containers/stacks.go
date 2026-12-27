@@ -244,7 +244,7 @@ func (l *Library) Create(ctx context.Context, in StackInput, by Actor, h Hooks) 
 		}
 		row, err := l.q.WithTx(tx).InsertComposeStack(ctx, sqlc.InsertComposeStackParams{
 			ID: id, Name: in.Name, Description: in.Description, ComposeYaml: in.ComposeYAML, EnvEnc: sealed,
-			EnvKeys: envKeys(env), TargetServerIds: in.Targets, Privileged: a.Privileged, CreatedBy: by.Name,
+			EnvKeys: envKeys(env), TargetServerIds: in.Targets, Privileged: a.Privileged, CreatedBy: stripNUL(by.Name),
 		})
 		if err != nil {
 			return mapDBErr(err)
@@ -296,7 +296,7 @@ func (l *Library) Update(ctx context.Context, id uuid.UUID, in StackInput, by Ac
 		}
 		row, err := q.UpdateComposeStack(ctx, sqlc.UpdateComposeStackParams{
 			Description: in.Description, ComposeYaml: in.ComposeYAML, EnvEnc: sealed, EnvKeys: envKeys(env),
-			TargetServerIds: in.Targets, Privileged: a.Privileged, UpdatedBy: by.Name, ID: id, ExpectedVersion: cur.Version,
+			TargetServerIds: in.Targets, Privileged: a.Privileged, UpdatedBy: stripNUL(by.Name), ID: id, ExpectedVersion: cur.Version,
 		})
 		if err != nil {
 			return mapDBErr(err)
@@ -441,7 +441,7 @@ func (l *Library) Deploy(ctx context.Context, in DeployInput, by Actor, h Hooks)
 			}
 			d, err := q.UpsertComposeDeploymentPending(ctx, sqlc.UpsertComposeDeploymentPendingParams{
 				ID: depID, StackID: row.ID, ServerID: sid, StackVersion: row.Version,
-				JobID: uuid.NullUUID{UUID: jobID, Valid: true}, DeployedBy: by.Name, DeployedByUserID: by.nullID(),
+				JobID: uuid.NullUUID{UUID: jobID, Valid: true}, DeployedBy: stripNUL(by.Name), DeployedByUserID: by.nullID(),
 			})
 			if err != nil {
 				return err

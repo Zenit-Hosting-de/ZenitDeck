@@ -1,4 +1,4 @@
-import { Component, computed, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink, RouterOutlet } from '@angular/router';
 import { filter, map } from 'rxjs';
@@ -8,10 +8,11 @@ import { TEXTE } from '../../i18n/texte';
 /**
  * Area "Backups" (`/backups`): page header and the tab bar of the sub-pages
  * (jobs, storage targets, run history); the active sub-page is rendered in
- * the router outlet (child routes in `backups.routes.ts`).
+ * the router outlet (child routes in `app.routes.ts`).
  */
 @Component({
   selector: 'app-backups-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, RouterOutlet, ZPageHeader, ZTab, ZTabs],
   template: `
     <div class="z-stack">

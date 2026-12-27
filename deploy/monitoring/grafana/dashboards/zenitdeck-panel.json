@@ -762,6 +762,26 @@
           "legendFormat": "TCP-Verbindungen {{instance}}",
           "refId": "C",
           "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(zenitdeck_servers_registered{job=\"zenitdeck-panel\", instance=~\"$instance\"})",
+          "legendFormat": "Server registriert",
+          "refId": "D",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(zenitdeck_k8s_clusters_registered{job=\"zenitdeck-panel\", instance=~\"$instance\"})",
+          "legendFormat": "K8s-Cluster registriert",
+          "refId": "E",
+          "range": true
         }
       ],
       "fieldConfig": {

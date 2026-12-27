@@ -1,5 +1,6 @@
 import { CdkMenuTrigger } from '@angular/cdk/menu';
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -35,6 +36,7 @@ import { K8sAgentMode, K8sClusterStatus } from '../../../gen/zenitdeck/api/v1/ku
 import { Session } from '../../core/auth/session';
 import { formatDateTime, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { VeleroTab } from '../backups/velero-tab';
 import { HelmReleasesTab } from '../helm/helm-releases-tab';
@@ -87,6 +89,7 @@ export const NO_NAMESPACE_SEGMENT = '-';
  */
 @Component({
   selector: 'app-k8s-cluster-detail',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CdkMenuTrigger,
     ClusterProvisioning,
@@ -168,13 +171,28 @@ export class K8sClusterDetail {
   /** Bumped after a new kubeconfig, so the token list reloads. */
   protected readonly tokensKey = signal(0);
   /** Node or server currently being linked/unlinked. */
-  protected readonly busyNode = signal('');
+  protected readonly busyNode = linkedSignal({
+    source: this.id,
+    computation: () => '',
+  });
   private readonly now = signal(new Date());
+  private destroyed = false;
+  private clusterSeq = 0;
+  private actionSeq = 0;
 
   protected readonly cluster = resource({
     params: () => ({ id: this.id() }),
     loader: async ({ params, abortSignal }) => {
+      const seq = ++this.clusterSeq;
       const res = await this.api.getCluster(params.id, abortSignal);
+      if (
+        this.destroyed ||
+        abortSignal.aborted ||
+        seq !== this.clusterSeq ||
+        this.id() !== params.id
+      ) {
+        throw abortSignal.reason ?? new DOMException('Aborted', 'AbortError');
+      }
       this.now.set(new Date());
       return res;
     },
@@ -262,14 +280,17 @@ export class K8sClusterDetail {
   });
 
   constructor() {
-    if (this.settings.detailRefreshMs > 0) {
-      const timer = setInterval(() => {
-        if (!this.cluster.isLoading()) {
-          this.cluster.reload();
-        }
-      }, this.settings.detailRefreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    const stopRefresh = onVisibleInterval(this.settings.detailRefreshMs, () => {
+      if (!this.cluster.isLoading()) {
+        this.cluster.reload();
+      }
+    });
+    inject(DestroyRef).onDestroy(() => {
+      this.destroyed = true;
+      this.clusterSeq++;
+      this.actionSeq++;
+      stopRefresh();
+    });
   }
 
   protected reload(): void {
@@ -281,10 +302,15 @@ export class K8sClusterDetail {
     if (!c) {
       return;
     }
+    const clusterId = this.id();
     const ref = this.dialog.open<boolean, KubeconfigDialogData>(KubeconfigDialog, {
       data: { clusterId: c.id, clusterName: c.name },
     });
-    if (await firstValueFrom(ref.closed, { defaultValue: undefined })) {
+    if (
+      (await firstValueFrom(ref.closed, { defaultValue: undefined })) &&
+      !this.destroyed &&
+      this.id() === clusterId
+    ) {
       this.tokensKey.update((n) => n + 1);
     }
   }
@@ -294,19 +320,29 @@ export class K8sClusterDetail {
     if (!s) {
       return;
     }
+    const clusterId = this.id();
+    const seq = ++this.actionSeq;
     this.busyNode.set(row.nodeName);
     try {
-      await this.api.confirmNodeLink(this.id(), s.serverId, row.nodeName, s.role);
+      await this.api.confirmNodeLink(clusterId, s.serverId, row.nodeName, s.role);
+      if (this.destroyed || this.id() !== clusterId || seq !== this.actionSeq) {
+        return;
+      }
       this.toast.success(this.N.verknuepft(row.nodeName, s.serverName));
       this.cluster.reload();
     } catch (err) {
-      this.toast.error(apiErrorText(err), { title: this.N.verknuepfenFehler });
+      if (!this.destroyed && this.id() === clusterId && seq === this.actionSeq) {
+        this.toast.error(apiErrorText(err), { title: this.N.verknuepfenFehler });
+      }
     } finally {
-      this.busyNode.set('');
+      if (!this.destroyed && seq === this.actionSeq) {
+        this.busyNode.set('');
+      }
     }
   }
 
   protected async unlink(row: NodeRow): Promise<void> {
+    const clusterId = this.id();
     const confirmed = await firstValueFrom(
       this.dialog.confirm({
         title: this.N.trennenTitel(row.serverName),
@@ -317,18 +353,26 @@ export class K8sClusterDetail {
       }),
       { defaultValue: false },
     );
-    if (!confirmed) {
+    if (!confirmed || this.destroyed || this.id() !== clusterId) {
       return;
     }
+    const seq = ++this.actionSeq;
     this.busyNode.set(row.nodeName);
     try {
-      await this.api.unlinkNode(this.id(), row.serverId);
+      await this.api.unlinkNode(clusterId, row.serverId);
+      if (this.destroyed || this.id() !== clusterId || seq !== this.actionSeq) {
+        return;
+      }
       this.toast.success(this.N.getrennt(row.serverName));
       this.cluster.reload();
     } catch (err) {
-      this.toast.error(apiErrorText(err), { title: this.N.trennenFehler });
+      if (!this.destroyed && this.id() === clusterId && seq === this.actionSeq) {
+        this.toast.error(apiErrorText(err), { title: this.N.trennenFehler });
+      }
     } finally {
-      this.busyNode.set('');
+      if (!this.destroyed && seq === this.actionSeq) {
+        this.busyNode.set('');
+      }
     }
   }
 
@@ -349,20 +393,22 @@ export class K8sClusterDetail {
       }),
       { defaultValue: false },
     );
-    if (!confirmed) {
+    if (!confirmed || this.destroyed || this.id() !== c.id) {
       return;
     }
     let command: string;
     try {
       command = await this.stepUp.run(() => this.api.deleteCluster(c.id, c.name));
     } catch (err) {
-      if (!(err instanceof StepUpCanceledError)) {
+      if (!this.destroyed && !(err instanceof StepUpCanceledError)) {
         this.toast.error(apiErrorText(err), { title: this.T.loeschenFehlerTitel });
       }
       return;
     }
     this.toast.success(this.T.geloescht(c.name));
-    void this.router.navigate(['/kubernetes']);
+    if (!this.destroyed && this.id() === c.id) {
+      void this.router.navigate(['/kubernetes']);
+    }
     if (command) {
       this.dialog.open<void, CleanupDialogData>(CleanupDialog, { data: { command } });
     }

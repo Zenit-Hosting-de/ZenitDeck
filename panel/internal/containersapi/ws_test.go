@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -128,7 +130,7 @@ func TestWSHandler(t *testing.T) {
 					t.Fatalf("close %v, want %d", err, closeIdle)
 				}
 			}},
-		{name: "logs max duration with blocked reader", kind: apiv1.ContainerStreamKind_CONTAINER_STREAM_KIND_LOGS, path: LogsPath, role: auth.RoleReadonly,
+		{name: "logs max duration with blocked reader", kind: apiv1.ContainerStreamKind_CONTAINER_STREAM_KIND_LOGS, path: LogsPath, role: auth.RoleOperator,
 			cfg: func(c *containers.Config) {
 				c.Streams.MaxDuration.Duration = 300 * time.Millisecond
 				c.Streams.IdleTimeout.Duration = 100 * time.Millisecond
@@ -142,13 +144,14 @@ func TestWSHandler(t *testing.T) {
 					t.Fatalf("close %v, want %d", err, closeMax)
 				}
 			}},
-		{name: "logs", kind: apiv1.ContainerStreamKind_CONTAINER_STREAM_KIND_LOGS, path: LogsPath, role: auth.RoleReadonly,
+		{name: "logs", kind: apiv1.ContainerStreamKind_CONTAINER_STREAM_KIND_LOGS, path: LogsPath, role: auth.RoleOperator,
 			run: func(t *testing.T, ctx context.Context, c *websocket.Conn) {
 				_, b, err := c.Read(ctx)
 				if err != nil || string(b) != "log line\n" {
 					t.Fatalf("read %q %v", b, err)
 				}
 			}},
+		{name: "logs readonly denied", kind: apiv1.ContainerStreamKind_CONTAINER_STREAM_KIND_LOGS, path: LogsPath, role: auth.RoleReadonly, wantHTTP: http.StatusForbidden},
 		{name: "ticket for other path", kind: apiv1.ContainerStreamKind_CONTAINER_STREAM_KIND_LOGS, path: ExecPath, role: auth.RoleAdmin, wantHTTP: http.StatusForbidden},
 		{name: "exec role lost", kind: apiv1.ContainerStreamKind_CONTAINER_STREAM_KIND_EXEC, path: ExecPath, role: auth.RoleOperator, wantHTTP: http.StatusForbidden},
 		{name: "cross origin", kind: apiv1.ContainerStreamKind_CONTAINER_STREAM_KIND_LOGS, path: LogsPath, role: auth.RoleAdmin, badOrigin: true, wantHTTP: http.StatusForbidden},
@@ -221,4 +224,249 @@ func TestWSHandler(t *testing.T) {
 			}
 		})
 	}
+}
+
+type downgradeAuth struct {
+	authRole  auth.Role
+	revalRole atomic.Int32
+	userID    uuid.UUID
+	username  string
+}
+
+func (a *downgradeAuth) Authenticate(_ context.Context, token string) (auth.Principal, error) {
+	if token != "tok" {
+		return auth.Principal{}, errors.New("no")
+	}
+	return auth.Principal{UserID: a.userID, Username: a.username, Role: a.authRole, MFA: true}, nil
+}
+
+func (a *downgradeAuth) Revalidate(_ context.Context, token string) (auth.Principal, error) {
+	if token != "tok" {
+		return auth.Principal{}, errors.New("no")
+	}
+	return auth.Principal{UserID: a.userID, Username: a.username, Role: auth.Role(a.revalRole.Load()), MFA: true}, nil
+}
+
+func TestWSHandlerSecurity(t *testing.T) {
+	t.Run("logs role downgraded on revalidate", func(t *testing.T) {
+		user := uuid.New()
+		da := &downgradeAuth{authRole: auth.RoleOperator, userID: user, username: "alice"}
+		da.revalRole.Store(int32(auth.RoleReadonly))
+		cfg := containers.DefaultConfig()
+		cfg.Streams.IdleTimeout.Duration = 50 * time.Millisecond
+		tickets := NewTicketStore(30*time.Second, 10, 10)
+		op := &fakeOpener{claims: make(chan StreamClaims, 1)}
+		mux := http.NewServeMux()
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		h, err := NewWSHandler(WSOptions{Config: cfg, PublicURL: srv.URL, Tickets: tickets, Auth: da, Opener: op,
+			Audit: &memAudit{}, Log: quietLog(), RecheckInterval: 20 * time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux.Handle(LogsPath, h)
+		ticket, _, err := tickets.Issue(StreamClaims{Kind: apiv1.ContainerStreamKind_CONTAINER_STREAM_KIND_LOGS, UserID: user,
+			Username: "alice", ServerID: uuid.New(), ContainerID: "web", SessionHash: HashSession("tok"), ClientIP: "127.0.0.1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		hdr := http.Header{"Origin": {srv.URL}, "Cookie": {auth.SessionCookie + "=tok"}}
+		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+LogsPath+"?ticket="+ticket, &websocket.DialOptions{HTTPHeader: hdr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.CloseNow()
+		_, _, _ = c.Read(ctx) // initial log line
+		_, _, err = c.Read(ctx)
+		if websocket.CloseStatus(err) != closeSession {
+			t.Fatalf("close = %v, want %d", err, closeSession)
+		}
+		h.Wait()
+	})
+
+	t.Run("start audit failure fails closed before opening stream", func(t *testing.T) {
+		user := uuid.New()
+		cfg := containers.DefaultConfig()
+		tickets := NewTicketStore(30*time.Second, 10, 10)
+		al := &memAudit{fail: true}
+		op := &fakeOpener{claims: make(chan StreamClaims, 1)}
+		mux := http.NewServeMux()
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		h, err := NewWSHandler(WSOptions{Config: cfg, PublicURL: srv.URL, Tickets: tickets,
+			Auth:   fakeAuth{p: auth.Principal{UserID: user, Username: "alice", Role: auth.RoleOperator, MFA: true}},
+			Opener: op, Audit: al, Log: quietLog()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux.Handle(LogsPath, h)
+		ticket, _, _ := tickets.Issue(StreamClaims{Kind: apiv1.ContainerStreamKind_CONTAINER_STREAM_KIND_LOGS, UserID: user,
+			Username: "alice", ServerID: uuid.New(), ContainerID: "web", SessionHash: HashSession("tok"), ClientIP: "127.0.0.1"})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		hdr := http.Header{"Origin": {srv.URL}, "Cookie": {auth.SessionCookie + "=tok"}}
+		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+LogsPath+"?ticket="+ticket, &websocket.DialOptions{HTTPHeader: hdr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.CloseNow()
+		_, _, err = c.Read(ctx)
+		if websocket.CloseStatus(err) != websocket.StatusInternalError {
+			t.Fatalf("close = %v, want %d", err, websocket.StatusInternalError)
+		}
+		if len(op.claims) != 0 {
+			t.Fatal("stream opener was called despite failed audit write")
+		}
+		h.Wait()
+	})
+
+	t.Run("active stream cap enforced", func(t *testing.T) {
+		user := uuid.New()
+		cfg := containers.DefaultConfig()
+		tickets := NewTicketStore(30*time.Second, 10, 10)
+		op := &fakeOpener{claims: make(chan StreamClaims, 2)}
+		mux := http.NewServeMux()
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		h, err := NewWSHandler(WSOptions{Config: cfg, PublicURL: srv.URL, Tickets: tickets,
+			Auth:   fakeAuth{p: auth.Principal{UserID: user, Username: "alice", Role: auth.RoleOperator, MFA: true}},
+			Opener: op, Audit: &memAudit{}, Log: quietLog(), MaxActive: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux.Handle(LogsPath, h)
+		issue := func() string {
+			tk, _, err := tickets.Issue(StreamClaims{Kind: apiv1.ContainerStreamKind_CONTAINER_STREAM_KIND_LOGS, UserID: user,
+				Username: "alice", ServerID: uuid.New(), ContainerID: "web", SessionHash: HashSession("tok"), ClientIP: "127.0.0.1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return tk
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		hdr := http.Header{"Origin": {srv.URL}, "Cookie": {auth.SessionCookie + "=tok"}}
+		c1, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+LogsPath+"?ticket="+issue(), &websocket.DialOptions{HTTPHeader: hdr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+LogsPath+"?ticket="+issue(), &websocket.DialOptions{HTTPHeader: hdr})
+		if err == nil || resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("second dial = %v %v, want 429", resp, err)
+		}
+		_ = c1.Close(websocket.StatusNormalClosure, "")
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) && h.Active() > 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+		c2, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+LogsPath+"?ticket="+issue(), &websocket.DialOptions{HTTPHeader: hdr})
+		if err != nil {
+			t.Fatalf("third dial after close failed: %v", err)
+		}
+		_ = c2.Close(websocket.StatusNormalClosure, "")
+		h.Wait()
+	})
+
+	t.Run("shutdown closes active and rejects new without WaitGroup race", func(t *testing.T) {
+		user := uuid.New()
+		cfg := containers.DefaultConfig()
+		tickets := NewTicketStore(30*time.Second, 100, 100)
+		op := &fakeOpener{claims: make(chan StreamClaims, 100)}
+		mux := http.NewServeMux()
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		h, err := NewWSHandler(WSOptions{Config: cfg, PublicURL: srv.URL, Tickets: tickets,
+			Auth:   fakeAuth{p: auth.Principal{UserID: user, Username: "alice", Role: auth.RoleOperator, MFA: true}},
+			Opener: op, Audit: &memAudit{}, Log: quietLog(), MaxActive: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux.Handle(LogsPath, h)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		hdr := http.Header{"Origin": {srv.URL}, "Cookie": {auth.SessionCookie + "=tok"}}
+		issue := func() string {
+			tk, _, err := tickets.Issue(StreamClaims{Kind: apiv1.ContainerStreamKind_CONTAINER_STREAM_KIND_LOGS, UserID: user,
+				Username: "alice", ServerID: uuid.New(), ContainerID: "web", SessionHash: HashSession("tok"), ClientIP: "127.0.0.1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return tk
+		}
+		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+LogsPath+"?ticket="+issue(), &websocket.DialOptions{HTTPHeader: hdr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.CloseNow()
+		_, _, _ = c.Read(ctx) // ensure stream is active
+		readErr := make(chan error, 1)
+		go func() {
+			for {
+				if _, _, err := c.Read(ctx); err != nil {
+					readErr <- err
+					return
+				}
+			}
+		}()
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				cc, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+LogsPath+"?ticket="+issue(), &websocket.DialOptions{HTTPHeader: hdr})
+				if err == nil {
+					_ = cc.Close(websocket.StatusNormalClosure, "")
+				}
+			}()
+		}
+		time.Sleep(5 * time.Millisecond)
+		if err := h.Shutdown(ctx); err != nil {
+			t.Fatalf("shutdown: %v", err)
+		}
+		wg.Wait()
+		if err := <-readErr; websocket.CloseStatus(err) != closeShutdown {
+			t.Fatalf("active stream close = %v, want %d", err, closeShutdown)
+		}
+		_, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+LogsPath+"?ticket="+issue(), &websocket.DialOptions{HTTPHeader: hdr})
+		if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("dial after shutdown = %v %v, want 503", resp, err)
+		}
+	})
+
+	t.Run("audit strips NUL bytes", func(t *testing.T) {
+		user := uuid.New()
+		cfg := containers.DefaultConfig()
+		tickets := NewTicketStore(30*time.Second, 10, 10)
+		al := &memAudit{}
+		op := &fakeOpener{claims: make(chan StreamClaims, 1)}
+		mux := http.NewServeMux()
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		h, err := NewWSHandler(WSOptions{Config: cfg, PublicURL: srv.URL, Tickets: tickets,
+			Auth:   fakeAuth{p: auth.Principal{UserID: user, Username: "al\x00ice", Role: auth.RoleOperator, MFA: true}},
+			Opener: op, Audit: al, Log: quietLog()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux.Handle(LogsPath, h)
+		ticket, _, _ := tickets.Issue(StreamClaims{Kind: apiv1.ContainerStreamKind_CONTAINER_STREAM_KIND_LOGS, UserID: user,
+			Username: "al\x00ice", ServerID: uuid.New(), ContainerID: "web\x001", SessionHash: HashSession("tok"), ClientIP: "127.0.0.1"})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		hdr := http.Header{"Origin": {srv.URL}, "Cookie": {auth.SessionCookie + "=tok"}}
+		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+LogsPath+"?ticket="+ticket, &websocket.DialOptions{HTTPHeader: hdr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, _ = c.Read(ctx)
+		_ = c.Close(websocket.StatusNormalClosure, "")
+		h.Wait()
+		al.mu.Lock()
+		defer al.mu.Unlock()
+		if len(al.entries) == 0 || strings.ContainsRune(al.entries[0].Actor, 0) || strings.ContainsRune(al.entries[0].Details["container"].(string), 0) {
+			t.Fatalf("NUL byte leaked to audit: %+v", al.entries)
+		}
+	})
 }

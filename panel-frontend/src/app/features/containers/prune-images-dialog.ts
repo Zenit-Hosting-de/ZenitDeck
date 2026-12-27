@@ -1,5 +1,5 @@
 import { DialogRef } from '@angular/cdk/dialog';
-import { Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { ZButton, ZDialogActions, ZDialogLayout, ZSegment, type ZSegmentOption } from 'zenit-ui';
 import { TEXTE } from '../../i18n/texte';
 
@@ -12,6 +12,7 @@ export interface PruneChoice {
 /** Confirmation of "Images aufräumen" with the choice dangling only / all unused. */
 @Component({
   selector: 'app-prune-images-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZButton, ZDialogActions, ZDialogLayout, ZSegment],
   template: `
     <z-dialog [title]="T.aufraeumenTitel">

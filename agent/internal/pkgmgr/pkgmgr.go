@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -130,11 +131,42 @@ const MaxLogTail = 64 << 10
 
 // nameRe accepts Debian, RPM and pacman package names, optionally with an
 // apt architecture qualifier ("libc6:amd64"). Names must not start with '-'
-// (no option injection) and contain no glob or path characters.
-var nameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+@-]{0,127}(:[a-z0-9_-]{1,32})?$`)
+// (no option injection) and contain no glob, version/release pin, or path
+// characters.
+var nameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+@-]{0,127}(:[a-z0-9][a-z0-9-]{0,31})?$`)
 
-// ValidName reports whether s is an acceptable package name.
-func ValidName(s string) bool { return nameRe.MatchString(s) }
+// hasTrailingModifier reports whether base ends with an apt-get action
+// modifier ('-' or '+'). Literal C++ package suffixes ending in "++" preceded
+// by an alphanumeric character (e.g. g++, gcc-c++, clang++) are permitted,
+// while single trailing '-' / '+' modifiers and runs like "pkg-++" or "pkg+++"
+// are rejected.
+func hasTrailingModifier(base string) bool {
+	if strings.HasSuffix(base, "-") {
+		return true
+	}
+	if strings.HasSuffix(base, "+") {
+		return len(base) < 3 || !strings.HasSuffix(base, "++") || !isAlnum(base[len(base)-3])
+	}
+	return false
+}
+
+// ValidName reports whether s is an acceptable package name. It also rejects
+// trailing '-' or '+' modifiers on either the base name or architecture
+// qualifier (apt-get treats them as remove/install instructions), except for
+// literal "++" suffixes preceded by an alphanumeric character.
+func ValidName(s string) bool {
+	if !nameRe.MatchString(s) {
+		return false
+	}
+	base, arch, hasArch := strings.Cut(s, ":")
+	if hasTrailingModifier(base) {
+		return false
+	}
+	if hasArch && strings.HasSuffix(arch, "-") {
+		return false
+	}
+	return true
+}
 
 // ValidateNames checks a ModeNames name list: 1..MaxNames valid, unique names.
 func ValidateNames(names []string) error {

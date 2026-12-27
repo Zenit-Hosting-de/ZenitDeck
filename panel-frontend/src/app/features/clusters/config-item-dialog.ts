@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { FormField, form, submit } from '@angular/forms/signals';
 import {
   ZAlert,
@@ -49,6 +49,7 @@ export interface ConfigItemDialogData {
  */
 @Component({
   selector: 'app-config-item-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormField,
     ZAlert,

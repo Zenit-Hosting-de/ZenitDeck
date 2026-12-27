@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // ErrUnknownVersion reports that the requested agent version is not installed below
@@ -38,7 +40,7 @@ func ResolveAgentVersion(dir, version string) (string, error) {
 		version = latest
 	}
 	if !ValidVersion(version) {
-		return "", fmt.Errorf("invalid version %q", version)
+		return "", fmt.Errorf("invalid version %q", textutil.Clean(version, maxErrValueLen))
 	}
 	f, err := root.Open(AgentDir + "/" + version)
 	if errors.Is(err, fs.ErrNotExist) {

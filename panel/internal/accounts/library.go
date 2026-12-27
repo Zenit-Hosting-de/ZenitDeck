@@ -118,6 +118,13 @@ func (l *Library) SetClock(now func() time.Time) { l.now = now }
 // Config returns the configuration.
 func (l *Library) Config() Config { return l.cfg }
 
+// WriteAudit writes an audit entry through the library's auditor (used by
+// accountsapi.LibraryHandler for denied step-up checks without changing its
+// constructor signature).
+func (l *Library) WriteAudit(ctx context.Context, e audit.Entry) error {
+	return l.audit.Write(ctx, e)
+}
+
 // audited runs fn in a transaction and commits the audit entry with it. On
 // failure the entry is written with the error result in its own transaction.
 func (l *Library) audited(ctx context.Context, e *audit.Entry, fn func(q *sqlc.Queries, tx pgx.Tx) error) error {
@@ -457,6 +464,9 @@ func (l *Library) Assign(ctx context.Context, a Actor, keyID uuid.UUID, t Target
 		if err := ValidateUnixName(user); err != nil {
 			return &InvalidError{Err: err}
 		}
+		if l.cfg.IsProtectedUser(user) {
+			return fmt.Errorf("%w: user %q is %w", ErrPrecondition, user, ErrProtected)
+		}
 		k, err := q.GetSSHKey(ctx, keyID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("key %w", ErrNotFound)
@@ -577,6 +587,9 @@ func (l *Library) SetServerKeys(ctx context.Context, a Actor, serverID uuid.UUID
 	err := l.audited(ctx, &e, func(q *sqlc.Queries, _ pgx.Tx) error {
 		if err := ValidateUnixName(user); err != nil {
 			return &InvalidError{Err: err}
+		}
+		if l.cfg.IsProtectedUser(user) {
+			return fmt.Errorf("%w: user %q is %w", ErrPrecondition, user, ErrProtected)
 		}
 		keyIDs = dedupeIDs(keyIDs)
 		if len(inlineLines) > l.cfg.MaxInlineKeys {

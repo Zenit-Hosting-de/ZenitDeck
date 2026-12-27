@@ -141,15 +141,19 @@ export class ContainersApi {
     serverId: string,
     containerId: string,
     p: ExecTicketParams,
+    signal?: AbortSignal,
   ): Promise<CreateContainerStreamTicketResponse> {
-    return this.client.createContainerStreamTicket({
-      serverId,
-      containerId,
-      kind: ContainerStreamKind.EXEC,
-      command: [...p.command],
-      user: p.user,
-      cols: p.cols,
-      rows: p.rows,
-    });
+    return this.client.createContainerStreamTicket(
+      {
+        serverId,
+        containerId,
+        kind: ContainerStreamKind.EXEC,
+        command: [...p.command],
+        user: p.user,
+        cols: p.cols,
+        rows: p.rows,
+      },
+      { signal },
+    );
   }
 }

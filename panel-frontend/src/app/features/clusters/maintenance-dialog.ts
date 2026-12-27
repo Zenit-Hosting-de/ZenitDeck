@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { FormField, form, submit, validate } from '@angular/forms/signals';
 import { ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput } from 'zenit-ui';
 import { fieldError } from '../../shared/forms';
@@ -28,6 +28,7 @@ export interface MaintenanceChoice {
  */
 @Component({
   selector: 'app-maintenance-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [FormField, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput],
   template: `
     <z-dialog [title]="T.dialogTitel(data.serverName)">

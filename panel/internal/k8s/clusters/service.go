@@ -17,6 +17,7 @@ import (
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/k8s/tunnel"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // Errors.
@@ -41,6 +42,9 @@ type FactoryNodes struct{ Factory *tunnel.Factory }
 
 // ListNodes implements NodeLister.
 func (f FactoryNodes) ListNodes(ctx context.Context, clusterID uuid.UUID) ([]corev1.Node, error) {
+	if f.Factory == nil {
+		return nil, errors.New("tunnel factory unavailable")
+	}
 	cs, err := kubernetes.NewForConfig(f.Factory.BackgroundConfig(clusterID))
 	if err != nil {
 		return nil, err
@@ -99,7 +103,7 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID, withSuggestions bool) (
 	if withSuggestions && cl.Status != StatusPending && s.nodes != nil {
 		sug, unlinked, err := s.suggestions(ctx, q, id, ms)
 		if err != nil {
-			d.SuggestionError = err.Error()
+			d.SuggestionError = textutil.Clean(err.Error(), 512)
 		}
 		d.Suggestions, d.UnlinkedNodes = sug, unlinked
 	}
@@ -107,8 +111,14 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID, withSuggestions bool) (
 }
 
 func (s *Service) listNodes(ctx context.Context, id uuid.UUID) ([]corev1.Node, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.Timeout)
-	defer cancel()
+	if s.nodes == nil {
+		return nil, errors.New("node lister unavailable")
+	}
+	if s.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, s.Timeout)
+		defer cancel()
+	}
 	return s.nodes.ListNodes(ctx, id)
 }
 

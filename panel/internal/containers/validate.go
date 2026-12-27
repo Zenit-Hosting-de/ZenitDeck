@@ -148,7 +148,15 @@ func RedactEnv(env []string) []string {
 	return slices.Compact(out)
 }
 
+func stripNUL(s string) string {
+	if strings.IndexByte(s, 0) < 0 {
+		return s
+	}
+	return strings.ReplaceAll(s, "\x00", "")
+}
+
 func truncate(s string, n int) string {
+	s = stripNUL(s)
 	if len(s) <= n {
 		return s
 	}

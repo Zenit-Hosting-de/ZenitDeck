@@ -97,7 +97,7 @@ func (s *Service) CreateInstance(ctx context.Context, req *connect.Request[apiv1
 		ae := e
 		ae.Details = copyDetails(e.Details)
 		ae.Details["instance_id"], ae.Details["job_id"] = inst.ID.String(), job.ID.String()
-		return s.o.Audit.WriteTx(ctx, tx, ae)
+		return s.o.Audit.WriteTx(ctx, tx, cleanAuditEntry(ae))
 	})
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
@@ -135,7 +135,7 @@ func (s *Service) UpdateInstance(ctx context.Context, req *connect.Request[apiv1
 		ae := e
 		ae.Details = copyDetails(e.Details)
 		ae.Details["name"], ae.Details["version"] = inst.Name, inst.Version
-		return s.o.Audit.WriteTx(ctx, tx, ae)
+		return s.o.Audit.WriteTx(ctx, tx, cleanAuditEntry(ae))
 	})
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
@@ -163,7 +163,7 @@ func (s *Service) DeleteInstance(ctx context.Context, req *connect.Request[apiv1
 		ae := e
 		ae.Details = copyDetails(e.Details)
 		ae.Details["name"], ae.Details["server_id"], ae.Details["job_id"] = inst.Name, inst.ServerID.String(), job.ID.String()
-		return s.o.Audit.WriteTx(ctx, tx, ae)
+		return s.o.Audit.WriteTx(ctx, tx, cleanAuditEntry(ae))
 	})
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
@@ -225,7 +225,7 @@ func (s *Service) UpdateGame(ctx context.Context, req *connect.Request[apiv1.Upd
 		ae := e
 		ae.Details = copyDetails(e.Details)
 		ae.Details["name"], ae.Details["server_id"], ae.Details["job_id"] = inst.Name, inst.ServerID.String(), job.ID.String()
-		return s.o.Audit.WriteTx(ctx, tx, ae)
+		return s.o.Audit.WriteTx(ctx, tx, cleanAuditEntry(ae))
 	})
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
@@ -259,7 +259,7 @@ func (s *Service) CheckGameUpdates(ctx context.Context, req *connect.Request[api
 			// the request is answered with that job.
 			ae.Details["deduplicated"] = true
 		}
-		return s.o.Audit.WriteTx(ctx, tx, ae)
+		return s.o.Audit.WriteTx(ctx, tx, cleanAuditEntry(ae))
 	})
 	if err != nil {
 		return nil, s.fail(ctx, e, err)

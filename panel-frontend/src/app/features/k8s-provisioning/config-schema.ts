@@ -10,6 +10,7 @@
  * Labels and hints come from the feature texts keyed by the dotted path;
  * unknown fields fall back to the property name and the schema description.
  */
+import { isSafePattern } from '../../core/validation/safe-regex';
 import {
   checkCidr,
   cidrContains,
@@ -22,6 +23,8 @@ import {
   parseIp,
 } from './net-validation';
 import { TEXTE } from '../../i18n/texte';
+
+export { isSafePattern };
 
 /** Kind of a generated form field. */
 export type SchemaFieldKind = 'enum' | 'string' | 'integer' | 'boolean' | 'list' | 'group';
@@ -82,7 +85,7 @@ function num(v: unknown): number | undefined {
 }
 
 function compile(pattern: string | undefined): RegExp | undefined {
-  if (!pattern) {
+  if (!pattern || !isSafePattern(pattern)) {
     return undefined;
   }
   try {

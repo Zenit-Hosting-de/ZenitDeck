@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -21,6 +22,7 @@ import {
   ZSkeleton,
 } from 'zenit-ui';
 import { BackupRunKind, type BackupRun } from '../../../gen/zenitdeck/api/v1/backups_pb';
+import { onVisibleInterval } from '../../core/visibility';
 import { BackupsApi } from './backups-api';
 import { backupsError } from './backups-errors';
 import { BACKUPS_SETTINGS } from './backups-settings';
@@ -40,6 +42,7 @@ const KINDS: Record<string, BackupRunKind> = {
  */
 @Component({
   selector: 'app-backup-runs-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     RunsTable,
     ZAlert,
@@ -140,15 +143,15 @@ export class RunsPage {
   );
 
   constructor() {
-    const ms = this.settings.listRefreshMs;
-    if (ms > 0) {
-      const timer = setInterval(() => {
+    onVisibleInterval(
+      this.settings.listRefreshMs,
+      () => {
         if (!this.page.isLoading() && this.before() === '') {
           this.page.reload();
         }
-      }, ms);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+      },
+      { destroyRef: inject(DestroyRef) },
+    );
   }
 
   protected errorText(err: unknown): string {

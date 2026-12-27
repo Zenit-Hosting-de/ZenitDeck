@@ -139,4 +139,43 @@ func TestDiscoveryErrors(t *testing.T) {
 	if _, err := d.Get(context.Background(), uuid.New(), false); err == nil {
 		t.Fatal("error swallowed")
 	}
+	d.mu.Lock()
+	entries := len(d.entries)
+	d.mu.Unlock()
+	if entries != 0 {
+		t.Fatalf("failed fetch leaked %d discovery entries", entries)
+	}
+}
+
+func TestDiscoveryInvalidateDuringFetch(t *testing.T) {
+	fd := fakeDiscovery(coreList)
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	fd.PrependReactor("get", "resource", func(k8stesting.Action) (bool, runtime.Object, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		return false, nil, nil
+	})
+	d := NewDiscovery(testConfig(), &fakeClients{disc: fd})
+	c := uuid.New()
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.Get(context.Background(), c, false)
+		done <- err
+	}()
+	<-entered
+	d.Invalidate(c)
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	_, cached := d.entries[c]
+	d.mu.Unlock()
+	if cached {
+		t.Fatal("invalidated cluster discovery entry was resurrected")
+	}
 }

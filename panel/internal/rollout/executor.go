@@ -10,9 +10,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/audit"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/drift"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/updates"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
@@ -80,6 +82,8 @@ type DefaultExecutor struct {
 
 // Execute implements Executor.
 func (x *DefaultExecutor) Execute(ctx context.Context, r StepRun) (json.RawMessage, error) {
+	r.RequestedBy = textutil.Clean(r.RequestedBy, audit.MaxFieldLen)
+	r.ServerName = textutil.Clean(r.ServerName, 256)
 	switch r.Action.Type {
 	case ActionRestartUnit:
 		return x.restartUnit(ctx, r)
@@ -132,7 +136,7 @@ func (x *DefaultExecutor) restartUnit(ctx context.Context, r StepRun) (json.RawM
 		}
 		return nil, errors.New("agent: " + msg)
 	}
-	state := res.GetUnit().GetActiveState()
+	state := textutil.Clean(res.GetUnit().GetActiveState(), 128)
 	out, _ := json.Marshal(map[string]string{"unit": unit, "active_state": state})
 	if state == "failed" || state == "inactive" {
 		return out, fmt.Errorf("unit %s is %s after restart", unit, state)
@@ -143,15 +147,19 @@ func (x *DefaultExecutor) restartUnit(ctx context.Context, r StepRun) (json.RawM
 // delegate starts (or, after a restart, resumes waiting for) a child job and
 // waits for its final state.
 func (x *DefaultExecutor) delegate(ctx context.Context, r StepRun, kind string, payload any) (json.RawMessage, error) {
+	logf := r.Log
+	if logf == nil {
+		logf = func(string) {}
+	}
 	id := r.ChildJobID.UUID
 	if !r.ChildJobID.Valid {
 		var err error
 		if id, err = r.EnqueueChild(ctx, kind, payload); err != nil {
 			return nil, fmt.Errorf("start %s: %w", kind, err)
 		}
-		r.Log(fmt.Sprintf("%s: started job %s", r.ServerName, id))
+		logf(fmt.Sprintf("%s: started job %s", r.ServerName, id))
 	} else {
-		r.Log(fmt.Sprintf("%s: waiting for job %s", r.ServerName, id))
+		logf(fmt.Sprintf("%s: waiting for job %s", r.ServerName, id))
 	}
 	t := time.NewTicker(x.Cfg.ChildPollInterval.Duration)
 	defer t.Stop()
@@ -186,10 +194,16 @@ func (x *DefaultExecutor) delegate(ctx context.Context, r StepRun, kind string, 
 				// On shutdown the child keeps running and is waited for again
 				// after the restart.
 				cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				_, _ = x.Jobs.Cancel(cctx, id, r.RequestedBy)
+				_, cerr := x.Jobs.Cancel(cctx, id, r.RequestedBy)
 				cancel()
+				if cerr != nil && !errors.Is(cerr, jobs.ErrNotCancelable) && !errors.Is(cerr, jobs.ErrNotFound) {
+					logf(fmt.Sprintf("%s: cancel job %s failed: %s", r.ServerName, id, truncate(cerr.Error(), 200)))
+					if errors.Is(cause, ErrStepTimeout) {
+						return nil, fmt.Errorf("%w; cancel job %s failed: %s", ErrStepTimeout, id, truncate(cerr.Error(), 200))
+					}
+				}
 				if errors.Is(cause, ErrStepTimeout) {
-					r.Log(fmt.Sprintf("%s: step timed out, job %s canceled", r.ServerName, id))
+					logf(fmt.Sprintf("%s: step timed out, job %s canceled", r.ServerName, id))
 					return nil, fmt.Errorf("%w; job %s canceled", ErrStepTimeout, id)
 				}
 			}
@@ -207,6 +221,10 @@ func (x *DefaultExecutor) reconcile(ctx context.Context, r StepRun) (json.RawMes
 	if x.Drift == nil {
 		return nil, errors.New("reconcile is not available")
 	}
+	logf := r.Log
+	if logf == nil {
+		logf = func(string) {}
+	}
 	rc := r.Action.Reconcile
 	var (
 		res  reconcileResult
@@ -214,15 +232,18 @@ func (x *DefaultExecutor) reconcile(ctx context.Context, r StepRun) (json.RawMes
 	)
 	for _, it := range rc.Items {
 		ir, err := x.Drift.ReconcileItem(ctx, rc.ClusterID, r.ServerID, it, r.RequestedBy, r.AuditID())
+		ir.Name = textutil.Clean(ir.Name, 256)
+		ir.Summary = textutil.Clean(ir.Summary, 1000)
+		ir.Error = textutil.Clean(ir.Error, 1000)
 		res.Items = append(res.Items, ir)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		switch {
 		case err != nil:
-			errs = append(errs, fmt.Sprintf("%s: %s", it.Name, err))
+			errs = append(errs, fmt.Sprintf("%s: %s", textutil.Clean(it.Name, 256), err))
 		case ir.Changed:
-			r.Log(fmt.Sprintf("%s: %s reconciled (%s)", r.ServerName, it.Name, ir.Summary))
+			logf(fmt.Sprintf("%s: %s reconciled (%s)", r.ServerName, textutil.Clean(it.Name, 256), truncate(ir.Summary, 500)))
 		}
 	}
 	out, _ := json.Marshal(res)

@@ -1,9 +1,10 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { Code } from '@connectrpc/connect';
 import { ZAlert, ZButton, ZDialogActions, ZDialogLayout } from 'zenit-ui';
 import type { ProvPlan, ProvRun } from '../../../gen/zenitdeck/api/v1/provisioning_pb';
-import { errorCode, errorMessage } from '../../core/api/errors';
+import { errorCode, errorMessage, isSessionExpired } from '../../core/api/errors';
+import { AuthRedirect } from '../../core/auth/auth-redirect';
 import { Session } from '../../core/auth/session';
 import { StepUp } from '../../shared/step-up/step-up';
 import { ConfirmFields, confirmErrors, confirmValid } from './confirm-fields';
@@ -38,6 +39,7 @@ export interface PlanConfirmData {
  */
 @Component({
   selector: 'app-k8s-plan-confirm-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ConfirmFields, PlanPreview, ZAlert, ZButton, ZDialogActions, ZDialogLayout],
   template: `
     <z-dialog [title]="data.title">
@@ -85,6 +87,7 @@ export class PlanConfirmDialog {
   protected readonly ref = inject<DialogRef<ProvRun>>(DialogRef);
   protected readonly data = inject<PlanConfirmData>(DIALOG_DATA);
   private readonly session = inject(Session);
+  private readonly redirect = inject(AuthRedirect);
   private readonly stepUp = inject(StepUp);
   private readonly codePattern = new RegExp(inject(K8S_PROVISIONING_SETTINGS).totpPattern);
 
@@ -126,6 +129,11 @@ export class PlanConfirmDialog {
       const run = await this.stepUp.run(() => this.data.confirm(confirmName));
       this.ref.close(run);
     } catch (err) {
+      if (isSessionExpired(err)) {
+        this.ref.close();
+        this.redirect.sessionExpired();
+        return;
+      }
       this.error.set(provisioningError(err));
     } finally {
       this.busy.set(false);
@@ -139,6 +147,11 @@ export class PlanConfirmDialog {
       await this.session.verifyTotp(code);
       return true;
     } catch (err) {
+      if (isSessionExpired(err)) {
+        this.ref.close();
+        this.redirect.sessionExpired();
+        return false;
+      }
       const status = errorCode(err);
       if (status === Code.Unauthenticated || status === Code.InvalidArgument) {
         this.rejectedCode.set(code);

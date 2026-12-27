@@ -1,4 +1,13 @@
-import { Component, input } from '@angular/core';
+import {
+  afterNextRender,
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  inject,
+  Injector,
+  input,
+  viewChild,
+} from '@angular/core';
 import { FormField, type FieldTree } from '@angular/forms/signals';
 import { ZButton, ZField, ZIcon, ZInput } from 'zenit-ui';
 import { TEXTE } from '../../i18n/texte';
@@ -15,11 +24,16 @@ let nextEditorId = 0;
  */
 @Component({
   selector: 'app-label-editor',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [FormField, ZButton, ZField, ZIcon, ZInput],
   templateUrl: './label-editor.html',
   styleUrl: './label-editor.scss',
 })
 export class LabelEditor {
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
+  private readonly addButton = viewChild('addButton', { read: ElementRef<HTMLButtonElement> });
+
   /** The label list of the caller's form. */
   readonly rows = input.required<FieldTree<LabelRow[]>>();
 
@@ -27,13 +41,31 @@ export class LabelEditor {
   protected readonly fieldError = fieldError;
   protected readonly idPrefix = `labels-${nextEditorId++}`;
 
-  /** Appends an empty row. */
+  /** Appends an empty row and focuses its key input. */
   protected add(): void {
+    const newIndex = this.rows()().value().length;
     this.rows()().value.update((rows) => [...rows, { key: '', value: '' }]);
+    afterNextRender(
+      () => this.host.nativeElement.querySelector<HTMLInputElement>(`#${this.idPrefix}-key-${newIndex}`)?.focus(),
+      { injector: this.injector },
+    );
   }
 
-  /** Removes the row at `index`. */
+  /** Removes the row at `index` and keeps focus inside the editor. */
   protected remove(index: number): void {
     this.rows()().value.update((rows) => rows.filter((_, i) => i !== index));
+    afterNextRender(
+      () => {
+        const buttons = this.host.nativeElement.querySelectorAll<HTMLButtonElement>(
+          '.label-editor__remove',
+        );
+        if (buttons.length === 0) {
+          this.addButton()?.nativeElement.focus();
+          return;
+        }
+        buttons[Math.min(index, buttons.length - 1)]?.focus();
+      },
+      { injector: this.injector },
+    );
   }
 }

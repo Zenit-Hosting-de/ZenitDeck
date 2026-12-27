@@ -20,11 +20,16 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/containers"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/streams"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/terminal"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
 )
+
+// DefaultMaxActiveStreams is the default cap on concurrent container streams
+// served by a WSHandler.
+const DefaultMaxActiveStreams = 128
 
 // Container logs and exec over WebSocket (ARCHITECTURE.md 3.5: WebSocket
 // only for bidirectional streams; logs use the same endpoint style so the
@@ -111,6 +116,8 @@ type WSOptions struct {
 	Opener    StreamOpener
 	Audit     WSAuditor
 	Log       *slog.Logger
+	// MaxActive caps concurrent streams (default DefaultMaxActiveStreams).
+	MaxActive int
 	// RecheckInterval re-validates the panel session (default 1m).
 	RecheckInterval time.Duration
 	WriteTimeout    time.Duration
@@ -119,11 +126,15 @@ type WSOptions struct {
 
 // WSHandler serves LogsPath and ExecPath.
 type WSHandler struct {
-	o      WSOptions
-	origin string
-	host   string
-	wg     sync.WaitGroup
-	active atomic.Int64
+	o        WSOptions
+	origin   string
+	host     string
+	mu       sync.Mutex
+	active   int
+	closed   bool
+	wg       sync.WaitGroup
+	shutdown chan struct{}
+	stopOnce sync.Once
 }
 
 // NewWSHandler returns the handler.
@@ -138,6 +149,9 @@ func NewWSHandler(o WSOptions) (*WSHandler, error) {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
+	if o.MaxActive <= 0 {
+		o.MaxActive = DefaultMaxActiveStreams
+	}
 	if o.RecheckInterval <= 0 {
 		o.RecheckInterval = time.Minute
 	}
@@ -147,14 +161,74 @@ func NewWSHandler(o WSOptions) (*WSHandler, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &WSHandler{o: o, origin: u.Scheme + "://" + u.Host, host: u.Host}, nil
+	return &WSHandler{o: o, origin: u.Scheme + "://" + u.Host, host: u.Host, shutdown: make(chan struct{})}, nil
 }
 
 // Active returns the number of running streams.
-func (h *WSHandler) Active() int { return int(h.active.Load()) }
+func (h *WSHandler) Active() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.active
+}
 
-// Wait blocks until all streams ended (call after closing the listener).
-func (h *WSHandler) Wait() { h.wg.Wait() }
+// Shutdown stops accepting new streams, closes running streams, and waits
+// until they end or ctx expires.
+func (h *WSHandler) Shutdown(ctx context.Context) error {
+	h.mu.Lock()
+	h.closed = true
+	h.mu.Unlock()
+	h.stopOnce.Do(func() { close(h.shutdown) })
+	done := make(chan struct{})
+	go func() { h.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Wait stops accepting new streams and blocks until all running streams have
+// ended (call after closing the listener).
+func (h *WSHandler) Wait() {
+	h.mu.Lock()
+	h.closed = true
+	h.mu.Unlock()
+	h.wg.Wait()
+}
+
+func (h *WSHandler) acquire() (ok, shuttingDown bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false, true
+	}
+	if h.active >= h.o.MaxActive {
+		return false, false
+	}
+	h.active++
+	h.wg.Add(1)
+	return true, false
+}
+
+func (h *WSHandler) release() {
+	h.mu.Lock()
+	h.active--
+	h.mu.Unlock()
+	h.wg.Done()
+}
+
+func (h *WSHandler) roleOK(kind apiv1.ContainerStreamKind, role auth.Role) bool {
+	switch kind {
+	case apiv1.ContainerStreamKind_CONTAINER_STREAM_KIND_LOGS:
+		return role >= auth.RoleOperator
+	case apiv1.ContainerStreamKind_CONTAINER_STREAM_KIND_EXEC:
+		minRole, err := h.o.Config.ExecMinRole()
+		return err == nil && role >= minRole
+	default:
+		return false
+	}
+}
 
 // ServeHTTP authenticates the request and bridges the stream.
 func (h *WSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -183,6 +257,16 @@ func (h *WSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not authenticated", http.StatusUnauthorized)
 		return
 	}
+	ok, shuttingDown := h.acquire()
+	if !ok {
+		if shuttingDown {
+			http.Error(w, "panel is shutting down", http.StatusServiceUnavailable)
+		} else {
+			http.Error(w, "too many concurrent streams", http.StatusTooManyRequests)
+		}
+		return
+	}
+	defer h.release()
 	e := audit.Entry{ActorUserID: uuid.NullUUID{UUID: p.UserID, Valid: true}, Actor: p.Username, IP: ip,
 		Action: "container.stream.start", Result: audit.ResultDenied, Details: map[string]any{"path": r.URL.Path}}
 	cl, err := h.o.Tickets.Redeem(r.URL.Query().Get("ticket"), RedeemCheck{SessionToken: token, ClientIP: ip, UserID: p.UserID, Path: r.URL.Path})
@@ -194,14 +278,13 @@ func (h *WSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	e.TargetKind, e.TargetID = "server", cl.ServerID.String()
 	e.Details["container"], e.Details["kind"] = cl.ContainerID, cl.Kind.String()
+	if !h.roleOK(cl.Kind, p.Role) {
+		e.Error = "insufficient role"
+		h.audit(ctx, e)
+		http.Error(w, "insufficient role", http.StatusForbidden)
+		return
+	}
 	if cl.Kind == apiv1.ContainerStreamKind_CONTAINER_STREAM_KIND_EXEC {
-		minRole, _ := h.o.Config.ExecMinRole()
-		if p.Role < minRole {
-			e.Error = "insufficient role"
-			h.audit(ctx, e)
-			http.Error(w, "insufficient role", http.StatusForbidden)
-			return
-		}
 		e.Details["command"], e.Details["user"] = cl.Command, cl.User
 	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{h.host}, CompressionMode: websocket.CompressionDisabled})
@@ -210,10 +293,6 @@ func (h *WSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn.SetReadLimit(int64(h.o.Config.Streams.MaxMessageBytes))
-	h.wg.Add(1)
-	defer h.wg.Done()
-	h.active.Add(1)
-	defer h.active.Add(-1)
 	h.run(context.WithoutCancel(ctx), conn, cl, token, e)
 }
 
@@ -229,7 +308,7 @@ func clientIP(r *http.Request) string {
 }
 
 func (h *WSHandler) audit(ctx context.Context, e audit.Entry) {
-	if err := h.o.Audit.Write(ctx, e); err != nil {
+	if err := h.o.Audit.Write(ctx, cleanAuditEntry(e)); err != nil {
 		h.o.Log.Error("container stream audit failed", "action", e.Action, "err", err)
 	}
 }
@@ -249,12 +328,14 @@ const (
 	endAgentError   = "agent_error"
 	endIdle         = "idle_timeout"
 	endMaxDuration  = "max_duration"
+	endShutdown     = "panel_shutdown"
 	endSession      = "session_ended"
 	endOpenFailed   = "open_failed"
 	endProtocol     = "protocol_error"
 	closeOpenFailed = websocket.StatusCode(4001)
 	closeIdle       = websocket.StatusCode(4002)
 	closeMax        = websocket.StatusCode(4003)
+	closeShutdown   = websocket.StatusCode(4005)
 	closeAgentError = websocket.StatusCode(4006)
 	closeProtocol   = websocket.StatusCode(4007)
 	closeSession    = websocket.StatusCode(4008)
@@ -274,16 +355,27 @@ func (h *WSHandler) run(ctx context.Context, conn *websocket.Conn, cl StreamClai
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
+	// Fail-closed: record the start audit entry before opening the agent stream.
+	e.Result = audit.ResultOK
+	if err := h.o.Audit.Write(ctx, cleanAuditEntry(e)); err != nil {
+		h.o.Log.Error("container stream start audit failed", "action", e.Action, "err", err)
+		_ = conn.Close(websocket.StatusInternalError, "audit failed")
+		return
+	}
+
 	st, err := h.o.Opener.Open(ctx, cl, auditID)
 	if err != nil {
-		e.Result, e.Error = audit.ResultError, err.Error()
-		h.audit(ctx, e)
+		end := audit.Entry{ActorUserID: e.ActorUserID, Actor: e.Actor, IP: e.IP, Action: "container.stream.end",
+			TargetKind: e.TargetKind, TargetID: e.TargetID, Result: audit.ResultError, Error: err.Error(),
+			Details: map[string]any{"container": cl.ContainerID, "kind": cl.Kind.String(), "reason": endOpenFailed,
+				audit.DetailAuditID: auditID}}
+		h.audit(ctx, end)
 		_ = conn.Close(closeOpenFailed, truncateReason("stream could not be opened: "+err.Error()))
 		return
 	}
-	e.Result = audit.ResultOK
-	h.audit(ctx, e)
-	defer st.Close()
+	var closeStreamOnce sync.Once
+	closeStream := func() { closeStreamOnce.Do(st.Close) }
+	defer closeStream()
 
 	var reason atomic.Value
 	setReason := func(r string, code websocket.StatusCode, msg string) {
@@ -295,8 +387,12 @@ func (h *WSHandler) run(ctx context.Context, conn *websocket.Conn, cl StreamClai
 	last.Store(h.o.Now().UnixNano())
 	var exitCode atomic.Int32
 
+	var pumpWG sync.WaitGroup
+	pumpWG.Add(2)
+
 	// agent -> client
 	go func() {
+		defer pumpWG.Done()
 		for {
 			f, err := st.Recv()
 			if err != nil {
@@ -328,6 +424,7 @@ func (h *WSHandler) run(ctx context.Context, conn *websocket.Conn, cl StreamClai
 	// client -> agent
 	exec := cl.Kind == apiv1.ContainerStreamKind_CONTAINER_STREAM_KIND_EXEC
 	go func() {
+		defer pumpWG.Done()
 		for {
 			typ, data, err := conn.Read(ioCtx)
 			if err != nil {
@@ -356,7 +453,7 @@ func (h *WSHandler) run(ctx context.Context, conn *websocket.Conn, cl StreamClai
 		}
 	}()
 
-	// watchdog: idle timeout, max duration, session recheck
+	// watchdog: idle timeout, max duration, session recheck, shutdown
 	sc := h.o.Config.Streams
 	tick := time.NewTicker(min(time.Second*5, sc.IdleTimeout.Duration))
 	defer tick.Stop()
@@ -365,6 +462,9 @@ loop:
 	for {
 		select {
 		case <-ctx.Done():
+			break loop
+		case <-h.shutdown:
+			setReason(endShutdown, closeShutdown, "panel shutting down")
 			break loop
 		case <-tick.C:
 			now := h.o.Now()
@@ -375,8 +475,7 @@ loop:
 				setReason(endIdle, closeIdle, "idle timeout")
 			case !now.Before(nextRecheck):
 				nextRecheck = now.Add(h.o.RecheckInterval)
-				if p, err := h.o.Auth.Revalidate(ctx, token); err != nil || !p.MFA || p.UserID != cl.UserID ||
-					(exec && func() bool { r, _ := h.o.Config.ExecMinRole(); return p.Role < r }()) {
+				if p, err := h.o.Auth.Revalidate(ctx, token); err != nil || !p.MFA || p.UserID != cl.UserID || !h.roleOK(cl.Kind, p.Role) {
 					setReason(endSession, closeSession, "panel session ended")
 				}
 			}
@@ -391,6 +490,9 @@ loop:
 		_ = st.Send(&agentv1.StreamFrame{Frame: &agentv1.StreamFrame_Close{Close: &agentv1.StreamClose{}}})
 	}
 	_ = conn.Close(code, msg)
+	ioCancel()
+	closeStream()
+	pumpWG.Wait()
 	r, _ := reason.Load().(string)
 	end := audit.Entry{ActorUserID: e.ActorUserID, Actor: e.Actor, IP: e.IP, Action: "container.stream.end",
 		TargetKind: e.TargetKind, TargetID: e.TargetID, Result: audit.ResultOK,
@@ -406,12 +508,9 @@ type closeCause struct {
 
 func (c *closeCause) Error() string { return c.msg }
 
-// truncateReason keeps a close reason within the 123 byte limit.
+// truncateReason keeps a close reason clean and within the 123 byte limit.
 func truncateReason(s string) string {
-	if len(s) <= 120 {
-		return s
-	}
-	return s[:120]
+	return textutil.Clean(s, 120)
 }
 
 // ProtoStreamAuthorizer is the StreamAuthorizer for the agent proto

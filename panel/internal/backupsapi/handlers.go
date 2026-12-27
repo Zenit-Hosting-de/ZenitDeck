@@ -52,12 +52,14 @@ func (s *Service) CreateTarget(ctx context.Context, req *connect.Request[apiv1.C
 		Region: m.GetRegion(), PathStyle: m.GetPathStyle(), AccessKeyID: m.GetAccessKeyId(), SecretAccessKey: m.GetSecretAccessKey()}
 	e := actorEntry(ctx, "backup.target.create", "backup_target", "")
 	e.Details = targetDetails(in)
-	t, err := s.o.Backups.CreateTarget(ctx, in, actor(ctx))
+	t, err := s.o.Backups.CreateTarget(ctx, in, s.actor(ctx))
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
 	}
 	e.TargetID = t.ID.String()
-	s.ok(ctx, e)
+	if err := s.ok(ctx, e); err != nil {
+		return nil, err
+	}
 	return connect.NewResponse(targetToProto(t)), nil
 }
 
@@ -72,11 +74,13 @@ func (s *Service) UpdateTarget(ctx context.Context, req *connect.Request[apiv1.U
 	in := backups.TargetInput{Name: m.GetName(), Endpoint: m.GetEndpoint(), Bucket: m.GetBucket(), Prefix: m.GetPrefix(),
 		Region: m.GetRegion(), PathStyle: m.GetPathStyle(), AccessKeyID: m.GetAccessKeyId(), SecretAccessKey: m.GetSecretAccessKey()}
 	e.Details = targetDetails(in)
-	t, err := s.o.Backups.UpdateTarget(ctx, id, m.GetVersion(), in, actor(ctx))
+	t, err := s.o.Backups.UpdateTarget(ctx, id, m.GetVersion(), in, s.actor(ctx))
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
 	}
-	s.ok(ctx, e)
+	if err := s.ok(ctx, e); err != nil {
+		return nil, err
+	}
 	return connect.NewResponse(targetToProto(t)), nil
 }
 
@@ -98,7 +102,9 @@ func (s *Service) DeleteTarget(ctx context.Context, req *connect.Request[apiv1.D
 	if err := s.o.Backups.DeleteTarget(ctx, id); err != nil {
 		return nil, s.fail(ctx, e, err)
 	}
-	s.ok(ctx, e)
+	if err := s.ok(ctx, e); err != nil {
+		return nil, err
+	}
 	return connect.NewResponse(&apiv1.DeleteBackupTargetResponse{}), nil
 }
 
@@ -161,12 +167,14 @@ func (s *Service) CreateJob(ctx context.Context, req *connect.Request[apiv1.Crea
 		return nil, s.fail(ctx, e, err)
 	}
 	e.Details = jobDetails(in)
-	j, err := s.o.Backups.CreateJob(ctx, in, actor(ctx))
+	j, err := s.o.Backups.CreateJob(ctx, in, s.actor(ctx))
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
 	}
 	e.TargetID = j.ID.String()
-	s.ok(ctx, e)
+	if err := s.ok(ctx, e); err != nil {
+		return nil, err
+	}
 	return connect.NewResponse(jobToProto(j)), nil
 }
 
@@ -182,11 +190,13 @@ func (s *Service) UpdateJob(ctx context.Context, req *connect.Request[apiv1.Upda
 		return nil, s.fail(ctx, e, err)
 	}
 	e.Details = jobDetails(in)
-	j, err := s.o.Backups.UpdateJob(ctx, id, req.Msg.GetVersion(), in, actor(ctx))
+	j, err := s.o.Backups.UpdateJob(ctx, id, req.Msg.GetVersion(), in, s.actor(ctx))
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
 	}
-	s.ok(ctx, e)
+	if err := s.ok(ctx, e); err != nil {
+		return nil, err
+	}
 	return connect.NewResponse(jobToProto(j)), nil
 }
 
@@ -221,7 +231,9 @@ func (s *Service) DeleteJob(ctx context.Context, req *connect.Request[apiv1.Dele
 	if err := s.o.Backups.DeleteJob(ctx, j.ID); err != nil {
 		return nil, s.fail(ctx, e, err)
 	}
-	s.ok(ctx, e)
+	if err := s.ok(ctx, e); err != nil {
+		return nil, err
+	}
 	return connect.NewResponse(&apiv1.DeleteBackupJobResponse{}), nil
 }
 
@@ -240,12 +252,14 @@ func (s *Service) RunJob(ctx context.Context, req *connect.Request[apiv1.RunBack
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
 	}
-	runs, err := s.o.Backups.RunJob(ctx, j.ID, actor(ctx))
+	runs, err := s.o.Backups.RunJob(ctx, j.ID, s.actor(ctx))
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
 	}
 	e.Details["runs"] = runIDs(runs)
-	s.ok(ctx, e)
+	if err := s.ok(ctx, e); err != nil {
+		return nil, err
+	}
 	out := &apiv1.RunBackupJobResponse{}
 	for _, r := range runs {
 		out.Runs = append(out.Runs, runToProto(r, j.Name))
@@ -288,7 +302,7 @@ func (s *Service) ListSnapshots(ctx context.Context, req *connect.Request[apiv1.
 	if err != nil {
 		return nil, err
 	}
-	snaps, err := s.o.Backups.ListSnapshots(ctx, job, srv, int(req.Msg.GetLimit()), actor(ctx))
+	snaps, err := s.o.Backups.ListSnapshots(ctx, job, srv, int(req.Msg.GetLimit()), s.actor(ctx))
 	if err != nil {
 		return nil, s.toConnect(err)
 	}
@@ -333,13 +347,15 @@ func (s *Service) Restore(ctx context.Context, req *connect.Request[apiv1.Restor
 	if in.ServerID != uuid.Nil {
 		e.Details["server_id"] = in.ServerID.String()
 	}
-	run, err := s.o.Backups.Restore(ctx, in, actor(ctx))
+	run, err := s.o.Backups.Restore(ctx, in, s.actor(ctx))
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
 	}
 	e.Details["run"] = run.ID.String()
 	e.Details["server_id"] = idStr(run.ServerID)
-	s.ok(ctx, e)
+	if err := s.ok(ctx, e); err != nil {
+		return nil, err
+	}
 	return connect.NewResponse(&apiv1.RestoreBackupResponse{Run: runToProto(run, j.Name)}), nil
 }
 
@@ -356,12 +372,14 @@ func (s *Service) RunRestoreTest(ctx context.Context, req *connect.Request[apiv1
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
 	}
-	runs, err := s.o.Backups.RunRestoreTest(ctx, j.ID, srv, m.GetSnapshotId(), actor(ctx))
+	runs, err := s.o.Backups.RunRestoreTest(ctx, j.ID, srv, m.GetSnapshotId(), s.actor(ctx))
 	if err != nil {
 		return nil, s.fail(ctx, e, err)
 	}
 	e.Details["runs"] = runIDs(runs)
-	s.ok(ctx, e)
+	if err := s.ok(ctx, e); err != nil {
+		return nil, err
+	}
 	out := &apiv1.RunBackupRestoreTestResponse{}
 	for _, r := range runs {
 		out.Runs = append(out.Runs, runToProto(r, j.Name))
@@ -454,7 +472,9 @@ func (h VeleroHandler) CreateBackup(ctx context.Context, req *connect.Request[ap
 		return nil, s.fail(ctx, e, err)
 	}
 	e.Details["name"] = b.Name
-	s.ok(ctx, e)
+	if err := s.ok(ctx, e); err != nil {
+		return nil, err
+	}
 	return connect.NewResponse(&apiv1.CreateVeleroBackupResponse{Backup: veleroBackupToProto(b)}), nil
 }
 
@@ -488,6 +508,8 @@ func (h VeleroHandler) Restore(ctx context.Context, req *connect.Request[apiv1.V
 		return nil, s.fail(ctx, e, err)
 	}
 	e.Details["restore"] = r.Name
-	s.ok(ctx, e)
+	if err := s.ok(ctx, e); err != nil {
+		return nil, err
+	}
 	return connect.NewResponse(&apiv1.VeleroRestoreResponse{Restore: &apiv1.VeleroRestore{Name: r.Name, BackupName: r.BackupName, Phase: r.Phase}}), nil
 }

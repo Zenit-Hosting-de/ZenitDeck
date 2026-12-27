@@ -171,6 +171,7 @@ func newApp(ctx context.Context, d *Deps) (*App, error) {
 	a.Telemetry.SetCertificateExpiry(telemetry.CertInternalCA, ca.Certificate().NotAfter)
 	d.Audit.CountFailures(a.Telemetry.AuditWriteFailures)
 	a.Telemetry.RegisterDBPool(d.Pool.Stat)
+	a.Telemetry.RegisterRegisteredCounts(cfg.Jobs.MetricsQueryTimeout.Duration, d.Pool)
 	a.streams = newShutdownSignal()
 	mlog := d.Log.With("component", "metrics")
 	if a.MetricsMode, err = metrics.ApplyRetention(ctx, d.Pool, cfg.Metrics, mlog); err != nil {
@@ -360,6 +361,7 @@ func (a *App) buildFeatures(ctx context.Context, progress *updates.ProgressRoute
 	if a.Maintenance, err = maintenance.New(d.Q, d.Audit, cfg.Maintenance, d.Log.With("component", "maintenance")); err != nil {
 		return fmt.Errorf("maintenance: %w", err)
 	}
+	a.Maintenance.SetDB(d.Pool)
 	// Kubernetes; provisioning registers the k3s and RKE2 cluster types.
 	clusterTypes := clustertypes.DefaultRegistry()
 	if err := a.buildKubernetes(clusterTypes); err != nil {
@@ -678,28 +680,64 @@ func (a *App) Run(ctx context.Context) error {
 	return a.Serve(ctx)
 }
 
+// closeListeners closes any bound listener that has not been handed to a server.
+func (a *App) closeListeners() {
+	if a.httpLn != nil {
+		_ = a.httpLn.Close()
+		a.httpLn = nil
+	}
+	if a.agentLn != nil {
+		_ = a.agentLn.Close()
+		a.agentLn = nil
+	}
+	if a.telemetryLn != nil {
+		_ = a.telemetryLn.Close()
+		a.telemetryLn = nil
+	}
+}
+
+// onceCloseListener makes Close idempotent so Serve can stop accepting new
+// connections before http.Server.Shutdown runs without Shutdown receiving
+// net.ErrClosed and forcing Close on active requests.
+type onceCloseListener struct {
+	net.Listener
+	once sync.Once
+	err  error
+}
+
+func (l *onceCloseListener) Close() error {
+	l.once.Do(func() { l.err = l.Listener.Close() })
+	return l.err
+}
+
 // Serve serves both listeners (bound by Listen) until ctx is canceled or a
 // listener fails, then shuts down: open HTTP requests get http.shutdown_timeout to
 // finish, agent streams are closed (agents reconnect on their own).
 func (a *App) Serve(ctx context.Context) error {
 	if a.httpLn == nil || a.agentLn == nil {
+		a.closeListeners()
 		return errors.New("listeners not bound: call Listen before Serve")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if err := a.Gateway.Start(ctx); err != nil {
+		a.closeListeners()
 		return fmt.Errorf("start gateway: %w", err)
 	}
-	go a.sessionCleanupLoop(ctx)
-	go a.signingKeysLoop(ctx)
-	go a.Enroll.RunTokenCleanup(ctx, a.Cfg.Enroll.TokenCleanupInterval.Duration, a.Cfg.Enroll.TokenRetention.Duration)
-	if a.MetricsMode == metrics.ModePlain {
-		go metrics.RunCleanup(ctx, a.Pool, a.Cfg.Metrics, a.Log.With("component", "metrics"))
-	}
-	// Background work of the feature components. The job engine finishes or
-	// releases its running jobs on shutdown; it is awaited before returning
-	// (the database pool is closed afterwards).
+	// Background work of the panel and its feature components. The job engine
+	// finishes or releases its running jobs on shutdown; all background loops
+	// are awaited before returning (the database pool is closed afterwards).
 	var bg sync.WaitGroup
+	defer bg.Wait()
+	bg.Go(func() { a.sessionCleanupLoop(ctx) })
+	bg.Go(func() { a.signingKeysLoop(ctx) })
+	bg.Go(func() {
+		a.Enroll.RunTokenCleanup(ctx, a.Cfg.Enroll.TokenCleanupInterval.Duration, a.Cfg.Enroll.TokenRetention.Duration)
+	})
+	if a.MetricsMode == metrics.ModePlain {
+		bg.Go(func() { metrics.RunCleanup(ctx, a.Pool, a.Cfg.Metrics, a.Log.With("component", "metrics")) })
+	}
+	// Job engine and feature background loops.
 	jobsDone := make(chan struct{})
 	bg.Go(func() {
 		defer close(jobsDone)
@@ -727,7 +765,6 @@ func (a *App) Serve(ctx context.Context) error {
 			}
 		})
 	}
-	defer bg.Wait()
 
 	httpSrv := newPublicServer(a.Cfg.HTTP, a.handler, a.publicTLS, slog.NewLogLogger(a.Log.Handler(), slog.LevelWarn))
 	httpSrv.BaseContext = func(net.Listener) context.Context { return context.WithoutCancel(ctx) }
@@ -757,12 +794,13 @@ func (a *App) Serve(ctx context.Context) error {
 			}
 		}()
 	}
+	httpLn := &onceCloseListener{Listener: a.httpLn}
 	go func() {
 		var err error
 		if a.publicTLS != nil {
-			err = httpSrv.ServeTLS(a.httpLn, "", "")
+			err = httpSrv.ServeTLS(httpLn, "", "")
 		} else {
-			err = httpSrv.Serve(a.httpLn)
+			err = httpSrv.Serve(httpLn)
 		}
 		if !errors.Is(err, http.ErrServerClosed) {
 			errCh <- fmt.Errorf("public listener: %w", err)
@@ -787,18 +825,39 @@ func (a *App) Serve(ctx context.Context) error {
 	}
 	a.Log.Info("shutting down")
 	cancel()
-	sctx, scancel := context.WithTimeout(context.Background(), a.Cfg.HTTP.ShutdownTimeout.Duration)
-	defer scancel()
+	// Stop accepting new HTTP/WS connections and end long-lived API streams
+	// immediately while running jobs and terminal sessions finish.
+	httpSrv.SetKeepAlivesEnabled(false)
+	_ = httpLn.Close()
+	a.streams.trigger()
 	// Hijacked WebSocket connections are not tracked by http.Server: end the
 	// terminal sessions (recorded and audited as panel shutdown) while the
 	// agent connections still exist, so that their data streams are not torn
 	// down first and the sessions do not end as agent errors.
-	if err := a.TerminalWS.Shutdown(sctx); err != nil {
-		a.Log.Warn("terminal shutdown", "err", err)
-	}
-	if err := a.K8sExecWS.Shutdown(sctx); err != nil {
-		a.Log.Warn("kubernetes exec shutdown", "err", err)
-	}
+	wsCtx, wsCancel := context.WithTimeout(context.Background(), a.Cfg.HTTP.ShutdownTimeout.Duration)
+	var wsWG sync.WaitGroup
+	wsWG.Go(func() {
+		if err := a.TerminalWS.Shutdown(wsCtx); err != nil {
+			a.Log.Warn("terminal shutdown", "err", err)
+		}
+	})
+	wsWG.Go(func() {
+		if err := a.K8sExecWS.Shutdown(wsCtx); err != nil {
+			a.Log.Warn("kubernetes exec shutdown", "err", err)
+		}
+	})
+	wsWG.Go(func() {
+		if err := a.ContainersWS.Shutdown(wsCtx); err != nil {
+			a.Log.Warn("containers websocket shutdown", "err", err)
+		}
+	})
+	wsWG.Go(func() {
+		if err := a.GameserversWS.Shutdown(wsCtx); err != nil {
+			a.Log.Warn("gameservers websocket shutdown", "err", err)
+		}
+	})
+	wsWG.Wait()
+	wsCancel()
 	// Running jobs (updates, reboots, rollouts) get jobs.shutdown_grace to
 	// finish before the engine interrupts them; the agent connections must
 	// outlive that, otherwise their pending actions fail at once with
@@ -810,7 +869,11 @@ func (a *App) Serve(ctx context.Context) error {
 	})
 	a.agentEvents.stop()
 	grpcSrv.Stop()
-	if err := httpSrv.Shutdown(sctx); err != nil {
+	// Use a fresh timeout context after drainThenClose so HTTP/telemetry
+	// shutdown never receives an already-expired context.
+	httpShutdownCtx, httpShutdownCancel := context.WithTimeout(context.Background(), a.Cfg.HTTP.ShutdownTimeout.Duration)
+	defer httpShutdownCancel()
+	if err := httpSrv.Shutdown(httpShutdownCtx); err != nil {
 		a.Log.Warn("http shutdown", "err", err)
 		_ = httpSrv.Close()
 	}
@@ -819,7 +882,9 @@ func (a *App) Serve(ctx context.Context) error {
 	a.ContainersWS.Wait()
 	a.GameserversWS.Wait()
 	if telemetrySrv != nil {
-		if err := telemetrySrv.Shutdown(sctx); err != nil {
+		telCtx, telCancel := context.WithTimeout(context.Background(), a.Cfg.HTTP.ShutdownTimeout.Duration)
+		defer telCancel()
+		if err := telemetrySrv.Shutdown(telCtx); err != nil {
 			a.Log.Warn("telemetry shutdown", "err", err)
 			_ = telemetrySrv.Close()
 		}

@@ -1,5 +1,6 @@
 import {
   duplicateKey,
+  formatLabel,
   labelsToRows,
   parseLabelFilter,
   rowsToLabels,
@@ -58,5 +59,10 @@ describe('labels', () => {
     { a: { x: '1' }, b: { x: '1', y: '2' }, want: false },
   ])('sameLabels($a, $b) is $want', ({ a, b, want }) => {
     expect(sameLabels(a, b)).toBe(want);
+  });
+
+  it('formats labels as key=value', () => {
+    expect(formatLabel('env', 'prod')).toBe('env=prod');
+    expect(formatLabel('team', '')).toBe('team=');
   });
 });

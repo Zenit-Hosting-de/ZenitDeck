@@ -64,6 +64,12 @@ interface Options {
   role?: Role;
   blocking?: boolean;
   planError?: ConnectError;
+  createError?: ConnectError;
+  confirmResult?: boolean;
+  distributions?: ReturnType<typeof testDistribution>[];
+  failDistributionsOnce?: boolean;
+  failServersOnce?: boolean;
+  servers?: ReturnType<typeof server>[];
 }
 
 function server(id: string, name: string) {
@@ -84,12 +90,26 @@ async function setup(options: Options = {}) {
   const preflights: ProvPreflightClusterRequest[] = [];
   const plans: ProvPlanCreateClusterRequest[] = [];
   const creates: string[] = [];
+  let distCalls = 0;
+  let serverCalls = 0;
   const transport = createRouterTransport((router) => {
     router.service(ServerService, {
-      listServers: () => ({ servers: [server('srv-1', 'cp-1'), server('srv-2', 'w-1')] }),
+      listServers: () => {
+        serverCalls++;
+        if (options.failServersOnce && serverCalls === 1) {
+          throw new ConnectError('servers down', Code.Unavailable);
+        }
+        return { servers: options.servers ?? [server('srv-1', 'cp-1'), server('srv-2', 'w-1')] };
+      },
     });
     router.service(ProvisioningService, {
-      getDistributions: () => ({ distributions: [testDistribution(), testRke2()] }),
+      getDistributions: () => {
+        distCalls++;
+        if (options.failDistributionsOnce && distCalls === 1) {
+          throw new ConnectError('dists down', Code.Unavailable);
+        }
+        return { distributions: options.distributions ?? [testDistribution(), testRke2()] };
+      },
       preflightCluster: (req) => {
         preflights.push(req);
         return {
@@ -120,12 +140,15 @@ async function setup(options: Options = {}) {
       },
       createCluster: (req) => {
         creates.push(req.runId);
+        if (options.createError) {
+          throw options.createError;
+        }
         return { run: testRun({ status: ProvRunStatus.QUEUED }) };
       },
       getProvisioningRun: () => ({ run: testRun({ status: ProvRunStatus.SUCCEEDED }) }),
     });
   });
-  const dialog = { confirm: vi.fn(() => of(true)), open: vi.fn() };
+  const dialog = { confirm: vi.fn(() => of(options.confirmResult ?? true)), open: vi.fn() };
   TestBed.configureTestingModule({
     providers: [
       provideRouter([]),
@@ -161,10 +184,42 @@ async function toReview(s: Awaited<ReturnType<typeof setup>>): Promise<void> {
 }
 
 describe('ProvisionWizard', () => {
-  it('tells non-admins that only admins can create clusters', async () => {
-    const { el } = await setup({ role: Role.OPERATOR });
-    expect(el.querySelector('[data-testid="wizard-admin-only"]')).not.toBeNull();
+  it.each([Role.READONLY, Role.OPERATOR])(
+    'tells non-admin role %s that only admins can create clusters',
+    async (role) => {
+      const { el } = await setup({ role });
+      expect(el.querySelector('[data-testid="wizard-admin-only"]')).not.toBeNull();
+      expect(el.querySelector('[data-testid="provision-wizard"]')).toBeNull();
+    },
+  );
+
+  it('shows disabled state when no distribution has enabled versions', async () => {
+    const { el } = await setup({ distributions: [testRke2()] });
+    expect(el.querySelector('[data-testid="wizard-disabled"]')).not.toBeNull();
     expect(el.querySelector('[data-testid="provision-wizard"]')).toBeNull();
+  });
+
+  it('shows distribution load error and retries cleanly', async () => {
+    const s = await setup({ failDistributionsOnce: true });
+    expect(s.el.textContent).toContain('Die Distributionen konnten nicht geladen werden.');
+    await s.click('Erneut laden');
+    expect(s.el.querySelector('[data-testid="provision-wizard"]')).not.toBeNull();
+  });
+
+  it('shows server load error with retry and empty server list', async () => {
+    const errSetup = await setup({ failServersOnce: true });
+    typeInto(find<HTMLInputElement>(errSetup.el, '#k8s-wiz-name'), 'prod');
+    await errSetup.click('Weiter');
+    expect(errSetup.el.textContent).toContain('Die Distributionen konnten nicht geladen werden.');
+    await errSetup.click('Erneut laden');
+    expect(errSetup.el.querySelector('[data-testid="server-picker"]')).not.toBeNull();
+    errSetup.fixture.destroy();
+
+    TestBed.resetTestingModule();
+    const emptySetup = await setup({ servers: [] });
+    typeInto(find<HTMLInputElement>(emptySetup.el, '#k8s-wiz-name'), 'prod');
+    await emptySetup.click('Weiter');
+    expect(emptySetup.el.textContent).toContain('Keine Server verfügbar');
   });
 
   it('validates the name before going on', async () => {
@@ -190,7 +245,7 @@ describe('ProvisionWizard', () => {
     );
   });
 
-  it('runs preflight and plan, shows both and starts the run', async () => {
+  it('runs preflight and plan, shows both, starts the run, and restarts the wizard', async () => {
     const s = await setup();
     await toReview(s);
 
@@ -218,6 +273,34 @@ describe('ProvisionWizard', () => {
     expect(s.creates).toEqual(['run-1']);
     expect(s.el.querySelector('[data-testid="run-progress"]')).not.toBeNull();
     expect(find(s.el, '[data-testid="run-status"]').textContent).toContain('Erfolgreich');
+    expect(find<HTMLAnchorElement>(s.el, '[data-testid="open-cluster"]').getAttribute('href')).toBe(
+      '/kubernetes/cl-1',
+    );
+
+    await s.click('Weiteren Cluster aufsetzen');
+    expect(s.el.querySelector('[data-testid="provision-wizard"]')).not.toBeNull();
+    expect(find<HTMLInputElement>(s.el, '#k8s-wiz-name').value).toBe('');
+  });
+
+  it('does not call createCluster when confirm dialog is canceled', async () => {
+    const s = await setup({ confirmResult: false });
+    await toReview(s);
+    find<HTMLButtonElement>(s.el, '[data-testid="wizard-confirm"]').click();
+    await settle(s.fixture, 6);
+    expect(s.dialog.confirm).toHaveBeenCalled();
+    expect(s.creates).toEqual([]);
+  });
+
+  it('clears the plan when createCluster reports an expired plan', async () => {
+    const s = await setup({
+      createError: new ConnectError('the plan has expired', Code.FailedPrecondition),
+    });
+    await toReview(s);
+    find<HTMLButtonElement>(s.el, '[data-testid="wizard-confirm"]').click();
+    await settle(s.fixture, 6);
+    expect(find(s.el, '[data-testid="plan-error"]').textContent).toContain('abgelaufen');
+    expect(s.el.querySelector('[data-testid="wizard-confirm"]')).toBeNull();
+    expect(s.el.querySelector('[data-testid="wizard-recheck"]')).not.toBeNull();
   });
 
   it('stops at blocking preflight checks', async () => {
@@ -242,7 +325,7 @@ describe('ProvisionWizard', () => {
     expect(find(s.el, '[data-testid="plan-error"]').textContent).toContain('k3s is not enabled');
   });
 
-  it('asks for S3 credentials when the S3 target is switched on', async () => {
+  it('asks for S3 credentials when the S3 target is switched on and forwards trimmed values', async () => {
     const s = await setup();
     typeInto(find<HTMLInputElement>(s.el, '#k8s-wiz-name'), 'prod');
     await s.click('Weiter');
@@ -259,5 +342,14 @@ describe('ProvisionWizard', () => {
     expect(s.el.textContent).toContain('Gib einen Wert ein.');
     expect(s.el.textContent).toContain('Gib Access Key und Secret Key');
     expect(s.preflights.length).toBe(0);
+
+    const s3Inputs = [...s3Group.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"])')];
+    typeInto(s3Inputs[0], 's3.example.com');
+    typeInto(s3Inputs[1], 'my-bucket');
+    typeInto(find<HTMLInputElement>(s.el, '#k8s-wiz-s3-access'), ' ak-1 ');
+    typeInto(find<HTMLInputElement>(s.el, '#k8s-wiz-s3-secret'), ' sk-1 ');
+    await settle(s.fixture);
+    await s.click('Prüfen und planen');
+    expect(s.plans[0].s3Credentials).toMatchObject({ accessKey: 'ak-1', secretKey: 'sk-1' });
   });
 });

@@ -548,17 +548,24 @@ func (c *Config) finalize() error {
 	}
 	if c.Agent.Endpoint == "" {
 		port := "8443"
-		if i := strings.LastIndex(c.Agent.Listen, ":"); i >= 0 && i < len(c.Agent.Listen)-1 {
-			port = c.Agent.Listen[i+1:]
+		if _, p, err := net.SplitHostPort(c.Agent.Listen); err == nil && p != "" {
+			port = p
 		}
-		c.Agent.Endpoint = u.Hostname() + ":" + port
+		c.Agent.Endpoint = net.JoinHostPort(u.Hostname(), port)
 	}
 	if len(c.Agent.Hostnames) == 0 {
 		host := c.Agent.Endpoint
-		if i := strings.LastIndex(host, ":"); i >= 0 {
-			host = host[:i]
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		} else {
+			host = strings.Trim(host, "[]")
 		}
-		c.Agent.Hostnames = []string{strings.Trim(host, "[]")}
+		c.Agent.Hostnames = []string{host}
+	}
+	if c.Secrets.MasterKey == "" && c.Secrets.MasterKeyFile != "" {
+		if err := validateMasterKeyFileMode(c.Secrets.MasterKeyFile); err != nil {
+			return err
+		}
 	}
 	if c.Enroll.TokenTTL.Duration > c.Enroll.MaxTokenTTL.Duration {
 		return errors.New("enroll.token_ttl exceeds enroll.max_token_ttl")
@@ -650,6 +657,7 @@ func (c *Config) finalize() error {
 	}
 	// Reboot rollouts need the same fresh second factor as RebootServer.
 	c.Clusters.FreshMFAWindow = c.Auth.FreshMFAWindow.Duration
+	c.Accounts.FreshMFAWindow = accounts.Duration{Duration: c.Auth.FreshMFAWindow.Duration}
 	// panel_port 0 and an empty panel_addresses list derive the panel
 	// connection the firewall lockout check protects from agent.endpoint.
 	fw, err := c.Firewall.WithAgentEndpoint(c.Agent.Endpoint)
@@ -694,6 +702,21 @@ func (c *Config) finalize() error {
 		c.ClusterPlugins.Validate(),
 		c.validateCrossLimits(),
 	)
+}
+
+// validateMasterKeyFileMode rejects master key files that are writable by the
+// group or accessible to others, matching setup.SecretModeProblem (0600 or
+// 0640 root:zenitdeck are accepted). Missing/unreadable files are left to
+// LoadKEK / setup.CheckFiles.
+func validateMasterKeyFileMode(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	if perm := fi.Mode().Perm(); perm&0o027 != 0 {
+		return fmt.Errorf("secrets.master_key_file %q has unsafe permissions %04o (must not be group-writable or accessible to others; expected 0600 or 0640)", path, perm)
+	}
+	return nil
 }
 
 // validateCrossLimits checks limits that span sections: a limit of an outer

@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
@@ -78,12 +79,16 @@ func (s *BackupEventSource) Publish(serverID uuid.UUID, kind, message string, at
 	}
 	a := make(map[string]string, len(attrs))
 	for k, v := range attrs {
-		if len(a) >= maxBackupAttrs || k == "" || len(k) > 64 {
+		if len(a) >= maxBackupAttrs || k == "" || len(k) > 64 || !utf8.ValidString(k) {
 			continue
 		}
-		a[k] = truncateRunes(v, maxBackupAttrValue)
+		ck := sanitize(k, false)
+		if ck == "" {
+			continue
+		}
+		a[ck] = truncateRunes(sanitize(v, false), maxBackupAttrValue)
 	}
-	ev := AgentEvent{ServerID: serverID, Kind: kind, Message: truncateRunes(message, maxEventMessage), Attributes: a, Time: s.now()}
+	ev := AgentEvent{ServerID: serverID, Kind: kind, Message: truncateRunes(sanitize(message, false), maxEventMessage), Attributes: a, Time: s.now()}
 	select {
 	case s.pending <- ev:
 	default:

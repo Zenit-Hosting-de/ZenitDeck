@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { FormField, form, submit, validate } from '@angular/forms/signals';
 import { ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput } from 'zenit-ui';
 import { fieldError } from '../../shared/forms';
@@ -8,6 +8,7 @@ import { TEXTE } from '../../i18n/texte';
 /** Closes with the typed name (equals the stack name) or `undefined`. */
 @Component({
   selector: 'app-delete-stack-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [FormField, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput],
   template: `
     <z-dialog [title]="L.titel(data.name)">
@@ -58,6 +59,8 @@ export class DeleteStackDialog {
 
   protected confirm(event: Event): void {
     event.preventDefault();
-    void submit(this.deleteForm, async () => this.ref.close(this.model().confirmName));
+    void submit(this.deleteForm, async () => {
+      this.ref.close(this.model().confirmName);
+    });
   }
 }

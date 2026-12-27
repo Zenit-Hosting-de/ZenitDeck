@@ -18,6 +18,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/rollout"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -199,7 +200,7 @@ func (x *Executor) RunServer(ctx context.Context, p ServerPayload, logf func(str
 
 func (x *Executor) finish(ctx context.Context, s sqlc.PlaybookRunStep, status, msg string, result json.RawMessage) error {
 	return x.Store.FinishPlaybookRunStep(ctx, sqlc.FinishPlaybookRunStepParams{
-		RunID: s.RunID, ServerID: s.ServerID, Idx: s.Idx, Status: status, Error: msg, Result: result,
+		RunID: s.RunID, ServerID: s.ServerID, Idx: s.Idx, Status: status, Error: textutil.Clean(msg, 0), Result: result,
 	})
 }
 
@@ -271,6 +272,7 @@ func (x *Executor) resultJSON(res *agentv1.ActionResult) json.RawMessage {
 		return nil
 	}
 	delete(compact, "action_id")
+	compact = textutil.CleanMap(compact, 0)
 	b, _ = json.Marshal(compact)
 	limit := x.MaxResultBytes
 	if limit <= 0 {
@@ -323,6 +325,8 @@ type FirewallManagerApplier struct {
 
 // Apply implements FirewallApplier.
 func (a *FirewallManagerApplier) Apply(ctx context.Context, serverID uuid.UUID, rs firewall.Ruleset, rollbackAfter time.Duration, requestedBy, auditRef string) (json.RawMessage, error) {
+	requestedBy = textutil.Clean(requestedBy, 256)
+	auditRef = textutil.Clean(auditRef, 256)
 	if rollbackAfter == 0 {
 		rollbackAfter = a.DefaultRollbackAfter
 		if rollbackAfter == 0 {

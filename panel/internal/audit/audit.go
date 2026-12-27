@@ -120,13 +120,18 @@ func New(pool *pgxpool.Pool, log *slog.Logger) *Logger {
 }
 
 // CountFailures makes the logger increment c for every failed Write or
-// WriteTx (zenitdeck_audit_write_failures_total).
+// WriteTx (zenitdeck_audit_write_failures_total). Passing nil disables
+// counting.
 func (l *Logger) CountFailures(c FailureCounter) {
+	if c == nil {
+		l.failures.Store(nil)
+		return
+	}
 	l.failures.Store(&c)
 }
 
 func (l *Logger) failed(e Entry, err error) error {
-	if c := l.failures.Load(); c != nil {
+	if c := l.failures.Load(); c != nil && *c != nil {
 		(*c).Inc()
 	}
 	l.log.Error("audit write failed", "action", e.Action, "err", err)
@@ -200,22 +205,100 @@ func Hash(prev []byte, e Entry, details []byte) []byte {
 	return h.Sum(nil)
 }
 
-// Verify walks the whole chain and returns the id of the first broken entry, or 0.
+const (
+	verifyBatchSize     = 1000
+	listAuditChainFirst = `SELECT id, ts, actor_user_id, actor, ip, action, target_kind, target_id, details, result, error, prev_hash, hash FROM audit_log ORDER BY id ASC LIMIT $1`
+	listAuditChainBatch = `SELECT id, ts, actor_user_id, actor, ip, action, target_kind, target_id, details, result, error, prev_hash, hash FROM audit_log WHERE id > $1 ORDER BY id ASC LIMIT $2`
+)
+
+type auditBatchFetcher func(ctx context.Context, hasCursor bool, afterID int64, limit int) ([]sqlc.AuditLog, error)
+
+// Verify walks the whole chain in bounded keyset batches and returns the id of
+// the first broken entry, or 0.
 func (l *Logger) Verify(ctx context.Context) (int64, error) {
-	rows, err := sqlc.New(l.pool).ListAuditChain(ctx)
+	return verifyChain(ctx, verifyBatchSize, l.fetchAuditChainBatch)
+}
+
+func (l *Logger) fetchAuditChainBatch(ctx context.Context, hasCursor bool, afterID int64, limit int) ([]sqlc.AuditLog, error) {
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if !hasCursor {
+		rows, err = l.pool.Query(ctx, listAuditChainFirst, limit)
+	} else {
+		rows, err = l.pool.Query(ctx, listAuditChainBatch, afterID, limit)
+	}
 	if err != nil {
-		return 0, err
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []sqlc.AuditLog
+	for rows.Next() {
+		var r sqlc.AuditLog
+		if err := rows.Scan(
+			&r.ID,
+			&r.Ts,
+			&r.ActorUserID,
+			&r.Actor,
+			&r.Ip,
+			&r.Action,
+			&r.TargetKind,
+			&r.TargetID,
+			&r.Details,
+			&r.Result,
+			&r.Error,
+			&r.PrevHash,
+			&r.Hash,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func verifyChain(ctx context.Context, batchSize int, fetch auditBatchFetcher) (int64, error) {
+	if batchSize <= 0 {
+		batchSize = verifyBatchSize
 	}
 	prev := genesis
-	for _, r := range rows {
-		e := Entry{Time: r.Ts, ActorUserID: r.ActorUserID, Actor: r.Actor, IP: r.Ip, Action: r.Action,
-			TargetKind: r.TargetKind, TargetID: r.TargetID, Result: r.Result, Error: r.Error}
-		if !bytes.Equal(r.PrevHash, prev) || !bytes.Equal(Hash(prev, e, r.Details), r.Hash) {
-			return r.ID, nil
+	var afterID int64
+	hasCursor := false
+	for {
+		if err := ctx.Err(); err != nil {
+			return 0, err
 		}
-		prev = r.Hash
+		batch, err := fetch(ctx, hasCursor, afterID, batchSize)
+		if err != nil {
+			return 0, err
+		}
+		if len(batch) == 0 {
+			return 0, nil
+		}
+		for _, r := range batch {
+			if r.ID <= 0 {
+				return 0, fmt.Errorf("audit: non-positive log id %d", r.ID)
+			}
+			e := Entry{
+				Time: r.Ts, ActorUserID: r.ActorUserID, Actor: r.Actor, IP: r.Ip, Action: r.Action,
+				TargetKind: r.TargetKind, TargetID: r.TargetID, Result: r.Result, Error: r.Error,
+			}
+			if !bytes.Equal(r.PrevHash, prev) || !bytes.Equal(Hash(prev, e, r.Details), r.Hash) {
+				return r.ID, nil
+			}
+			prev = r.Hash
+			afterID = r.ID
+			hasCursor = true
+		}
+		if len(batch) < batchSize {
+			return 0, nil
+		}
 	}
-	return 0, nil
 }
 
 // sanitize makes every string of e storable (valid UTF-8, no NUL) and bounds

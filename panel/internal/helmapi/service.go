@@ -3,7 +3,9 @@
 //
 // Access (Policy, SECURITY.md 4.5):
 //   - reads (ListRepositories, SearchCharts, GetChart, ListReleases,
-//     GetRelease): readonly; GetRelease with include_values is audited
+//     GetRelease): readonly; GetRelease with include_values requires admin,
+//     a fresh second factor (dangerous flag for API tokens), and fail-closed
+//     audit logging
 //   - repository changes (Add/Update/Delete/RefreshRepository): admin
 //   - PlanInstall/PlanUpgrade and the release writes (Install, Upgrade,
 //     Rollback, Uninstall): operator; UninstallRelease needs confirm_name
@@ -85,19 +87,28 @@ type Auditor interface {
 	WriteTx(ctx context.Context, tx pgx.Tx, e audit.Entry) error
 }
 
+const defaultFreshMFAWindow = 10 * time.Minute
+
 // Deps are the collaborators.
 type Deps struct {
 	Pool  *pgxpool.Pool
 	Audit Auditor
 	Helm  *helm.Service
 	Jobs  helm.Engine
-	Log   *slog.Logger
+	// FreshMFAWindow is auth.fresh_mfa_window for GetRelease(include_values=true).
+	// Zero defaults to 10m so callers that do not pass it still enforce fresh MFA.
+	FreshMFAWindow time.Duration
+	// Now returns the current time (tests; nil means time.Now).
+	Now func() time.Time
+	Log *slog.Logger
 }
 
 // Service implements apiv1connect.HelmServiceHandler.
 type Service struct {
-	d   Deps
-	log *slog.Logger
+	d              Deps
+	freshMFAWindow time.Duration
+	now            func() time.Time
+	log            *slog.Logger
 }
 
 var _ apiv1connect.HelmServiceHandler = (*Service)(nil)
@@ -110,7 +121,15 @@ func New(d Deps) (*Service, error) {
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
-	return &Service{d: d, log: d.Log}, nil
+	window := d.FreshMFAWindow
+	if window <= 0 {
+		window = defaultFreshMFAWindow
+	}
+	now := d.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Service{d: d, freshMFAWindow: window, now: now, log: d.Log}, nil
 }
 
 // --- helpers -----------------------------------------------------------------------
@@ -134,12 +153,18 @@ func actorEntry(ctx context.Context, action, kind, id string) audit.Entry {
 	}
 }
 
-func (s *Service) writeAudit(ctx context.Context, e audit.Entry) {
+func (s *Service) writeAuditErr(ctx context.Context, e audit.Entry) error {
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := s.d.Audit.Write(actx, e); err != nil {
 		s.log.Error("audit", "action", e.Action, "err", err)
+		return err
 	}
+	return nil
+}
+
+func (s *Service) writeAudit(ctx context.Context, e audit.Entry) {
+	_ = s.writeAuditErr(ctx, e)
 }
 
 // fail audits a failed request (denied for client errors, error otherwise)
@@ -193,11 +218,14 @@ func (s *Service) toConnect(what string, err error) error {
 		return connect.NewError(connect.CodePermissionDenied, errors.New(cleanMsg(err)))
 	case helm.IsNotFound(err), apierrors.IsNotFound(err):
 		return connect.NewError(connect.CodeNotFound, errors.New(cleanMsg(err)))
+	case helm.IsNetworkError(err):
+		s.log.Error(what, "err", err)
+		return connect.NewError(connect.CodeUnavailable, fmt.Errorf("%s failed: upstream request failed", what))
 	case isHelmUserError(err):
 		return connect.NewError(connect.CodeFailedPrecondition, errors.New(cleanMsg(err)))
 	}
 	s.log.Error(what, "err", err)
-	return connect.NewError(connect.CodeInternal, fmt.Errorf("%s failed: %s", what, cleanMsg(err)))
+	return connect.NewError(connect.CodeInternal, fmt.Errorf("%s failed", what))
 }
 
 // isHelmUserError recognizes Helm errors caused by the request or the chart
@@ -206,7 +234,7 @@ func isHelmUserError(err error) bool {
 	m := err.Error()
 	for _, s := range []string{"cannot re-use a name", "has no deployed releases", "parse error", "execution error",
 		"template:", "unable to build kubernetes objects", "values don't meet the specifications", "chart requires kubeVersion",
-		"another operation (install/upgrade/rollback) is in progress", "invalid release", "download "} {
+		"another operation (install/upgrade/rollback) is in progress", "invalid release"} {
 		if strings.Contains(m, s) {
 			return true
 		}

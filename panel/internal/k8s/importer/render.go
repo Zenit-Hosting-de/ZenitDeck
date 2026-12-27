@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -87,7 +88,11 @@ type ManifestParams struct {
 	PanelURL      string
 	AgentEndpoint string
 	CAFingerprint string
-	Config        k8sconfig.Config
+	// ImpersonateUsers, when non-empty in readonly mode, restricts the users
+	// impersonate rule to these resourceNames (each normalized to
+	// tunnel.UserPrefix + username). Empty keeps the existing default output.
+	ImpersonateUsers []string
+	Config           k8sconfig.Config
 }
 
 // Render returns the import YAML (multi document) for one cluster: namespace,
@@ -101,6 +106,10 @@ func Render(p ManifestParams) ([]byte, error) {
 	}
 	if !k8sconfig.ValidImage(p.Config.ClusterAgentImage) {
 		return nil, ErrNoImage
+	}
+	impRules, err := impersonateRules(p.Mode, p.ImpersonateUsers)
+	if err != nil {
+		return nil, err
 	}
 	boot, err := json.MarshalIndent(Bootstrap{
 		PanelURL: p.PanelURL, AgentEndpoint: p.AgentEndpoint, CAFingerprint: p.CAFingerprint,
@@ -135,7 +144,7 @@ func Render(p ManifestParams) ([]byte, error) {
 			Rules: readonlyRules(p.Config.ReadonlyExtraAPIGroups)},
 		clusterRoleBinding(meta(ClusterRoleReadonly, ""), ClusterRoleReadonly, sa),
 		&rbacv1.ClusterRole{TypeMeta: tm("rbac.authorization.k8s.io/v1", "ClusterRole"), ObjectMeta: meta(ClusterRoleImpersonte, ""),
-			Rules: impersonateRules(p.Mode)},
+			Rules: impRules},
 		clusterRoleBinding(meta(ClusterRoleImpersonte, ""), ClusterRoleImpersonte, sa),
 		// The cluster agent only reads its Secret and writes it back with a
 		// full Update (optimistic concurrency, cluster-agent/internal/state):
@@ -217,10 +226,21 @@ func readonlyRules(extra []string) []rbacv1.PolicyRule {
 	}
 }
 
-// impersonateRules allow impersonating any user (RBAC cannot restrict user
-// names by prefix; the cluster agent only accepts "zenitdeck:user:*" from a
-// signed header) and exactly the ZenitDeck groups.
-func impersonateRules(mode string) []rbacv1.PolicyRule {
+// impersonateRules allows impersonating ZenitDeck users and exactly the
+// ZenitDeck groups. When users is non-empty in readonly mode, user
+// impersonation is restricted via resourceNames to those identities (each
+// normalized to tunnel.UserPrefix + username); otherwise RBAC cannot restrict
+// user names by prefix and the cluster agent only accepts "zenitdeck:user:*"
+// from a signed header.
+func impersonateRules(mode string, users []string) ([]rbacv1.PolicyRule, error) {
+	userNames, err := normalizeImpersonateUsers(users)
+	if err != nil {
+		return nil, err
+	}
+	userRule := rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"users"}, Verbs: []string{"impersonate"}}
+	if mode == ModeReadonly && len(userNames) > 0 {
+		userRule.ResourceNames = userNames
+	}
 	groups := []string{}
 	for _, r := range tunnel.Roles {
 		groups = append(groups, tunnel.RolePrefix+r)
@@ -229,9 +249,25 @@ func impersonateRules(mode string) []rbacv1.PolicyRule {
 		groups = append(groups, tunnel.RBACManagerGroup)
 	}
 	return []rbacv1.PolicyRule{
-		{APIGroups: []string{""}, Resources: []string{"users"}, Verbs: []string{"impersonate"}},
+		userRule,
 		{APIGroups: []string{""}, Resources: []string{"groups"}, ResourceNames: groups, Verbs: []string{"impersonate"}},
+	}, nil
+}
+
+func normalizeImpersonateUsers(users []string) ([]string, error) {
+	if len(users) == 0 {
+		return nil, nil
 	}
+	out := make([]string, 0, len(users))
+	for _, raw := range users {
+		name := strings.TrimPrefix(raw, tunnel.UserPrefix)
+		if err := tunnel.ValidateUsername(name); err != nil {
+			return nil, fmt.Errorf("invalid impersonate user %q: %w", raw, err)
+		}
+		out = append(out, tunnel.UserPrefix+name)
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 func rbacManagerRules() []rbacv1.PolicyRule {

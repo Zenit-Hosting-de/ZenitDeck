@@ -93,10 +93,12 @@ func (m *Manager) handleRun(ctx context.Context, j *jobs.Job) (any, error) {
 		return nil, err
 	}
 	if err := m.q.ProvStartRun(ctx, run.ID); err != nil {
+		m.finish(bg, run, RunFailed, err.Error())
 		return nil, err
 	}
 	if st := stateDuring(run.Operation); st != "" {
 		if err := m.q.ProvSetState(ctx, sqlc.ProvSetStateParams{ClusterID: run.ClusterID, State: st}); err != nil {
+			m.finish(bg, run, RunFailed, err.Error())
 			return nil, err
 		}
 	}

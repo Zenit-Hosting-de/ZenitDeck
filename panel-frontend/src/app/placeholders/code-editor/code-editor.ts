@@ -24,7 +24,7 @@ export function indentText(
   end: number,
   outdent: boolean,
 ): { value: string; start: number; end: number } {
-  const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+  const lineStart = start > 0 ? value.lastIndexOf('\n', start - 1) + 1 : 0;
   if (start === end && !outdent) {
     return {
       value: value.slice(0, start) + INDENT + value.slice(end),
@@ -32,29 +32,51 @@ export function indentText(
       end: start + INDENT.length,
     };
   }
-  const block = value.slice(lineStart, end);
+  const effectiveEnd = end > start && value[end - 1] === '\n' ? end - 1 : end;
+  const nextNewline = value.indexOf('\n', effectiveEnd);
+  const lineEnd = outdent ? (nextNewline === -1 ? value.length : nextNewline) : end;
+  const block = value.slice(lineStart, lineEnd);
   const lines = block.split('\n');
   let firstDelta = 0;
   let total = 0;
+  let lastLineStart = lineStart;
+  let lastLineRemoved = 0;
+  let offset = lineStart;
   const changed = lines.map((line, i) => {
     if (outdent) {
       const remove = line.startsWith(INDENT) ? INDENT.length : line.startsWith(' ') ? 1 : 0;
       if (i === 0) {
         firstDelta = -remove;
       }
+      lastLineStart = offset;
+      lastLineRemoved = remove;
       total -= remove;
+      offset += line.length + 1;
       return line.slice(remove);
     }
     if (i === 0) {
       firstDelta = INDENT.length;
     }
     total += INDENT.length;
+    offset += line.length + 1;
     return INDENT + line;
   });
+  const newStart = Math.max(lineStart, start + firstDelta);
+  let newEnd = end + total;
+  if (outdent) {
+    if (end > start && value[end - 1] === '\n') {
+      newEnd = Math.max(newStart, end + total);
+    } else {
+      const removedBeforeLast = total + lastLineRemoved;
+      const endInLastLine = end - lastLineStart;
+      const removedBeforeEnd = Math.min(endInLastLine, lastLineRemoved);
+      newEnd = Math.max(newStart, end + removedBeforeLast - removedBeforeEnd);
+    }
+  }
   return {
-    value: value.slice(0, lineStart) + changed.join('\n') + value.slice(end),
-    start: Math.max(lineStart, start + firstDelta),
-    end: end + total,
+    value: value.slice(0, lineStart) + changed.join('\n') + value.slice(lineEnd),
+    start: newStart,
+    end: newEnd,
   };
 }
 
@@ -199,9 +221,39 @@ export class PhCodeEditor {
     }
     event.preventDefault();
     const area = event.target as HTMLTextAreaElement;
-    const next = indentText(area.value, area.selectionStart, area.selectionEnd, event.shiftKey);
-    area.value = next.value;
+    const prev = area.value;
+    const next = indentText(prev, area.selectionStart, area.selectionEnd, event.shiftKey);
+    if (next.value === prev) {
+      area.setSelectionRange(next.start, next.end);
+      return;
+    }
+    let prefix = 0;
+    const minLen = Math.min(prev.length, next.value.length);
+    while (prefix < minLen && prev[prefix] === next.value[prefix]) {
+      prefix++;
+    }
+    let suffix = 0;
+    while (
+      suffix < minLen - prefix &&
+      prev[prev.length - 1 - suffix] === next.value[next.value.length - 1 - suffix]
+    ) {
+      suffix++;
+    }
+    const replaceEnd = prev.length - suffix;
+    const replacement = next.value.slice(prefix, next.value.length - suffix);
+    const doc = area.ownerDocument;
+    let applied = false;
+    if (typeof doc.execCommand === 'function') {
+      area.setSelectionRange(prefix, replaceEnd);
+      applied =
+        replacement.length > 0
+          ? doc.execCommand('insertText', false, replacement)
+          : doc.execCommand('delete');
+    }
+    if (!applied) {
+      area.value = next.value;
+    }
     area.setSelectionRange(next.start, next.end);
-    this.value.set(next.value);
+    this.value.set(area.value);
   }
 }

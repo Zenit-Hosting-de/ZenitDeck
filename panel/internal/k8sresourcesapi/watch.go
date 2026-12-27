@@ -82,7 +82,11 @@ func (s *Service) WatchResources(ctx context.Context, req *connect.Request[apiv1
 	if err := stream.Send(&apiv1.K8SResourceEvent{Type: apiv1.K8SWatchEventType_K8S_WATCH_EVENT_TYPE_SYNCED}); err != nil {
 		return err
 	}
-	recheck := time.NewTicker(s.cfg.WatchAccessRecheck.Duration)
+	recheckInterval := s.cfg.WatchAccessRecheck.Duration
+	if recheckInterval <= 0 {
+		recheckInterval = time.Minute
+	}
+	recheck := time.NewTicker(recheckInterval)
 	defer recheck.Stop()
 	for {
 		select {
@@ -91,6 +95,9 @@ func (s *Service) WatchResources(ctx context.Context, req *connect.Request[apiv1
 		case <-sub.Done():
 			return s.connectErr(sub.Err())
 		case <-recheck.C:
+			if err := s.recheckPrincipal(ctx, p); err != nil {
+				return s.connectErr(err)
+			}
 			if err := s.d.Access.CheckAll(ctx, areq, "list", "watch"); err != nil {
 				return s.connectErr(err)
 			}

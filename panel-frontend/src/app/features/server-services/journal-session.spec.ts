@@ -111,8 +111,9 @@ describe('toLogEntry', () => {
     expect(line.time?.toISOString()).toBe(new Date(Date.parse('2026-12-07T12:00:00Z') + Number(id.slice(1)) * 1000).toISOString());
   });
 
-  it('invents a key without cursor', () => {
+  it('invents a key without cursor and leaves missing time undefined', () => {
     expect(toLogEntry(testEntry(1, { cursor: '' })).id).toMatch(/^local-/);
+    expect(toLogEntry(testEntry(1, { time: undefined })).time).toBeUndefined();
   });
 });
 
@@ -299,5 +300,121 @@ describe('JournalSession', () => {
     session.setFollow(false);
     expect(session.mode()).toBe('off');
     expect(log).toEqual(['query', 'follow:nginx.service:10']);
+  });
+
+  it('aborts an in-flight load and skips follow if setFollow(false) runs while querying', async () => {
+    let resolveFirst!: (page: JournalPage) => void;
+    let firstSignal!: AbortSignal;
+    let queryCount = 0;
+    const { deps, log } = fakeDeps([], [{ open: true, hang: true }]);
+    deps.query = (_params, signal) => {
+      queryCount++;
+      if (queryCount === 1) {
+        firstSignal = signal;
+        return new Promise<JournalPage>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      log.push('query:2');
+      return Promise.resolve({ entries: [testEntry(9)], nextCursor: 'c9', truncated: false });
+    };
+    const session = new JournalSession(deps, CONFIG);
+    const first = session.load(REQUEST, true);
+    session.setFollow(false);
+    const second = session.load(REQUEST, false);
+    expect(firstSignal.aborted).toBe(true);
+    resolveFirst({ entries: [testEntry(1)], nextCursor: 'c1', truncated: false });
+    await Promise.all([first, second]);
+    expect(messages(session)).toEqual(['line 9']);
+    expect(session.mode()).toBe('off');
+    expect(log).toEqual(['query:2']);
+  });
+
+  it('caps pending entries while paused and flushes them on setFollow(false)', async () => {
+    let push: ((m: FollowJournalResponse) => void) | undefined;
+    const { deps } = fakeDeps([{ entries: [testEntry(1)], nextCursor: 'c1', truncated: false }], []);
+    deps.follow = (_filter, _backlog, { signal, onOpen }) =>
+      (async function* () {
+        onOpen();
+        while (!signal.aborted) {
+          const next = await new Promise<FollowJournalResponse | undefined>((resolve) => {
+            push = resolve;
+            signal.addEventListener('abort', () => resolve(undefined), { once: true });
+          });
+          if (next) {
+            yield next;
+          }
+        }
+      })();
+    const session = new JournalSession(deps, CONFIG);
+    await session.load(REQUEST, true);
+    await vi.waitFor(() => expect(push).toBeDefined());
+
+    session.pause();
+    push?.(msg(range(2, 8)));
+    await vi.waitFor(() => expect(session.pending()).toBe(5));
+    expect(session.capped()).toBe(true);
+    expect(messages(session)).toEqual(['line 1']);
+
+    // Turning follow off stops the stream and flushes pending entries.
+    session.setFollow(false);
+    expect(session.mode()).toBe('off');
+    expect(session.paused()).toBe(false);
+    expect(session.pending()).toBe(0);
+    expect(messages(session)).toEqual(['line 4', 'line 5', 'line 6', 'line 7', 'line 8']);
+  });
+
+  it('guards loadOlder when empty/timeless and handles older errors and Unauthenticated', async () => {
+    const empty = fakeDeps([], []);
+    const sEmpty = new JournalSession(empty.deps, CONFIG);
+    await sEmpty.loadOlder();
+    expect(empty.log).toEqual([]);
+
+    const timeless = fakeDeps([{ entries: [testEntry(1, { time: undefined })], nextCursor: 'c1', truncated: true }], []);
+    const sTimeless = new JournalSession(timeless.deps, CONFIG);
+    await sTimeless.load(REQUEST, false);
+    await sTimeless.loadOlder();
+    expect(timeless.log).toEqual(['query']);
+
+    const fail = fakeDeps(
+      [{ entries: [testEntry(2)], nextCursor: 'c2', truncated: true }, new ConnectError('down', Code.Unavailable)],
+      [],
+    );
+    const sFail = new JournalSession(fail.deps, CONFIG);
+    await sFail.load(REQUEST, false);
+    await sFail.loadOlder();
+    expect(sFail.error()?.kind).toBe('offline');
+    expect(messages(sFail)).toEqual(['line 2']);
+
+    const unauth = fakeDeps(
+      [{ entries: [testEntry(2)], nextCursor: 'c2', truncated: true }, new ConnectError('expired', Code.Unauthenticated)],
+      [],
+    );
+    const sUnauth = new JournalSession(unauth.deps, CONFIG);
+    await sUnauth.load(REQUEST, false);
+    await sUnauth.loadOlder();
+    expect(unauth.log).toContain('unauthenticated');
+    expect(sUnauth.mode()).toBe('off');
+  });
+
+  it('reloads when setFollow(true) is called after newerTrimmed, and handles Unauthenticated on follow', async () => {
+    const { deps, log } = fakeDeps(
+      [
+        { entries: range(10, 12), nextCursor: 'c12', truncated: true },
+        { entries: range(7, 9), nextCursor: 'c9', truncated: true },
+        { entries: range(20, 21), nextCursor: 'c21', truncated: false },
+      ],
+      [{ open: true, hang: true }, { error: new ConnectError('expired', Code.Unauthenticated) }],
+    );
+    const session = new JournalSession(deps, CONFIG);
+    await session.load(REQUEST, true);
+    await vi.waitFor(() => expect(session.mode()).toBe('live'));
+    await session.loadOlder();
+    expect(session.newerTrimmed()).toBe(true);
+
+    session.setFollow(true);
+    await vi.waitFor(() => expect(log).toContain('unauthenticated'));
+    expect(session.mode()).toBe('off');
+    expect(messages(session)).toEqual(['line 20', 'line 21']);
   });
 });

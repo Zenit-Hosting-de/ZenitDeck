@@ -232,6 +232,11 @@ func (s *Service) CephOsdList(ctx context.Context) (*agentv1.CephOsdTree, error)
 
 // CephOsdMark marks an OSD out (in = false) or in.
 func (s *Service) CephOsdMark(ctx context.Context, id uint32, in bool) (*agentv1.ClusterToolCommandResult, error) {
+	unlock, err := acquire(ctx, s.cephMu)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	verb := "out"
 	if in {
 		verb = "in"
@@ -240,7 +245,7 @@ func (s *Service) CephOsdMark(ctx context.Context, id uint32, in bool) (*agentv1
 	if err != nil {
 		return nil, err
 	}
-	return cmdResult("ceph", "osd "+verb, res), nil
+	return s.cmdResult("ceph", "osd "+verb, res), nil
 }
 
 // CephOsdSafeToDestroy checks whether an OSD can be destroyed without
@@ -260,6 +265,11 @@ func (s *Service) CephOsdPurge(ctx context.Context, op *agentv1.CephOsdPurge, pr
 	if op.GetConfirm() != osdName(id) {
 		return nil, fmt.Errorf("confirmation does not match %q", osdName(id))
 	}
+	unlock, err := acquire(ctx, s.cephMu)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if op.GetStopDaemon() {
 		unit := strings.ReplaceAll(s.cfg.Ceph.OsdUnitTemplate, "{id}", osdID(id))
 		progress("stopping " + unit)
@@ -287,7 +297,7 @@ func (s *Service) CephOsdPurge(ctx context.Context, op *agentv1.CephOsdPurge, pr
 	if err != nil {
 		return nil, err
 	}
-	return cmdResult("ceph", "osd purge", res), nil
+	return s.cmdResult("ceph", "osd purge", res), nil
 }
 
 // CheckPurge checks that the OSD exists and is down and out.

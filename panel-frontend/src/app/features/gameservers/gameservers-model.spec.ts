@@ -9,10 +9,14 @@ import {
   currentValues,
   initialValues,
   instanceBadge,
+  isBusy,
+  isOperable,
   playersText,
   portsText,
   settingLimits,
   settingsChange,
+  stateView,
+  statusView,
   validateName,
   validateSetting,
   validateSettings,
@@ -175,3 +179,64 @@ describe('name and version', () => {
     expect(validateVersion('1.21; rm', s)).not.toBe('');
   });
 });
+
+describe('additional model edge cases', () => {
+  it('maps every instance state and run status view', () => {
+    expect(stateView(GameserverInstanceState.INSTALLING).badge).toBe('info');
+    expect(stateView(GameserverInstanceState.INSTALLED).badge).toBe('success');
+    expect(stateView(GameserverInstanceState.UPDATING).badge).toBe('info');
+    expect(stateView(GameserverInstanceState.UNINSTALLING).badge).toBe('warning');
+    expect(stateView(GameserverInstanceState.INSTALL_FAILED).badge).toBe('danger');
+    expect(stateView(GameserverInstanceState.UPDATE_FAILED).badge).toBe('danger');
+    expect(stateView(GameserverInstanceState.UNINSTALL_FAILED).badge).toBe('danger');
+    expect(stateView(GameserverInstanceState.UNSPECIFIED).badge).toBe('neutral');
+
+    expect(statusView(GameserverRunStatus.RUNNING).badge).toBe('success');
+    expect(statusView(GameserverRunStatus.STOPPED).badge).toBe('neutral');
+    expect(statusView(GameserverRunStatus.STARTING).badge).toBe('warning');
+    expect(statusView(GameserverRunStatus.STOPPING).badge).toBe('warning');
+    expect(statusView(GameserverRunStatus.FAILED).badge).toBe('danger');
+    expect(statusView(GameserverRunStatus.NOT_INSTALLED).badge).toBe('danger');
+    expect(statusView(GameserverRunStatus.UNSPECIFIED).badge).toBe('neutral');
+  });
+
+  it('distinguishes busy and operable states', () => {
+    expect(isBusy(testInstance({ state: GameserverInstanceState.INSTALLING }))).toBe(true);
+    expect(isBusy(testInstance({ state: GameserverInstanceState.UPDATING }))).toBe(true);
+    expect(isBusy(testInstance({ state: GameserverInstanceState.UNINSTALLING }))).toBe(true);
+    expect(isBusy(testInstance({ state: GameserverInstanceState.INSTALLED }))).toBe(false);
+
+    expect(isOperable(testInstance({ state: GameserverInstanceState.INSTALLED }))).toBe(true);
+    expect(isOperable(testInstance({ state: GameserverInstanceState.UPDATE_FAILED }))).toBe(true);
+    expect(isOperable(testInstance({ state: GameserverInstanceState.INSTALL_FAILED }))).toBe(false);
+    expect(portsText([])).toBe('');
+  });
+
+  it('covers additional setting validation branches and immutable reset skipping', () => {
+    expect(validateSetting(setting('pvp'), 'true', limits)).toBe('');
+    expect(validateSetting(setting('pvp'), 'false', limits)).toBe('');
+    expect(validateSetting(setting('port'), 'abc', limits)).toBe(E.port);
+    expect(validateSetting(setting('motd'), 'bad\x7fchar', limits)).toBe(E.mehrzeilig);
+
+    const unboundedInt = { ...setting('max_players'), min: 0n, max: 0n };
+    expect(validateSetting(unboundedInt, '-42', limits)).toBe('');
+    expect(validateSetting(unboundedInt, '1234567890123456789', limits)).toBe(E.ganzzahl);
+
+    const reqWithDefault = { ...setting('eula'), defaultValue: 'true' };
+    expect(validateSetting(reqWithDefault, '', limits)).toBe('');
+
+    const badRegex = { ...setting('motd'), pattern: '[unclosed' };
+    expect(validateSetting(badRegex, 'hello', limits)).toBe('');
+
+    const utf8Long = { ...setting('motd'), maxLength: 3000 };
+    expect(validateSetting(utf8Long, '€'.repeat(1400), limits)).toBe(E.laenge(0, 3000));
+
+    const inst = testInstance();
+    const before = currentValues(tpl, inst);
+    expect(settingsChange(tpl, before, before, new Set(['level_name']))).toEqual({
+      settings: {},
+      resetKeys: [],
+    });
+  });
+});
+

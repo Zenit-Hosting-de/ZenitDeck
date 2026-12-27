@@ -121,7 +121,7 @@ openssl pkeyutl -verify -pubin -inkey release.pub -rawin -in SHA256SUMS -sigfile
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-`deploy/install/verify-release.sh` fasst diese Schritte zusammen (INSTALL-AGENT.md 7). Das Panel-Image wird per Digest referenziert; der Digest steht in `zenitdeck-panel-image.txt` (in `SHA256SUMS`). Bei öffentlichem Repository ist es zusätzlich mit cosign signiert.
+`deploy/install/verify-release.sh` fasst diese Schritte zusammen (INSTALL-AGENT.md 7); es prüft den Fingerprint strikt als 64 Hex-Zeichen (groß oder klein, nach Kleinschreibung normiert) und ruft `sha256sum -- "$path"` mit Options-Trenner auf. Das Panel-Image wird per Digest referenziert; der Digest steht in `zenitdeck-panel-image.txt` (in `SHA256SUMS`). Bei öffentlichem Repository ist es zusätzlich mit cosign signiert.
 
 ## 3. PostgreSQL und TimescaleDB vorbereiten
 
@@ -154,7 +154,7 @@ sudo apt-get update
 sudo apt-get install -y postgresql-16 timescaledb-2-postgresql-16 timescaledb-tools
 ```
 
-RHEL/Rocky/Alma 9: Paketquelle der PostgreSQL-Entwickler (`pgdg-redhat-repo`), `sudo dnf -qy module disable postgresql`, dann `postgresql16-server`; TimescaleDB aus `https://packagecloud.io/timescale/timescaledb/el/9/$basearch` mit `gpgcheck=1` und `repo_gpgcheck=1`, Paket `timescaledb-2-postgresql-16`. Initialisieren mit `sudo /usr/pgsql-16/bin/postgresql-16-setup initdb`.
+RHEL/Rocky/Alma 9: Paketquelle der PostgreSQL-Entwickler (`pgdg-redhat-repo`), `sudo dnf -qy module disable postgresql`, dann `postgresql16-server`; TimescaleDB aus `https://packagecloud.io/timescale/timescaledb/el/9/$basearch` (Paket `timescaledb-2-postgresql-16`). Hinweis: `install-panel.sh --with-local-db` setzt für PGDG `gpgcheck=1` und `repo_gpgcheck=1`, für das TimescaleDB-Repository auf packagecloud hingegen `gpgcheck=0` und `repo_gpgcheck=1` (Metadaten-Signatur wird gegen den per Fingerprint geprüften und importierten Schlüssel verifiziert, einzelne RPM-Pakete werden dort derzeit nicht per `gpgcheck` geprüft; `deploy/install/install-panel.sh`). Bei manueller Einrichtung denselben Schlüssel-Fingerprint prüfen und mindestens `repo_gpgcheck=1` (oder `gpgcheck=1`, sofern die bezogenen RPMs signiert sind) verwenden. Initialisieren mit `sudo /usr/pgsql-16/bin/postgresql-16-setup initdb`.
 
 Arch: `sudo pacman -S postgresql timescaledb` (aktuelle PostgreSQL-Hauptversion, ≥ 16 genügt), danach `initdb` laut Arch-Wiki.
 
@@ -189,7 +189,7 @@ CREATE EXTENSION IF NOT EXISTS timescaledb;         -- vor dem ersten Start des 
 - `ZENITDECK_MIGRATION_DATABASE_URL` nennt `zenitdeck` (in `/etc/zenitdeck/migrate.env`, `root:root 0600`). Nur `zenitdeck-panelctl migrate|check` und `zenitdeck-panel-backup`/`-restore` lesen diese Datei, der Panel-Dienst nicht. `zenitdeck-panel init` schreibt sie, wenn die Variable gesetzt ist.
 - Das Passwort des Eigentümers ist für den Benutzer `zenitdeck` nie lesbar, auch nicht während einer Migration: `zenitdeck-panelctl migrate|check` startet `zenitdeck-panel … --run-as zenitdeck` als root (Capability-Bounding-Set nur `CAP_SETUID CAP_SETGID`). Das Programm liest `migrate.env` selbst, wechselt vor jedem weiteren Schritt zu `zenitdeck` und bleibt „non-dumpable“: Die URL steht weder in der Prozessumgebung noch in argv oder den Unit-Eigenschaften (`systemctl show`), und ein kompromittierter Panel-Prozess (gleiche UID) kann sie nicht aus `/proc/<pid>/environ` oder dem Speicher lesen. `migrate.env` muss `root` gehören und darf für Gruppe und andere keine Rechte haben, sonst brechen `migrate` und `check` mit einem Fehler ab. Die Variable gehört nie in `panel.env` (für `zenitdeck` lesbar); `check` warnt in diesem Fall.
 - `zenitdeck-panel migrate` verbindet sich mit der Migrationsrolle, wendet die Migrationen und die TimescaleDB-Richtlinien (Retention, Kompression; nur der Eigentümer darf sie ändern) an und gibt danach der Laufzeitrolle ihre Rechte (`GRANT … ON ALL TABLES/SEQUENCES`, Standardrechte für neue Objekte; `goose_db_version` nur lesend; nie `TRUNCATE`). Der Befehl ist idempotent. `install-panel.sh` ruft ihn bei Installation und Update vor dem Start auf.
-- Ist die Variable beim Start gesetzt (Docker Compose), migriert `serve` zuerst mit der Migrationsrolle und läuft dann mit der Laufzeitrolle. Der Prozess kennt dann beide Passwörter; die Trennung schützt dort vor SQL-Injection, nicht vor einem kompromittierten Panel-Prozess.
+- Unter Docker Compose (Abschnitt 8) läuft `zenitdeck-panel migrate` in einem eigenen Einmal-Dienst `migrate`, der `migrate.env` liest; der `panel`-Container erhält nur `panel.env` (`ZENITDECK_DATABASE_URL`) und kennt die URL des Eigentümers nicht. Im Helm-Chart (Abschnitt 9) gilt dasselbe mit `migrations.enabled=true` und `migrationExistingSecret` (bzw. `existingSecret.migrationDatabaseUrlKey`). Wird `ZENITDECK_MIGRATION_DATABASE_URL` dennoch direkt beim Start von `serve` gesetzt, migriert `serve` zuerst mit der Migrationsrolle und läuft dann mit der Laufzeitrolle (der Prozess kennt dann beide Passwörter; die Trennung schützt dort nur vor SQL-Injection, nicht vor einem kompromittierten Panel-Prozess).
 - Die Hintergrundjobs von TimescaleDB (Continuous Aggregates, Retention, Kompression) laufen als Eigentümer `zenitdeck`; neue Chunks gehören ebenfalls ihm, auch wenn die Laufzeitrolle die Zeilen schreibt.
 - Werden Metrik-Aufbewahrungszeiten (`metrics.*`) geändert, braucht das die Migrationsrolle: erst `zenitdeck-panelctl migrate`, dann `systemctl restart zenitdeck-panel`. Ohne diesen Schritt bricht der Start mit `permission denied`/`must be owner` und einem Hinweis ab.
 
@@ -225,12 +225,13 @@ Das Script liegt im Repository und im Deploy-Bundle jedes Releases; nach der Ins
 Mit einer bestehenden Datenbank (Abschnitt 3) kommt die URL aus der Umgebung, nicht von der Kommandozeile (Prozessliste, Shell-Historie):
 
 ```bash
-read -rs DBURL && sudo env ZENITDECK_DATABASE_URL="$DBURL" bash install-panel.sh \
+read -rs ZENITDECK_DATABASE_URL && export ZENITDECK_DATABASE_URL
+sudo --preserve-env=ZENITDECK_DATABASE_URL bash install-panel.sh \
   --public-url https://deck.example.org --caddy
-unset DBURL
+unset ZENITDECK_DATABASE_URL
 ```
 
-Mit getrennten Rollen (Abschnitt 3.3) zusätzlich `ZENITDECK_MIGRATION_DATABASE_URL` (Eigentümer) übergeben; das Script schreibt sie nach `/etc/zenitdeck/migrate.env` (`root:root 0600`), sofern die Datei noch fehlt.
+Die URL steht so nur in der Umgebung und nie in einer Befehlszeile (`sudo env VAR=…` zeigt sie in `/proc/<pid>/cmdline`, vgl. Abschnitt 10.3). Mit getrennten Rollen (Abschnitt 3.3) zusätzlich `ZENITDECK_MIGRATION_DATABASE_URL` (Eigentümer) auf dieselbe Weise einlesen, exportieren und mit `--preserve-env=ZENITDECK_DATABASE_URL,ZENITDECK_MIGRATION_DATABASE_URL` übergeben (anschließend `unset ZENITDECK_MIGRATION_DATABASE_URL`); das Script schreibt sie atomar nach `/etc/zenitdeck/migrate.env` (`root:root 0600`), sofern die Datei noch fehlt. Sowohl `migrate.env` (`0600`) als auch `panel.env` (`0640`) erzeugt `install-panel.sh` mit `umask 077` in derselben Subshell wie die Dateiumleitung (kein lesbares Zeitfenster vor `chmod`, temporäre Datei wird bei Fehlern gelöscht); das Agent-Tarball wird beim Import über ein separates temporäres Import-Verzeichnis bereitgestellt, sodass `$work` auf `0700 root:root` bleibt.
 
 | Option | Wirkung |
 |---|---|
@@ -262,9 +263,10 @@ sudo useradd --system --gid zenitdeck --home-dir /var/lib/zenitdeck --no-create-
   --shell "$(command -v nologin)" zenitdeck
 
 # 3. Konfiguration, Master-Key, Releases-Verzeichnis (bestehende Dateien bleiben unverändert)
-read -rs DBURL && sudo env ZENITDECK_DATABASE_URL="$DBURL" zenitdeck-panel --config /etc/zenitdeck/panel.json \
+read -rs ZENITDECK_DATABASE_URL && export ZENITDECK_DATABASE_URL
+sudo --preserve-env=ZENITDECK_DATABASE_URL zenitdeck-panel --config /etc/zenitdeck/panel.json \
   init --public-url https://deck.example.org --behind-proxy --group zenitdeck --user zenitdeck
-unset DBURL
+unset ZENITDECK_DATABASE_URL
 
 # 4. Units und Hilfsprogramme aus dem Deploy-Bundle (zenitdeck-panel-deploy-<version>.tar.gz)
 sudo install -m 0644 systemd/zenitdeck-panel.service systemd/zenitdeck-panel-backup.service \
@@ -323,7 +325,7 @@ Ein Node-Agent auf der Panel-VM legt seinen privaten Schlüssel in `/var/lib/zen
 StateDirectory=
 StateDirectory=zenitdeck-panel/releases
 ReadWritePaths=
-ReadWritePaths=/var/lib/zenitdeck-panel
+ReadWritePaths=/var/lib/zenitdeck-panel/releases
 ```
 
 ## 5. TLS
@@ -386,7 +388,7 @@ Port 8443 bleibt direkt am Panel. Soll auch er über den Proxy-Host laufen, nur 
 
 `init --tls-cert … --tls-key …` bzw. `http.tls_cert_file`/`http.tls_key_file`. Das Panel lädt erneuerte Dateien ohne Neustart (`http.tls_reload_interval`, Standard 1 min). Mit certbot:
 
-Der private Schlüssel von certbot (`/etc/letsencrypt/live/…/privkey.pem`, `root:root 0600`) ist für den Dienstbenutzer nicht lesbar. Deshalb eine Kopie unter `/etc/zenitdeck/tls` ablegen, die ein Deploy-Hook bei jeder Erneuerung aktualisiert. Die Gruppe `zenitdeck` vorher anlegen; `install-panel.sh` verwendet eine vorhandene Gruppe:
+Der private Schlüssel von certbot (`/etc/letsencrypt/live/…/privkey.pem`, `root:root 0600`) ist für den Dienstbenutzer nicht lesbar. Deshalb eine Kopie unter `/etc/zenitdeck/tls` ablegen, die ein Deploy-Hook bei jeder Erneuerung aktualisiert. Die Gruppe `zenitdeck` vorher anlegen; `install-panel.sh` verwendet eine vorhandene Gruppe. (`zenitdeck-panel check` prüft `http.tls_key_file` bewusst per `os.Stat`, folgt also Symlinks wie unter `/etc/letsencrypt/live/` und bewertet die Rechte der Zieldatei.)
 
 ```bash
 sudo certbot certonly --standalone -d deck.example.org     # Port 80 muss erreichbar sein
@@ -432,7 +434,7 @@ sudo zenitdeck-panelctl check            # VM
 docker compose exec panel zenitdeck-panel check
 ```
 
-Geprüft werden: Rechte von `panel.json`, `panel.env` und Master-Key, gültiger Master-Key, TLS-Modus, Zertifikat (Name, Ablauf < 14 Tage), Agent-Releases (`install.sh` lieferbar), PostgreSQL-Version, TimescaleDB-Erweiterung, Schema-Version gegenüber dem Binary. Der Befehl schreibt nichts. Exit-Code 1 bei Fehlern; Warnungen (`warn`) brechen nicht ab. `--skip-db` lässt die Datenbank aus.
+Geprüft werden: Rechte von `panel.json`, `panel.env`, `migrate.env` und Master-Key (mit `O_NOFOLLOW|O_NONBLOCK`, Symlinks und Nicht-reguläre Dateien wie FIFOs werden abgelehnt; Ausnahme ist `http.tls_key_file`, das für certbot per `os.Stat` auf das Ziel geprüft wird), gültiger Master-Key, TLS-Modus, Zertifikat (Name, Ablauf < 14 Tage), Agent-Releases (`install.sh` lieferbar), PostgreSQL-Version, TimescaleDB-Erweiterung, Schema-Version gegenüber dem Binary. Diagnose- und Fehlermeldungen von `panel/internal/setup` schwärzen erkannte Zugangsdaten (`scrub.go`). Der Befehl schreibt nichts. Exit-Code 1 bei Fehlern; Warnungen (`warn`) brechen nicht ab. `--skip-db` lässt die Datenbank aus.
 
 `zenitdeck-panel healthcheck` fragt `GET /healthz` des lokalen Listeners ab (200 = Datenbank erreichbar) und dient als Container-Healthcheck.
 
@@ -482,7 +484,7 @@ sudo docker compose exec panel zenitdeck-panel check
 sudo docker compose exec panel zenitdeck-panel admin create --username alice --role admin
 ```
 
-`setup.sh` legt einmalig an (bestehende Dateien bleiben): `secrets/master_key` (UID 65532, `0400`), `secrets/db_password` (Eigentümer `zenitdeck`, UID 70, `0400`), `secrets/db_app_password` (Laufzeitrolle `zenitdeck_app`, UID 70, `0400`), `initdb/10-zenitdeck-app-role.sh` (legt `zenitdeck_app` beim ersten Start des leeren Datenbank-Volumes an), `panel.env` (`ZENITDECK_DATABASE_URL` mit `zenitdeck_app` und `ZENITDECK_MIGRATION_DATABASE_URL` mit `zenitdeck`, `0600`; das Panel migriert beim Start als Eigentümer und läuft mit reinen DML-Rechten, Abschnitt 3.3), `panel.json` (UID 65532, `0640`) und `.env` (Image-Version, veröffentlichte Ports). Das Image sollte per Digest festgelegt werden: `setup.sh --version v1.4.2 --image ghcr.io/…/zenitdeck-panel@sha256:…` (Inhalt von `zenitdeck-panel-image.txt`) schreibt `ZENITDECK_IMAGE` und `ZENITDECK_VERSION=v1.4.2@sha256:…`; `install-panel.sh --compose` tut das automatisch. Ein erneuter Aufruf mit `--version` ändert nur diese Zeilen in `.env`. Bestehende Setups von vor der Rollentrennung behalten ihr `panel.env` mit einer Rolle; `setup.sh` legt für sie nur `secrets/db_app_password` an, das `compose.yaml` erwartet (deshalb vor `docker compose up` nach einem Update immer `setup.sh` ausführen). Umstellen wie in Abschnitt 3.3 beschrieben (Rolle per `docker compose exec db psql -U zenitdeck`).
+`setup.sh` legt einmalig an (bestehende Dateien bleiben): `secrets/master_key` (UID 65532, `0400`), `secrets/db_password` (Eigentümer `zenitdeck`, UID 70, `0400`), `secrets/db_app_password` (Laufzeitrolle `zenitdeck_app`, UID 70, `0400`), `initdb/10-zenitdeck-app-role.sh` (legt `zenitdeck_app` beim ersten Start des leeren Datenbank-Volumes an), `panel.env` (`ZENITDECK_DATABASE_URL` mit `zenitdeck_app`, `0600`), `migrate.env` (`ZENITDECK_MIGRATION_DATABASE_URL` mit `zenitdeck`, `0600`), `panel.json` (UID 65532, `0640`) und `.env` (Image-Version, veröffentlichte Ports). In `compose.yaml` läuft vor `panel` ein eigener Einmal-Dienst `migrate` (`restart: "no"`, Befehl `migrate`), der `panel.env` und `migrate.env` erhält, Migrationen und TimescaleDB-Richtlinien anwendet und der Laufzeitrolle reine DML-Rechte gibt (Abschnitt 3.3). `panel` wartet auf `migrate` (`condition: service_completed_successfully`) und erhält **nur** `panel.env` – `ZENITDECK_MIGRATION_DATABASE_URL` gelangt nie in den laufenden Panel-Container. Das Image sollte per Digest festgelegt werden: `setup.sh --version v1.4.2 --image ghcr.io/…/zenitdeck-panel@sha256:…` (Inhalt von `zenitdeck-panel-image.txt`) schreibt `ZENITDECK_IMAGE` und `ZENITDECK_VERSION=v1.4.2@sha256:…`; `install-panel.sh --compose` tut das automatisch. Ein erneuter Aufruf mit `--version` ändert nur diese Zeilen in `.env`. Bestehende Setups von vor der Trennung in `migrate.env` verschiebt `setup.sh` `ZENITDECK_MIGRATION_DATABASE_URL` automatisch aus `panel.env` nach `migrate.env` (und legt für Ein-Rollen-Setups eine leere `migrate.env` sowie `secrets/db_app_password` an, weshalb vor `docker compose up` nach einem Update immer `setup.sh` ausgeführt werden sollte). Umstellen von einer auf zwei Rollen wie in Abschnitt 3.3 beschrieben (Rolle per `docker compose exec db psql -U zenitdeck`).
 
 TLS: `--behind-proxy` veröffentlicht 8080 nur auf `127.0.0.1` und vertraut dem Compose-Netz `ZENITDECK_EDGE_SUBNET` als Proxy; der Proxy läuft auf dem Host (Abschnitt 5.1). `--tls` erwartet `tls/fullchain.pem` und `tls/privkey.pem` (lesbar für UID 65532). Ohne beides gilt Abschnitt 5.3.
 
@@ -514,6 +516,18 @@ helm install zenitdeck deploy/helm/zenitdeck -n zenitdeck \
 ```
 
 - Der Master-Key wird standardmäßig als Datei eingehängt (`existingSecret.masterKeyAsFile: true`, `ZENITDECK_MASTER_KEY_FILE`), nicht als Umgebungsvariable.
+- **Getrennte Migrationsrolle (Abschnitt 3.3):** Mit `migrations.enabled=true` führt ein Init-Container `migrate` (`zenitdeck-panel migrate`) Migrationen, TimescaleDB-Richtlinien und DML-Rechte-Grants vor dem Start von `panel` aus (Ressourcen über `migrations.resources`, Standard: Requests `50m`/`128Mi`, Limit `512Mi`). `ZENITDECK_MIGRATION_DATABASE_URL` wird ausschließlich dem Init-Container übergeben – **nie** dem laufenden `panel`-Container. Dafür gibt es zwei Optionen:
+  - **Eigenes Secret (empfohlen):** `migrationExistingSecret.name` (Schlüssel `migrationExistingSecret.databaseUrlKey`, Standard `migration-database-url`). Der `panel`-Container teilt damit gar kein Secret-Objekt mit der Eigentümerrolle. Hat Vorrang vor `existingSecret.migrationDatabaseUrlKey`.
+  - **Schlüssel im bestehenden Secret:** `existingSecret.migrationDatabaseUrlKey` (z. B. `migration-database-url` in `existingSecret.name`).
+  Beispiel mit eigenem Secret:
+  ```bash
+  read -rs MIGURL
+  kubectl -n zenitdeck create secret generic zenitdeck-panel-migrate \
+    --from-literal=migration-database-url="$MIGURL"
+  unset MIGURL
+  # bei helm install/upgrade zusätzlich:
+  # --set migrations.enabled=true --set migrationExistingSecret.name=zenitdeck-panel-migrate
+  ```
 - `persistence.enabled=true` wird für den Betrieb empfohlen: Ohne PersistentVolume liegt `releases_dir` in einem `emptyDir` und ist nach jedem Pod-Neustart leer (`install.sh` antwortet dann mit 503, bis wieder importiert wurde).
 - Agent-Release: Mit `releases.import.enabled` übernimmt der Init-Container `import-releases` bei jedem Start das signierte Release (`releases.import.version` oder eine eigene https-URL in `releases.import.url`; der Pod braucht dafür Ausgang zu GitHub bzw. zum Spiegel). Unveränderte Versionen werden übersprungen. Ohne den Init-Container von Hand:
   ```bash
@@ -570,7 +584,7 @@ Agents verbinden sich danach von selbst wieder: CA und Signierschlüssel liegen 
 ```bash
 cd /opt/zenitdeck
 docker compose exec -T db pg_dump -U zenitdeck -d zenitdeck -Fc > zenitdeck-$(date -u +%Y%m%dT%H%M%SZ).dump
-tar -czf zenitdeck-config.tar.gz panel.json panel.env .env tls      # secrets/master_key getrennt sichern!
+tar -czf zenitdeck-config.tar.gz panel.json panel.env migrate.env .env tls   # secrets/master_key getrennt sichern!
 ```
 
 Wiederherstellung in eine leere Datenbank (der Compose-Datenbankbenutzer ist Superuser):
@@ -578,10 +592,15 @@ Wiederherstellung in eine leere Datenbank (der Compose-Datenbankbenutzer ist Sup
 ```bash
 docker compose stop panel
 docker compose exec -T db psql -U zenitdeck -d postgres -c 'DROP DATABASE zenitdeck' -c 'CREATE DATABASE zenitdeck'
+docker compose exec -T db psql -U zenitdeck -d zenitdeck -c 'CREATE EXTENSION timescaledb'   # gleiche Version wie beim Dump
+# Bei Rollentrennung (Standard bei Neuinstallationen, Abschnitt 3.3):
+docker compose exec -T db psql -U zenitdeck -d postgres \
+  -c 'REVOKE ALL ON DATABASE zenitdeck FROM PUBLIC' \
+  -c 'GRANT CONNECT ON DATABASE zenitdeck TO zenitdeck_app'
 docker compose exec -T db psql -U zenitdeck -d zenitdeck -c 'SELECT timescaledb_pre_restore()'
 docker compose exec -T db pg_restore -U zenitdeck -d zenitdeck --exit-on-error < zenitdeck-….dump
 docker compose exec -T db psql -U zenitdeck -d zenitdeck -c 'SELECT timescaledb_post_restore()'
-docker compose start panel && docker compose exec panel zenitdeck-panel audit verify
+docker compose run --rm migrate && docker compose start panel && docker compose exec panel zenitdeck-panel audit verify
 ```
 
 ### 10.5 Helm
@@ -611,8 +630,8 @@ Helm: Backup, dann `helm upgrade zenitdeck deploy/helm/zenitdeck -n zenitdeck --
 2. Letztes Backup erstellen und den Master-Key aufbewahren, falls die Daten noch gebraucht werden könnten.
 3. Entfernen:
    - VM: `sudo zenitdeck-panel-uninstall` entfernt Dienst, Units, Binaries und `zenitdeck-panel-install` und behält Konfiguration, Master-Key, Releases, Backups, Benutzer und das Deinstallationsprogramm selbst. `sudo zenitdeck-panel-uninstall --purge --yes` (auch direkt im Anschluss) löscht zusätzlich `/etc/zenitdeck` **einschließlich des Master-Keys**, `releases_dir`, `/var/backups/zenitdeck`, den Benutzer und sich selbst. Die Datenbank wird nie gelöscht; danach als Superuser `DROP DATABASE zenitdeck; DROP ROLE zenitdeck;`. Mit `--with-local-db` installierte Pakete (PostgreSQL, TimescaleDB, Caddy) und die Paketquellen `/etc/apt/sources.list.d/zenitdeck-*.list` bzw. `/etc/yum.repos.d/zenitdeck-*.repo` bleiben ebenfalls; bei Bedarf mit dem Paketmanager entfernen.
-   - Docker Compose: `docker compose down` (Volumes bleiben), `docker compose down -v` löscht Datenbank und Releases unwiderruflich; danach `secrets/` und `panel.env` löschen.
-   - Helm: `helm uninstall zenitdeck -n zenitdeck`. PersistentVolumeClaim und das Secret `zenitdeck-panel` bleiben bestehen und werden bei Bedarf von Hand gelöscht (`kubectl -n zenitdeck delete pvc,secret …`).
+   - Docker Compose: `docker compose down` (Volumes bleiben), `docker compose down -v` löscht Datenbank und Releases unwiderruflich; danach `secrets/`, `panel.env` und `migrate.env` löschen.
+   - Helm: `helm uninstall zenitdeck -n zenitdeck`. PersistentVolumeClaim und die Secrets (`zenitdeck-panel` sowie ggf. das separate Secret aus `migrationExistingSecret.name`) bleiben bestehen und werden bei Bedarf von Hand gelöscht (`kubectl -n zenitdeck delete pvc,secret …`).
 
 ## 13. zenitdeck-CLI
 

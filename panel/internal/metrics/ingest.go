@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"container/list"
 	"context"
 	"fmt"
 	"log/slog"
@@ -15,8 +16,18 @@ import (
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/logthrottle"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
+)
+
+const (
+	// DefaultMaxTrackedServers bounds Ingester's per-server state map (budgets
+	// and reject-log throttles) even if Forget is missed.
+	DefaultMaxTrackedServers = 10000
+	serverStateIdleTTL       = 30 * time.Minute
+	serverStateGCEvery       = 10 * time.Minute
+	maxRejectedLogErrLen     = 512
 )
 
 // TxBeginner is satisfied by *pgxpool.Pool and pgx.Tx.
@@ -24,44 +35,111 @@ type TxBeginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
+type serverState struct {
+	id        uuid.UUID
+	limiter   *rate.Limiter
+	rejectLog *logthrottle.Window
+	seen      time.Time
+}
+
 // Ingester validates and stores MetricsBatch messages of agents and publishes
 // the newest sample to the hub.
 type Ingester struct {
-	db  TxBeginner
-	hub *Hub
-	cfg Config
-	log *slog.Logger
-	now func() time.Time
+	db         TxBeginner
+	hub        *Hub
+	cfg        Config
+	log        *slog.Logger
+	now        func() time.Time
+	maxServers int
 
-	mu      sync.Mutex
-	budgets map[uuid.UUID]*rate.Limiter
-	// rejectLogs throttles the "metrics samples rejected" record per server.
-	rejectLogs map[uuid.UUID]*logthrottle.Window
+	mu         sync.Mutex
+	servers    map[uuid.UUID]*list.Element // value: *serverState
+	serversLRU *list.List                  // front: most recently seen
+	lastGC     time.Time
 }
 
 // NewIngester returns an ingester. hub may be nil.
 func NewIngester(db TxBeginner, hub *Hub, cfg Config, log *slog.Logger) *Ingester {
-	return &Ingester{db: db, hub: hub, cfg: cfg, log: log, now: time.Now,
-		budgets: map[uuid.UUID]*rate.Limiter{}, rejectLogs: map[uuid.UUID]*logthrottle.Window{}}
+	return &Ingester{
+		db:         db,
+		hub:        hub,
+		cfg:        cfg,
+		log:        log,
+		now:        time.Now,
+		maxServers: DefaultMaxTrackedServers,
+		servers:    map[uuid.UUID]*list.Element{},
+		serversLRU: list.New(),
+	}
+}
+
+func (in *Ingester) serverStateLocked(serverID uuid.UUID, now time.Time) *serverState {
+	if in.lastGC.IsZero() {
+		in.lastGC = now
+	} else if now.Before(in.lastGC) {
+		in.lastGC = now
+	} else if now.Sub(in.lastGC) > serverStateGCEvery {
+		in.gcServersLocked(now)
+	}
+	if el, ok := in.servers[serverID]; ok {
+		in.serversLRU.MoveToFront(el)
+		st := el.Value.(*serverState)
+		st.seen = now
+		return st
+	}
+	limit := max(in.maxServers, 1)
+	for len(in.servers) >= limit {
+		back := in.serversLRU.Back()
+		if back == nil {
+			break
+		}
+		in.removeServerLocked(back)
+	}
+	st := &serverState{id: serverID, seen: now}
+	el := in.serversLRU.PushFront(st)
+	in.servers[serverID] = el
+	return st
+}
+
+// gcServersLocked removes idle entries whose ingest budget has refilled and
+// whose reject-log window has elapsed, so GC cannot grant fresh quota early.
+func (in *Ingester) gcServersLocked(now time.Time) {
+	idleTTL := max(serverStateIdleTTL, in.cfg.RejectedLogInterval.Duration)
+	for el := in.serversLRU.Back(); el != nil; {
+		st := el.Value.(*serverState)
+		if now.Sub(st.seen) <= idleTTL {
+			break
+		}
+		prev := el.Prev()
+		if st.limiter == nil || st.limiter.TokensAt(now) >= float64(in.cfg.IngestBurstRows) {
+			in.removeServerLocked(el)
+		}
+		el = prev
+	}
+	in.lastGC = now
+}
+
+func (in *Ingester) removeServerLocked(el *list.Element) {
+	in.serversLRU.Remove(el)
+	delete(in.servers, el.Value.(*serverState).id)
 }
 
 // allowRows takes n rows from the server's ingest budget.
 func (in *Ingester) allowRows(serverID uuid.UUID, n int, now time.Time) bool {
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	l := in.budgets[serverID]
-	if l == nil {
-		l = rate.NewLimiter(rate.Limit(float64(in.cfg.IngestRowsPerMinute)/60), in.cfg.IngestBurstRows)
-		in.budgets[serverID] = l
+	st := in.serverStateLocked(serverID, now)
+	if st.limiter == nil {
+		st.limiter = rate.NewLimiter(rate.Limit(float64(in.cfg.IngestRowsPerMinute)/60), in.cfg.IngestBurstRows)
 	}
-	return l.AllowN(now, n)
+	return st.limiter.AllowN(now, n)
 }
 
-// Forget drops the ingest budget of a deleted server.
+// Forget drops the ingest budget and reject-log window of a deleted server.
 func (in *Ingester) Forget(serverID uuid.UUID) {
 	in.mu.Lock()
-	delete(in.budgets, serverID)
-	delete(in.rejectLogs, serverID)
+	if el, ok := in.servers[serverID]; ok {
+		in.removeServerLocked(el)
+	}
 	in.mu.Unlock()
 }
 
@@ -76,18 +154,22 @@ func (in *Ingester) logRejected(serverID uuid.UUID, res Result, now time.Time) {
 		return
 	}
 	in.mu.Lock()
-	w := in.rejectLogs[serverID]
-	if w == nil {
-		w = logthrottle.New(in.cfg.RejectedLogInterval.Duration, 1)
-		in.rejectLogs[serverID] = w
+	st := in.serverStateLocked(serverID, now)
+	if st.rejectLog == nil {
+		st.rejectLog = logthrottle.New(in.cfg.RejectedLogInterval.Duration, 1)
 	}
+	w := st.rejectLog
 	in.mu.Unlock()
 	ok, suppressed, suppressedRejected := w.Allow(now, int64(res.Rejected))
 	if !ok {
 		return
 	}
+	firstErr := ""
+	if res.FirstError != nil {
+		firstErr = textutil.Clean(res.FirstError.Error(), maxRejectedLogErrLen)
+	}
 	in.log.Warn("metrics samples rejected", "server_id", serverID, "rejected", res.Rejected, "accepted", res.Accepted,
-		"first_error", res.FirstError, "suppressed_batches", suppressed, "rejected_total", suppressedRejected+int64(res.Rejected))
+		"first_error", firstErr, "suppressed_batches", suppressed, "rejected_total", suppressedRejected+int64(res.Rejected))
 }
 
 // Result summarizes an ingested batch.
@@ -166,13 +248,14 @@ func (in *Ingester) Ingest(ctx context.Context, serverID uuid.UUID, batch *agent
 	}
 
 	p := buildParams(serverID, valid)
+	var inserted int64
 	err := pgx.BeginFunc(ctx, in.db, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
 		n, err := q.InsertServerMetrics(ctx, p.metrics)
 		if err != nil {
 			return fmt.Errorf("insert server metrics: %w", err)
 		}
-		res.Inserted = n
+		inserted = n
 		if len(p.disks.Times) > 0 {
 			if _, err := q.InsertServerDiskMetrics(ctx, p.disks); err != nil {
 				return fmt.Errorf("insert disk metrics: %w", err)
@@ -188,6 +271,7 @@ func (in *Ingester) Ingest(ctx context.Context, serverID uuid.UUID, batch *agent
 	if err != nil {
 		return res, err
 	}
+	res.Inserted = inserted
 
 	if in.hub != nil {
 		newest := valid[0]

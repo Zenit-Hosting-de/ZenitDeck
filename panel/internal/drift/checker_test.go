@@ -3,11 +3,14 @@ package drift
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -238,5 +241,181 @@ func TestReconcileItem(t *testing.T) {
 				t.Fatalf("report in_sync = %v", r.InSync)
 			}
 		})
+	}
+}
+
+type dirtyKind struct{}
+
+func (dirtyKind) Name() string        { return "dirty" }
+func (dirtyKind) Description() string { return "test dirty kind" }
+func (dirtyKind) Schema() []byte      { return []byte(`{}`) }
+func (dirtyKind) Validate(spec json.RawMessage, _ Limits) (json.RawMessage, error) {
+	return spec, nil
+}
+func (dirtyKind) ObserveAction(json.RawMessage) (Action, func(*agentv1.ActionResult) (json.RawMessage, error), error) {
+	act := Action{Summary: "observe", Set: func(*agentv1.ActionEnvelope) {}}
+	dec := func(*agentv1.ActionResult) (json.RawMessage, error) {
+		return json.RawMessage(`{"k\u0000":"v\u0000","esc":"\\u0000"}`), nil
+	}
+	return act, dec, nil
+}
+func (dirtyKind) Compare(json.RawMessage, json.RawMessage) ([]Diff, error) {
+	return []Diff{{
+		Path:     "p\x00\xff" + strings.Repeat("a", maxDiffPathLen) + "é",
+		Expected: "e\x00\xff" + strings.Repeat("b", maxDiffValueLen) + "é",
+		Actual:   "c\x00\xff" + strings.Repeat("c", maxDiffValueLen) + "é",
+	}}, nil
+}
+func (dirtyKind) ReconcileAction(json.RawMessage, json.RawMessage, Limits) (Action, error) {
+	return Action{
+		Summary: "sum\x00\xff" + strings.Repeat("é", maxSummaryLen),
+		Set:     func(*agentv1.ActionEnvelope) {},
+	}, nil
+}
+
+type staticAgent struct {
+	err error
+	res *agentv1.ActionResult
+	fn  func(context.Context, gateway.Request) (*agentv1.ActionResult, error)
+}
+
+func (a *staticAgent) IsConnected(uuid.UUID) bool { return true }
+func (a *staticAgent) Execute(ctx context.Context, r gateway.Request) (*agentv1.ActionResult, error) {
+	if a.fn != nil {
+		return a.fn(ctx, r)
+	}
+	if a.err != nil {
+		return nil, a.err
+	}
+	return a.res, nil
+}
+
+func TestCheckerSanitizationAndCancellation(t *testing.T) {
+	// cleanMsg strips NUL/control/invalid UTF-8 and truncates on a rune boundary.
+	msg := cleanMsg("a\x00\x07\xff"+strings.Repeat("b", 8)+"é", 10)
+	if !utf8.ValidString(msg) || strings.ContainsRune(msg, 0) || msg != "a"+strings.Repeat("b", 8) {
+		t.Fatalf("cleanMsg = %q (len %d)", msg, len(msg))
+	}
+
+	// cleanJSON strips real \u0000 escapes, keeps literal \\u0000 text, handles empty/invalid/trailing data.
+	got := string(cleanJSON(json.RawMessage(`{"k\u0000":"v\u0000","esc":"\\u0000"}`)))
+	if strings.Contains(got, `\u0000`) && !strings.Contains(got, `\\u0000`) {
+		t.Fatalf("cleanJSON kept NUL escape: %s", got)
+	}
+	if !strings.Contains(got, `"k":"v"`) || !strings.Contains(got, `"esc":"\\u0000"`) {
+		t.Fatalf("cleanJSON = %s", got)
+	}
+	for _, raw := range []json.RawMessage{nil, json.RawMessage(``), json.RawMessage("{\x00}"), json.RawMessage(`{"a":"b\u0000"} garbage`)} {
+		if s := string(cleanJSON(raw)); s != `{}` {
+			t.Fatalf("cleanJSON(%q) = %s, want {}", raw, s)
+		}
+	}
+
+	// joinCleanBounded stops cleanly on limit and skips NUL-only entries.
+	many := make([]string, 1000)
+	for i := range many {
+		many[i] = "pkg12345"
+	}
+	many[0] = "\x00\xff"
+	if j := joinCleanBounded(many, " ", 50); len(j) > 50 || !utf8.ValidString(j) || strings.ContainsRune(j, 0) || !strings.HasPrefix(j, "pkg12345") {
+		t.Fatalf("joinCleanBounded = %q (len %d)", j, len(j))
+	}
+
+	// ValidateSpec cleans unknown kind error.
+	c := newChecker(t, &fakeStore{reports: map[[2]uuid.UUID]sqlc.UpsertDriftReportParams{}}, &staticAgent{})
+	if _, err := c.ValidateSpec(strings.Repeat("k", 31)+"é\x00\xff", json.RawMessage(`{}`)); err == nil || !utf8.ValidString(err.Error()) || strings.ContainsRune(err.Error(), 0) {
+		t.Fatalf("ValidateSpec err = %v", err)
+	}
+
+	// Checker.Check sanitizes log lines and stored report errors.
+	cluster, srv := uuid.New(), uuid.New()
+	item := sqlc.ClusterConfigItem{ID: uuid.New(), ClusterID: cluster, Name: "it\x00em\xff", Kind: "sysctl", Version: 1,
+		Spec: json.RawMessage(`{"values":{"net.ipv4.ip_forward":"1"}}`)}
+	st := &fakeStore{
+		items:   []sqlc.ClusterConfigItem{item},
+		members: []sqlc.ListClusterMembersRow{{ServerID: srv, ServerName: "srv\x00\xff"}},
+		reports: map[[2]uuid.UUID]sqlc.UpsertDriftReportParams{},
+	}
+	ag := &staticAgent{res: &agentv1.ActionResult{Status: agentv1.ResultStatus_RESULT_STATUS_ERROR, Error: strings.Repeat("e", 992) + "é\x00\xff"}}
+	c = newChecker(t, st, ag)
+	out := &nopOut{}
+	if _, err := c.Check(context.Background(), CheckPayload{ClusterID: cluster}, "alice", "", out); err != nil {
+		t.Fatal(err)
+	}
+	rep := st.reports[[2]uuid.UUID{item.ID, srv}]
+	if !utf8.ValidString(rep.Error) || strings.ContainsRune(rep.Error, 0) || rep.Error != "agent: "+strings.Repeat("e", 992) {
+		t.Fatalf("report error = %q (len %d)", rep.Error, len(rep.Error))
+	}
+	if len(out.logs) != 1 || !utf8.ValidString(out.logs[0]) || strings.ContainsRune(out.logs[0], 0) {
+		t.Fatalf("logs = %q", out.logs)
+	}
+
+	// ReconcileItem with custom dirty kind sanitizes Name, Kind, Summary, Before, After, Observed, and Error.
+	reg := DefaultRegistry()
+	if err := reg.Register(dirtyKind{}); err != nil {
+		t.Fatal(err)
+	}
+	st2 := &fakeStore{reports: map[[2]uuid.UUID]sqlc.UpsertDriftReportParams{}}
+	c2, err := NewChecker(st2, &staticAgent{res: &agentv1.ActionResult{Status: agentv1.ResultStatus_RESULT_STATUS_OK}}, reg, DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dItem := Item{ID: uuid.New(), Name: "n\x00\xff" + strings.Repeat("n", 300), Kind: "dirty", Version: 1, Spec: json.RawMessage(`{}`)}
+	rres, rerr := c2.ReconcileItem(context.Background(), cluster, srv, dItem, "alice", "")
+	if rerr == nil {
+		t.Fatal("expected still drifted error")
+	}
+	for label, s := range map[string]string{"Name": rres.Name, "Kind": rres.Kind, "Summary": rres.Summary, "Error": rres.Error} {
+		if !utf8.ValidString(s) || strings.ContainsRune(s, 0) {
+			t.Fatalf("ReconcileResult.%s not clean: %q", label, s)
+		}
+	}
+	if len(rres.Summary) > maxSummaryLen || len(rres.Error) > maxMsgLen || len(rres.Name) > 256 {
+		t.Fatalf("ReconcileResult bounds exceeded: name=%d summary=%d err=%d", len(rres.Name), len(rres.Summary), len(rres.Error))
+	}
+	if len(rres.Before) != 1 || !utf8.ValidString(rres.Before[0].Path) || strings.ContainsRune(rres.Before[0].Expected, 0) || len(rres.Before[0].Expected) > maxDiffValueLen {
+		t.Fatalf("Before diff not clean/bounded: %+v", rres.Before)
+	}
+	stored := st2.reports[[2]uuid.UUID{dItem.ID, srv}]
+	if strings.Contains(string(stored.Observed), `"k\u0000"`) || strings.Contains(string(stored.Diff), `\u0000`) {
+		t.Fatalf("stored report contains NUL escape: obs=%s diff=%s", stored.Observed, stored.Diff)
+	}
+
+	// Concurrent Check cancellation finishes cleanly and does not store canceled observations.
+	ctx, cancel := context.WithCancel(context.Background())
+	members := make([]sqlc.ListClusterMembersRow, 16)
+	for i := range members {
+		members[i] = sqlc.ListClusterMembersRow{ServerID: uuid.New(), ServerName: "s"}
+	}
+	st3 := &fakeStore{items: []sqlc.ClusterConfigItem{item}, members: members, reports: map[[2]uuid.UUID]sqlc.UpsertDriftReportParams{}}
+	started := make(chan struct{}, 16)
+	ag3 := &staticAgent{fn: func(ctx context.Context, _ gateway.Request) (*agentv1.ActionResult, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	cfg := DefaultConfig()
+	cfg.Concurrency = 4
+	c3, err := NewChecker(st3, ag3, DefaultRegistry(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c3.Check(ctx, CheckPayload{ClusterID: cluster}, "alice", "", &nopOut{})
+		done <- err
+	}()
+	<-started
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Check err = %v, want Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Check did not return promptly after cancellation")
+	}
+	if len(st3.reports) != 0 {
+		t.Fatalf("expected 0 stored reports after cancel, got %d", len(st3.reports))
 	}
 }

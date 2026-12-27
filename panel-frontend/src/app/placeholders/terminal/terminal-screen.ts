@@ -16,6 +16,8 @@
 
 const ESC = 0x1b;
 const BEL = 0x07;
+const MAX_CSI_PARAM = 4096;
+const MAX_COL = 4096;
 
 type ParseState = 'ground' | 'esc' | 'escCharset' | 'csi' | 'osc' | 'oscEsc';
 
@@ -67,12 +69,13 @@ export class TerminalScreen {
   /** Splits the buffer around the cursor for rendering. */
   snapshot(): ScreenSnapshot {
     const current = this.lines[this.lines.length - 1];
-    const padded = current.length < this.col ? current.padEnd(this.col, ' ') : current;
+    const col = Math.min(this.col, Math.max(current.length, MAX_COL));
+    const padded = current.length < col ? current.padEnd(col, ' ') : current;
     return {
       before: this.lines.slice(0, -1),
-      lineStart: padded.slice(0, this.col),
-      cursorChar: padded.charAt(this.col) || ' ',
-      lineEnd: padded.slice(this.col + 1),
+      lineStart: padded.slice(0, col),
+      cursorChar: padded.charAt(col) || ' ',
+      lineEnd: padded.slice(col + 1),
     };
   }
 
@@ -143,7 +146,7 @@ export class TerminalScreen {
         this.col = Math.max(0, this.col - 1);
         return;
       case '\t':
-        this.col = (Math.floor(this.col / 8) + 1) * 8;
+        this.col = Math.min(MAX_COL, (Math.floor(this.col / 8) + 1) * 8);
         return;
     }
     if (code < 0x20 || code === 0x7f || (code >= 0x80 && code < 0xa0)) {
@@ -154,17 +157,20 @@ export class TerminalScreen {
 
   private put(ch: string): void {
     const last = this.lines.length - 1;
-    const line = this.lines[last].padEnd(this.col, ' ');
-    this.lines[last] = line.slice(0, this.col) + ch + line.slice(this.col + 1);
-    this.col++;
+    const current = this.lines[last];
+    const col = Math.min(this.col, Math.max(current.length, MAX_COL));
+    const line = current.length < col ? current.padEnd(col, ' ') : current;
+    this.lines[last] = line.slice(0, col) + ch + line.slice(col + 1);
+    this.col = col + 1;
   }
 
   private csi(final: string, params: string): void {
-    const isPrivate = params.startsWith('?') || params.startsWith('>') || params.startsWith('=');
-    if (isPrivate) {
-      return;
+    if (!/^[0-9;]*$/.test(params)) {
+      return; // private modes and malformed parameters are dropped
     }
-    const nums = params.split(';').map((p) => (p === '' ? NaN : Number(p)));
+    const nums = params
+      .split(';')
+      .map((p) => (p === '' ? NaN : Math.min(MAX_CSI_PARAM, Math.floor(Number(p)))));
     const n = (fallback: number) => (Number.isFinite(nums[0]) && nums[0] > 0 ? nums[0] : fallback);
     const last = this.lines.length - 1;
     const line = this.lines[last];
@@ -182,13 +188,13 @@ export class TerminalScreen {
         return;
       }
       case 'C':
-        this.col += n(1);
+        this.col = Math.min(MAX_COL, this.col + n(1));
         return;
       case 'D':
         this.col = Math.max(0, this.col - n(1));
         return;
       case 'G':
-        this.col = n(1) - 1;
+        this.col = Math.min(MAX_COL, Math.max(0, n(1) - 1));
         return;
       case 'P': {
         const count = n(1);

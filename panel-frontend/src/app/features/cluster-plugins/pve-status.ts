@@ -1,4 +1,4 @@
-import { Component, computed, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   ZBadge,
@@ -21,6 +21,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-pve-plugin-status',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, ZBadge, ZEmptyState, ZMetric, ZMetrics, ZNum, ZPanel, ZPanelActions, ZTable, ZTableContainer],
   template: `
     @if (pve(); as p) {

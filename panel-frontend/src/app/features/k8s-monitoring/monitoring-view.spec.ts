@@ -13,6 +13,7 @@ import {
   pathCommands,
   problemLink,
   rangeOf,
+  severityView,
   summaryMetrics,
   toCertificateRows,
   toProblemRows,
@@ -207,13 +208,14 @@ describe('charts', () => {
 });
 
 describe('toCertificateRows', () => {
-  it('sorts by expiry and colours the days left', () => {
+  it('sorts by expiry and colours the days left at 7 and 30 day boundaries', () => {
     const rows = toCertificateRows(
       testHealth({
         certificates: [
-          { source: 'a', daysLeft: 200 },
-          { source: 'b', daysLeft: 3, isCa: true },
-          { source: 'c', daysLeft: 20 },
+          { source: 'a', daysLeft: 30 },
+          { source: 'b', daysLeft: 6, isCa: true },
+          { source: 'c', daysLeft: 7 },
+          { source: 'd', daysLeft: 29 },
         ],
       }),
       L,
@@ -221,8 +223,28 @@ describe('toCertificateRows', () => {
     expect(rows.map((r) => [r.source, r.daysLeft.badge])).toEqual([
       ['b', 'danger'],
       ['c', 'warning'],
+      ['d', 'warning'],
       ['a', 'success'],
     ]);
     expect(rows[0].isCa).toBe(true);
+    expect(rows[0].notAfter).toBe(T.unbekannt);
+  });
+});
+
+describe('severityView and clamping edge cases', () => {
+  it('maps critical, warning, info, and unknown severities', () => {
+    expect(severityView('critical').badge).toBe('danger');
+    expect(severityView('warning').badge).toBe('warning');
+    expect(severityView('info').badge).toBe('info');
+    expect(severityView('custom')).toEqual({ badge: 'info', text: 'custom' });
+  });
+
+  it('clamps usage percentages to 0..100', () => {
+    const m = summaryMetrics(
+      testHealth({ cpuUsageCores: 20, cpuAllocatableCores: 10, memoryUsageBytes: -1n }),
+      L,
+    );
+    expect(m.find((x) => x.key === 'cpu')?.percent).toBe(100);
+    expect(m.find((x) => x.key === 'memory')?.percent).toBe(0);
   });
 });

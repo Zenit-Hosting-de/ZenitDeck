@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -336,7 +337,9 @@ func TestNetExclude(t *testing.T) {
 		want  bool
 	}{
 		{"lo", true}, {"veth1a2b", true}, {"cni0", true}, {"flannel.1", true}, {"cali123", true},
-		{"docker0", true}, {"eth0", false}, {"ens3", false}, {"bond0", false}, {"wg0", false}, {"lo0", false},
+		{"docker0", true}, {"tap100i0", true}, {"fwbr100i0", true}, {"fwpr100p0", true}, {"fwln100i0", true},
+		{"eth0", false}, {"ens3", false}, {"enp0s3", false}, {"bond0", false}, {"wg0", false}, {"lo0", false},
+		{"vmbr0", false}, {"vlan10", false}, {"etap0", false},
 	}
 	for _, tt := range tests {
 		if got := c.netExcluded(tt.iface); got != tt.want {
@@ -477,5 +480,203 @@ func TestCollectorSampleTimeOffset(t *testing.T) {
 				t.Errorf("rate = %v, want 1000 (local delta of 10 s)", s.GetNet()[0].GetRxBytesPerSec())
 			}
 		})
+	}
+}
+
+func TestCollectorSlowStatfsDoesNotHoldMutex(t *testing.T) {
+	root := newFixtureProc(t)
+	writeFile(t, filepath.Join(root, "self", "mounts"), "/dev/sda1 / ext4 rw 0 0\n")
+	t0 := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	clk := &fakeClock{t: t0}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var blockFirst atomic.Bool
+
+	opts := DefaultOptions()
+	opts.ProcRoot = root
+	opts.Now = clk.Now
+	opts.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	opts.Statfs = func(path string) (FSStat, error) {
+		if path == "/" && blockFirst.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+		return FSStat{TotalBytes: 1000, FreeBytes: 400, InodesTotal: 100, InodesFree: 90}, nil
+	}
+	c, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := c.Collect(); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("prime: %v", err)
+	}
+
+	// Start A at t+10s with eth0 rx=11000 (rate from t0: 1000 B/s) and stall it inside Statfs.
+	writeProc(t, root, read2)
+	clk.Add(10 * time.Second)
+	type result struct {
+		sample *agentv1.MetricSample
+		err    error
+	}
+	resA := make(chan result, 1)
+	go func() {
+		s, err := c.Collect()
+		resA <- result{s, err}
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for slow statfs to start")
+	}
+
+	// Mutex must not be held while Statfs is blocked.
+	if !c.mu.TryLock() {
+		close(release)
+		t.Fatal("collector mutex is held during Statfs")
+	}
+	c.mu.Unlock()
+
+	// Start and complete B at t+20s while A is still blocked in Statfs.
+	read3 := read2
+	read3.netDev = strings.Replace(read2.netDev, "eth0: 11000 ", "eth0: 31000 ", 1)
+	writeProc(t, root, read3)
+	clk.Add(10 * time.Second)
+	resB := make(chan result, 1)
+	go func() {
+		s, err := c.Collect()
+		resB <- result{s, err}
+	}()
+	var b result
+	select {
+	case b = <-resB:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("concurrent Collect stalled behind slow Statfs")
+	}
+	if b.err != nil || b.sample == nil {
+		close(release)
+		t.Fatalf("concurrent Collect = %v, %v", b.sample, b.err)
+	}
+	if got := b.sample.GetNet()[0].GetRxBytesPerSec(); !approx(got, 1500) {
+		t.Errorf("sample B eth0 rx rate = %v, want 1500", got)
+	}
+	if len(b.sample.GetDisks()) != 1 || b.sample.GetDisks()[0].GetMountpoint() != "/" {
+		t.Errorf("sample B disks = %v, want /", b.sample.GetDisks())
+	}
+
+	// Unblock A and verify it completes with its own snapshot delta.
+	close(release)
+	var a result
+	select {
+	case a = <-resA:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for slow Collect to finish")
+	}
+	if a.err != nil || a.sample == nil {
+		t.Fatalf("slow Collect = %v, %v", a.sample, a.err)
+	}
+	if got := a.sample.GetNet()[0].GetRxBytesPerSec(); !approx(got, 1000) {
+		t.Errorf("sample A eth0 rx rate = %v, want 1000", got)
+	}
+
+	// Verify A's late commit did not regress c.prev behind B's newer snapshot.
+	read4 := read2
+	read4.netDev = strings.Replace(read2.netDev, "eth0: 11000 ", "eth0: 41000 ", 1)
+	writeProc(t, root, read4)
+	clk.Add(10 * time.Second)
+	sC, err := c.Collect()
+	if err != nil || sC == nil {
+		t.Fatalf("Collect C = %v, %v", sC, err)
+	}
+	if got := sC.GetNet()[0].GetRxBytesPerSec(); !approx(got, 1000) {
+		t.Errorf("sample C eth0 rx rate = %v, want 1000 (must delta from B, not regressed A)", got)
+	}
+}
+
+func TestCollectorConcurrentCollect(t *testing.T) {
+	root := newFixtureProc(t)
+	writeFile(t, filepath.Join(root, "self", "mounts"), "/dev/sda1 / ext4 rw 0 0\n")
+	opts := DefaultOptions()
+	opts.ProcRoot = root
+	opts.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	opts.Statfs = func(path string) (FSStat, error) {
+		time.Sleep(time.Millisecond)
+		return FSStat{TotalBytes: 1000, FreeBytes: 400, InodesTotal: 100, InodesFree: 90}, nil
+	}
+	c, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Collect(); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("prime: %v", err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 8*5)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 5 {
+				s, err := c.Collect()
+				if err != nil {
+					errs <- err
+					return
+				}
+				if s == nil || len(s.GetDisks()) != 1 {
+					errs <- errors.New("incomplete sample")
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("concurrent Collect error: %v", err)
+	}
+}
+
+func TestCollectorLongMountsAndProxmoxNet(t *testing.T) {
+	root := newFixtureProc(t)
+	longMounts := "overlay /var/lib/containerd/fs overlay rw,lowerdir=" + strings.Repeat("/layer:", 20000) + "/base 0 0\n" +
+		"/dev/sda1 / ext4 rw 0 0\n" +
+		"/dev/sdb1 /data xfs rw 0 0\n"
+	writeFile(t, filepath.Join(root, "self", "mounts"), longMounts)
+
+	proxmoxNet := `Inter-| Receive | Transmit
+ face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed
+    lo: 100 1 0 0 0 0 0 0 100 1 0 0 0 0 0 0
+  eth0: 1000 1 0 0 0 0 0 0 2000 1 0 0 0 0 0 0
+ vmbr0: 500 1 0 0 0 0 0 0 600 1 0 0 0 0 0 0
+tap100i0: 99 1 0 0 0 0 0 0 99 1 0 0 0 0 0 0
+fwbr100i0: 99 1 0 0 0 0 0 0 99 1 0 0 0 0 0 0
+fwpr100p0: 99 1 0 0 0 0 0 0 99 1 0 0 0 0 0 0
+fwln100i0: 99 1 0 0 0 0 0 0 99 1 0 0 0 0 0 0
+`
+	writeFile(t, filepath.Join(root, "net", "dev"), proxmoxNet)
+
+	clk := &fakeClock{t: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)}
+	c := newTestCollector(t, root, clk)
+	if _, err := c.Collect(); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("prime: %v", err)
+	}
+	clk.Add(10 * time.Second)
+	s, err := c.Collect()
+	if err != nil || s == nil {
+		t.Fatalf("Collect = %v, %v", s, err)
+	}
+	if len(s.GetDisks()) != 2 || s.GetDisks()[0].GetMountpoint() != "/" || s.GetDisks()[1].GetMountpoint() != "/data" {
+		t.Errorf("disks = %v, want / and /data", s.GetDisks())
+	}
+	var gotIfaces []string
+	for _, nc := range s.GetNet() {
+		gotIfaces = append(gotIfaces, nc.GetInterface())
+	}
+	wantIfaces := []string{"eth0", "vmbr0"}
+	if strings.Join(gotIfaces, ",") != strings.Join(wantIfaces, ",") {
+		t.Errorf("net interfaces = %v, want %v", gotIfaces, wantIfaces)
 	}
 }

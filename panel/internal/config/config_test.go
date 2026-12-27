@@ -203,6 +203,27 @@ func TestLoad(t *testing.T) {
 					t.Fatalf("agent limits %+v", a)
 				}
 			}},
+		{name: "ipv6 public url brackets agent endpoint", env: base,
+			file: `{"public_url":"https://[::1]:8080"}`,
+			check: func(t *testing.T, c Config) {
+				if c.Agent.Endpoint != "[::1]:8443" || len(c.Agent.Hostnames) != 1 || c.Agent.Hostnames[0] != "::1" {
+					t.Fatalf("endpoint=%q hostnames=%v", c.Agent.Endpoint, c.Agent.Hostnames)
+				}
+			}},
+		{name: "ipv6 public url and listen port", env: base,
+			file: `{"public_url":"https://[::1]:8080","agent":{"listen":"[::1]:9443"}}`,
+			check: func(t *testing.T, c Config) {
+				if c.Agent.Endpoint != "[::1]:9443" || len(c.Agent.Hostnames) != 1 || c.Agent.Hostnames[0] != "::1" {
+					t.Fatalf("endpoint=%q hostnames=%v", c.Agent.Endpoint, c.Agent.Hostnames)
+				}
+			}},
+		{name: "explicit ipv6 agent endpoint", env: base,
+			file: `{"agent":{"endpoint":"[2001:db8::1]:9443"}}`,
+			check: func(t *testing.T, c Config) {
+				if len(c.Agent.Hostnames) != 1 || c.Agent.Hostnames[0] != "2001:db8::1" {
+					t.Fatalf("hostnames=%v", c.Agent.Hostnames)
+				}
+			}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -338,6 +359,51 @@ func TestExampleDecodesStrictly(t *testing.T) {
 			applyEnv(&cfg, func(k string) string { return tt.env[k] })
 			if err := cfg.finalize(); (err != nil) != tt.wantErr {
 				t.Fatalf("finalize: %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestMasterKeyFilePermissions(t *testing.T) {
+	tests := []struct {
+		name    string
+		mode    os.FileMode
+		envKey  string
+		wantErr bool
+	}{
+		{"0600 allowed", 0o600, "", false},
+		{"0640 allowed (setup.SecretFileMode)", 0o640, "", false},
+		{"0644 rejected", 0o644, "", true},
+		{"0660 rejected", 0o660, "", true},
+		{"0604 rejected", 0o604, "", true},
+		{"0644 ignored when ZENITDECK_MASTER_KEY set", 0o644, "dummymasterkey", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			keyPath := filepath.Join(dir, "master.key")
+			if err := os.WriteFile(keyPath, []byte("secret\n"), tt.mode); err != nil {
+				t.Fatal(err)
+			}
+			// Explicit chmod bypasses process umask.
+			if err := os.Chmod(keyPath, tt.mode); err != nil {
+				t.Fatal(err)
+			}
+			cfgPath := filepath.Join(dir, "panel.json")
+			cfgJSON, err := json.Marshal(map[string]any{"secrets": map[string]any{"master_key_file": keyPath}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(cfgPath, cfgJSON, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env := map[string]string{
+				"ZENITDECK_DATABASE_URL": "postgres://localhost/zd",
+				"ZENITDECK_MASTER_KEY":   tt.envKey,
+			}
+			_, err = Load(cfgPath, func(k string) string { return env[k] })
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("mode %04o envKey=%q: err = %v, wantErr %v", tt.mode, tt.envKey, err, tt.wantErr)
 			}
 		})
 	}

@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { FormField, form, schema, submit, validate } from '@angular/forms/signals';
 import { ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSelect } from 'zenit-ui';
 import { fieldError } from '../../shared/forms';
@@ -36,6 +36,7 @@ export interface PatroniSwitchoverModel {
  */
 @Component({
   selector: 'app-patroni-switchover-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [FormField, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSelect],
   template: `
     <z-dialog [title]="title()">
@@ -157,7 +158,13 @@ export class PatroniSwitchoverDialog {
 
   protected run(event: Event): void {
     event.preventDefault();
+    if (this.busy()) {
+      return;
+    }
     void submit(this.switchForm, async () => {
+      if (this.busy()) {
+        return;
+      }
       this.busy.set(true);
       this.error.set(undefined);
       const m = this.model();

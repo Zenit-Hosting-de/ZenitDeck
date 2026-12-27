@@ -216,6 +216,25 @@ func TestControlAdmission(t *testing.T) {
 			wantCode: codes.PermissionDenied, wantReject: telemetry.RejectServerDeleted, wantStatus: "deleted",
 		},
 		{
+			name: "certificate revoked between identify and registration",
+			prepare: func(t *testing.T) testAgent {
+				a := newTestAgent(t, ca, pki.KindNode)
+				a.register(t, q, a.id, pki.KindNode)
+				return a
+			},
+			setup: func(g *Gateway) {
+				g.afterIdentify = func(id uuid.UUID) {
+					if _, err := pool.Exec(context.Background(), "UPDATE agent_certs SET revoked_at = now() WHERE agent_id = $1", id); err != nil {
+						panic(err)
+					}
+				}
+			},
+			talk: func(t *testing.T, s agentv1.AgentGatewayService_ControlClient) {
+				_ = s.Send(helloMsg(&agentv1.Hello{}))
+			},
+			wantCode: codes.PermissionDenied, wantReject: telemetry.RejectCertificate, wantStatus: "offline",
+		},
+		{
 			name: "cluster agent",
 			prepare: func(t *testing.T) testAgent {
 				a := newTestAgent(t, ca, pki.KindCluster)
@@ -376,5 +395,65 @@ func TestControlAcceptAndReplace(t *testing.T) {
 	})
 	if got := serverStatus(t, q, a.id); got != "offline" {
 		t.Fatalf("status after disconnect %q", got)
+	}
+}
+
+// TestControlRevokedCertDoesNotEvictLegitAgent verifies that a stream whose
+// certificate is revoked after identify cannot replace an existing valid stream.
+func TestControlRevokedCertDoesNotEvictLegitAgent(t *testing.T) {
+	pool := startDB(t)
+	q := sqlc.New(pool)
+	ca := testCA(t)
+	oldAgent := newTestAgent(t, ca, pki.KindNode)
+	oldAgent.register(t, q, oldAgent.id, pki.KindNode)
+
+	newIssued, err := ca.SignAgentCSR(csrPEM(t, oldAgent.key), oldAgent.id, pki.KindNode, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newCert, err := x509.ParseCertificate(mustPEM(t, newIssued.PEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.InsertAgentCert(context.Background(), sqlc.InsertAgentCertParams{
+		Serial: newIssued.Serial, AgentID: oldAgent.id, AgentKind: pki.KindNode, NotAfter: newCert.NotAfter,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	newAgent := testAgent{id: oldAgent.id, key: oldAgent.key, cert: newCert, serial: newIssued.Serial}
+
+	env := startGateway(t, pool, ca, func(g *Gateway) {
+		g.afterIdentify = func(id uuid.UUID) {
+			if _, err := pool.Exec(context.Background(), "UPDATE agent_certs SET revoked_at = now() WHERE serial = $1", oldAgent.serial); err != nil {
+				panic(err)
+			}
+		}
+	})
+	legit, cancelLegit := env.open(t, newAgent)
+	defer cancelLegit()
+	if err := legit.Send(helloMsg(&agentv1.Hello{AgentVersion: "new"})); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := legit.Recv(); err != nil || m.GetWelcome().GetAgentId() != oldAgent.id.String() {
+		t.Fatalf("expected welcome for legitimate agent, got %v %v", m, err)
+	}
+	// Restore oldAgent unrevoked only long enough for identify, then revoke in afterIdentify.
+	if _, err := pool.Exec(context.Background(), "UPDATE agent_certs SET revoked_at = NULL WHERE serial = $1", oldAgent.serial); err != nil {
+		t.Fatal(err)
+	}
+	revokedStream, cancelRevoked := env.open(t, oldAgent)
+	defer cancelRevoked()
+	if err := revokedStream.Send(helloMsg(&agentv1.Hello{AgentVersion: "old"})); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := recvUntilError(revokedStream)
+	if st.Code() != codes.PermissionDenied {
+		t.Fatalf("revoked stream ended with %v (%s), want PermissionDenied", st.Code(), st.Message())
+	}
+	if !env.g.IsConnected(oldAgent.id) || env.g.ConnectedAgents() != 1 {
+		t.Fatal("legitimate agent connection was evicted")
+	}
+	if got := serverStatus(t, q, oldAgent.id); got != "online" {
+		t.Fatalf("server status %q, want online", got)
 	}
 }

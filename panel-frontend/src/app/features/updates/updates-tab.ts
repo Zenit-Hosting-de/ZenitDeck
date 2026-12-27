@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject, input, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, resource, signal } from '@angular/core';
 import { FormField, debounce, form, maxLength } from '@angular/forms/signals';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -33,6 +33,7 @@ import { JobState } from '../../../gen/zenitdeck/api/v1/updates_pb';
 import { ServerApi } from '../../core/api/server-api';
 import { formatDateTime, formatNumber } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { capabilityState, mayRequest } from '../../shared/capabilities/capability-state';
 import { fieldError } from '../../shared/forms';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
@@ -79,6 +80,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-updates-tab',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     AgentPanel,
     FormField,
@@ -272,20 +274,19 @@ export class UpdatesTab {
   );
 
   constructor() {
-    const timers: ReturnType<typeof setInterval>[] = [];
-    if (this.settings.tabRefreshMs > 0) {
-      timers.push(setInterval(() => this.reload(), this.settings.tabRefreshMs));
-    }
-    if (this.settings.jobs.activeJobPollMs > 0) {
-      timers.push(
-        setInterval(() => {
-          if (this.hasActiveJob() && !this.jobs.isLoading()) {
-            this.jobs.reload();
-          }
-        }, this.settings.jobs.activeJobPollMs),
-      );
-    }
-    inject(DestroyRef).onDestroy(() => timers.forEach((t) => clearInterval(t)));
+    const destroyRef = inject(DestroyRef);
+    const hasTabRefresh =
+      Number.isFinite(this.settings.tabRefreshMs) && this.settings.tabRefreshMs > 0;
+    onVisibleInterval(this.settings.tabRefreshMs, () => this.reload(), { destroyRef });
+    onVisibleInterval(
+      this.settings.jobs.activeJobPollMs,
+      () => {
+        if (this.hasActiveJob() && !this.jobs.isLoading()) {
+          this.jobs.reload();
+        }
+      },
+      { destroyRef, refreshOnVisible: !hasTabRefresh },
+    );
   }
 
   /** Reloads state and jobs unless a load is already running. */

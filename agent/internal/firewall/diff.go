@@ -5,9 +5,13 @@ import (
 	"strings"
 )
 
-// maxDiffLines bounds the LCS table (lines per side); larger inputs fall
-// back to a full replacement diff.
-const maxDiffLines = 4000
+// maxDiffLines bounds per-side input lines and maxDiffCells bounds the LCS
+// table size ((n+1)*(m+1) int32 entries, at most ~1 MiB); larger inputs fall
+// back to a bounded replacement diff.
+const (
+	maxDiffLines = 4000
+	maxDiffCells = 250_000
+)
 
 // unifiedDiff returns a unified diff (3 lines of context) of a and b, or ""
 // if they are equal.
@@ -84,28 +88,40 @@ func splitLines(s string) []string {
 	return strings.Split(s, "\n")
 }
 
+func fallbackDiff(a, b []string) []diffOp {
+	na := min(len(a), maxDiffLines)
+	nb := min(len(b), maxDiffLines)
+	ops := make([]diffOp, 0, na+nb+2)
+	for _, l := range a[:na] {
+		ops = append(ops, diffOp{'-', l})
+	}
+	if len(a) > na {
+		ops = append(ops, diffOp{'-', fmt.Sprintf("... (%d lines truncated)", len(a)-na)})
+	}
+	for _, l := range b[:nb] {
+		ops = append(ops, diffOp{'+', l})
+	}
+	if len(b) > nb {
+		ops = append(ops, diffOp{'+', fmt.Sprintf("... (%d lines truncated)", len(b)-nb)})
+	}
+	return ops
+}
+
 func diffOps(a, b []string) []diffOp {
-	if len(a) > maxDiffLines || len(b) > maxDiffLines {
-		ops := make([]diffOp, 0, len(a)+len(b))
-		for _, l := range a {
-			ops = append(ops, diffOp{'-', l})
-		}
-		for _, l := range b {
-			ops = append(ops, diffOp{'+', l})
-		}
-		return ops
-	}
 	n, m := len(a), len(b)
-	lcs := make([][]int, n+1)
-	for i := range lcs {
-		lcs[i] = make([]int, m+1)
+	if n > maxDiffLines || m > maxDiffLines || (n+1)*(m+1) > maxDiffCells {
+		return fallbackDiff(a, b)
 	}
+	width := m + 1
+	lcs := make([]int32, (n+1)*width)
 	for i := n - 1; i >= 0; i-- {
+		row := i * width
+		nextRow := row + width
 		for j := m - 1; j >= 0; j-- {
 			if a[i] == b[j] {
-				lcs[i][j] = lcs[i+1][j+1] + 1
+				lcs[row+j] = lcs[nextRow+j+1] + 1
 			} else {
-				lcs[i][j] = max(lcs[i+1][j], lcs[i][j+1])
+				lcs[row+j] = max(lcs[nextRow+j], lcs[row+j+1])
 			}
 		}
 	}
@@ -117,7 +133,7 @@ func diffOps(a, b []string) []diffOp {
 			ops = append(ops, diffOp{' ', a[i]})
 			i++
 			j++
-		case lcs[i+1][j] >= lcs[i][j+1]:
+		case lcs[(i+1)*width+j] >= lcs[i*width+j+1]:
 			ops = append(ops, diffOp{'-', a[i]})
 			i++
 		default:

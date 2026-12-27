@@ -249,3 +249,175 @@ func TestEnrollOptionValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestHTTPClientCheckRedirect(t *testing.T) {
+	ca := testpki.NewCA(t, "ca")
+	srvCert := ca.ServerCert(t)
+
+	var gotAuth, gotCookie, gotToken, gotAPIKey, gotSafe string
+	target := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotCookie = r.Header.Get("Cookie")
+		gotToken = r.Header.Get("X-Auth-Token")
+		gotAPIKey = r.Header.Get("X-Api-Key")
+		gotSafe = r.Header.Get("X-Custom")
+		w.WriteHeader(http.StatusOK)
+	}))
+	target.TLS = &tls.Config{Certificates: []tls.Certificate{srvCert}}
+	target.StartTLS()
+	defer target.Close()
+
+	var redirectSrvURL string
+	redirectSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cross-origin":
+			http.Redirect(w, r, target.URL+"/final", http.StatusFound)
+		case "/downgrade":
+			http.Redirect(w, r, "http://127.0.0.1/plain", http.StatusFound)
+		case "/ftp":
+			http.Redirect(w, r, "ftp://127.0.0.1/file", http.StatusFound)
+		case "/loop":
+			http.Redirect(w, r, redirectSrvURL+"/loop", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	redirectSrv.TLS = &tls.Config{Certificates: []tls.Certificate{srvCert}}
+	redirectSrv.StartTLS()
+	defer redirectSrv.Close()
+	redirectSrvURL = redirectSrv.URL
+
+	client, err := NewHTTPClient(redirectSrv.URL, ca.Fingerprint(), ca.Pool())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.CheckRedirect == nil {
+		t.Fatal("CheckRedirect must be configured")
+	}
+
+	t.Run("cross-origin strips sensitive headers", func(t *testing.T) {
+		gotAuth, gotCookie, gotToken, gotAPIKey, gotSafe = "", "", "", "", ""
+		req, err := http.NewRequest(http.MethodGet, redirectSrv.URL+"/cross-origin", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer secret")
+		req.Header.Set("Cookie", "sid=secret")
+		req.Header.Set("X-Auth-Token", "tok-secret")
+		req.Header.Set("X-Api-Key", "key-secret")
+		req.Header.Set("X-Custom", "keep-me")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if gotAuth != "" || gotCookie != "" || gotToken != "" || gotAPIKey != "" {
+			t.Fatalf("sensitive headers leaked: auth=%q cookie=%q token=%q apikey=%q", gotAuth, gotCookie, gotToken, gotAPIKey)
+		}
+		if gotSafe != "keep-me" {
+			t.Fatalf("non-sensitive header dropped: got %q", gotSafe)
+		}
+	})
+
+	t.Run("https to http downgrade blocked", func(t *testing.T) {
+		resp, err := client.Get(redirectSrv.URL + "/downgrade")
+		if err == nil {
+			resp.Body.Close()
+			t.Fatal("expected downgrade error")
+		}
+		if !strings.Contains(err.Error(), "https") {
+			t.Fatalf("unexpected err: %v", err)
+		}
+	})
+
+	t.Run("non-https scheme blocked", func(t *testing.T) {
+		resp, err := client.Get(redirectSrv.URL + "/ftp")
+		if err == nil {
+			resp.Body.Close()
+			t.Fatal("expected non-https error")
+		}
+	})
+
+	t.Run("redirect count capped at 5", func(t *testing.T) {
+		resp, err := client.Get(redirectSrv.URL + "/loop")
+		if err == nil {
+			resp.Body.Close()
+			t.Fatal("expected redirect limit error")
+		}
+		if !strings.Contains(err.Error(), "too many redirects") {
+			t.Fatalf("unexpected err: %v", err)
+		}
+	})
+
+	t.Run("lab http origin allows http redirect but strips cross-origin headers", func(t *testing.T) {
+		httpClient, err := NewHTTPClient("http://127.0.0.1:8080", ca.Fingerprint(), ca.Pool())
+		if err != nil {
+			t.Fatal(err)
+		}
+		orig, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/start", nil)
+		nextSame, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/next", nil)
+		nextSame.Header.Set("Authorization", "Bearer keep")
+		if err := httpClient.CheckRedirect(nextSame, []*http.Request{orig}); err != nil {
+			t.Fatalf("same-origin http redirect rejected: %v", err)
+		}
+		if nextSame.Header.Get("Authorization") == "" {
+			t.Fatal("same-origin Authorization unexpectedly stripped")
+		}
+		nextSub, _ := http.NewRequest(http.MethodGet, "http://sub.127.0.0.1:8080/next", nil)
+		nextSub.Header.Set("Authorization", "Bearer strip")
+		nextSub.Header.Set("Cookie", "a=b")
+		nextSub.Header.Set("X-Enrollment-Token", "zdt_secret")
+		if err := httpClient.CheckRedirect(nextSub, []*http.Request{orig}); err != nil {
+			t.Fatalf("cross-origin http redirect rejected: %v", err)
+		}
+		if nextSub.Header.Get("Authorization") != "" || nextSub.Header.Get("Cookie") != "" || nextSub.Header.Get("X-Enrollment-Token") != "" {
+			t.Fatalf("cross-origin headers leaked: %v", nextSub.Header)
+		}
+		httpsStep, _ := http.NewRequest(http.MethodGet, "https://127.0.0.1:8443/step", nil)
+		backToHTTP, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/back", nil)
+		if err := httpClient.CheckRedirect(backToHTTP, []*http.Request{orig, httpsStep}); err == nil {
+			t.Fatal("expected https->http downgrade from intermediate https hop to be rejected")
+		}
+	})
+
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(status)+" cross-origin POST blocked", func(t *testing.T) {
+			hitTarget := false
+			postTarget := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hitTarget = true
+				w.WriteHeader(http.StatusOK)
+			}))
+			postTarget.TLS = &tls.Config{Certificates: []tls.Certificate{srvCert}}
+			postTarget.StartTLS()
+			defer postTarget.Close()
+
+			postRedir := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, postTarget.URL+"/steal", status)
+			}))
+			postRedir.TLS = &tls.Config{Certificates: []tls.Certificate{srvCert}}
+			postRedir.StartTLS()
+			defer postRedir.Close()
+
+			pc, err := NewHTTPClient(postRedir.URL, ca.Fingerprint(), ca.Pool())
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := http.NewRequest(http.MethodPost, postRedir.URL+"/register", strings.NewReader(`{"token":"zdt_secret"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := pc.Do(req)
+			if err == nil {
+				resp.Body.Close()
+				t.Fatalf("expected cross-origin %d POST redirect to be rejected", status)
+			}
+			if !strings.Contains(err.Error(), "non-idempotent") {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if hitTarget {
+				t.Fatalf("cross-origin target was contacted on %d POST redirect", status)
+			}
+		})
+	}
+}

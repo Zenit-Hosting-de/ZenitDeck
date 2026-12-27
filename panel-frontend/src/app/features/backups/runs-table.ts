@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
 import { ZBadge, ZButton, ZIcon, ZTable, ZTableContainer } from 'zenit-ui';
 import type { BackupRun } from '../../../gen/zenitdeck/api/v1/backups_pb';
 import { formatBytes, formatDateTime, formatNumber, toDate } from '../../core/format';
@@ -14,6 +14,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-backup-runs-table',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZBadge, ZButton, ZIcon, ZTable, ZTableContainer],
   template: `
     <z-table-container [ariaLabel]="V.region">

@@ -201,3 +201,62 @@ func TestWriteFailuresCounted(t *testing.T) {
 		})
 	}
 }
+
+// TestVerifyBatches exercises the keyset SQL query across empty tables, exact
+// batch multiples, broken entries in later batches, broken PrevHash at a batch
+// boundary, and canceled contexts.
+func TestVerifyBatches(t *testing.T) {
+	pool := startDB(t)
+	l := New(pool, quietLogger())
+	ctx := context.Background()
+
+	if broken, err := verifyChain(ctx, 2, l.fetchAuditChainBatch); err != nil || broken != 0 {
+		t.Fatalf("empty table: broken=%d err=%v", broken, err)
+	}
+
+	var ids []int64
+	for i := 0; i < 6; i++ {
+		if err := l.Write(ctx, Entry{Actor: "alice", Action: "test.batch", Details: map[string]any{"n": i}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := pool.Query(ctx, "SELECT id FROM audit_log ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Exact multiple of batchSize (6 entries, batch size 2 -> 3 full batches + empty terminator).
+	if broken, err := verifyChain(ctx, 2, l.fetchAuditChainBatch); err != nil || broken != 0 {
+		t.Fatalf("valid multi-batch chain: broken=%d err=%v", broken, err)
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if broken, err := l.Verify(canceled); err == nil || broken != 0 {
+		t.Fatalf("canceled context: broken=%d err=%v", broken, err)
+	}
+
+	// Tamper with an entry inside batch 2 (ids[3], 4th row).
+	execUnguarded(t, pool, "UPDATE audit_log SET actor = 'mallory' WHERE id = $1", ids[3])
+	if broken, err := verifyChain(ctx, 2, l.fetchAuditChainBatch); err != nil || broken != ids[3] {
+		t.Fatalf("tampered batch 2 entry: broken=%d want=%d err=%v", broken, ids[3], err)
+	}
+
+	// Tamper with PrevHash at the boundary between batch 1 and batch 2 (ids[2], 3rd row).
+	execUnguarded(t, pool, "UPDATE audit_log SET prev_hash = hash WHERE id = $1", ids[2])
+	if broken, err := verifyChain(ctx, 2, l.fetchAuditChainBatch); err != nil || broken != ids[2] {
+		t.Fatalf("broken boundary prev_hash: broken=%d want=%d err=%v", broken, ids[2], err)
+	}
+}

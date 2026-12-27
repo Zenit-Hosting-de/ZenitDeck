@@ -27,9 +27,16 @@ describe('helmError', () => {
     expect(view.detail).toBe(msg);
   });
 
-  it('joins message and detail for toasts', () => {
+  it('maps Unauthenticated and network errors', () => {
+    expect(helmError(new ConnectError('expired', Code.Unauthenticated)).detail).toBe('expired');
+    const netErr = helmError(new TypeError('Failed to fetch'));
+    expect(netErr.message).toBeTruthy();
+  });
+
+  it('joins message and detail for toasts and omits empty detail', () => {
     expect(helmErrorText(new ConnectError('gone', Code.NotFound))).toBe(
       `${F.nichtGefunden} (gone)`,
     );
+    expect(helmErrorText(new ConnectError('', Code.NotFound))).toBe(F.nichtGefunden);
   });
 });

@@ -139,8 +139,33 @@ func (s *Service) ComposeUp(ctx context.Context, u *agentv1.ComposeUp, progress 
 	// Host paths are checked again with symlinks resolved: a container may
 	// have planted a symlink in the project directory or below an allowed
 	// bind root since the last deploy.
-	if err := CheckComposeHostPaths([]byte(u.GetComposeYaml()), s.cfg.ComposePolicy, dir, s.cfg.SocketPath); err != nil {
+	services, err := checkComposeHostPaths([]byte(u.GetComposeYaml()), s.cfg.ComposePolicy, dir, s.cfg.SocketPath)
+	if err != nil {
 		return nil, err
+	}
+	// Refuse before overwriting project files if --remove-orphans would
+	// remove a protected container belonging to this project.
+	rctx, rcancel := s.reqCtx(ctx)
+	raw, err := s.listRaw(rctx, true, map[string][]string{"label": {LabelComposeProject + "=" + u.GetProject()}})
+	rcancel()
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range raw {
+		if c.Labels[LabelComposeProject] != u.GetProject() {
+			continue
+		}
+		if !s.toContainer(c).Protected {
+			continue
+		}
+		svc := c.Labels[LabelComposeService]
+		if svc == "" || !services[svc] {
+			name := ""
+			if len(c.Names) > 0 {
+				name = strings.TrimPrefix(c.Names[0], "/")
+			}
+			return nil, fmt.Errorf("compose project %q would remove protected orphan container %q: %w", u.GetProject(), name, ErrProtected)
+		}
 	}
 	if err := writeFileAtomic(filepath.Join(dir, ComposeFileName), []byte(u.GetComposeYaml())); err != nil {
 		return nil, err

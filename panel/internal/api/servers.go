@@ -353,7 +353,7 @@ func (h *ServerHandler) DeleteServer(ctx context.Context, req *connect.Request[a
 	var canceled []uuid.UUID
 	err = pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
-		s, err := q.GetServer(ctx, id)
+		s, err := q.LockServer(ctx, id)
 		if err != nil {
 			return err
 		}

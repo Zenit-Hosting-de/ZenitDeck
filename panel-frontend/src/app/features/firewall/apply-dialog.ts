@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { FormField, form, schema, submit, validate } from '@angular/forms/signals';
 import { Code } from '@connectrpc/connect';
 import { ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSelect } from 'zenit-ui';
@@ -7,7 +7,8 @@ import type {
   ApplyFirewallResponse,
   PlanFirewallResponse,
 } from '../../../gen/zenitdeck/api/v1/firewall_pb';
-import { errorCode, errorMessage } from '../../core/api/errors';
+import { errorCode, errorMessage, isSessionExpired } from '../../core/api/errors';
+import { AuthRedirect } from '../../core/auth/auth-redirect';
 import { Session } from '../../core/auth/session';
 import { fieldError } from '../../shared/forms';
 import { StepUp } from '../../shared/step-up/step-up';
@@ -48,6 +49,7 @@ export interface ApplyModel {
  */
 @Component({
   selector: 'app-firewall-apply-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [FormField, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSelect],
   template: `
     <z-dialog [title]="title">
@@ -150,6 +152,7 @@ export class ApplyDialog {
   protected readonly data = inject<ApplyDialogData>(DIALOG_DATA);
   private readonly api = inject(FirewallApi);
   private readonly session = inject(Session);
+  private readonly redirect = inject(AuthRedirect);
   private readonly stepUp = inject(StepUp);
   private readonly settings = inject(FIREWALL_SETTINGS);
   private readonly codePattern = new RegExp(this.settings.totpPattern);
@@ -256,6 +259,11 @@ export class ApplyDialog {
       await this.session.verifyTotp(code.trim());
       return true;
     } catch (err) {
+      if (isSessionExpired(err)) {
+        this.ref.close();
+        this.redirect.sessionExpired();
+        return false;
+      }
       const status = errorCode(err);
       if (status === Code.Unauthenticated || status === Code.InvalidArgument) {
         this.rejectedCode.set(code);

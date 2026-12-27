@@ -110,4 +110,49 @@ describe('ConsoleSocket', () => {
       expect(con.end()?.message).toBe(message);
     });
   }
+
+  it('ignores malformed/non-exit control frames, non-ArrayBuffer payloads, and onerror', () => {
+    const { socket, lines, con } = setup();
+    socket.open();
+    expect(() => {
+      socket.text('{invalid json');
+      socket.text('{"type":"ping"}');
+      socket.text('{"type":"exit","error":123}');
+      socket.onmessage?.({ data: { notAnArrayBuffer: true } } as MessageEvent);
+      socket.onerror?.(new Event('error'));
+    }).not.toThrow();
+    expect(lines).toEqual([]);
+
+    socket.end(CONSOLE_CLOSE_CODES.normal, 'done');
+    expect(con.end()?.detail).toBe('done');
+  });
+
+  it('decodes multi-byte UTF-8 characters split across frames', () => {
+    const { socket, lines } = setup();
+    socket.open();
+    const encoded = new TextEncoder().encode('ÄÖÜ\n');
+    socket.onmessage?.({ data: encoded.slice(0, 1).buffer } as MessageEvent);
+    socket.onmessage?.({ data: encoded.slice(1).buffer } as MessageEvent);
+    expect(lines).toEqual(['ÄÖÜ']);
+  });
+
+  it('refuses send when readyState is not OPEN or after ended, and ignores late open/close', () => {
+    const { socket, lines, con } = setup();
+    socket.open();
+    socket.readyState = 2; // CLOSING
+    expect(con.send('status')).toBe(false);
+    expect(socket.sent).toEqual([]);
+
+    socket.readyState = 1;
+    socket.bytes('last');
+    socket.end(CONSOLE_CLOSE_CODES.normal, 'bye');
+    expect(con.send('status')).toBe(false);
+    socket.onopen?.(new Event('open'));
+    expect(con.state()).toBe('ended');
+
+    socket.end(CONSOLE_CLOSE_CODES.agentError, 'second close');
+    expect(lines).toEqual(['last']);
+    expect(con.end()?.closeCode).toBe(CONSOLE_CLOSE_CODES.normal);
+  });
 });
+

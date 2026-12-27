@@ -118,3 +118,15 @@ func TestConfigValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestIsProtectedUserAlwaysProtectsRoot(t *testing.T) {
+	c := DefaultConfig()
+	c.ProtectedUsers = nil
+	if !c.IsProtectedUser("root") {
+		t.Fatal("root must always be protected")
+	}
+	c.ProtectedUsers = []string{"svc"}
+	if !c.IsProtectedUser("svc") || c.IsProtectedUser("deploy") {
+		t.Fatal("unexpected protected user match")
+	}
+}

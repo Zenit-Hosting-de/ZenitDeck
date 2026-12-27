@@ -1,4 +1,4 @@
-import { Component, computed, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
 import {
   ZAlert,
   ZBadge,
@@ -25,6 +25,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-firewall-plan-view',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     PhDiffView,
     ZAlert,

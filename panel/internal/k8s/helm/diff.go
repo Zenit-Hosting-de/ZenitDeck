@@ -1,8 +1,6 @@
 package helm
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -50,16 +48,138 @@ func (r resource) key() string {
 // in the worst case).
 const maxDiffLines = 20000
 
-// redactedValue replaces a Secret value; the short hash shows whether it
-// changed without revealing it.
-func redactedValue(v any) string {
-	sum := sha256.Sum256([]byte(fmt.Sprint(v)))
-	return "(redacted, sha256:" + hex.EncodeToString(sum[:6]) + ")"
+const (
+	redactedPlaceholder   = "[REDACTED]"
+	unparsablePlaceholder = "# (unparsable manifest document redacted)\n"
+)
+
+// redactedValue replaces a Secret value with a constant non-reversible
+// placeholder so diffs reveal neither the value, its length, nor a hash that
+// could be attacked offline or used as an equality oracle.
+func redactedValue() string {
+	return redactedPlaceholder
+}
+
+func isSensitiveAnnotation(key string, isSecret bool) bool {
+	lk := strings.ToLower(key)
+	if strings.Contains(lk, "last-applied-configuration") {
+		return true
+	}
+	if !isSecret {
+		return false
+	}
+	for _, tok := range []string{
+		"password", "token", "secret", "credential",
+		"private-key", "api-key", "apikey", "client-secret", "authorization",
+	} {
+		if strings.Contains(lk, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// redactObject recursively redacts Secret fields (including Secrets nested
+// inside List, SecretList, or any object with an items slice) and strips
+// sensitive annotations such as kubectl.kubernetes.io/last-applied-configuration.
+func redactObject(m map[string]any, forceSecret bool) {
+	isSecret := forceSecret
+	isSecretList := false
+	isList := false
+	for k, v := range m {
+		if !strings.EqualFold(k, "kind") {
+			continue
+		}
+		kind, ok := v.(string)
+		if !ok {
+			continue
+		}
+		lk := strings.ToLower(strings.TrimSpace(kind))
+		if lk == "secret" {
+			isSecret = true
+		}
+		if lk == "secretlist" {
+			isSecretList = true
+		}
+		if lk == "list" || strings.HasSuffix(lk, "list") {
+			isList = true
+		}
+	}
+	hasItems := false
+	for k, v := range m {
+		if !strings.EqualFold(k, "items") {
+			continue
+		}
+		if _, ok := v.([]any); ok {
+			hasItems = true
+			break
+		}
+	}
+
+	if isSecret {
+		for k, val := range m {
+			if !strings.EqualFold(k, "data") && !strings.EqualFold(k, "stringData") {
+				continue
+			}
+			if val == nil {
+				continue
+			}
+			if data, ok := val.(map[string]any); ok {
+				for dk := range data {
+					data[dk] = redactedValue()
+				}
+			} else {
+				m[k] = redactedValue()
+			}
+		}
+	}
+	if isSecret || isList || hasItems {
+		for k, v := range m {
+			if !strings.EqualFold(k, "metadata") {
+				continue
+			}
+			md, ok := v.(map[string]any)
+			if !ok {
+				continue
+			}
+			for mk, mv := range md {
+				if !strings.EqualFold(mk, "annotations") {
+					continue
+				}
+				if ann, ok := mv.(map[string]any); ok {
+					for ak := range ann {
+						if isSensitiveAnnotation(ak, isSecret) {
+							ann[ak] = redactedValue()
+						}
+					}
+				} else if isSecret && mv != nil {
+					md[mk] = redactedValue()
+				}
+			}
+		}
+	}
+	if hasItems {
+		for k, v := range m {
+			if !strings.EqualFold(k, "items") {
+				continue
+			}
+			items, ok := v.([]any)
+			if !ok {
+				continue
+			}
+			for _, it := range items {
+				if item, ok := it.(map[string]any); ok {
+					redactObject(item, forceSecret || isSecretList)
+				}
+			}
+		}
+	}
 }
 
 // parseManifest splits a rendered manifest into canonical resources (in
-// Helm's document order). Secret data and stringData values are redacted.
-// Unparsable documents are kept under a synthetic key.
+// Helm's document order). Secret data, stringData, sensitive annotations, and
+// Secrets nested in List/SecretList items are redacted. Unparsable documents
+// are replaced with a safe redacted placeholder and never returned raw.
 func parseManifest(manifest string) []resource {
 	docs := releaseutil.SplitManifests(manifest)
 	keys := make([]string, 0, len(docs))
@@ -75,7 +195,7 @@ func parseManifest(manifest string) []resource {
 		}
 		var m map[string]any
 		if err := yaml.Unmarshal([]byte(doc), &m); err != nil || m == nil {
-			out = append(out, resource{Kind: "(unparsable)", Name: fmt.Sprintf("document-%d", i), Text: doc})
+			out = append(out, resource{Kind: "(unparsable)", Name: fmt.Sprintf("document-%d", i), Text: unparsablePlaceholder})
 			continue
 		}
 		r := resource{}
@@ -85,18 +205,10 @@ func parseManifest(manifest string) []resource {
 			r.Name, _ = md["name"].(string)
 			r.Namespace, _ = md["namespace"].(string)
 		}
-		if r.Kind == "Secret" && (r.APIVersion == "v1" || r.APIVersion == "") {
-			for _, f := range []string{"data", "stringData"} {
-				if data, ok := m[f].(map[string]any); ok {
-					for dk, dv := range data {
-						data[dk] = redactedValue(dv)
-					}
-				}
-			}
-		}
+		redactObject(m, false)
 		b, err := yaml.Marshal(m)
 		if err != nil {
-			out = append(out, resource{Kind: "(unparsable)", Name: fmt.Sprintf("document-%d", i), Text: doc})
+			out = append(out, resource{Kind: "(unparsable)", Name: fmt.Sprintf("document-%d", i), Text: unparsablePlaceholder})
 			continue
 		}
 		r.Text = string(b)

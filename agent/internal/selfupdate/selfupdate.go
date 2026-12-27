@@ -45,6 +45,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -86,10 +87,15 @@ const (
 	// otherwise and sent by the new binary).
 	RestartDelay = 3 * time.Second
 
-	maxSignatureBytes = 1024
-	versionTimeout    = 30 * time.Second
-	commandTimeout    = 30 * time.Second
+	maxSignatureBytes  = 1024
+	maxExecOutputBytes = 4096
+	versionTimeout     = 30 * time.Second
+	commandTimeout     = 30 * time.Second
 )
+
+// devReleaseKeySPKISHA256 is the SHA-256 hex digest of the DER-encoded SPKI of
+// the committed development key in internal/release/release.pub.
+const devReleaseKeySPKISHA256 = "10045a4968b7f2b4397d5a7a3c829592c91c288f0aee8adc541cdc455c1f8b4a"
 
 // Event kinds reported to the panel.
 const (
@@ -104,6 +110,7 @@ var (
 	ErrDowngrade      = errors.New("downgrade not permitted")
 	ErrNotUnderSystem = errors.New("self-update requires the agent to run as a systemd service (rollback timer)")
 	ErrBusy           = errors.New("busy: another self-update is running")
+	ErrDevReleaseKey  = errors.New("refusing self-update with embedded development release key on non-dev version")
 )
 
 // RunFunc runs an external program and returns its combined output.
@@ -129,17 +136,47 @@ func ExecRun(ctx context.Context, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- fixed programs, arguments built by this package
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
+	out := &limitedBuffer{max: maxExecOutputBytes}
+	cmd.Stdout, cmd.Stderr = out, out
 	err := cmd.Run()
 	s := out.String()
-	if len(s) > 4096 {
-		s = s[:4096]
-	}
 	if err != nil {
 		return s, fmt.Errorf("%s: %w: %s", name, err, firstLine(s))
 	}
 	return s, nil
+}
+
+type limitedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+	max int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if room := l.max - l.buf.Len(); room < len(p) {
+		if room > 0 {
+			l.buf.Write(p[:room])
+		}
+		return len(p), nil
+	}
+	return l.buf.Write(p)
+}
+
+func (l *limitedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func isDevReleaseKey(pub ed25519.PublicKey) bool {
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return false
+	}
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:]) == devReleaseKeySPKISHA256
 }
 
 // Options configures an Updater.
@@ -229,6 +266,17 @@ func New(opts Options) (*Updater, error) {
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = &http.Client{}
 	}
+	if opts.PublicKey == nil {
+		if pub, err := release.PublicKey(); err == nil && isDevReleaseKey(pub) {
+			if opts.CurrentVersion != "dev" {
+				opts.Log.Error("embedded development release key detected in non-dev build; self-updates will be refused",
+					"version", opts.CurrentVersion, "fingerprint", "sha256:"+devReleaseKeySPKISHA256)
+			} else {
+				opts.Log.Warn("using embedded development release key for self-update verification",
+					"version", opts.CurrentVersion, "fingerprint", "sha256:"+devReleaseKeySPKISHA256)
+			}
+		}
+	}
 	return &Updater{opts: opts}, nil
 }
 
@@ -316,6 +364,13 @@ func (u *Updater) Update(ctx context.Context, r Request, progress func(string, u
 	if pub == nil {
 		if pub, err = release.PublicKey(); err != nil {
 			return Result{}, fmt.Errorf("embedded release key: %w", err)
+		}
+		if isDevReleaseKey(pub) {
+			if u.opts.CurrentVersion != "dev" {
+				return Result{}, ErrDevReleaseKey
+			}
+			u.opts.Log.Warn("using embedded development release key for self-update verification",
+				"version", u.opts.CurrentVersion, "fingerprint", "sha256:"+devReleaseKeySPKISHA256)
 		}
 	}
 

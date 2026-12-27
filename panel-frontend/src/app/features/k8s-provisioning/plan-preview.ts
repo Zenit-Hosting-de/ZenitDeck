@@ -1,4 +1,4 @@
-import { Component, computed, inject, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { ZAlert, ZBadge, ZSpecList, ZTable, ZTableContainer, type ZSpecItem } from 'zenit-ui';
 import type { ProvPlan, ProvStep } from '../../../gen/zenitdeck/api/v1/provisioning_pb';
 import { formatDuration } from '../../core/format';
@@ -16,6 +16,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-k8s-plan-preview',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZAlert, ZBadge, ZSpecList, ZTable, ZTableContainer],
   template: `
     <div class="z-stack" data-testid="plan-preview">

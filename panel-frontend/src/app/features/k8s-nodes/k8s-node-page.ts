@@ -1,4 +1,4 @@
-import { Component, computed, inject, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { ZAlert, ZButton, ZIcon, ZPageHeader } from 'zenit-ui';
 import { K8sNodeDetail } from './k8s-node-detail';
@@ -14,6 +14,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-k8s-node-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [K8sNodeDetail, RouterLink, ZAlert, ZButton, ZIcon, ZPageHeader],
   template: `
     <div class="z-stack">

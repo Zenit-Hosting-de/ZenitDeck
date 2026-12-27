@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput } from 'zenit-ui';
 import { K8S_EXPLORER_SETTINGS } from './k8s-explorer-settings';
 import { TEXTE } from '../../i18n/texte';
@@ -27,6 +27,7 @@ export function parseReplicas(text: string, max: number): number | undefined {
  */
 @Component({
   selector: 'app-k8s-scale-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput],
   template: `
     <z-dialog [title]="T.titel(data.name)">

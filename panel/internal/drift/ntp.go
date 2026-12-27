@@ -178,7 +178,7 @@ func (k NTP) Compare(spec, observed json.RawMessage) ([]Diff, error) {
 			Expected: "<= " + strconv.FormatFloat(s.MaxOffsetSeconds, 'g', -1, 64),
 			Actual:   strconv.FormatFloat(obs.OffsetSeconds, 'g', 6, 64)})
 	}
-	return diffs, nil
+	return sanitizeDiffs(diffs), nil
 }
 
 // ReconcileAction implements Kind.
@@ -201,7 +201,7 @@ func (k NTP) ReconcileAction(spec, observed json.RawMessage, _ Limits) (Action, 
 	}
 	servers := slices.Clone(s.Servers)
 	return Action{
-		Summary: "configure time servers " + strings.Join(servers, ", "),
+		Summary: cleanMsg("configure time servers "+joinCleanBounded(servers, ", ", maxSummaryLen), maxSummaryLen),
 		Set: func(e *agentv1.ActionEnvelope) {
 			e.Action = &agentv1.ActionEnvelope_TimeSyncConfigure{TimeSyncConfigure: &agentv1.TimeSyncConfigure{Servers: servers}}
 		},
@@ -219,10 +219,10 @@ func sameSet(a, b []string) bool {
 }
 
 func joinSorted(s []string) string {
-	x := slices.Clone(s)
-	slices.Sort(x)
-	if len(x) == 0 {
+	if len(s) == 0 {
 		return "<none>"
 	}
-	return strings.Join(x, ", ")
+	x := slices.Clone(s)
+	slices.Sort(x)
+	return joinCleanBounded(x, ", ", maxDiffValueLen)
 }

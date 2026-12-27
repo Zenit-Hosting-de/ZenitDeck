@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"maps"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -92,8 +96,9 @@ type Handler struct {
 	limiter *ratelimit.Limiter
 	now     func() time.Time
 
-	mu      sync.Mutex
-	streams map[uuid.UUID]int
+	mu           sync.Mutex
+	streams      map[uuid.UUID]int
+	authInFlight map[string]int
 }
 
 // New returns the handler. cfg should have been validated.
@@ -123,7 +128,7 @@ func New(store Store, dialer tunnel.Dialer, al Auditor, log *slog.Logger, cfg k8
 	}
 	return &Handler{store: store, dialer: dialer, audit: al, log: log, cfg: cfg,
 		limiter: ratelimit.NewWithMax(cfg.ProxyAuthRateLimit.Every.Duration, cfg.ProxyAuthRateLimit.Burst, maxKeys),
-		now:     time.Now, streams: map[uuid.UUID]int{}}
+		now:     time.Now, streams: map[uuid.UUID]int{}, authInFlight: map[string]int{}}
 }
 
 // selfReviewRe matches the self subject reviews kubectl auth can-i / whoami
@@ -133,10 +138,26 @@ var selfReviewRe = regexp.MustCompile(`^/apis/(authorization|authentication)\.k8
 // IsRead reports whether a proxied request only reads (no audit, allowed on
 // read-only clusters): tunnel.IsReadRequest plus the self subject reviews.
 func IsRead(r *http.Request, apiPath string) bool {
-	if r.Method == http.MethodPost && selfReviewRe.MatchString(apiPath) {
+	if r.Method == http.MethodPost && !isUpgrade(r) && selfReviewRe.MatchString(apiPath) {
 		return true
 	}
+	if isUpgradePath(apiPath) {
+		return false
+	}
 	return tunnel.IsReadRequest(r)
+}
+
+func isUpgradePath(apiPath string) bool {
+	for _, sub := range []string{"/exec", "/attach", "/portforward", "/proxy"} {
+		if strings.HasSuffix(apiPath, sub) || strings.Contains(apiPath, sub+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllowedUpgrade(r *http.Request, apiPath string) bool {
+	return headerHasTokenCI(r.Header, "Connection", "upgrade") && hasCanonicalSingleUpgrade(r.Header) && isUpgradePath(apiPath)
 }
 
 // splitPath returns the cluster id and the API path (escaped and unescaped).
@@ -183,26 +204,51 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ip := web.ClientIP(r.Context())
 	if ip == "" {
 		ip = r.RemoteAddr
+		if host, _, err := net.SplitHostPort(ip); err == nil {
+			ip = host
+		}
 	}
 	clusterID, apiPath, apiEsc, err := splitPath(r.URL)
 	if err != nil {
 		writeStatus(w, http.StatusNotFound, "NotFound", "the server could not find the requested resource")
 		return
 	}
+	clientKey := ratelimit.ClientKey(ip)
+	// Reject already rate-limited client IPs before touching PostgreSQL so
+	// unauthenticated floods cannot exhaust database connections. Legitimate
+	// clients only consume failure budget on failed auth (matching apitokens),
+	// while concurrent in-flight DB lookups per IP are capped at Burst.
+	if h.limiter.Exhausted(clientKey) {
+		w.Header().Set("Retry-After", "1")
+		writeStatus(w, http.StatusTooManyRequests, "TooManyRequests", "too many failed authentications")
+		return
+	}
 	tok, ok := bearer(r)
-	var a Auth
-	if ok {
-		a, err = h.store.Authenticate(r.Context(), HashToken(tok))
-		if err != nil && !errors.Is(err, ErrUnauthenticated) {
-			h.log.Error("kubeconfig token lookup failed", "err", err)
-			writeStatus(w, http.StatusServiceUnavailable, "ServiceUnavailable", "authentication unavailable")
+	if !ok {
+		if !h.limiter.Allow(clientKey) {
+			w.Header().Set("Retry-After", "1")
+			writeStatus(w, http.StatusTooManyRequests, "TooManyRequests", "too many failed authentications")
 			return
 		}
+		writeStatus(w, http.StatusUnauthorized, "Unauthorized", "Unauthorized")
+		return
+	}
+	if !h.acquireAuth(clientKey) {
+		w.Header().Set("Retry-After", "1")
+		writeStatus(w, http.StatusTooManyRequests, "TooManyRequests", "too many failed authentications")
+		return
+	}
+	a, err := h.store.Authenticate(r.Context(), HashToken(tok))
+	h.releaseAuth(clientKey)
+	if err != nil && !errors.Is(err, ErrUnauthenticated) {
+		h.log.Error("kubeconfig token lookup failed", "err", err)
+		writeStatus(w, http.StatusServiceUnavailable, "ServiceUnavailable", "authentication unavailable")
+		return
 	}
 	// The token is bound to the cluster: a token of another cluster is
 	// treated like an unknown one.
-	if !ok || err != nil || a.ClusterID != clusterID {
-		if !h.limiter.Allow(ratelimit.ClientKey(ip)) {
+	if err != nil || a.ClusterID != clusterID {
+		if !h.limiter.Allow(clientKey) {
 			w.Header().Set("Retry-After", "1")
 			writeStatus(w, http.StatusTooManyRequests, "TooManyRequests", "too many failed authentications")
 			return
@@ -212,11 +258,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	read := IsRead(r, apiPath)
+	allowedUpgrade := isAllowedUpgrade(r, apiPath)
 	entry := audit.Entry{
 		ActorUserID: uuid.NullUUID{UUID: a.UserID, Valid: true}, Actor: a.Username, IP: ip,
 		Action: AuditAction, TargetKind: "k8s_cluster", TargetID: clusterID.String(),
 		Details: map[string]any{"method": r.Method, "path": truncate(apiPath, 512), "token_id": a.TokenID.String(),
-			"cluster": a.ClusterName, "upgrade": isUpgrade(r)},
+			"cluster": a.ClusterName, "upgrade": allowedUpgrade},
 	}
 	deny := func(code int, reason, msg string) {
 		if !read {
@@ -232,7 +279,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ident, err := tunnel.UserIdentity(a.Username, []string{a.Role})
 	if err != nil {
-		deny(http.StatusForbidden, "Forbidden", "user cannot be mapped to Kubernetes: "+err.Error())
+		h.log.Warn("kubeconfig user identity mapping failed", "cluster", clusterID, "user", a.Username, "err", err)
+		deny(http.StatusForbidden, "Forbidden", "user cannot be mapped to Kubernetes")
+		return
+	}
+	if r.ContentLength > h.cfg.ProxyMaxRequestBytes {
+		deny(http.StatusRequestEntityTooLarge, "RequestEntityTooLarge", "request body too large")
 		return
 	}
 	if !h.acquire(a.UserID) {
@@ -252,8 +304,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancelReq()
 	go h.recheck(ctx, cancelReq, tok, a)
 
-	if !isUpgrade(r) && r.Body != nil {
-		r.Body = http.MaxBytesReader(w, r.Body, h.cfg.ProxyMaxRequestBytes)
+	var bodyTracker *maxBytesTracker
+	if r.Body != nil && r.Body != http.NoBody {
+		bodyTracker = &maxBytesTracker{ReadCloser: http.MaxBytesReader(w, r.Body, h.cfg.ProxyMaxRequestBytes)}
+		r.Body = bodyTracker
 	}
 	var (
 		status int
@@ -271,22 +325,33 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				out.URL.RawPath = apiEsc
 			}
 			out.Host = tunnel.Host(clusterID)
+			stripHopByHopHeaders(out.Header, pr.In.Header, allowedUpgrade)
 			for k := range out.Header {
 				lk := strings.ToLower(k)
-				if lk == "authorization" || lk == "cookie" || strings.HasPrefix(lk, "impersonate-") ||
-					strings.HasPrefix(lk, "x-forwarded-") || strings.HasPrefix(lk, "x-remote-") || lk == "forwarded" {
-					out.Header.Del(k)
+				if lk == "authorization" || lk == "proxy-authorization" || lk == "cookie" ||
+					strings.HasPrefix(lk, "impersonate-") || strings.HasPrefix(lk, "x-forwarded-") ||
+					strings.HasPrefix(lk, "x-remote-") || lk == "forwarded" {
+					delete(out.Header, k)
 				}
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			if err := checkUpgradeResponse(resp, r, allowedUpgrade); err != nil {
+				return err
+			}
 			status = resp.StatusCode
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			// http.Request.Write wraps body read errors in an unexported
+			// requestBodyReadError without Unwrap, hiding *http.MaxBytesError
+			// from errors.As when tunnel.Transport serializes the request.
+			if bodyTracker != nil && bodyTracker.exceeded.Load() {
+				err = &http.MaxBytesError{Limit: h.cfg.ProxyMaxRequestBytes}
+			}
 			perr = err
 			code, reason, msg := errorStatus(err)
-			h.log.Warn("kubeconfig proxy request failed", "cluster", clusterID, "user", a.Username, "status", code, "err", err)
+			h.log.Warn("kubeconfig proxy request failed", "cluster", clusterID, "user", a.Username, "status", code, "err", unwrapURLError(err))
 			status = code
 			writeStatus(w, code, reason, msg)
 		},
@@ -296,6 +361,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Audited once the response status is known (for exec/attach and
 		// port-forward: after the upgrade); streams are not held back.
 		rp.ModifyResponse = func(resp *http.Response) error {
+			if err := checkUpgradeResponse(resp, r, allowedUpgrade); err != nil {
+				return err
+			}
 			status = resp.StatusCode
 			h.auditResult(r.Context(), entry, status, nil)
 			return nil
@@ -313,10 +381,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // auditResult writes the audit record of a non-read request.
 func (h *Handler) auditResult(ctx context.Context, e audit.Entry, status int, err error) {
+	e.Details = maps.Clone(e.Details)
 	e.Details["status"] = status
 	switch {
 	case err != nil:
-		e.Result, e.Error = audit.ResultError, err.Error()
+		_, _, msg := errorStatus(err)
+		e.Result, e.Error = audit.ResultError, msg
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		e.Result, e.Error = audit.ResultDenied, http.StatusText(status)
 	case status >= 400:
@@ -328,6 +398,7 @@ func (h *Handler) auditResult(ctx context.Context, e audit.Entry, status int, er
 }
 
 func (h *Handler) writeAudit(ctx context.Context, e audit.Entry) {
+	e.Details = maps.Clone(e.Details)
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := h.audit.Write(actx, e); err != nil {
@@ -381,6 +452,150 @@ func (h *Handler) release(user uuid.UUID) {
 	h.streams[user]--
 }
 
+func (h *Handler) acquireAuth(key string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.authInFlight[key] >= h.cfg.ProxyAuthRateLimit.Burst {
+		return false
+	}
+	h.authInFlight[key]++
+	return true
+}
+
+func (h *Handler) releaseAuth(key string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.authInFlight[key] <= 1 {
+		delete(h.authInFlight, key)
+		return
+	}
+	h.authInFlight[key]--
+}
+
+// stripHopByHopHeaders removes RFC 7230 Section 6.1 Connection-nominated and
+// standard hop-by-hop headers from out (matching header names and Connection
+// tokens case-insensitively, including non-canonical map keys). When
+// allowUpgrade is true and out carries a non-empty canonical Upgrade header,
+// Upgrade and Connection: Upgrade are preserved.
+func stripHopByHopHeaders(out, in http.Header, allowUpgrade bool) {
+	nominated := map[string]bool{}
+	collect := func(h http.Header) {
+		for k, vals := range h {
+			if !strings.EqualFold(k, "connection") {
+				continue
+			}
+			for _, v := range vals {
+				for _, tok := range strings.Split(v, ",") {
+					if tok = strings.ToLower(strings.TrimSpace(tok)); tok != "" {
+						nominated[tok] = true
+					}
+				}
+			}
+		}
+	}
+	collect(in)
+	collect(out)
+
+	keepUpgrade := allowUpgrade && hasCanonicalSingleUpgrade(out)
+	for k := range out {
+		lk := strings.ToLower(k)
+		switch {
+		case lk == "connection":
+			delete(out, k)
+		case lk == "upgrade":
+			if !keepUpgrade || k != "Upgrade" {
+				delete(out, k)
+			}
+		case lk == "keep-alive", lk == "proxy-authenticate", lk == "proxy-authorization",
+			lk == "proxy-connection", lk == "trailer", lk == "transfer-encoding":
+			delete(out, k)
+		case lk == "te":
+			if nominated["te"] || !isOnlyTrailers(out[k]) {
+				delete(out, k)
+			}
+		case nominated[lk]:
+			delete(out, k)
+		}
+	}
+	if keepUpgrade {
+		out.Set("Connection", "Upgrade")
+	}
+}
+
+func isOnlyTrailers(vals []string) bool {
+	seen := false
+	for _, v := range vals {
+		for _, tok := range strings.Split(v, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok == "" {
+				continue
+			}
+			if !strings.EqualFold(tok, "trailers") {
+				return false
+			}
+			seen = true
+		}
+	}
+	return seen
+}
+
+func checkUpgradeResponse(resp *http.Response, origReq *http.Request, allowedUpgrade bool) error {
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		return nil
+	}
+	req := resp.Request
+	if req == nil {
+		req = origReq
+	}
+	reqUp, reqOK := singleUpgradeValue(req.Header)
+	resUp, resOK := singleUpgradeValue(resp.Header)
+	if !allowedUpgrade || !headerHasTokenCI(resp.Header, "Connection", "upgrade") ||
+		!reqOK || !resOK || !strings.EqualFold(reqUp, resUp) {
+		_ = resp.Body.Close()
+		return errors.New("unexpected protocol upgrade response")
+	}
+	return nil
+}
+
+func isPrintableASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < ' ' || s[i] > '~' {
+			return false
+		}
+	}
+	return true
+}
+
+type maxBytesTracker struct {
+	io.ReadCloser
+	exceeded atomic.Bool
+}
+
+func (m *maxBytesTracker) Read(p []byte) (int, error) {
+	n, err := m.ReadCloser.Read(p)
+	var mbe *http.MaxBytesError
+	if errors.As(err, &mbe) {
+		m.exceeded.Store(true)
+	}
+	return n, err
+}
+
+// unwrapURLError strips *url.Error wrappers so logs do not retain full URLs
+// whose query strings may contain sensitive arguments.
+func unwrapURLError(err error) error {
+	var ue *url.Error
+	for errors.As(err, &ue) {
+		if ue.Err == nil {
+			break
+		}
+		err = ue.Err
+	}
+	return err
+}
+
 // errorStatus maps tunnel errors to an HTTP status.
 func errorStatus(err error) (int, string, string) {
 	switch {
@@ -402,15 +617,55 @@ func errorStatus(err error) (int, string, string) {
 	return http.StatusBadGateway, "InternalError", "cluster unreachable"
 }
 
-func isUpgrade(r *http.Request) bool {
-	for _, v := range r.Header.Values("Connection") {
+func headerValuesCI(h http.Header, name string) []string {
+	var out []string
+	for k, vals := range h {
+		if strings.EqualFold(k, name) {
+			out = append(out, vals...)
+		}
+	}
+	return out
+}
+
+func headerHasTokenCI(h http.Header, name, token string) bool {
+	for _, v := range headerValuesCI(h, name) {
 		for _, t := range strings.Split(v, ",") {
-			if strings.EqualFold(strings.TrimSpace(t), "upgrade") {
+			if strings.EqualFold(strings.TrimSpace(t), token) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func hasNonEmptyHeaderCI(h http.Header, name string) bool {
+	for _, v := range headerValuesCI(h, name) {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func singleUpgradeValue(h http.Header) (string, bool) {
+	vals := headerValuesCI(h, "Upgrade")
+	if len(vals) != 1 {
+		return "", false
+	}
+	v := vals[0]
+	if strings.TrimSpace(v) == "" || strings.Contains(v, ",") || !isPrintableASCII(v) {
+		return "", false
+	}
+	return v, true
+}
+
+func hasCanonicalSingleUpgrade(h http.Header) bool {
+	up, ok := singleUpgradeValue(h)
+	return ok && len(h["Upgrade"]) == 1 && h["Upgrade"][0] == up
+}
+
+func isUpgrade(r *http.Request) bool {
+	return headerHasTokenCI(r.Header, "Connection", "upgrade") || hasNonEmptyHeaderCI(r.Header, "Upgrade")
 }
 
 func truncate(s string, n int) string {
@@ -424,6 +679,7 @@ func truncate(s string, n int) string {
 func writeStatus(w http.ResponseWriter, code int, reason, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if code == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="zenitdeck"`)
 	}

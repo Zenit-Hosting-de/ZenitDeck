@@ -99,7 +99,7 @@ func (d *DNF) refreshedAt() time.Time {
 // Upgrade implements Manager.
 func (d *DNF) Upgrade(ctx context.Context, mode Mode, names []string, autoremove bool, progress func(string)) (*Report, error) {
 	if mode == ModeNames {
-		if err := ValidateNames(names); err != nil {
+		if err := ValidateStateNames(NameDNF, names); err != nil {
 			return nil, err
 		}
 	}

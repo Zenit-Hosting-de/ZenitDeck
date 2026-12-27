@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, output } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -24,7 +24,7 @@ import { APP_SETTINGS } from '../../core/settings/app-settings';
 import type { PluginActionResult } from './cluster-plugins-api';
 import { CLUSTER_PLUGINS_SETTINGS } from './cluster-plugins-settings';
 import { PatroniSwitchoverDialog, type PatroniSwitchoverData } from './patroni-switchover-dialog';
-import { patroniCandidates, patroniStateBadge, serverNames, sortPatroniMembers } from './plugin-model';
+import { hostPort, patroniCandidates, patroniStateBadge, serverNames, sortPatroniMembers } from './plugin-model';
 import { TEXTE } from '../../i18n/texte';
 
 /**
@@ -34,6 +34,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-patroni-plugin-status',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     RouterLink,
     ZAlert,
@@ -89,7 +90,7 @@ import { TEXTE } from '../../i18n/texte';
                       <td class="z-mono">{{ r.member.name }}</td>
                       <td>{{ r.member.role }}</td>
                       <td><z-badge [status]="r.badge" dot>{{ r.member.state || '–' }}</z-badge></td>
-                      <td class="z-mono">{{ r.member.host ? r.member.host + ':' + r.member.port : '–' }}</td>
+                      <td class="z-mono">{{ hostPort(r.member.host, r.member.port) }}</td>
                       <td zNum>{{ r.member.timeline }}</td>
                       <td zNum>{{ r.lag }}</td>
                       <td>
@@ -126,6 +127,7 @@ export class PatroniPluginStatus {
 
   protected readonly T = TEXTE.clusterPlugins;
   protected readonly L = TEXTE.clusterPlugins.patroni;
+  protected readonly hostPort = hostPort;
   protected readonly patroni = computed<PatroniStatus | undefined>(() => {
     const d = this.status().detail;
     return d.case === 'patroni' ? d.value : undefined;

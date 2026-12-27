@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import {
   FormField,
   form,
@@ -171,6 +171,7 @@ function secretError(value: string, needed: boolean, settings: AlertChannelSetti
  */
 @Component({
   selector: 'app-channel-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormField,
     ZAlert,

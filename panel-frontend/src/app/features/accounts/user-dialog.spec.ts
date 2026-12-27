@@ -239,6 +239,98 @@ describe('UserDialog', () => {
     } satisfies UserDialogData);
     expect(el.textContent).toContain(D.gruppenFehler);
   });
+
+  it('shows empty group state, no-match filter text, and blocks submit when exceeding maxGroupsPerUser', async () => {
+    const empty = await setup(UserDialog, {
+      mode: 'create',
+      serverName: 'web-01',
+      groups: [],
+    } satisfies UserDialogData);
+    expect(empty.el.textContent).toContain(D.gruppenLeer);
+
+    TestBed.resetTestingModule();
+    const manyGroups = Array.from({ length: DEFAULT_ACCOUNTS_SETTINGS.maxGroupsPerUser + 1 }, (_, i) =>
+      testGroup(`g${String(i).padStart(2, '0')}`),
+    );
+    const { el, ref, type, submitForm, checkbox, settle } = await setup(UserDialog, {
+      mode: 'create',
+      serverName: 'web-01',
+      groups: manyGroups,
+    } satisfies UserDialogData);
+    await type('user-group-filter', 'zzz-none');
+    expect(el.textContent).toContain(D.gruppenKeinTreffer);
+
+    await type('user-group-filter', '');
+    await type('user-name', 'ada');
+    for (const g of manyGroups) {
+      checkbox(g.name).click();
+    }
+    await settle();
+    expect(el.textContent).toContain(D.gruppenZuViele(DEFAULT_ACCOUNTS_SETTINGS.maxGroupsPerUser));
+    await submitForm();
+    expect(ref.close).not.toHaveBeenCalled();
+  });
+
+  it('creates with createHome=false and comment, cancels cleanly, and toggles lock in edit mode', async () => {
+    const created = await setup(UserDialog, {
+      mode: 'create',
+      serverName: 'web-01',
+      groups: GROUPS,
+    } satisfies UserDialogData);
+    await created.type('user-name', 'ci');
+    await created.type('user-comment', 'CI runner');
+    created.checkbox(D.homeAnlegen).click();
+    await created.settle();
+    await created.submitForm();
+    expect(created.ref.close).toHaveBeenCalledWith({
+      kind: 'create',
+      params: {
+        name: 'ci',
+        uid: undefined,
+        shell: '',
+        comment: 'CI runner',
+        groups: [],
+        createHome: false,
+        sudo: SudoMode.NONE,
+      },
+    });
+
+    TestBed.resetTestingModule();
+    const edited = await setup(UserDialog, {
+      mode: 'edit',
+      serverName: 'web-01',
+      user: testUser({ shell: '/opt/custom-shell', groups: ['docker'], sudo: SudoMode.NONE }),
+      groups: GROUPS,
+    } satisfies UserDialogData);
+    const shellOptionsEls = [...edited.el.querySelectorAll<HTMLOptionElement>('#user-shell option')];
+    expect(shellOptionsEls[0].value).toBe('/opt/custom-shell');
+    edited.el.querySelector<HTMLInputElement>('z-toggle input')!.click();
+    await edited.type('user-comment', 'Updated');
+    const nopasswd = [...edited.el.querySelectorAll<HTMLLabelElement>('label.z-option')]
+      .find((l) => l.textContent?.includes(TEXTE.accounts.sudo.nopasswd))!
+      .querySelector<HTMLInputElement>('input')!;
+    nopasswd.click();
+    await edited.settle();
+    await edited.submitForm();
+    expect(edited.ref.close).toHaveBeenCalledWith({
+      kind: 'edit',
+      modify: {
+        name: 'deploy',
+        shell: undefined,
+        comment: 'Updated',
+        locked: true,
+        addGroups: [],
+        removeGroups: [],
+      },
+      sudo: SudoMode.NOPASSWD,
+    });
+
+    const cancelBtn = [...edited.el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === D.abbrechen,
+    )!;
+    cancelBtn.click();
+    expect(edited.ref.close).toHaveBeenCalledWith();
+  });
 });
 
 describe('DeleteUserDialog', () => {

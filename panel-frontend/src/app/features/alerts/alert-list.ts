@@ -1,4 +1,12 @@
-import { Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  resource,
+  signal,
+} from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -22,6 +30,7 @@ import type { Alert, AlertSilence } from '../../../gen/zenitdeck/api/v1/alerts_p
 import { ServerApi } from '../../core/api/server-api';
 import { formatDateTime, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { AckDialog, type AckDialogData } from './ack-dialog';
 import { rulesById, toAlertRows, type AlertRow } from './alert-model';
 import { AlertsApi } from './alerts-api';
@@ -48,6 +57,7 @@ export interface SilenceRow {
  */
 @Component({
   selector: 'app-alert-list',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     RouterLink,
     ZAlert,
@@ -138,8 +148,7 @@ export class AlertList {
   constructor() {
     const destroyRef = inject(DestroyRef);
     this.live.acquire(destroyRef);
-    const timer = setInterval(() => this.now.set(new Date()), 30_000);
-    destroyRef.onDestroy(() => clearInterval(timer));
+    onVisibleInterval(30_000, () => this.now.set(new Date()), { destroyRef });
   }
 
   protected isBusy(id: string): boolean {

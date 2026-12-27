@@ -13,9 +13,11 @@ import { testEvent, testJob, testServerUpdates } from './testing';
 
 describe('UpdatesApi', () => {
   const calls: unknown[] = [];
+  let omitJob = false;
 
   beforeEach(() => {
     calls.length = 0;
+    omitJob = false;
     const transport = createRouterTransport((router) =>
       router.service(UpdateService, {
         listUpdates: (req) => {
@@ -41,6 +43,14 @@ describe('UpdatesApi', () => {
           calls.push({ reboot: req.serverId, name: req.confirmName, delay: req.delaySeconds });
           return { jobId: 'b1' };
         },
+        updateAgents: (req) => {
+          calls.push({
+            updateAgents: req.serverIds,
+            version: req.version,
+            allowDowngrade: req.allowDowngrade,
+          });
+          return { version: req.version || '0.3.0', targets: [] };
+        },
         listJobs: (req) => {
           calls.push({
             jobs: req.serverId,
@@ -51,7 +61,7 @@ describe('UpdatesApi', () => {
           });
           return { jobs: [testJob()], nextPageToken: 'n' };
         },
-        getJob: (req) => ({ job: testJob({ id: req.jobId }) }),
+        getJob: (req) => (omitJob ? {} : { job: testJob({ id: req.jobId }) }),
         cancelJob: (req) => ({ job: testJob({ id: req.jobId, state: JobState.CANCELED }) }),
         async *watchJob(req) {
           calls.push({ watch: req.jobId, after: req.afterSeq });
@@ -142,5 +152,23 @@ describe('UpdatesApi', () => {
     }
     expect(seqs).toEqual([3n, 4n]);
     expect(calls).toEqual([{ watch: 'j1', after: 2n }]);
+  });
+
+  it('uses default filters, handles missing server/job and sends updateAgents', async () => {
+    const api = TestBed.inject(UpdatesApi);
+    expect(await api.listUpdates()).toHaveLength(2);
+    expect(await api.getServerUpdates('srv-missing')).toBeUndefined();
+    expect((await api.listJobs()).jobs).toHaveLength(1);
+    expect((await api.updateAgents(['srv-1', 'srv-2'], '0.2.0', true)).version).toBe('0.2.0');
+
+    omitJob = true;
+    await expect(api.getJob('j-missing')).rejects.toThrow('GetJob returned no job for j-missing');
+
+    expect(calls).toEqual([
+      { list: [], labels: {}, summary: false },
+      { list: ['srv-missing'], labels: {}, summary: false },
+      { jobs: '', kind: '', states: [], size: 0, token: '' },
+      { updateAgents: ['srv-1', 'srv-2'], version: '0.2.0', allowDowngrade: true },
+    ]);
   });
 });

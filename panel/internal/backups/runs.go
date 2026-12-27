@@ -13,6 +13,7 @@ import (
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -170,7 +171,7 @@ func (s *Service) queueRun(ctx context.Context, tx sqlc.DBTX, j sqlc.BackupJob, 
 			return sqlc.BackupRun{}, err
 		}
 	}
-	run, err := q.CreateBackupRun(ctx, sqlc.CreateBackupRunParams{ID: runID, JobID: j.ID, ServerID: nullUUID(srv.ID), ServerName: srv.Name,
+	run, err := q.CreateBackupRun(ctx, sqlc.CreateBackupRunParams{ID: runID, JobID: j.ID, ServerID: nullUUID(srv.ID), ServerName: textutil.Clean(srv.Name, 256),
 		Kind: kind, Trigger: trigger, SnapshotID: snapshot, Params: pj, RequestedBy: a.name()})
 	if err != nil {
 		return sqlc.BackupRun{}, err

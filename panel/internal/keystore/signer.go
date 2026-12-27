@@ -45,9 +45,20 @@ type keyRecord struct {
 	StagedAt time.Time `json:"staged_at,omitzero"`
 }
 
+func (r *keyRecord) clear() {
+	clear(r.Active)
+	clear(r.Next)
+}
+
 type signingKey struct {
 	priv ed25519.PrivateKey
 	id   string
+}
+
+func (k *signingKey) clear() {
+	if k != nil {
+		clear(k.priv)
+	}
 }
 
 func newSigningKey(seed []byte) (*signingKey, error) {
@@ -85,8 +96,9 @@ func LoadSigner(ctx context.Context, s *Store) (*Signer, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer rec.clear()
 	sg := &Signer{}
-	if err := sg.set(rec); err != nil {
+	if _, err := sg.set(rec); err != nil {
 		return nil, err
 	}
 	return sg, nil
@@ -94,24 +106,48 @@ func LoadSigner(ctx context.Context, s *Store) (*Signer, error) {
 
 // NewSigner wraps an existing key (no staged key).
 func NewSigner(priv ed25519.PrivateKey) *Signer {
-	return &Signer{active: &signingKey{priv: priv, id: KeyID(priv.Public().(ed25519.PublicKey))}}
+	if len(priv) != ed25519.PrivateKeySize {
+		return &Signer{}
+	}
+	cloned := append(ed25519.PrivateKey(nil), priv...)
+	return &Signer{active: &signingKey{priv: cloned, id: KeyID(cloned.Public().(ed25519.PublicKey))}}
 }
 
-func (s *Signer) set(rec keyRecord) error {
+func (s *Signer) set(rec keyRecord) (bool, error) {
 	active, err := newSigningKey(rec.Active)
 	if err != nil {
-		return fmt.Errorf("active signing key: %w", err)
+		return false, fmt.Errorf("active signing key: %w", err)
 	}
 	var next *signingKey
 	if len(rec.Next) > 0 {
 		if next, err = newSigningKey(rec.Next); err != nil {
-			return fmt.Errorf("next signing key: %w", err)
+			active.clear()
+			return false, fmt.Errorf("next signing key: %w", err)
+		}
+		if next.id == active.id {
+			active.clear()
+			next.clear()
+			return false, errors.New("staged signing key must differ from active key")
 		}
 	}
 	s.mu.Lock()
+	oldActive, oldNext := s.active, s.next
+	var a1, n1, n2 string
+	if oldActive != nil {
+		a1 = oldActive.id
+	}
+	if oldNext != nil {
+		n1 = oldNext.id
+	}
+	if next != nil {
+		n2 = next.id
+	}
+	changed := a1 != active.id || n1 != n2
 	s.active, s.next, s.stagedAt = active, next, rec.StagedAt
+	oldActive.clear()
+	oldNext.clear()
 	s.mu.Unlock()
-	return nil
+	return changed, nil
 }
 
 // Reload reads the keys from the store and reports whether the key ids
@@ -121,29 +157,41 @@ func (s *Signer) Reload(ctx context.Context, st *Store) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	a1, n1 := s.KeyIDs()
-	if err := s.set(rec); err != nil {
-		return false, err
-	}
-	a2, n2 := s.KeyIDs()
-	return a1 != a2 || n1 != n2, nil
+	defer rec.clear()
+	return s.set(rec)
 }
 
 // KeyIDs returns the ids of the active and the staged key ("" when none).
 func (s *Signer) KeyIDs() (active, next string) {
+	if s == nil {
+		return "", ""
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if s.active != nil {
+		active = s.active.id
+	}
 	if s.next != nil {
 		next = s.next.id
 	}
-	return s.active.id, next
+	return active, next
 }
 
 // PublicKeys returns the keys agents must trust: the active and, during a
 // rotation, the staged key.
 func (s *Signer) PublicKeys() []*agentv1.SigningKey {
+	if s == nil {
+		return nil
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.publicKeysLocked()
+}
+
+func (s *Signer) publicKeysLocked() []*agentv1.SigningKey {
+	if s.active == nil {
+		return nil
+	}
 	keys := []*agentv1.SigningKey{s.active.public()}
 	if s.next != nil {
 		keys = append(keys, s.next.public())
@@ -153,10 +201,15 @@ func (s *Signer) PublicKeys() []*agentv1.SigningKey {
 
 // Sign signs an action envelope with the active key.
 func (s *Signer) Sign(env *agentv1.ActionEnvelope) (*agentv1.SignedAction, error) {
+	if s == nil {
+		return nil, errors.New("signer has no active key")
+	}
 	s.mu.RLock()
-	k := s.active
-	s.mu.RUnlock()
-	return security.SignAction(k.priv, k.id, env)
+	defer s.mu.RUnlock()
+	if s.active == nil {
+		return nil, errors.New("signer has no active key")
+	}
+	return security.SignAction(s.active.priv, s.active.id, env)
 }
 
 // SignKeySet signs the current public keys for one agent with the active key.
@@ -164,13 +217,18 @@ func (s *Signer) Sign(env *agentv1.ActionEnvelope) (*agentv1.SignedAction, error
 // (SECURITY.md 4.2), so a party that controls only the TLS channel cannot
 // install its own signing key.
 func (s *Signer) SignKeySet(agentID string, issuedAt time.Time) (*agentv1.SignedKeySet, error) {
+	if s == nil {
+		return nil, errors.New("signer has no active key")
+	}
 	s.mu.RLock()
-	k := s.active
-	s.mu.RUnlock()
-	return security.SignKeySet(k.priv, k.id, &agentv1.SigningKeySet{
+	defer s.mu.RUnlock()
+	if s.active == nil {
+		return nil, errors.New("signer has no active key")
+	}
+	return security.SignKeySet(s.active.priv, s.active.id, &agentv1.SigningKeySet{
 		AgentId:  agentID,
 		IssuedAt: timestamppb.New(issuedAt),
-		Keys:     s.PublicKeys(),
+		Keys:     s.publicKeysLocked(),
 	})
 }
 
@@ -184,6 +242,7 @@ func (s *Store) loadKeyRecord(ctx context.Context) (keyRecord, error) {
 		if err != nil {
 			return rec, err
 		}
+		defer clear(seed)
 		data, err = s.GetOrCreate(ctx, signingKeysName, func() ([]byte, error) {
 			return json.Marshal(keyRecord{Active: seed})
 		})
@@ -193,16 +252,21 @@ func (s *Store) loadKeyRecord(ctx context.Context) (keyRecord, error) {
 	} else if err != nil {
 		return rec, err
 	}
+	defer clear(data)
 	if err := json.Unmarshal(data, &rec); err != nil {
-		return rec, fmt.Errorf("decode signing keys: %w", err)
+		rec.clear()
+		return keyRecord{}, fmt.Errorf("decode signing keys: %w", err)
 	}
 	return rec, nil
 }
 
 func newSeed() ([]byte, error) {
 	seed := make([]byte, ed25519.SeedSize)
-	_, err := rand.Read(seed)
-	return seed, err
+	if _, err := rand.Read(seed); err != nil {
+		clear(seed)
+		return nil, err
+	}
+	return seed, nil
 }
 
 // Rotation is the outcome of a rotation step.
@@ -232,15 +296,18 @@ func (s *Store) StageSigningKey(ctx context.Context, tx pgx.Tx, now time.Time) (
 	if err != nil {
 		return Rotation{}, err
 	}
+	defer rec.clear()
 	active, err := newSigningKey(rec.Active)
 	if err != nil {
 		return Rotation{}, err
 	}
+	defer active.clear()
 	if len(rec.Next) > 0 {
 		next, _ := newSigningKey(rec.Next)
 		id := ""
 		if next != nil {
 			id = next.id
+			next.clear()
 		}
 		return Rotation{}, fmt.Errorf("%w (%s)", ErrAlreadyStaged, id)
 	}
@@ -251,6 +318,10 @@ func (s *Store) StageSigningKey(ctx context.Context, tx pgx.Tx, now time.Time) (
 	next, err := newSigningKey(rec.Next)
 	if err != nil {
 		return Rotation{}, err
+	}
+	defer next.clear()
+	if next.id == active.id {
+		return Rotation{}, errors.New("staged signing key must differ from active key")
 	}
 	if err := st.putKeyRecord(ctx, rec); err != nil {
 		return Rotation{}, err
@@ -271,6 +342,7 @@ func (s *Store) ActivateSigningKey(ctx context.Context, tx pgx.Tx, confirm strin
 	if err != nil {
 		return Rotation{}, err
 	}
+	defer rec.clear()
 	if len(rec.Next) == 0 {
 		return Rotation{}, ErrNotStaged
 	}
@@ -278,12 +350,20 @@ func (s *Store) ActivateSigningKey(ctx context.Context, tx pgx.Tx, confirm strin
 	if err != nil {
 		return Rotation{}, err
 	}
+	defer old.clear()
 	next, err := newSigningKey(rec.Next)
 	if err != nil {
 		return Rotation{}, err
 	}
+	defer next.clear()
+	if next.id == old.id {
+		return Rotation{}, errors.New("staged signing key must differ from active key")
+	}
 	if confirm != next.id {
 		return Rotation{}, fmt.Errorf("%w (staged key id %s)", ErrConfirmation, next.id)
+	}
+	if rec.StagedAt.IsZero() {
+		return Rotation{}, fmt.Errorf("%w: missing staged_at timestamp", ErrStagedTooNew)
 	}
 	if age := now.Sub(rec.StagedAt); age < minAge {
 		return Rotation{}, fmt.Errorf("%w: staged %s ago, wait until %s", ErrStagedTooNew, age.Round(time.Second), rec.StagedAt.Add(minAge).Format(time.RFC3339))
@@ -303,6 +383,7 @@ func (s *Store) putKeyRecord(ctx context.Context, rec keyRecord) error {
 	if err != nil {
 		return err
 	}
+	defer clear(data)
 	sealed, err := s.sealer.Seal(data, aad(signingKeysName))
 	if err != nil {
 		return err

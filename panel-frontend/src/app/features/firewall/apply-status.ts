@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -24,6 +25,7 @@ import {
 import { FirewallApplyState, type FirewallApply } from '../../../gen/zenitdeck/api/v1/firewall_pb';
 import { formatDateTime, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { StepUp } from '../../shared/step-up/step-up';
 import { JobProgress } from '../updates/job-progress';
 import { FirewallApi } from './firewall-api';
@@ -43,6 +45,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-firewall-apply-status',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [JobProgress, ZAlert, ZBadge, ZButton, ZIcon, ZPanel, ZPanelActions, ZSpecList],
   template: `
     <div class="z-stack">
@@ -135,6 +138,7 @@ export class ApplyStatus {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private abort: AbortController | undefined;
   private generation = 0;
+  private destroyed = false;
 
   protected readonly stateView = computed(() =>
     applyStateView(this.apply()?.state ?? FirewallApplyState.UNSPECIFIED),
@@ -224,9 +228,10 @@ export class ApplyStatus {
       const id = this.applyId();
       untracked(() => this.start(id));
     });
-    const tick = setInterval(() => this.now.set(new Date()), 1000);
+    const stopTick = onVisibleInterval(1000, () => this.now.set(new Date()));
     inject(DestroyRef).onDestroy(() => {
-      clearInterval(tick);
+      this.destroyed = true;
+      stopTick();
       this.stop();
     });
   }
@@ -239,17 +244,23 @@ export class ApplyStatus {
 
   private start(id: string): void {
     this.stop();
+    if (this.destroyed) {
+      return;
+    }
     this.apply.set(undefined);
     this.showJob.set(false);
     void this.poll(id, this.generation, this.settings.statusPollMs);
   }
 
   private async poll(id: string, generation: number, delay: number): Promise<void> {
+    if (this.destroyed || generation !== this.generation) {
+      return;
+    }
     this.abort = new AbortController();
     let next = this.settings.statusPollMs;
     try {
       const a = await this.api.getApply(id, this.abort.signal);
-      if (generation !== this.generation) {
+      if (this.destroyed || generation !== this.generation) {
         return;
       }
       this.apply.set(a);
@@ -259,30 +270,49 @@ export class ApplyStatus {
         return;
       }
     } catch {
-      if (generation !== this.generation) {
+      if (this.destroyed || generation !== this.generation) {
         return;
       }
       this.pollError.set(true);
       next = Math.min(delay * 2, this.settings.statusPollMaxBackoffMs);
+    }
+    if (this.destroyed || generation !== this.generation) {
+      return;
     }
     this.timer = setTimeout(() => void this.poll(id, generation, next), next);
   }
 
   /** Asks the agent to restore the previous ruleset of the pending apply now. */
   protected async rollbackNow(): Promise<void> {
+    const serverId = this.serverId();
+    const applyId = this.applyId();
+    const generation = this.generation;
+    let restartedGeneration: number | undefined;
     this.rollingBack.set(true);
     try {
-      const res = await this.stepUp.run(() => this.api.rollback(this.serverId(), this.applyId()));
+      const res = await this.stepUp.run(() => this.api.rollback(serverId, applyId));
+      if (this.destroyed || generation !== this.generation || applyId !== this.applyId()) {
+        return;
+      }
       if (res.apply) {
         this.apply.set(res.apply);
       }
       this.toast.success(this.T.zurueckGestartet);
       this.stop();
-      void this.poll(this.applyId(), this.generation, this.settings.statusPollMs);
+      restartedGeneration = this.generation;
+      void this.poll(applyId, restartedGeneration, this.settings.statusPollMs);
     } catch (err) {
-      this.toast.error(firewallError(err).message, { title: this.T.zurueckFehler });
+      if (!this.destroyed && generation === this.generation && applyId === this.applyId()) {
+        this.toast.error(firewallError(err).message, { title: this.T.zurueckFehler });
+      }
     } finally {
-      this.rollingBack.set(false);
+      if (
+        !this.destroyed &&
+        applyId === this.applyId() &&
+        this.generation === (restartedGeneration ?? generation)
+      ) {
+        this.rollingBack.set(false);
+      }
     }
   }
 }

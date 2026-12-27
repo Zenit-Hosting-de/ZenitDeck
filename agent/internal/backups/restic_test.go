@@ -158,7 +158,7 @@ func TestResticEngine(t *testing.T) {
 			restoreCall = c.Args
 		}
 	}
-	if !strings.HasSuffix(strings.Join(restoreCall, " "), ":"+filepath.Join(src, "app")+" --target "+target) {
+	if !strings.HasSuffix(strings.Join(restoreCall, " "), "restore --target "+target+" -- "+fr.snaps[0].ID+":"+filepath.Join(src, "app")) {
 		t.Fatalf("restore call %v", restoreCall)
 	}
 

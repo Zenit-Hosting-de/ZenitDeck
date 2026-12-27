@@ -20,11 +20,16 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gameservers"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/streams"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/terminal"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 	"github.com/zenit-hosting-de/zenitdeck/proto/gamecatalog"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
+
+// DefaultMaxActiveStreams is the default cap on concurrent gameserver console
+// WebSockets served by a WSHandler.
+const DefaultMaxActiveStreams = 128
 
 // Live gameserver console over WebSocket (ARCHITECTURE.md 3.5). The data
 // path reuses the agent data streams: a stream with the configured purpose
@@ -38,8 +43,8 @@ import (
 //     command is validated (single printable line, console.max_command_bytes)
 //     and audited (gameserver.console.input) before it is forwarded
 //   - end: text {"type":"exit","code":N,"error":"..."} followed by a close
-//     frame (4001 open failed, 4002 idle, 4003 max duration, 4006 agent
-//     error, 4007 protocol error, 4008 session ended)
+//     frame (4001 open failed, 4002 idle, 4003 max duration, 4005 panel
+//     shutdown, 4006 agent error, 4007 protocol error, 4008 session ended)
 
 // ConsoleOpener opens console data streams.
 type ConsoleOpener interface {
@@ -110,6 +115,8 @@ type WSOptions struct {
 	Opener    ConsoleOpener
 	Audit     WSAuditor
 	Log       *slog.Logger
+	// MaxActive caps concurrent consoles (default DefaultMaxActiveStreams).
+	MaxActive int
 	// RecheckInterval re-validates the panel session (default 1m).
 	RecheckInterval time.Duration
 	WriteTimeout    time.Duration
@@ -118,11 +125,15 @@ type WSOptions struct {
 
 // WSHandler serves ConsolePath.
 type WSHandler struct {
-	o      WSOptions
-	origin string
-	host   string
-	wg     sync.WaitGroup
-	active atomic.Int64
+	o        WSOptions
+	origin   string
+	host     string
+	mu       sync.Mutex
+	active   int
+	closed   bool
+	wg       sync.WaitGroup
+	shutdown chan struct{}
+	stopOnce sync.Once
 }
 
 // NewWSHandler returns the handler.
@@ -137,6 +148,9 @@ func NewWSHandler(o WSOptions) (*WSHandler, error) {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
+	if o.MaxActive <= 0 {
+		o.MaxActive = DefaultMaxActiveStreams
+	}
 	if o.RecheckInterval <= 0 {
 		o.RecheckInterval = time.Minute
 	}
@@ -146,14 +160,62 @@ func NewWSHandler(o WSOptions) (*WSHandler, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &WSHandler{o: o, origin: u.Scheme + "://" + u.Host, host: u.Host}, nil
+	return &WSHandler{o: o, origin: u.Scheme + "://" + u.Host, host: u.Host, shutdown: make(chan struct{})}, nil
 }
 
 // Active returns the number of running consoles.
-func (h *WSHandler) Active() int { return int(h.active.Load()) }
+func (h *WSHandler) Active() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.active
+}
 
-// Wait blocks until all consoles ended (call after closing the listener).
-func (h *WSHandler) Wait() { h.wg.Wait() }
+// Shutdown stops accepting new consoles, closes running consoles, and waits
+// until they end or ctx expires.
+func (h *WSHandler) Shutdown(ctx context.Context) error {
+	h.mu.Lock()
+	h.closed = true
+	h.mu.Unlock()
+	h.stopOnce.Do(func() { close(h.shutdown) })
+	done := make(chan struct{})
+	go func() { h.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Wait stops accepting new consoles and blocks until all running consoles have
+// ended (call after closing the listener).
+func (h *WSHandler) Wait() {
+	h.mu.Lock()
+	h.closed = true
+	h.mu.Unlock()
+	h.wg.Wait()
+}
+
+func (h *WSHandler) acquire() (ok, shuttingDown bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false, true
+	}
+	if h.active >= h.o.MaxActive {
+		return false, false
+	}
+	h.active++
+	h.wg.Add(1)
+	return true, false
+}
+
+func (h *WSHandler) release() {
+	h.mu.Lock()
+	h.active--
+	h.mu.Unlock()
+	h.wg.Done()
+}
 
 func (h *WSHandler) roleOK(r auth.Role) bool {
 	minRole, err := h.o.Config.ConsoleMinRole()
@@ -187,6 +249,16 @@ func (h *WSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not authenticated", http.StatusUnauthorized)
 		return
 	}
+	ok, shuttingDown := h.acquire()
+	if !ok {
+		if shuttingDown {
+			http.Error(w, "panel is shutting down", http.StatusServiceUnavailable)
+		} else {
+			http.Error(w, "too many concurrent consoles", http.StatusTooManyRequests)
+		}
+		return
+	}
+	defer h.release()
 	e := audit.Entry{ActorUserID: uuid.NullUUID{UUID: p.UserID, Valid: true}, Actor: p.Username, IP: ip,
 		Action: "gameserver.console.start", Result: audit.ResultDenied, Details: map[string]any{}}
 	cl, err := h.o.Tickets.Redeem(r.URL.Query().Get("ticket"), RedeemCheck{SessionToken: token, ClientIP: ip, UserID: p.UserID, Path: r.URL.Path})
@@ -210,10 +282,6 @@ func (h *WSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn.SetReadLimit(int64(h.o.Config.Console.MaxMessageBytes))
-	h.wg.Add(1)
-	defer h.wg.Done()
-	h.active.Add(1)
-	defer h.active.Add(-1)
 	h.run(context.WithoutCancel(ctx), conn, cl, token, e)
 }
 
@@ -229,7 +297,7 @@ func clientIP(r *http.Request) string {
 }
 
 func (h *WSHandler) audit(ctx context.Context, e audit.Entry) {
-	if err := h.o.Audit.Write(ctx, e); err != nil {
+	if err := h.o.Audit.Write(ctx, cleanAuditEntry(e)); err != nil {
 		h.o.Log.Error("gameserver console audit failed", "action", e.Action, "err", err)
 	}
 }
@@ -248,11 +316,15 @@ const (
 	endAgentError   = "agent_error"
 	endIdle         = "idle_timeout"
 	endMaxDuration  = "max_duration"
+	endShutdown     = "panel_shutdown"
 	endSession      = "session_ended"
+	endOpenFailed   = "open_failed"
+	endAuditFailed  = "audit_failed"
 	endProtocol     = "protocol_error"
 	closeOpenFailed = websocket.StatusCode(4001)
 	closeIdle       = websocket.StatusCode(4002)
 	closeMax        = websocket.StatusCode(4003)
+	closeShutdown   = websocket.StatusCode(4005)
 	closeAgentError = websocket.StatusCode(4006)
 	closeProtocol   = websocket.StatusCode(4007)
 	closeSession    = websocket.StatusCode(4008)
@@ -266,10 +338,7 @@ type closeCause struct {
 func (c *closeCause) Error() string { return c.msg }
 
 func truncateReason(s string) string {
-	if len(s) <= 120 {
-		return s
-	}
-	return s[:120]
+	return textutil.Clean(s, 120)
 }
 
 // parseInput validates one client message and returns the command.
@@ -301,16 +370,26 @@ func (h *WSHandler) run(ctx context.Context, conn *websocket.Conn, cl ConsoleCla
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
+	// Fail-closed: record the start audit entry before opening the console stream.
+	e.Result = audit.ResultOK
+	if err := h.o.Audit.Write(ctx, cleanAuditEntry(e)); err != nil {
+		h.o.Log.Error("gameserver console start audit failed", "action", e.Action, "err", err)
+		_ = conn.Close(websocket.StatusInternalError, "audit failed")
+		return
+	}
+
 	st, err := h.o.Opener.Open(ctx, cl, auditID)
 	if err != nil {
-		e.Result, e.Error = audit.ResultError, err.Error()
-		h.audit(ctx, e)
+		end := audit.Entry{ActorUserID: e.ActorUserID, Actor: e.Actor, IP: e.IP, Action: "gameserver.console.end",
+			TargetKind: e.TargetKind, TargetID: e.TargetID, Result: audit.ResultError, Error: err.Error(),
+			Details: map[string]any{"name": cl.InstanceName, "reason": endOpenFailed, audit.DetailAuditID: auditID}}
+		h.audit(ctx, end)
 		_ = conn.Close(closeOpenFailed, truncateReason("console could not be opened: "+err.Error()))
 		return
 	}
-	e.Result = audit.ResultOK
-	h.audit(ctx, e)
-	defer st.Close()
+	var closeStreamOnce sync.Once
+	closeStream := func() { closeStreamOnce.Do(st.Close) }
+	defer closeStream()
 
 	var reason atomic.Value
 	setReason := func(r string, code websocket.StatusCode, msg string) {
@@ -331,8 +410,12 @@ func (h *WSHandler) run(ctx context.Context, conn *websocket.Conn, cl ConsoleCla
 		return conn.Write(wctx, typ, b)
 	}
 
+	var pumpWG sync.WaitGroup
+	pumpWG.Add(2)
+
 	// agent -> client
 	go func() {
+		defer pumpWG.Done()
 		for {
 			f, err := st.Recv()
 			if err != nil {
@@ -358,6 +441,7 @@ func (h *WSHandler) run(ctx context.Context, conn *websocket.Conn, cl ConsoleCla
 
 	// client -> agent (one audited command per message)
 	go func() {
+		defer pumpWG.Done()
 		for {
 			typ, data, err := conn.Read(ioCtx)
 			if err != nil {
@@ -370,21 +454,26 @@ func (h *WSHandler) run(ctx context.Context, conn *websocket.Conn, cl ConsoleCla
 				return
 			}
 			last.Store(h.o.Now().UnixNano())
-			commands.Add(1)
+			// Fail-closed: audit the command before forwarding it to the agent.
 			in := audit.Entry{ActorUserID: e.ActorUserID, Actor: e.Actor, IP: e.IP, Action: "gameserver.console.input",
 				TargetKind: e.TargetKind, TargetID: e.TargetID, Result: audit.ResultOK,
 				Details: map[string]any{"name": cl.InstanceName, "command": auditCommand(cmd), audit.DetailAuditID: auditID}}
+			if err := h.o.Audit.Write(ioCtx, cleanAuditEntry(in)); err != nil {
+				h.o.Log.Error("gameserver console input audit failed", "action", in.Action, "err", err)
+				setReason(endAuditFailed, websocket.StatusInternalError, "audit failed")
+				return
+			}
 			if err := st.Send(&agentv1.StreamFrame{Frame: &agentv1.StreamFrame_Data{Data: &agentv1.StreamData{Data: []byte(cmd + "\n")}}}); err != nil {
 				in.Result, in.Error = audit.ResultError, "agent stream ended"
 				h.audit(ioCtx, in)
 				setReason(endAgentError, closeAgentError, "agent stream ended")
 				return
 			}
-			h.audit(ioCtx, in)
+			commands.Add(1)
 		}
 	}()
 
-	// watchdog: idle timeout, max duration, session recheck
+	// watchdog: idle timeout, max duration, session recheck, shutdown
 	cc := h.o.Config.Console
 	tick := time.NewTicker(min(5*time.Second, cc.IdleTimeout.Duration))
 	defer tick.Stop()
@@ -393,6 +482,9 @@ loop:
 	for {
 		select {
 		case <-ctx.Done():
+			break loop
+		case <-h.shutdown:
+			setReason(endShutdown, closeShutdown, "panel shutting down")
 			break loop
 		case <-tick.C:
 			now := h.o.Now()
@@ -416,6 +508,9 @@ loop:
 	}
 	_ = st.Send(&agentv1.StreamFrame{Frame: &agentv1.StreamFrame_Close{Close: &agentv1.StreamClose{}}})
 	_ = conn.Close(code, msg)
+	ioCancel()
+	closeStream()
+	pumpWG.Wait()
 	r, _ := reason.Load().(string)
 	end := audit.Entry{ActorUserID: e.ActorUserID, Actor: e.Actor, IP: e.IP, Action: "gameserver.console.end",
 		TargetKind: e.TargetKind, TargetID: e.TargetID, Result: audit.ResultOK,

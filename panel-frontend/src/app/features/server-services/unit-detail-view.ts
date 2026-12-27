@@ -1,6 +1,13 @@
 import type { ZSpecItem } from 'zenit-ui';
 import type { Unit } from '../../../gen/zenitdeck/agent/v1/services_pb';
-import { NBSP, formatBytes, formatDateTime, formatRelative, toDate } from '../../core/format';
+import {
+  NBSP,
+  formatBytes,
+  formatDateTime,
+  formatDecimal,
+  formatRelative,
+  toDate,
+} from '../../core/format';
 import { unitStateView } from './unit-rows';
 import { TEXTE } from '../../i18n/texte';
 
@@ -8,9 +15,7 @@ import { TEXTE } from '../../i18n/texte';
 export function formatCpuTime(nsec: bigint, locale: string): string {
   const seconds = Number(nsec) / 1e9;
   if (seconds < 60) {
-    const number = new Intl.NumberFormat(locale, { maximumFractionDigits: seconds < 10 ? 2 : 1 }).format(
-      seconds,
-    );
+    const number = formatDecimal(seconds, locale, seconds < 10 ? 2 : 1);
     return `${number}${NBSP}s`;
   }
   const total = Math.floor(seconds);

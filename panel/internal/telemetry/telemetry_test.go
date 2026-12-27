@@ -166,3 +166,128 @@ zenitdeck_servers_security_updates_pending 3
 		})
 	}
 }
+
+func TestRegisteredCountCollectors(t *testing.T) {
+	tests := []struct {
+		name     string
+		servers  int64
+		clusters int64
+		srvErr   error
+		clsErr   error
+		want     string
+	}{
+		{
+			name:     "counts",
+			servers:  12,
+			clusters: 3,
+			want: `
+# HELP zenitdeck_k8s_clusters_registered Registered Kubernetes clusters (all panel instances), read once per scrape.
+# TYPE zenitdeck_k8s_clusters_registered gauge
+zenitdeck_k8s_clusters_registered 3
+# HELP zenitdeck_servers_registered Registered servers (all panel instances), read once per scrape.
+# TYPE zenitdeck_servers_registered gauge
+zenitdeck_servers_registered 12
+`,
+		},
+		{
+			name:     "zero counts",
+			servers:  0,
+			clusters: 0,
+			want: `
+# HELP zenitdeck_k8s_clusters_registered Registered Kubernetes clusters (all panel instances), read once per scrape.
+# TYPE zenitdeck_k8s_clusters_registered gauge
+zenitdeck_k8s_clusters_registered 0
+# HELP zenitdeck_servers_registered Registered servers (all panel instances), read once per scrape.
+# TYPE zenitdeck_servers_registered gauge
+zenitdeck_servers_registered 0
+`,
+		},
+		{
+			name:     "servers error omits only servers metric",
+			clusters: 2,
+			srvErr:   errors.New("servers query failed"),
+			want: `
+# HELP zenitdeck_k8s_clusters_registered Registered Kubernetes clusters (all panel instances), read once per scrape.
+# TYPE zenitdeck_k8s_clusters_registered gauge
+zenitdeck_k8s_clusters_registered 2
+`,
+		},
+		{
+			name:    "clusters error omits only clusters metric",
+			servers: 7,
+			clsErr:  errors.New("clusters query failed"),
+			want: `
+# HELP zenitdeck_servers_registered Registered servers (all panel instances), read once per scrape.
+# TYPE zenitdeck_servers_registered gauge
+zenitdeck_servers_registered 7
+`,
+		},
+		{
+			name:   "both errors export nothing",
+			srvErr: errors.New("db down"),
+			clsErr: errors.New("db down"),
+			want:   "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := New()
+			var srvDeadlineOK, clsDeadlineOK bool
+			const timeout = 250 * time.Millisecond
+			m.RegisterServersRegistered(timeout, func(ctx context.Context) (int64, error) {
+				d, ok := ctx.Deadline()
+				srvDeadlineOK = ok && time.Until(d) <= timeout
+				return tt.servers, tt.srvErr
+			})
+			m.RegisterK8sClustersRegistered(timeout, func(ctx context.Context) (int64, error) {
+				d, ok := ctx.Deadline()
+				clsDeadlineOK = ok && time.Until(d) <= timeout
+				return tt.clusters, tt.clsErr
+			})
+			if err := testutil.GatherAndCompare(m.Registry(), strings.NewReader(tt.want),
+				"zenitdeck_servers_registered", "zenitdeck_k8s_clusters_registered"); err != nil {
+				t.Fatal(err)
+			}
+			if !srvDeadlineOK || !clsDeadlineOK {
+				t.Fatalf("expected bounded deadline on scrape queries: servers=%v clusters=%v", srvDeadlineOK, clsDeadlineOK)
+			}
+		})
+	}
+}
+
+func TestRegisterRegisteredCounts(t *testing.T) {
+	t.Run("nil pool registers nothing", func(t *testing.T) {
+		m := New()
+		m.RegisterRegisteredCounts(time.Second, nil)
+		n, err := testutil.GatherAndCount(m.Registry(), "zenitdeck_servers_registered", "zenitdeck_k8s_clusters_registered")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Fatalf("%d series, want 0", n)
+		}
+	})
+
+	t.Run("unreachable pool omits metrics", func(t *testing.T) {
+		cfg, err := pgxpool.ParseConfig("postgres://u@127.0.0.1:1/db?pool_max_conns=2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.MinConns = 0
+		p, err := pgxpool.NewWithConfig(context.Background(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(p.Close)
+
+		m := New()
+		m.RegisterRegisteredCounts(200*time.Millisecond, p)
+		n, err := testutil.GatherAndCount(m.Registry(), "zenitdeck_servers_registered", "zenitdeck_k8s_clusters_registered")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Fatalf("%d series, want 0", n)
+		}
+	})
+}

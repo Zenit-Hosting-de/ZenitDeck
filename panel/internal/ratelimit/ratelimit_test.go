@@ -45,6 +45,48 @@ func TestLimiterExhausted(t *testing.T) {
 	}
 }
 
+func TestLimiterExhaustedNotEvictedByChurn(t *testing.T) {
+	l := NewWithMax(time.Hour, 2, 2)
+	l.Allow("attacker")
+	l.Allow("attacker") // bucket now empty
+	l.Allow("new0")     // [new0, attacker]
+	for i := 1; i <= 50; i++ {
+		if !l.Exhausted("attacker") {
+			t.Fatalf("iteration %d: exhausted key was evicted under churn", i)
+		}
+		l.Allow(fmt.Sprintf("new%d", i))
+	}
+	if !l.Exhausted("attacker") {
+		t.Fatal("exhausted key was evicted after churn")
+	}
+}
+
+func TestLimiterExhaustedRefilledDoesNotDisplaceOrPin(t *testing.T) {
+	now := time.Now()
+	l := NewWithMax(time.Minute, 1, 2)
+	l.now = func() time.Time { return now }
+	l.Allow("benign")
+	now = now.Add(2 * time.Minute) // benign bucket refilled
+	l.Allow("attacker")            // [attacker, benign], attacker empty
+	if l.Exhausted("benign") {
+		t.Fatal("refilled key reported exhausted")
+	}
+	l.Allow("new") // must evict benign, not attacker
+	if !l.Exhausted("attacker") {
+		t.Fatal("refilled key displaced exhausted attacker")
+	}
+
+	// Refilled key checked via Exhausted must still be collected by idle GC.
+	now = now.Add(idleTTL + gcEvery + time.Second)
+	if l.Exhausted("new") {
+		t.Fatal("refilled key reported exhausted")
+	}
+	l.Allow("trigger-gc")
+	if l.Len() != 1 {
+		t.Fatalf("refilled idle keys not collected: len=%d, want 1", l.Len())
+	}
+}
+
 func TestClientKey(t *testing.T) {
 	tests := []struct {
 		ip   string

@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   computed,
   effect,
@@ -25,6 +26,7 @@ import { JobState } from '../../../gen/zenitdeck/api/v1/updates_pb';
 import { formatDateTime, formatPercent, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { PhLogViewer } from '../../placeholders/log-viewer/log-viewer';
+import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { injectJobWatch } from './inject-job-watch';
 import { isCancelable, jobKindText, jobStateView } from './job-view';
 import { UpdatesApi } from './updates-api';
@@ -43,6 +45,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-job-progress',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [PhLogViewer, ZAlert, ZBadge, ZButton, ZIcon, ZPanel, ZPanelActions, ZSpecList],
   template: `
     <z-panel
@@ -140,6 +143,7 @@ export class JobProgress {
   private readonly api = inject(UpdatesApi);
   private readonly dialog = inject(ZDialog);
   private readonly toast = inject(ZToast);
+  private readonly stepUp = inject(StepUp);
   protected readonly locale = inject(APP_SETTINGS).locale;
   protected readonly maxLines = inject(UPDATES_SETTINGS).jobs.maxLines;
   protected readonly watch = injectJobWatch();
@@ -237,6 +241,7 @@ export class JobProgress {
 
   /** Cancels the job after a confirmation. */
   async cancel(): Promise<void> {
+    const id = this.jobId();
     const confirmed = await firstValueFrom(
       this.dialog.confirm({
         title: this.T.abbrechenTitel,
@@ -247,20 +252,27 @@ export class JobProgress {
       }),
       { defaultValue: false },
     );
-    if (!confirmed) {
+    if (!confirmed || id !== this.jobId()) {
       return;
     }
     this.canceling.set(true);
     try {
-      const job = await this.api.cancelJob(this.jobId());
+      const job = await this.stepUp.run(() => this.api.cancelJob(id));
+      if (id !== this.jobId()) {
+        return;
+      }
       if (job) {
         this.watch.applyJob(job);
       }
       this.toast.success(this.T.abgebrochen);
     } catch (err) {
-      this.toast.error(updatesError(err).message, { title: this.T.abbrechenFehler });
+      if (!(err instanceof StepUpCanceledError) && id === this.jobId()) {
+        this.toast.error(updatesError(err).message, { title: this.T.abbrechenFehler });
+      }
     } finally {
-      this.canceling.set(false);
+      if (id === this.jobId()) {
+        this.canceling.set(false);
+      }
     }
   }
 }

@@ -1,5 +1,15 @@
 import { CdkMenuTrigger } from '@angular/cdk/menu';
-import { Component, DestroyRef, computed, inject, input, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  input,
+  linkedSignal,
+  resource,
+  signal,
+} from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -20,6 +30,7 @@ import {
 } from 'zenit-ui';
 import { Session } from '../../core/auth/session';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { PhUsageMeter } from '../../placeholders/usage-meter/usage-meter';
 import { K8sNodeDetail } from './k8s-node-detail';
 import { K8sNodesApi } from './k8s-nodes-api';
@@ -42,6 +53,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-k8s-nodes-tab',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CdkMenuTrigger,
     K8sNodeDetail,
@@ -79,13 +91,35 @@ export class K8sNodesTab {
   protected readonly skeletonRows = [1, 2, 3];
   protected readonly filter = signal('');
   /** Node shown in the inline detail; empty shows the table. */
-  protected readonly selected = signal('');
+  protected readonly selected = linkedSignal({
+    source: this.clusterId,
+    computation: () => '',
+  });
   /** Node with a running action. */
-  protected readonly busyNode = signal('');
+  protected readonly busyNode = linkedSignal({
+    source: this.clusterId,
+    computation: () => '',
+  });
+
+  private destroyed = false;
+  private nodesSeq = 0;
+  private actionSeq = 0;
 
   protected readonly nodes = resource({
     params: () => ({ clusterId: this.clusterId() }),
-    loader: ({ params, abortSignal }) => this.api.listNodes(params.clusterId, abortSignal),
+    loader: async ({ params, abortSignal }) => {
+      const seq = ++this.nodesSeq;
+      const res = await this.api.listNodes(params.clusterId, abortSignal);
+      if (
+        this.destroyed ||
+        abortSignal.aborted ||
+        seq !== this.nodesSeq ||
+        this.clusterId() !== params.clusterId
+      ) {
+        throw abortSignal.reason ?? new DOMException('Aborted', 'AbortError');
+      }
+      return res;
+    },
   });
 
   protected readonly readonly = computed(
@@ -114,15 +148,17 @@ export class K8sNodesTab {
   });
 
   constructor() {
-    const ms = this.settings.listRefreshMs;
-    if (ms > 0) {
-      const timer = setInterval(() => {
-        if (!this.nodes.isLoading() && !this.selected()) {
-          this.nodes.reload();
-        }
-      }, ms);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    const stopRefresh = onVisibleInterval(this.settings.listRefreshMs, () => {
+      if (!this.nodes.isLoading() && !this.selected()) {
+        this.nodes.reload();
+      }
+    });
+    inject(DestroyRef).onDestroy(() => {
+      this.destroyed = true;
+      this.nodesSeq++;
+      this.actionSeq++;
+      stopRefresh();
+    });
   }
 
   protected reload(): void {
@@ -143,26 +179,42 @@ export class K8sNodesTab {
   }
 
   protected async cordon(row: NodeRow): Promise<void> {
-    await this.run(row.name, () => this.actions.cordon(this.clusterId(), row.name));
+    const clusterId = this.clusterId();
+    await this.run(clusterId, row.name, () => this.actions.cordon(clusterId, row.name));
   }
 
   protected async uncordon(row: NodeRow): Promise<void> {
-    await this.run(row.name, () => this.actions.uncordon(this.clusterId(), row.name));
+    const clusterId = this.clusterId();
+    await this.run(clusterId, row.name, () => this.actions.uncordon(clusterId, row.name));
   }
 
   protected async drain(row: NodeRow): Promise<void> {
-    await this.run(row.name, () => this.actions.drain(this.clusterId(), row.name));
+    const clusterId = this.clusterId();
+    await this.run(clusterId, row.name, async () => {
+      const jobId = await this.actions.drain(clusterId, row.name);
+      return jobId || false;
+    });
   }
 
-  private async run(name: string, action: () => Promise<unknown>): Promise<void> {
+  private async run(
+    clusterId: string,
+    name: string,
+    action: () => Promise<unknown>,
+  ): Promise<void> {
+    const seq = ++this.actionSeq;
     this.busyNode.set(name);
     try {
       const result = await action();
+      if (this.destroyed || this.clusterId() !== clusterId || seq !== this.actionSeq) {
+        return;
+      }
       if (result !== false) {
         this.nodes.reload();
       }
     } finally {
-      this.busyNode.set('');
+      if (!this.destroyed && seq === this.actionSeq) {
+        this.busyNode.set('');
+      }
     }
   }
 }

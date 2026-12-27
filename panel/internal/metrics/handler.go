@@ -10,6 +10,8 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
+
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
 	"github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1/apiv1connect"
@@ -129,9 +131,15 @@ func (h *Handler) WatchLatest(ctx context.Context, req *connect.Request[apiv1.Wa
 	if err != nil {
 		return err
 	}
+	if h.hub == nil {
+		return connect.NewError(connect.CodeUnavailable, errors.New("metrics stream unavailable"))
+	}
 	// Subscribe before loading the snapshot so that nothing published in
 	// between is lost; duplicates are filtered by time below.
-	sub := h.hub.Subscribe(ids)
+	sub, err := h.hub.TrySubscribe(ids)
+	if err != nil {
+		return connect.NewError(connect.CodeResourceExhausted, err)
+	}
 	defer sub.Close()
 	// Send the response headers at once: clients (and the browser fetch API)
 	// only see the stream as open once headers arrive, which would otherwise
@@ -181,7 +189,7 @@ func (h *Handler) parseIDs(raw []string) ([]uuid.UUID, error) {
 	for _, r := range raw {
 		id, err := uuid.Parse(r)
 		if err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid server id %q", r))
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid server id %q", textutil.Clean(r, 64)))
 		}
 		if !seen[id] {
 			seen[id] = true

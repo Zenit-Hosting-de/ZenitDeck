@@ -13,6 +13,7 @@ import (
 
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/db/sqlc"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/drift"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // PlanBatches splits n targets (in order) into batches of batchSize and
@@ -88,11 +89,11 @@ func BuildPlan(cands []Candidate, s Strategy, includeMaintenance bool, now time.
 	batches := PlanBatches(len(run), s.BatchSize)
 	idx := 0
 	for i, c := range run {
-		p.Steps = append(p.Steps, PlannedStep{Index: idx, Batch: batches[i], ServerID: c.ServerID, ServerName: c.Name, Action: runActs[i]})
+		p.Steps = append(p.Steps, PlannedStep{Index: idx, Batch: batches[i], ServerID: c.ServerID, ServerName: textutil.Clean(c.Name, 256), Action: runActs[i]})
 		idx++
 	}
 	for i, c := range skipped {
-		p.Steps = append(p.Steps, PlannedStep{Index: idx, Batch: 0, ServerID: c.ServerID, ServerName: c.Name, Action: skipActs[i],
+		p.Steps = append(p.Steps, PlannedStep{Index: idx, Batch: 0, ServerID: c.ServerID, ServerName: textutil.Clean(c.Name, 256), Action: skipActs[i],
 			Skip: true, Message: "in maintenance until " + c.MaintenanceUntil.UTC().Format(time.RFC3339)})
 		idx++
 	}
@@ -106,7 +107,7 @@ func BuildPlan(cands []Candidate, s Strategy, includeMaintenance bool, now time.
 	if includeMaintenance {
 		for _, c := range run {
 			if c.InMaintenance(now) {
-				p.Info.Warnings = append(p.Info.Warnings, fmt.Sprintf("%s is in maintenance and included", c.Name))
+				p.Info.Warnings = append(p.Info.Warnings, fmt.Sprintf("%s is in maintenance and included", textutil.Clean(c.Name, 256)))
 			}
 		}
 	}
@@ -154,7 +155,7 @@ func resolveTarget(ctx context.Context, st PlanStore, t Target) ([]Candidate, er
 			if !drift.Applies(t.Roles, r.Roles) {
 				continue
 			}
-			out = append(out, Candidate{ServerID: r.ServerID, Name: r.ServerName, Roles: r.Roles, MaintenanceUntil: r.MaintenanceUntil})
+			out = append(out, Candidate{ServerID: r.ServerID, Name: textutil.Clean(r.ServerName, 256), Roles: r.Roles, MaintenanceUntil: r.MaintenanceUntil})
 		}
 	case len(t.ServerIDs) > 0:
 		rows, err := st.GetServersByIDs(ctx, t.ServerIDs)
@@ -165,7 +166,7 @@ func resolveTarget(ctx context.Context, st PlanStore, t Target) ([]Candidate, er
 			return nil, fmt.Errorf("%w: server", ErrNotFound)
 		}
 		for _, r := range rows {
-			out = append(out, Candidate{ServerID: r.ID, Name: r.Name, MaintenanceUntil: r.MaintenanceUntil})
+			out = append(out, Candidate{ServerID: r.ID, Name: textutil.Clean(r.Name, 256), MaintenanceUntil: r.MaintenanceUntil})
 		}
 	default:
 		rows, err := st.ListServersWithLabels(ctx)
@@ -178,7 +179,7 @@ func resolveTarget(ctx context.Context, st PlanStore, t Target) ([]Candidate, er
 				continue
 			}
 			if matchLabels(labels, t.Labels) {
-				out = append(out, Candidate{ServerID: r.ID, Name: r.Name, MaintenanceUntil: r.MaintenanceUntil})
+				out = append(out, Candidate{ServerID: r.ID, Name: textutil.Clean(r.Name, 256), MaintenanceUntil: r.MaintenanceUntil})
 			}
 		}
 	}

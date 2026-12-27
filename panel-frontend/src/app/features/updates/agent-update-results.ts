@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -27,6 +28,7 @@ import {
 } from '../../../gen/zenitdeck/api/v1/updates_pb';
 import { formatPercent, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { runLimited } from './fleet-rows';
 import { JobProgress } from './job-progress';
 import { isFinalState, jobStateView } from './job-view';
@@ -87,6 +89,7 @@ export function toAgentResultRows(
  */
 @Component({
   selector: 'app-agent-update-results',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [JobProgress, ZBadge, ZButton, ZIcon, ZPanel, ZPanelActions, ZTable, ZTableContainer],
   template: `
     <z-panel
@@ -215,11 +218,9 @@ export class AgentUpdateResults {
         untracked(() => this.finished.emit());
       }
     });
-    const ms = this.settings.agentUpdate.statusPollMs;
-    if (ms > 0) {
-      const timer = setInterval(() => void this.poll(), ms);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    onVisibleInterval(this.settings.agentUpdate.statusPollMs, () => void this.poll(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   /** Loads the jobs that are not final yet; failures keep the last known state. */

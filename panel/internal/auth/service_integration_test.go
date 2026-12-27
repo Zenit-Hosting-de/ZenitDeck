@@ -37,6 +37,7 @@ func newTestService(t *testing.T, pool *pgxpool.Pool, maxFailed int) *Service {
 		IdleTimeout: time.Hour, MaxAge: time.Hour, PendingMFATimeout: 5 * time.Minute,
 		MaxFailedLogins: maxFailed, LockoutBase: time.Minute,
 		Argon2: Argon2Params{Memory: 1024, Time: 1, Threads: 1},
+		DB:     pool,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -19,17 +19,36 @@ import { TEXTE } from '../../i18n/texte';
 
 const T = TEXTE.cluster;
 
-async function setup(role = Role.OPERATOR, created = testCluster({ id: 'new', name: 'neu' })) {
+interface ListSetupOpts {
+  role?: Role;
+  created?: ReturnType<typeof testCluster> | undefined;
+  empty?: boolean;
+  failList?: boolean;
+  listRefreshMs?: number;
+}
+
+async function setup(opts: ListSetupOpts = {}) {
+  let failList = opts.failList ?? false;
+  let empty = opts.empty ?? false;
+  let listCalls = 0;
   const transport = createRouterTransport((router) =>
     router.service(LogicalClusterService, {
-      listClusters: () => ({
-        clusters: [
-          testCluster({ id: 'a', name: 'alpha', memberCount: 3 }),
-          testCluster({ id: 'b', name: 'beta', description: '' }),
-          testCluster({ id: 'x', name: 'xray' }),
-        ],
-        types: [{ type: 'generic', configSchemaJson: '{}', capabilities: [] }],
-      }),
+      listClusters: () => {
+        listCalls++;
+        if (failList) {
+          throw new ConnectError('panel down', Code.Unavailable);
+        }
+        return {
+          clusters: empty
+            ? []
+            : [
+                testCluster({ id: 'a', name: 'alpha', memberCount: 3 }),
+                testCluster({ id: 'b', name: 'beta', description: '' }),
+                testCluster({ id: 'x', name: 'xray' }),
+              ],
+          types: [{ type: 'generic', configSchemaJson: '{}', capabilities: [] }],
+        };
+      },
       getClusterHealth: (req) => {
         if (req.clusterId === 'x') {
           throw new ConnectError('boom', Code.Internal);
@@ -50,6 +69,7 @@ async function setup(role = Role.OPERATOR, created = testCluster({ id: 'new', na
       },
     }),
   );
+  const created = 'created' in opts ? opts.created : testCluster({ id: 'new', name: 'neu' });
   const dialog = { open: vi.fn(() => ({ closed: of(created) })) };
   const toast = { success: vi.fn(), error: vi.fn() };
   TestBed.configureTestingModule({
@@ -58,13 +78,28 @@ async function setup(role = Role.OPERATOR, created = testCluster({ id: 'new', na
       { provide: CONNECT_TRANSPORT, useValue: transport },
       { provide: ZDialog, useValue: dialog },
       { provide: ZToast, useValue: toast },
-      { provide: CLUSTERS_SETTINGS, useValue: { ...DEFAULT_CLUSTERS_SETTINGS, listRefreshMs: 0 } },
+      {
+        provide: CLUSTERS_SETTINGS,
+        useValue: { ...DEFAULT_CLUSTERS_SETTINGS, listRefreshMs: opts.listRefreshMs ?? 0 },
+      },
     ],
   });
-  TestBed.inject(SessionStore).set(create(UserSchema, { username: 'ada', role }));
+  TestBed.inject(SessionStore).set(create(UserSchema, { username: 'ada', role: opts.role ?? Role.OPERATOR }));
   const fixture = TestBed.createComponent(ClusterList);
   await settle(fixture, 6);
-  return { fixture, el: fixture.nativeElement as HTMLElement, dialog, toast };
+  return {
+    fixture,
+    el: fixture.nativeElement as HTMLElement,
+    dialog,
+    toast,
+    getListCalls: () => listCalls,
+    setFailList: (v: boolean) => {
+      failList = v;
+    },
+    setEmpty: (v: boolean) => {
+      empty = v;
+    },
+  };
 }
 
 const rows = (el: HTMLElement) =>
@@ -73,6 +108,11 @@ const rows = (el: HTMLElement) =>
   );
 
 describe('ClusterList', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
   it('lists clusters with health, worst first', async () => {
     const { el } = await setup();
     const r = rows(el);
@@ -98,8 +138,73 @@ describe('ClusterList', () => {
     expect(navigate).toHaveBeenCalledWith(['/clusters', 'new']);
   });
 
-  it('hides "create" for read-only users', async () => {
-    const { el } = await setup(Role.READONLY);
-    expect(el.textContent).not.toContain(T.anlegen);
+  it('does not toast or navigate when create dialog is cancelled', async () => {
+    const { el, toast, fixture } = await setup({ created: undefined });
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    buttonByText(el, T.anlegen).click();
+    await settle(fixture);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { role: Role.ADMIN, canCreate: true },
+    { role: Role.OPERATOR, canCreate: true },
+    { role: Role.READONLY, canCreate: false },
+  ])('shows create action according to role $role: $canCreate', async ({ role, canCreate }) => {
+    const { el } = await setup({ role });
+    expect(el.textContent?.includes(T.anlegen) ?? false).toBe(canCreate);
+  });
+
+  it('shows empty state with create button only for writers', async () => {
+    const writer = await setup({ empty: true, role: Role.OPERATOR });
+    expect(writer.el.textContent).toContain(T.leerTitel);
+    expect([...writer.el.querySelectorAll('button')].filter((b) => b.textContent?.includes(T.anlegen))).toHaveLength(2);
+
+    TestBed.resetTestingModule();
+    const viewer = await setup({ empty: true, role: Role.READONLY });
+    expect(viewer.el.textContent).toContain(T.leerTitel);
+    expect(viewer.el.textContent).not.toContain(T.anlegen);
+  });
+
+  it('shows load error alert and retries on click', async () => {
+    const { el, fixture, getListCalls, setFailList } = await setup({ failList: true });
+    expect(el.textContent).toContain(T.ladeFehlerTitel);
+    expect(getListCalls()).toBe(1);
+
+    setFailList(false);
+    buttonByText(el, T.erneutLaden).click();
+    await settle(fixture, 6);
+    expect(el.textContent).not.toContain(T.ladeFehlerTitel);
+    expect(rows(el)).toHaveLength(3);
+  });
+
+  it('polls while visible, pauses when hidden, refreshes on visible, and cleans up on destroy', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let visibility: DocumentVisibilityState = 'visible';
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
+
+    const { fixture, getListCalls } = await setup({ listRefreshMs: 1000 });
+    expect(getListCalls()).toBe(1);
+
+    vi.advanceTimersByTime(1000);
+    await settle(fixture, 4);
+    expect(getListCalls()).toBe(2);
+
+    visibility = 'hidden';
+    document.dispatchEvent(new Event('visibilitychange'));
+    vi.advanceTimersByTime(3000);
+    await settle(fixture, 4);
+    expect(getListCalls()).toBe(2);
+
+    visibility = 'visible';
+    document.dispatchEvent(new Event('visibilitychange'));
+    await settle(fixture, 4);
+    expect(getListCalls()).toBe(3);
+
+    fixture.destroy();
+    vi.advanceTimersByTime(3000);
+    await settle(fixture, 2);
+    expect(getListCalls()).toBe(3);
   });
 });

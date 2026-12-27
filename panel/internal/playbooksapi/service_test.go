@@ -81,7 +81,7 @@ func TestPolicy(t *testing.T) {
 		role auth.Role
 	}{
 		{apiv1connect.PlaybookServiceListPlaybooksProcedure, auth.RoleReadonly},
-		{apiv1connect.PlaybookServicePlanPlaybookProcedure, auth.RoleReadonly},
+		{apiv1connect.PlaybookServicePlanPlaybookProcedure, auth.RoleOperator},
 		{apiv1connect.PlaybookServiceGetRunProcedure, auth.RoleReadonly},
 		{apiv1connect.PlaybookServiceRunPlaybookProcedure, auth.RoleOperator},
 		{apiv1connect.PlaybookServiceCreatePlaybookProcedure, auth.RoleAdmin},
@@ -212,6 +212,7 @@ func TestRunAuthorization(t *testing.T) {
 	if op.MinRole != auth.RoleOperator || op.FreshMFA {
 		t.Fatalf("operator requirement: %+v", op)
 	}
+	destructive := playbooks.Requirement{MinRole: auth.RoleOperator, FreshMFA: true}
 	tests := []struct {
 		name    string
 		p       *auth.Principal
@@ -221,6 +222,9 @@ func TestRunAuthorization(t *testing.T) {
 		{"no principal", nil, op, false},
 		{"operator, operator steps", &auth.Principal{Role: auth.RoleOperator}, op, true},
 		{"readonly, operator steps", &auth.Principal{Role: auth.RoleReadonly}, op, false},
+		{"operator, destructive without MFA", &auth.Principal{Role: auth.RoleOperator}, destructive, false},
+		{"operator, destructive with stale MFA", &auth.Principal{Role: auth.RoleOperator, MFA: true, MFAAt: now.Add(-time.Hour)}, destructive, false},
+		{"operator, destructive with fresh MFA", &auth.Principal{Role: auth.RoleOperator, MFA: true, MFAAt: now.Add(-time.Minute)}, destructive, true},
 		{"operator, user steps", &auth.Principal{Role: auth.RoleOperator, MFA: true, MFAAt: now}, admin, false},
 		{"admin without fresh MFA", &auth.Principal{Role: auth.RoleAdmin, MFA: true, MFAAt: now.Add(-time.Hour)}, admin, false},
 		{"admin API token (no MFA)", &auth.Principal{Role: auth.RoleAdmin}, admin, false},
@@ -260,5 +264,51 @@ func TestRunAuthorization(t *testing.T) {
 	}
 	if _, err := NewService(&fakeBackend{}, 0, nil); err == nil {
 		t.Fatal("zero fresh MFA window accepted")
+	}
+}
+
+func TestPlanPlaybookAccessAndSanitization(t *testing.T) {
+	fb := &fakeBackend{}
+	s, err := NewService(fb, 10*time.Minute, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := connect.NewRequest(&apiv1.PlanPlaybookRequest{
+		PlaybookId: uuid.NewString(),
+		Target:     &apiv1.RolloutTarget{Target: &apiv1.RolloutTarget_Labels{Labels: &apiv1.LabelSelector{Match: map[string]string{"env": "prod"}}}},
+	})
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		code connect.Code
+	}{
+		{"no principal", context.Background(), connect.CodePermissionDenied},
+		{"readonly", auth.WithPrincipal(context.Background(), auth.Principal{UserID: uuid.New(), Username: "viewer", Role: auth.RoleReadonly}), connect.CodePermissionDenied},
+		{"operator", auth.WithPrincipal(context.Background(), auth.Principal{UserID: uuid.New(), Username: "op", Role: auth.RoleOperator}), codeOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := s.PlanPlaybook(tc.ctx, req)
+			if tc.code == codeOK {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if connect.CodeOf(err) != tc.code {
+				t.Fatalf("code = %v (%v), want %v", connect.CodeOf(err), err, tc.code)
+			}
+		})
+	}
+	// Label with NUL byte rejected.
+	nulReq := connect.NewRequest(&apiv1.PlanPlaybookRequest{
+		PlaybookId: uuid.NewString(),
+		Target:     &apiv1.RolloutTarget{Target: &apiv1.RolloutTarget_Labels{Labels: &apiv1.LabelSelector{Match: map[string]string{"env": "prod\x00"}}}},
+	})
+	opCtx := auth.WithPrincipal(context.Background(), auth.Principal{UserID: uuid.New(), Username: "op\x00name", Role: auth.RoleOperator})
+	if _, err := s.PlanPlaybook(opCtx, nulReq); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("NUL label: code %v (%v), want InvalidArgument", connect.CodeOf(err), err)
+	}
+	if got := actor(opCtx).Name; got != "opname" {
+		t.Fatalf("actor name = %q, want %q", got, "opname")
 	}
 }

@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -22,6 +22,7 @@ import { ServerApi } from '../../core/api/server-api';
 import { Session } from '../../core/auth/session';
 import { formatRelative, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { containersError } from '../containers/containers-errors';
 import { ComposeApi } from './compose-api';
 import { COMPOSE_SETTINGS } from './compose-settings';
@@ -36,6 +37,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-compose-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     DeploymentsTable,
     RouterLink,
@@ -199,12 +201,15 @@ export class ComposePage {
 
   constructor() {
     if (this.settings.listRefreshMs > 0) {
-      const timer = setInterval(() => {
-        if (!this.deployments.isLoading()) {
-          this.deployments.reload();
-        }
-      }, this.settings.listRefreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
+      onVisibleInterval(
+        this.settings.listRefreshMs,
+        () => {
+          if (!this.deployments.isLoading()) {
+            this.deployments.reload();
+          }
+        },
+        { destroyRef: inject(DestroyRef) },
+      );
     }
   }
 

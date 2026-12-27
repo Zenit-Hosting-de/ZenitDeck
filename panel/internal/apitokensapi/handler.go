@@ -7,8 +7,8 @@
 //
 //	ListTokens      own tokens; all_users: admin
 //	CreateToken     for the caller only, role at most the caller's role;
-//	                dangerous=true: browser session (not an API token) with a
-//	                fresh second factor (auth.fresh_mfa_window)
+//	                role=admin or dangerous=true: browser session (not an API
+//	                token) with a fresh second factor (auth.fresh_mfa_window)
 //	RevokeToken     own tokens; tokens of other users: admin
 //
 // CreateToken and RevokeToken are written to the audit log with their result
@@ -105,6 +105,7 @@ func New(d Deps) (*Handler, error) {
 
 var (
 	errDangerousToken   = errors.New("dangerous api tokens can only be created in a browser session")
+	errAdminToken       = errors.New("admin api tokens can only be created in a browser session")
 	errAdminOnly        = errors.New("admin role required")
 	errTokenNotFound    = errors.New("api token not found")
 	errInternal         = errors.New("internal error")
@@ -196,9 +197,21 @@ func (h *Handler) CreateToken(ctx context.Context, req *connect.Request[apiv1.Cr
 		}
 		exp = m.ExpiresAt.AsTime()
 	}
-	if m.Dangerous {
+	effectiveRole := role
+	if effectiveRole == auth.RoleNone {
+		effectiveRole = p.Role
+	}
+	// Admin and dangerous tokens can only be created in a browser session with
+	// a fresh second factor; API tokens must not perpetuate admin or dangerous
+	// access. Only enforce the admin check when the requested role does not
+	// exceed the caller's role so non-admins receive InvalidArgument from
+	// Tokens.Create instead of a misleading MFA step-up prompt.
+	if m.Dangerous || (effectiveRole >= auth.RoleAdmin && effectiveRole <= p.Role) {
 		if _, viaToken := auth.APITokenFrom(ctx); viaToken {
-			return nil, h.finish(ctx, e, connect.NewError(connect.CodePermissionDenied, errDangerousToken))
+			if m.Dangerous {
+				return nil, h.finish(ctx, e, connect.NewError(connect.CodePermissionDenied, errDangerousToken))
+			}
+			return nil, h.finish(ctx, e, connect.NewError(connect.CodePermissionDenied, errAdminToken))
 		}
 		if !p.FreshMFA(h.d.Now(), h.d.FreshMFAWindow) {
 			return nil, h.finish(ctx, e, auth.FreshMFAError())

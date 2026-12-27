@@ -10,6 +10,8 @@
           zInput
           mono
           autocomplete="off"
+          autocapitalize="none"
+          autocorrect="off"
           spellcheck="false"
           [id]="idPrefix + '-key-' + i"
           [attr.aria-label]="i === 0 ? null : T.schluessel"
@@ -25,6 +27,7 @@
           zInput
           mono
           autocomplete="off"
+          autocorrect="off"
           spellcheck="false"
           [id]="idPrefix + '-value-' + i"
           [attr.aria-label]="i === 0 ? null : T.wert"
@@ -36,7 +39,7 @@
         iconOnly
         type="button"
         class="label-editor__remove"
-        [attr.aria-label]="T.entfernen(row.key().value())"
+        [attr.aria-label]="T.entfernen(row.key().value().trim())"
         (click)="remove(i)"
       >
         <z-icon name="close" />
@@ -49,7 +52,7 @@
     <span class="z-field__error" role="alert">{{ duplicate }}</span>
   }
   <div class="z-cluster">
-    <button zBtn="secondary" size="sm" type="button" (click)="add()">
+    <button #addButton zBtn="secondary" size="sm" type="button" (click)="add()">
       <z-icon name="add" />{{ T.hinzufuegen }}
     </button>
   </div>

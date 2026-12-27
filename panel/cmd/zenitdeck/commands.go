@@ -55,7 +55,22 @@ func validID(s, what string) (string, error) {
 	return id.String(), nil
 }
 
-var serverNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$`)
+var (
+	serverNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$`)
+	clusterIDRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
+)
+
+// validClusterID reports whether id is a safe Kubernetes cluster identifier
+// (non-nil UUID or matching ^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$).
+func validClusterID(id string) bool {
+	if !clusterIDRE.MatchString(id) {
+		return false
+	}
+	if u, err := uuid.Parse(id); err == nil && u == uuid.Nil {
+		return false
+	}
+	return true
+}
 
 // resolveServer accepts a server id or an exact server name.
 func (c *cmdCtx) resolveServer(cl *Clients, ref string) (string, error) {
@@ -95,6 +110,9 @@ func (c *cmdCtx) resolveK8sCluster(cl *Clients, ref string) (string, error) {
 	}
 	for _, k := range res.Msg.Clusters {
 		if k.Name == ref {
+			if !validClusterID(k.Id) {
+				return "", fmt.Errorf("invalid cluster id returned by panel for %q", ref)
+			}
 			return k.Id, nil
 		}
 	}

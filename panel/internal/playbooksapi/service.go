@@ -1,8 +1,9 @@
 // Package playbooksapi implements the Connect handlers of PlaybookService
 // (proto/zenitdeck/api/v1/playbooks.proto) on top of panel/internal/playbooks.
 //
-// Access (Policy): list/get/plan/runs read-only, RunPlaybook operator (runs
-// with user or sudo steps: admin plus a fresh second factor, checked per plan),
+// Access (Policy): list/get/runs read-only, plan/RunPlaybook operator
+// (destructive runs and runs with user or sudo steps require a fresh second
+// factor; user or sudo steps also require admin, checked per plan),
 // create/update/delete admin. Every write (including stored plans) is audited
 // with its result by panel/internal/playbooks.
 package playbooksapi
@@ -22,6 +23,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/auth"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/playbooks"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/rollout"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
 	apiv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1"
@@ -34,7 +36,7 @@ func Policy() map[string]auth.Access {
 	return map[string]auth.Access{
 		apiv1connect.PlaybookServiceListPlaybooksProcedure:  {MinRole: auth.RoleReadonly},
 		apiv1connect.PlaybookServiceGetPlaybookProcedure:    {MinRole: auth.RoleReadonly},
-		apiv1connect.PlaybookServicePlanPlaybookProcedure:   {MinRole: auth.RoleReadonly},
+		apiv1connect.PlaybookServicePlanPlaybookProcedure:   {MinRole: auth.RoleOperator},
 		apiv1connect.PlaybookServiceListRunsProcedure:       {MinRole: auth.RoleReadonly},
 		apiv1connect.PlaybookServiceGetRunProcedure:         {MinRole: auth.RoleReadonly},
 		apiv1connect.PlaybookServiceRunPlaybookProcedure:    {MinRole: auth.RoleOperator},
@@ -95,7 +97,10 @@ func (s *Service) authorize(ctx context.Context) func(playbooks.Requirement) err
 		case !ok || p.Role < r.MinRole:
 			return fmt.Errorf("%w: steps of kind %v require the %s role", playbooks.ErrForbidden, r.Kinds, r.MinRole)
 		case r.FreshMFA && !p.FreshMFA(s.now(), s.freshMFA):
-			return fmt.Errorf("%w: steps of kind %v require a fresh second factor: verify your TOTP code again", playbooks.ErrForbidden, r.Kinds)
+			if len(r.Kinds) > 0 {
+				return fmt.Errorf("%w: steps of kind %v require a fresh second factor: verify your TOTP code again", playbooks.ErrForbidden, r.Kinds)
+			}
+			return fmt.Errorf("%w: %s", playbooks.ErrForbidden, auth.FreshMFAMessage)
 		}
 		return nil
 	}
@@ -103,7 +108,7 @@ func (s *Service) authorize(ctx context.Context) func(playbooks.Requirement) err
 
 func actor(ctx context.Context) playbooks.Actor {
 	p, _ := auth.PrincipalFrom(ctx)
-	return playbooks.Actor{UserID: p.UserID, Name: p.Username, IP: web.ClientIP(ctx)}
+	return playbooks.Actor{UserID: p.UserID, Name: textutil.Clean(p.Username, 256), IP: textutil.Clean(web.ClientIP(ctx), 256)}
 }
 
 // mapErr converts domain errors to Connect errors.
@@ -196,6 +201,9 @@ func (s *Service) DeletePlaybook(ctx context.Context, req *connect.Request[apiv1
 
 // PlanPlaybook implements PlaybookServiceHandler.
 func (s *Service) PlanPlaybook(ctx context.Context, req *connect.Request[apiv1.PlanPlaybookRequest]) (*connect.Response[apiv1.PlanPlaybookResponse], error) {
+	if p, ok := auth.PrincipalFrom(ctx); !ok || p.Role < auth.RoleOperator {
+		return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("%w: planning requires the %s role", playbooks.ErrForbidden, auth.RoleOperator))
+	}
 	id, err := parseID(req.Msg.GetPlaybookId(), "playbook id")
 	if err != nil {
 		return nil, err
@@ -400,6 +408,11 @@ func TargetFromProto(t *apiv1.RolloutTarget, maxServers int) (rollout.Target, er
 	case *apiv1.RolloutTarget_Labels:
 		if len(v.Labels.GetMatch()) == 0 {
 			return rollout.Target{}, invalidf("target.labels.match is empty")
+		}
+		for k, val := range v.Labels.GetMatch() {
+			if !textutil.IsClean(k) || !textutil.IsClean(val) {
+				return rollout.Target{}, invalidf("target label must be valid UTF-8 without NUL characters")
+			}
 		}
 		return rollout.Target{Labels: v.Labels.GetMatch()}, nil
 	}

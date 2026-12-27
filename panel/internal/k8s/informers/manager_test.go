@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -310,6 +312,73 @@ func TestStopClusterAndShutdownEndSubscriptions(t *testing.T) {
 				t.Fatalf("informers after stop = %d", n)
 			}
 		})
+	}
+}
+
+func TestStopClusterPreventsResurrectionAndInvalidatesCaches(t *testing.T) {
+	fc := &fakeClients{dyn: newFakeDynamic(), disc: fakeDiscovery(coreList), kube: ssarFake(new(atomic.Int32), func(*authorizationv1.ResourceAttributes) (bool, error) { return true, nil })}
+	cfg := testConfig()
+	m, clk := newManager(t, cfg, fc)
+	disc := NewDiscovery(cfg, fc)
+	acc := NewAccessChecker(cfg, fc)
+	m.SetDiscovery(disc)
+	m.SetAccessChecker(acc)
+
+	c1, c2 := uuid.New(), uuid.New()
+	ctx := context.Background()
+	if err := m.StartCluster(c1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := disc.Get(ctx, c1, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := disc.Get(ctx, c2, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := acc.Check(ctx, AccessRequest{ClusterID: c1, User: User{Name: "alice", Roles: []string{"readonly"}}, Verb: "list", GVR: podsGVR}); err != nil {
+		t.Fatal(err)
+	}
+	if err := acc.Check(ctx, AccessRequest{ClusterID: c2, User: User{Name: "alice", Roles: []string{"readonly"}}, Verb: "list", GVR: podsGVR}); err != nil {
+		t.Fatal(err)
+	}
+
+	m.StopCluster(c1)
+
+	if err := m.StartCluster(c1); !errors.Is(err, ErrClusterStopped) {
+		t.Fatalf("StartCluster after StopCluster = %v, want ErrClusterStopped", err)
+	}
+	if _, err := m.List(ctx, c1, configmapsGVR, Filter{}); !errors.Is(err, ErrClusterStopped) {
+		t.Fatalf("List after StopCluster = %v, want ErrClusterStopped", err)
+	}
+	if _, err := m.Subscribe(ctx, c1, configmapsGVR, Filter{}); !errors.Is(err, ErrClusterStopped) {
+		t.Fatalf("Subscribe after StopCluster = %v, want ErrClusterStopped", err)
+	}
+	if n := len(running(m, c1)); n != 0 {
+		t.Fatalf("cluster resurrected with %d informers", n)
+	}
+
+	disc.mu.Lock()
+	_, c1Disc := disc.entries[c1]
+	_, c2Disc := disc.entries[c2]
+	disc.mu.Unlock()
+	if c1Disc || !c2Disc {
+		t.Fatalf("discovery entries after StopCluster: c1=%v c2=%v, want false/true", c1Disc, c2Disc)
+	}
+	acc.mu.Lock()
+	accLen := len(acc.entries)
+	acc.mu.Unlock()
+	if accLen != 1 {
+		t.Fatalf("access cache entries after StopCluster = %d, want 1 (only c2)", accLen)
+	}
+
+	// Tombstones expire cleanly on Sweep so deletedClusters stays bounded.
+	clk.add(deletedClusterTTL + time.Second)
+	m.Sweep()
+	m.mu.Lock()
+	_, stillTombstoned := m.deletedClusters[c1]
+	m.mu.Unlock()
+	if stillTombstoned {
+		t.Fatal("expired deleted cluster tombstone not pruned by Sweep")
 	}
 }
 

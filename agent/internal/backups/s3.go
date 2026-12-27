@@ -38,15 +38,95 @@ type S3Client struct {
 	Now            func() time.Time
 }
 
+const maxS3Redirects = 5
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	if strings.EqualFold(u.Scheme, "http") {
+		return "80"
+	}
+	return ""
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		effectivePort(a) == effectivePort(b)
+}
+
+func stripAuthHeaders(h http.Header) {
+	for k := range h {
+		lk := strings.ToLower(k)
+		if lk == "authorization" || strings.HasPrefix(lk, "x-amz-") {
+			delete(h, k)
+		}
+	}
+}
+
+// s3CheckRedirect enforces strict redirect safety for SigV4-signed S3 calls:
+// caps redirect hops, blocks unsupported schemes and HTTPS->HTTP downgrades,
+// strips Authorization/SigV4 headers on cross-origin redirects, and rejects
+// cross-origin redirects.
+func s3CheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxS3Redirects {
+		return fmt.Errorf("s3: stopped after %d redirects", maxS3Redirects)
+	}
+	if len(via) == 0 {
+		return nil
+	}
+	if !strings.EqualFold(req.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "http") {
+		stripAuthHeaders(req.Header)
+		return fmt.Errorf("s3: refusing redirect to unsupported scheme %q", req.URL.Scheme)
+	}
+	prev := via[len(via)-1]
+	if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+		stripAuthHeaders(req.Header)
+		return errors.New("s3: refusing HTTPS to HTTP redirect downgrade")
+	}
+	if !sameOrigin(via[0].URL, req.URL) {
+		stripAuthHeaders(req.Header)
+		return errors.New("s3: refusing cross-origin redirect")
+	}
+	return nil
+}
+
+func newDefaultS3HTTPClient() *http.Client {
+	return &http.Client{
+		Transport:     http.DefaultTransport.(*http.Transport).Clone(),
+		CheckRedirect: s3CheckRedirect,
+	}
+}
+
+func wrapS3HTTPClient(hc *http.Client) *http.Client {
+	if hc == nil {
+		return newDefaultS3HTTPClient()
+	}
+	cp := *hc
+	orig := cp.CheckRedirect
+	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := s3CheckRedirect(req, via); err != nil {
+			return err
+		}
+		if orig != nil {
+			return orig(req, via)
+		}
+		return nil
+	}
+	return &cp
+}
+
 // NewS3Client returns a client. endpoint must have been validated
 // (ParseEndpoint).
 func NewS3Client(endpoint *url.URL, bucket, region, accessKey, secretKey string, pathStyle bool, hc *http.Client) *S3Client {
 	if region == "" {
 		region = "us-east-1"
 	}
-	if hc == nil {
-		hc = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
-	}
+	hc = wrapS3HTTPClient(hc)
 	return &S3Client{Endpoint: endpoint, Bucket: bucket, Region: region, AccessKey: accessKey, secretKey: secretKey, PathStyle: pathStyle, HTTP: hc, Now: time.Now}
 }
 

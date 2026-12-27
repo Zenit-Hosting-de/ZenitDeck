@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { ZAlert, ZButton, ZDialogActions, ZDialogLayout } from 'zenit-ui';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import {
@@ -28,6 +28,7 @@ export type RollbackDialogResult = string | undefined;
  */
 @Component({
   selector: 'app-helm-rollback-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [HelmApplyOptionsForm, ZAlert, ZButton, ZDialogActions, ZDialogLayout],
   template: `
     <z-dialog [title]="T.titel(data.release.name, data.revision)">

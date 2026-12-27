@@ -1,13 +1,19 @@
 package drift
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -202,5 +208,187 @@ func TestConfigCheckInterval(t *testing.T) {
 		if err := c.Validate(); (err != nil) != tt.wantErr {
 			t.Errorf("check_interval %v: err = %v", tt.in, err)
 		}
+	}
+}
+
+type threadSafeSchedStore struct {
+	mu           sync.Mutex
+	due          []uuid.UUID
+	members      map[uuid.UUID][]sqlc.ListClusterMembersRow
+	dueCalls     atomic.Int64
+	memberErr    error
+	memberErrAt  int64
+	cancelOnCall context.CancelFunc
+	memberCalls  atomic.Int64
+	dueErr       error
+}
+
+func (f *threadSafeSchedStore) ListClustersDueForDriftCheck(ctx context.Context, _ time.Time) ([]uuid.UUID, error) {
+	f.dueCalls.Add(1)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dueErr != nil {
+		return nil, f.dueErr
+	}
+	return append([]uuid.UUID(nil), f.due...), nil
+}
+
+func (f *threadSafeSchedStore) ListClusterMembers(ctx context.Context, id uuid.UUID) ([]sqlc.ListClusterMembersRow, error) {
+	n := f.memberCalls.Add(1)
+	if f.cancelOnCall != nil && n == f.memberErrAt {
+		f.cancelOnCall()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.memberErr != nil {
+		return nil, f.memberErr
+	}
+	return f.members[id], nil
+}
+
+type threadSafeEnqueuer struct {
+	mu    sync.Mutex
+	count int
+}
+
+func (f *threadSafeEnqueuer) Enqueue(ctx context.Context, _ sqlc.DBTX, _ string, _ any, _ jobs.EnqueueOptions) (jobs.Record, error) {
+	if err := ctx.Err(); err != nil {
+		return jobs.Record{}, err
+	}
+	f.mu.Lock()
+	f.count++
+	f.mu.Unlock()
+	return jobs.Record{ID: uuid.New()}, nil
+}
+
+type safeBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *safeBuf) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *safeBuf) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestSchedulerRunShutdownAndConcurrency(t *testing.T) {
+	// Pre-canceled context returns immediately without hitting store.
+	st := &threadSafeSchedStore{}
+	c := newChecker(t, &fakeStore{}, &fakeHost{})
+	s, err := NewScheduler(c, SchedulerDeps{Store: st, Jobs: &threadSafeEnqueuer{}, DB: nopDB{}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cctx, ccancel := context.WithCancel(context.Background())
+	ccancel()
+	if _, err := s.EnqueueDue(cctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("EnqueueDue(canceled) = %v, want Canceled", err)
+	}
+	s.Run(cctx)
+	if st.dueCalls.Load() != 0 {
+		t.Fatalf("store called %d times on pre-canceled ctx", st.dueCalls.Load())
+	}
+
+	// Bounded errors + preserves context.Canceled even when cap is reached.
+	due := make([]uuid.UUID, 100)
+	for i := range due {
+		due[i] = uuid.New()
+	}
+	stErr := &threadSafeSchedStore{due: due, memberErr: errors.New("cluster err")}
+	sErr, err := NewScheduler(c, SchedulerDeps{Store: stErr, Jobs: &threadSafeEnqueuer{}, DB: nopDB{}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = sErr.EnqueueDue(context.Background())
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("and %d more errors", len(due)-maxSchedulerErrors)) {
+		t.Fatalf("bounded errs = %v", err)
+	}
+	if lines := strings.Split(strings.TrimSpace(err.Error()), "\n"); len(lines) != maxSchedulerErrors+1 {
+		t.Fatalf("error lines = %d, want %d", len(lines), maxSchedulerErrors+1)
+	}
+
+	midCtx, midCancel := context.WithCancel(context.Background())
+	stMid := &threadSafeSchedStore{due: due, memberErr: errors.New("cluster err"), memberErrAt: int64(maxSchedulerErrors + 5), cancelOnCall: midCancel}
+	sMid, err := NewScheduler(c, SchedulerDeps{Store: stMid, Jobs: &threadSafeEnqueuer{}, DB: nopDB{}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = sMid.EnqueueDue(midCtx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("mid-loop cancel err = %v, want Canceled", err)
+	}
+	if calls := stMid.memberCalls.Load(); calls >= int64(len(due)) {
+		t.Fatalf("mid-loop cancel did not stop early: %d calls", calls)
+	}
+
+	// Multiple ticks + concurrent EnqueueDue + dirty error sanitization + clean shutdown.
+	var logBuf safeBuf
+	online := uuid.New()
+	cID := uuid.New()
+	host := &fakeHost{connected: map[uuid.UUID]bool{online: true}}
+	c2 := newChecker(t, &fakeStore{}, host)
+	stRun := &threadSafeSchedStore{
+		due:     []uuid.UUID{cID},
+		members: map[uuid.UUID][]sqlc.ListClusterMembersRow{cID: {{ServerID: online}}},
+		dueErr:  errors.New("db\x00\xff" + strings.Repeat("x", 1200)),
+	}
+	enqRun := &threadSafeEnqueuer{}
+	sRun, err := NewScheduler(c2, SchedulerDeps{
+		Store: stRun, Jobs: enqRun, DB: nopDB{},
+		Log: slog.New(slog.NewTextHandler(&logBuf, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sRun.tickInterval = 5 * time.Millisecond
+
+	runCtx, runCancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sRun.Run(runCtx)
+	}()
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 5 {
+				_, _ = sRun.EnqueueDue(runCtx)
+			}
+		})
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for stRun.dueCalls.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if stRun.dueCalls.Load() < 3 {
+		runCancel()
+		<-done
+		wg.Wait()
+		t.Fatalf("expected >= 3 polls, got %d", stRun.dueCalls.Load())
+	}
+	runCancel()
+	wg.Wait()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Scheduler.Run did not exit promptly after cancel")
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, "periodic drift check") || strings.ContainsRune(logged, 0) || !utf8.ValidString(logged) {
+		t.Fatalf("unexpected log output: %q", logged)
 	}
 }

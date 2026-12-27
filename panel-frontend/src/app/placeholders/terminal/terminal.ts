@@ -198,6 +198,7 @@ export class PhTerminal {
   private disposed = false;
   private observer: ResizeObserver | undefined;
   private resizeTimer: ReturnType<typeof setTimeout> | undefined;
+  private frameId: number | undefined;
   private lastSize: TerminalSize | undefined;
 
   protected readonly view = computed(() => {
@@ -223,7 +224,10 @@ export class PhTerminal {
       },
     });
     afterNextRender(() => this.observe());
-    inject(DestroyRef).onDestroy(() => this.stopObserving());
+    inject(DestroyRef).onDestroy(() => {
+      this.disposed = true;
+      this.stopObserving();
+    });
   }
 
   /** Writes PTY output (raw bytes or text) to the screen. */
@@ -236,11 +240,12 @@ export class PhTerminal {
       return;
     }
     this.screen.write(text);
-    this.version.update((v) => v + 1);
+    this.scheduleRender();
   }
 
   /** Empties the screen. */
   clear(): void {
+    this.cancelRender();
     this.screen.reset();
     this.decoder = new TextDecoder();
     this.follow = true;
@@ -333,10 +338,36 @@ export class PhTerminal {
     }, this.resizeDebounceMs());
   }
 
+  private scheduleRender(): void {
+    if (this.frameId !== undefined) {
+      return;
+    }
+    if (typeof requestAnimationFrame !== 'function') {
+      this.version.update((v) => v + 1);
+      return;
+    }
+    this.frameId = requestAnimationFrame(() => {
+      this.frameId = undefined;
+      if (!this.disposed) {
+        this.version.update((v) => v + 1);
+      }
+    });
+  }
+
+  private cancelRender(): void {
+    if (this.frameId !== undefined) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.frameId);
+      }
+      this.frameId = undefined;
+    }
+  }
+
   private stopObserving(): void {
     this.observer?.disconnect();
     this.observer = undefined;
     clearTimeout(this.resizeTimer);
+    this.cancelRender();
   }
 }
 

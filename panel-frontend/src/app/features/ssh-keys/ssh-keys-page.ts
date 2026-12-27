@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
@@ -24,6 +24,8 @@ import {
 import { ServerApi } from '../../core/api/server-api';
 import { SessionStore } from '../../core/auth/session-store';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
+import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { accountsError } from '../accounts/accounts-errors';
 import { accountPermissions } from '../accounts/accounts-permissions';
 import { ClustersApi } from '../clusters/clusters-api';
@@ -40,10 +42,11 @@ import { TEXTE } from '../../i18n/texte';
  * (name, owner, type, fingerprint, expiry badge, number of assignments),
  * their assignments to unix users on servers or logical clusters, and the
  * sync of a target. Adding keys, assigning, removing and syncing need the
- * operator role; started sync jobs open in the {@link JobProgress} view.
+ * admin role; started sync jobs open in the {@link JobProgress} view.
  */
 @Component({
   selector: 'app-ssh-keys-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     JobProgress,
     ZAlert,
@@ -73,6 +76,7 @@ export class SshKeysPage {
   private readonly store = inject(SessionStore);
   private readonly dialog = inject(ZDialog);
   private readonly toast = inject(ZToast);
+  private readonly stepUp = inject(StepUp);
   private readonly settings = inject(SSH_KEYS_SETTINGS);
   private readonly locale = inject(APP_SETTINGS).locale;
 
@@ -119,10 +123,9 @@ export class SshKeysPage {
   });
 
   constructor() {
-    if (this.settings.refreshMs > 0) {
-      const timer = setInterval(() => this.reload(), this.settings.refreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    onVisibleInterval(this.settings.refreshMs, () => this.reload(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   protected reload(): void {
@@ -149,11 +152,13 @@ export class SshKeysPage {
     }
     this.adding.set(true);
     try {
-      await this.api.createKey(params);
+      await this.stepUp.run(() => this.api.createKey(params));
       this.toast.success(TEXTE.sshKeys.angelegt(params.name));
       this.keys.reload();
     } catch (err) {
-      this.toast.error(this.detailed(err), { title: TEXTE.sshKeys.anlegenFehler });
+      if (!(err instanceof StepUpCanceledError)) {
+        this.toast.error(this.detailed(err), { title: TEXTE.sshKeys.anlegenFehler });
+      }
     } finally {
       this.adding.set(false);
     }
@@ -179,7 +184,7 @@ export class SshKeysPage {
     }
     this.busy.set(row.id);
     try {
-      const jobs = await this.api.deleteKey(row.id);
+      const jobs = await this.stepUp.run(() => this.api.deleteKey(row.id));
       this.toast.success(TEXTE.sshKeys.geloescht(row.name));
       if (jobs.length > 0) {
         this.activeJob.set(jobs[0]);
@@ -189,7 +194,9 @@ export class SshKeysPage {
       }
       this.reload();
     } catch (err) {
-      this.toast.error(accountsError(err).message, { title: TEXTE.sshKeys.loeschenFehler });
+      if (!(err instanceof StepUpCanceledError)) {
+        this.toast.error(accountsError(err).message, { title: TEXTE.sshKeys.loeschenFehler });
+      }
     } finally {
       this.busy.set(undefined);
     }
@@ -213,11 +220,13 @@ export class SshKeysPage {
     }
     this.assigning.set(true);
     try {
-      const jobId = await this.api.assignKey(params);
+      const jobId = await this.stepUp.run(() => this.api.assignKey(params));
       this.jobStarted(jobId, TEXTE.sshKeys.zugewiesen);
       this.reload();
     } catch (err) {
-      this.toast.error(this.detailed(err), { title: TEXTE.sshKeys.zuweisenFehler });
+      if (!(err instanceof StepUpCanceledError)) {
+        this.toast.error(this.detailed(err), { title: TEXTE.sshKeys.zuweisenFehler });
+      }
     } finally {
       this.assigning.set(false);
     }
@@ -241,15 +250,19 @@ export class SshKeysPage {
     }
     this.busy.set(row.key);
     try {
-      const jobId = await this.api.unassignKey({
-        keyId: row.keyId,
-        target: row.target,
-        unixUser: row.unixUser,
-      });
+      const jobId = await this.stepUp.run(() =>
+        this.api.unassignKey({
+          keyId: row.keyId,
+          target: row.target,
+          unixUser: row.unixUser,
+        }),
+      );
       this.jobStarted(jobId, TEXTE.sshKeys.entfernt);
       this.reload();
     } catch (err) {
-      this.toast.error(accountsError(err).message, { title: TEXTE.sshKeys.entfernenFehler });
+      if (!(err instanceof StepUpCanceledError)) {
+        this.toast.error(accountsError(err).message, { title: TEXTE.sshKeys.entfernenFehler });
+      }
     } finally {
       this.busy.set(undefined);
     }
@@ -259,11 +272,15 @@ export class SshKeysPage {
   async sync(row: AssignmentRow): Promise<void> {
     this.busy.set(row.key);
     try {
-      const jobId = await this.api.sync(row.target, [row.unixUser]);
-      this.activeJob.set(jobId);
-      this.toast.success(TEXTE.sshKeys.abgleichGestartet);
+      const jobId = await this.stepUp.run(() => this.api.sync(row.target, [row.unixUser]));
+      if (jobId) {
+        this.activeJob.set(jobId);
+        this.toast.success(TEXTE.sshKeys.abgleichGestartet);
+      }
     } catch (err) {
-      this.toast.error(accountsError(err).message, { title: TEXTE.sshKeys.abgleichFehler });
+      if (!(err instanceof StepUpCanceledError)) {
+        this.toast.error(accountsError(err).message, { title: TEXTE.sshKeys.abgleichFehler });
+      }
     } finally {
       this.busy.set(undefined);
     }

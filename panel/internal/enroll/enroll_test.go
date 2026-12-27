@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/pki"
 )
 
 func TestSanitizeName(t *testing.T) {
@@ -93,5 +95,45 @@ func TestIsNameConflict(t *testing.T) {
 		if got := isNameConflict(tt.err); got != tt.want {
 			t.Errorf("%s: isNameConflict = %v, want %v", tt.name, got, tt.want)
 		}
+	}
+}
+
+func TestInstallCommandsRedactTokenFromArgv(t *testing.T) {
+	caData, err := pki.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := pki.Load(caData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{ca: ca, opts: Options{PublicURL: "https://deck.example.org"}}
+	const tok = "zdt_secret-token-value-123"
+	caArg := "--ca " + ca.Fingerprint()
+
+	for _, tc := range []struct {
+		name string
+		cmd  string
+	}{
+		{"install", svc.InstallCommand(tok)},
+		{"verified", svc.VerifiedInstallCommand(tok, "sha256:deadbeef")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, bad := range []string{tok, "--token", "sudo env "} {
+				if strings.Contains(tc.cmd, bad) {
+					t.Errorf("command contains %q:\n%s", bad, tc.cmd)
+				}
+			}
+			for _, want := range []string{"ZENITDECK_ENROLL_TOKEN", "sudo --preserve-env=ZENITDECK_ENROLL_TOKEN", caArg} {
+				if !strings.Contains(tc.cmd, want) {
+					t.Errorf("command missing %q:\n%s", want, tc.cmd)
+				}
+			}
+			// Keep --ca <fp> whitespace-delimited for scripts parsing installCommand.
+			after := strings.SplitN(tc.cmd, "--ca ", 2)[1]
+			if got := strings.Fields(after)[0]; got != ca.Fingerprint() {
+				t.Errorf("parsed --ca = %q, want %q", got, ca.Fingerprint())
+			}
+		})
 	}
 }

@@ -20,12 +20,15 @@ type UnitSpec struct {
 	// Dir is the instance directory (the only writable path).
 	Dir string
 	// WorkDir is the working directory of the game (install dir).
-	WorkDir     string
-	Command     string
-	Args        []string
-	Env         []gamecatalog.EnvVar
-	StopSignal  string
-	StopTimeout int
+	WorkDir string
+	Command string
+	Args    []string
+	Env     []gamecatalog.EnvVar
+	// EnvironmentFile is an optional root-only (0600) systemd EnvironmentFile=
+	// holding secret environment variables.
+	EnvironmentFile string
+	StopSignal      string
+	StopTimeout     int
 	// ConsoleFIFO is the stdin FIFO of stdin consoles ("" otherwise).
 	ConsoleFIFO string
 }
@@ -46,6 +49,26 @@ func systemdQuote(s string) (string, error) {
 	}
 	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`, `$`, `$$`)
 	return `"` + r.Replace(s) + `"`, nil
+}
+
+// RenderEnvFile renders environment variables for a systemd EnvironmentFile=.
+// Values are double-quoted with backslashes and double quotes escaped; systemd
+// does not perform specifier (%) or variable ($) expansion in EnvironmentFile=.
+func RenderEnvFile(vars []gamecatalog.EnvVar) (string, error) {
+	var b strings.Builder
+	repl := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	for _, e := range vars {
+		if !envNameRe.MatchString(e.Name) {
+			return "", fmt.Errorf("invalid environment name %q", e.Name)
+		}
+		for _, r := range e.Value {
+			if r < 0x20 || r == 0x7f {
+				return "", fmt.Errorf("control character in environment variable %q", e.Name)
+			}
+		}
+		fmt.Fprintf(&b, "%s=\"%s\"\n", e.Name, repl.Replace(e.Value))
+	}
+	return b.String(), nil
 }
 
 func cleanAbs(p string) bool {
@@ -76,6 +99,9 @@ func (u UnitSpec) validate() error {
 	}
 	if u.ConsoleFIFO != "" && !cleanAbs(u.ConsoleFIFO) {
 		errs = append(errs, errors.New("invalid console FIFO path"))
+	}
+	if u.EnvironmentFile != "" && !cleanAbs(u.EnvironmentFile) {
+		errs = append(errs, errors.New("invalid environment file path"))
 	}
 	for _, e := range u.Env {
 		if !envNameRe.MatchString(e.Name) {
@@ -144,6 +170,9 @@ func RenderUnit(u UnitSpec) (string, error) {
 			return "", err
 		}
 		w("Environment=%s", q)
+	}
+	if u.EnvironmentFile != "" {
+		w("EnvironmentFile=%s", u.EnvironmentFile)
 	}
 	w("ExecStart=%s", strings.Join(exec, " "))
 	if u.ConsoleFIFO != "" {

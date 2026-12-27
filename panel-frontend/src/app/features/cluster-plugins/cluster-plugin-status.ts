@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject, input, resource } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, resource } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -19,6 +19,7 @@ import { errorMessage } from '../../core/api/errors';
 import { formatDateTime, toDate } from '../../core/format';
 import { Session } from '../../core/auth/session';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { CephPluginStatus } from './ceph-status';
 import { ClusterPluginsApi } from './cluster-plugins-api';
 import { CLUSTER_PLUGINS_SETTINGS, DEFAULT_CLUSTER_PLUGINS_SETTINGS } from './cluster-plugins-settings';
@@ -41,6 +42,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-cluster-plugin-status',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CephPluginStatus,
     KeepalivedPluginStatus,
@@ -216,14 +218,15 @@ export class ClusterPluginStatus {
   });
 
   constructor() {
-    if (this.settings.refreshMs > 0) {
-      const timer = setInterval(() => {
+    onVisibleInterval(
+      this.settings.refreshMs,
+      () => {
         if (!this.plugin.isLoading()) {
           this.plugin.reload();
         }
-      }, this.settings.refreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+      },
+      { destroyRef: inject(DestroyRef) },
+    );
   }
 
   protected message(err: unknown): string {

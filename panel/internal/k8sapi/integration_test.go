@@ -103,10 +103,11 @@ func TestIntegrationKubernetes(t *testing.T) {
 		GatewayEndpoint: "deck.example.org:8443", Config: cfg})
 	agents := &fakeAgents{connected: map[uuid.UUID]bool{}}
 	rb := &fakeRBAC{}
-	var deleted []uuid.UUID
+	var deleted, rbacChanged []uuid.UUID
 	svc, err := New(Deps{Pool: pool, Audit: al, Log: log, Importer: imp, Clusters: clusters.NewService(pool, nil), RBAC: rb,
 		Agents: agents, PublicURL: "https://deck.example.org", Config: cfg, FreshMFAWindow: 5 * time.Minute,
-		OnDeleted: func(id uuid.UUID) { deleted = append(deleted, id) }})
+		OnDeleted:     func(id uuid.UUID) { deleted = append(deleted, id) },
+		OnRBACChanged: func(id uuid.UUID) { rbacChanged = append(rbacChanged, id) }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,6 +315,9 @@ func TestIntegrationKubernetes(t *testing.T) {
 	}
 	if _, err := svc.DeleteRoleBinding(adminCtx, connect.NewRequest(&apiv1.DeleteK8SRoleBindingRequest{Id: ub.Msg.GetBinding().GetId()})); code(err) != connect.CodeNotFound {
 		t.Fatalf("double delete: %v", err)
+	}
+	if len(rbacChanged) != 3 || rbacChanged[0] != clusterID || rbacChanged[1] != clusterID || rbacChanged[2] != clusterID {
+		t.Fatalf("OnRBACChanged = %v, want [%s %s %s]", rbacChanged, clusterID, clusterID, clusterID)
 	}
 	if auditCount(t, pool, ActionBindingSet, audit.ResultOK) != 2 || auditCount(t, pool, ActionBindingSet, audit.ResultDenied) != 3 ||
 		auditCount(t, pool, ActionBindingDelete, audit.ResultOK) != 1 {

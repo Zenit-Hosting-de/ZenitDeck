@@ -167,3 +167,157 @@ func TestEnrollAgainstPinnedPanel(t *testing.T) {
 		t.Fatalf("enrolled against an unpinned panel: %v", err)
 	}
 }
+
+func TestHTTPClientCheckRedirect(t *testing.T) {
+	ca := testpki.NewCA(t)
+	srvKey, _ := identity.NewKey()
+	srvCertPEM := ca.Issue(t, srvKey.Public(), "panel", []string{"127.0.0.1"}, time.Now().Add(-time.Minute), time.Now().Add(time.Hour))
+	keyPEM, _ := identity.EncodeKey(srvKey)
+	tlsCert, err := tls.X509KeyPair(append(srvCertPEM, ca.PEM...), keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var gotAuth, gotProxyAuth, gotCookie, gotToken, gotAPIKey, gotSafe string
+	target := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotProxyAuth = r.Header.Get("Proxy-Authorization")
+		gotCookie = r.Header.Get("Cookie")
+		gotToken = r.Header.Get("X-Auth-Token")
+		gotAPIKey = r.Header.Get("X-Api-Key")
+		gotSafe = r.Header.Get("X-Custom")
+		w.WriteHeader(http.StatusOK)
+	}))
+	target.TLS = &tls.Config{Certificates: []tls.Certificate{tlsCert}}
+	target.StartTLS()
+	defer target.Close()
+
+	var redirectSrvURL string
+	redirectSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cross-origin":
+			http.Redirect(w, r, target.URL+"/final", http.StatusFound)
+		case "/downgrade":
+			http.Redirect(w, r, "http://127.0.0.1/plain", http.StatusFound)
+		case "/ftp":
+			http.Redirect(w, r, "ftp://127.0.0.1/file", http.StatusFound)
+		case "/loop":
+			http.Redirect(w, r, redirectSrvURL+"/loop", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	redirectSrv.TLS = &tls.Config{Certificates: []tls.Certificate{tlsCert}}
+	redirectSrv.StartTLS()
+	defer redirectSrv.Close()
+	redirectSrvURL = redirectSrv.URL
+
+	client, err := NewHTTPClient(redirectSrv.URL, ca.Fingerprint(), x509.NewCertPool())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.CheckRedirect == nil {
+		t.Fatal("CheckRedirect must be configured")
+	}
+
+	t.Run("cross-origin strips sensitive headers", func(t *testing.T) {
+		gotAuth, gotProxyAuth, gotCookie, gotToken, gotAPIKey, gotSafe = "", "", "", "", "", ""
+		req, err := http.NewRequest(http.MethodGet, redirectSrv.URL+"/cross-origin", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer secret")
+		req.Header.Set("Proxy-Authorization", "Basic secret")
+		req.Header.Set("Cookie", "sid=secret")
+		req.Header.Set("X-Auth-Token", "tok-secret")
+		req.Header.Set("X-Api-Key", "key-secret")
+		req.Header.Set("X-Custom", "keep-me")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if gotAuth != "" || gotProxyAuth != "" || gotCookie != "" || gotToken != "" || gotAPIKey != "" {
+			t.Fatalf("sensitive headers leaked: auth=%q proxy=%q cookie=%q token=%q apikey=%q",
+				gotAuth, gotProxyAuth, gotCookie, gotToken, gotAPIKey)
+		}
+		if gotSafe != "keep-me" {
+			t.Fatalf("non-sensitive header dropped: got %q", gotSafe)
+		}
+	})
+
+	t.Run("https to http downgrade blocked", func(t *testing.T) {
+		resp, err := client.Get(redirectSrv.URL + "/downgrade")
+		if err == nil {
+			resp.Body.Close()
+			t.Fatal("expected downgrade error")
+		}
+		if !strings.Contains(err.Error(), "https") {
+			t.Fatalf("unexpected err: %v", err)
+		}
+	})
+
+	t.Run("non-https scheme blocked", func(t *testing.T) {
+		resp, err := client.Get(redirectSrv.URL + "/ftp")
+		if err == nil {
+			resp.Body.Close()
+			t.Fatal("expected non-https error")
+		}
+	})
+
+	t.Run("redirect count capped at 5", func(t *testing.T) {
+		resp, err := client.Get(redirectSrv.URL + "/loop")
+		if err == nil {
+			resp.Body.Close()
+			t.Fatal("expected redirect limit error")
+		}
+		if !strings.Contains(err.Error(), "too many redirects") {
+			t.Fatalf("unexpected err: %v", err)
+		}
+	})
+
+	t.Run("https client rejects http even with crafted via", func(t *testing.T) {
+		origHTTP, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/start", nil)
+		nextHTTP, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/next", nil)
+		if err := client.CheckRedirect(nextHTTP, []*http.Request{origHTTP}); err == nil {
+			t.Fatal("expected https client to reject non-https redirect")
+		}
+	})
+
+	t.Run("lab http origin allows http redirect but strips cross-origin headers", func(t *testing.T) {
+		httpClient, err := NewHTTPClient("http://127.0.0.1:8080", ca.Fingerprint(), x509.NewCertPool())
+		if err != nil {
+			t.Fatal(err)
+		}
+		orig, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/start", nil)
+		nextSame, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/next", nil)
+		nextSame.Header.Set("Authorization", "Bearer keep")
+		if err := httpClient.CheckRedirect(nextSame, []*http.Request{orig}); err != nil {
+			t.Fatalf("same-origin http redirect rejected: %v", err)
+		}
+		if nextSame.Header.Get("Authorization") == "" {
+			t.Fatal("same-origin Authorization unexpectedly stripped")
+		}
+		nextSub, _ := http.NewRequest(http.MethodGet, "http://sub.127.0.0.1:8080/next", nil)
+		nextSub.Header.Set("Authorization", "Bearer strip")
+		nextSub.Header.Set("Proxy-Authorization", "Basic strip")
+		nextSub.Header.Set("Cookie", "a=b")
+		nextSub.Header.Set("X-Enrollment-Token", "zdt_secret")
+		nextSub.Header.Set("X-Zenitdeck-Api-Key", "key_secret")
+		if err := httpClient.CheckRedirect(nextSub, []*http.Request{orig}); err != nil {
+			t.Fatalf("cross-origin http redirect rejected: %v", err)
+		}
+		if nextSub.Header.Get("Authorization") != "" ||
+			nextSub.Header.Get("Proxy-Authorization") != "" ||
+			nextSub.Header.Get("Cookie") != "" ||
+			nextSub.Header.Get("X-Enrollment-Token") != "" ||
+			nextSub.Header.Get("X-Zenitdeck-Api-Key") != "" {
+			t.Fatalf("cross-origin headers leaked: %v", nextSub.Header)
+		}
+		httpsStep, _ := http.NewRequest(http.MethodGet, "https://127.0.0.1:8443/step", nil)
+		backToHTTP, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/back", nil)
+		if err := httpClient.CheckRedirect(backToHTTP, []*http.Request{orig, httpsStep}); err == nil {
+			t.Fatal("expected https->http downgrade from intermediate https hop to be rejected")
+		}
+	})
+}

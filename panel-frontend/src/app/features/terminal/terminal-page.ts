@@ -1,4 +1,11 @@
-import { Component, computed, inject, input, resource } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  input,
+  resource,
+} from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { ZAlert, ZAlertAction, ZButton, ZIcon, ZPageHeader, ZSkeleton } from 'zenit-ui';
 import { ServerNav } from '../../shared/server-nav/server-nav';
@@ -20,6 +27,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-terminal-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     RouterLink,
     ServerNav,

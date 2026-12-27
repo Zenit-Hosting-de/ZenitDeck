@@ -9,11 +9,13 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -189,6 +191,56 @@ func TestCheckFiles(t *testing.T) {
 		{"insecure without trusted proxies", func(t *testing.T, f *fixture) {
 			f.cfg.HTTP.Insecure, f.cfg.HTTP.Listen = true, "127.0.0.1:8080"
 		}, "tls", LevelWarn, "trusted_proxies"},
+		{"public url with trailing slash and port", func(t *testing.T, f *fixture) {
+			f.cfg.PublicURL = "https://deck.example.org:8443/"
+		}, "tls", LevelOK, "valid until"},
+		{"public url http scrubs credentials", func(t *testing.T, f *fixture) {
+			f.cfg.PublicURL = "http://admin:supersecret@deck.example.org"
+		}, "public url", LevelWarn, "[redacted]@deck.example.org"},
+		{"certificate not yet valid", func(t *testing.T, f *fixture) {
+			f.o.Now = func() time.Time { return time.Now().Add(-24 * time.Hour) }
+		}, "tls", LevelError, "not valid until"},
+		{"config symlink refused", func(t *testing.T, f *fixture) {
+			target := filepath.Join(f.dir, "real.json")
+			_ = os.WriteFile(target, []byte("{}"), 0o640)
+			f.o.ConfigPath = filepath.Join(f.dir, "link.json")
+			_ = os.Symlink(target, f.o.ConfigPath)
+		}, "config", LevelError, "symlink"},
+		{"env symlink refused", func(t *testing.T, f *fixture) {
+			target := filepath.Join(f.dir, "real.env")
+			_ = os.WriteFile(target, []byte("X=1\n"), 0o640)
+			f.o.EnvPath = filepath.Join(f.dir, "link.env")
+			_ = os.Symlink(target, f.o.EnvPath)
+		}, "environment file", LevelError, "symlink"},
+		{"migration env symlink refused", func(t *testing.T, f *fixture) {
+			target := filepath.Join(f.dir, "real-mig.env")
+			_ = os.WriteFile(target, []byte("X=1\n"), 0o600)
+			f.o.MigrationEnvPath = filepath.Join(f.dir, "link-mig.env")
+			_ = os.Symlink(target, f.o.MigrationEnvPath)
+		}, "migration env", LevelError, "symlink"},
+		{"master key symlink refused", func(t *testing.T, f *fixture) {
+			link := filepath.Join(f.dir, "link.key")
+			_ = os.Symlink(f.cfg.Secrets.MasterKeyFile, link)
+			f.cfg.Secrets.MasterKeyFile = link
+		}, "master key", LevelError, "symlink"},
+		{"releases SHA256SUMS symlink refused", func(t *testing.T, f *fixture) {
+			sums := filepath.Join(f.cfg.ReleasesDir, "agent", "v1.2.3", "SHA256SUMS")
+			orig := filepath.Join(f.dir, "orig-sums")
+			_ = os.Rename(sums, orig)
+			_ = os.Symlink(orig, sums)
+		}, "releases", LevelError, "not a regular file"},
+		{"master key fifo refused", func(t *testing.T, f *fixture) {
+			fifo := filepath.Join(f.dir, "fifo.key")
+			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+				t.Skipf("mkfifo: %v", err)
+			}
+			f.cfg.Secrets.MasterKeyFile = fifo
+		}, "master key", LevelError, "not a regular file"},
+		{"certbot style tls key symlink accepted", func(t *testing.T, f *fixture) {
+			link := filepath.Join(f.dir, "live-privkey.pem")
+			_ = os.Symlink(f.cfg.HTTP.TLSKeyFile, link)
+			f.cfg.HTTP.TLSKeyFile = link
+		}, "tls", LevelOK, "valid until"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -211,6 +263,83 @@ func TestEmbeddedSchemaVersion(t *testing.T) {
 	v, err := EmbeddedSchemaVersion()
 	if err != nil || v < 20 {
 		t.Fatalf("EmbeddedSchemaVersion = %d, %v", v, err)
+	}
+}
+
+type staticErrRow struct{ err error }
+
+func (r staticErrRow) QueryRow(context.Context, string, ...any) pgx.Row {
+	return errScanRow(r)
+}
+
+type errScanRow struct{ err error }
+
+func (r errScanRow) Scan(...any) error { return r.err }
+
+func TestCheckDatabaseAndRolesScrubSecrets(t *testing.T) {
+	ctx := context.Background()
+	rawErrs := []string{
+		"failed connecting to postgres://owner:s3cr3tPass@db.internal:5432/zenitdeck?sslmode=disable",
+		"cannot parse postgresql://owner:p@ssword!@db/zenitdeck",
+		"bad url postgres://owner:truncpass",
+		"dsn failed: host=db user=owner password=mySuperSecretPassword dbname=zenitdeck",
+		"env ZENITDECK_MIGRATION_DATABASE_URL='postgres://owner:envPass@db/zenitdeck'",
+		"PGPASSWORD=\"pgEnvSecret\" connection refused",
+	}
+	secrets := []string{"s3cr3tPass", "p@ssword!", "truncpass", "mySuperSecretPassword", "envPass", "pgEnvSecret"}
+	for _, msg := range rawErrs {
+		row := staticErrRow{err: errors.New(msg)}
+		dbFindings := CheckDatabase(ctx, row)
+		roleRuntime := CheckRoles(ctx, row, nil)
+		for _, f := range append(dbFindings, roleRuntime...) {
+			for _, sec := range secrets {
+				if strings.Contains(f.Message, sec) {
+					t.Fatalf("finding leaked secret %q in %q", sec, f.Message)
+				}
+			}
+		}
+	}
+	// Migration role error path.
+	okRow := okRoleRow{}
+	for _, msg := range rawErrs {
+		findings := CheckRoles(ctx, okRow, staticErrRow{err: errors.New(msg)})
+		for _, f := range findings {
+			for _, sec := range secrets {
+				if strings.Contains(f.Message, sec) {
+					t.Fatalf("migration role finding leaked secret %q in %q", sec, f.Message)
+				}
+			}
+		}
+	}
+}
+
+type okRoleRow struct{}
+
+func (okRoleRow) QueryRow(context.Context, string, ...any) pgx.Row { return okRoleScan{} }
+
+type okRoleScan struct{}
+
+func (okRoleScan) Scan(dest ...any) error {
+	*(dest[0].(*string)) = "app"
+	*(dest[1].(*bool)) = false
+	*(dest[2].(*bool)) = false
+	*(dest[3].(*bool)) = false
+	*(dest[4].(*int)) = 0
+	return nil
+}
+
+func TestScrubSecretsAndURL(t *testing.T) {
+	if got := scrubURL("https://admin:topsecret@deck.example.org/login?token=abc&next=/"); strings.Contains(got, "topsecret") || strings.Contains(got, "abc") {
+		t.Fatalf("scrubURL leaked secret: %q", got)
+	}
+	if got := scrubURL("postgres://owner:pw@db/zenitdeck"); got != "postgres://[redacted]" {
+		t.Fatalf("scrubURL postgres = %q", got)
+	}
+	if got := scrubSecrets("api_key: \"key123\" sslpassword='tlssecret'"); strings.Contains(got, "key123") || strings.Contains(got, "tlssecret") {
+		t.Fatalf("scrubSecrets leaked secret: %q", got)
+	}
+	if got := scrubSecrets("plain harmless error"); got != "plain harmless error" {
+		t.Fatalf("scrubSecrets modified harmless text: %q", got)
 	}
 }
 

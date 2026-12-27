@@ -75,6 +75,11 @@ func (f Filter) match(o *unstructured.Unstructured) bool {
 	return f.Selector == nil || f.Selector.Empty() || f.Selector.Matches(labels.Set(o.GetLabels()))
 }
 
+const (
+	deletedClusterTTL  = time.Hour
+	maxDeletedClusters = 10000
+)
+
 // Manager runs the per-cluster informers. Create it with NewManager and run
 // Run in a goroutine (idle teardown, shutdown).
 type Manager struct {
@@ -84,10 +89,13 @@ type Manager struct {
 	now      func() time.Time
 	alwaysOn []schema.GroupVersionResource
 
-	mu          sync.Mutex
-	clusters    map[uuid.UUID]*clusterEntry
-	subscribers int
-	stopped     bool
+	mu              sync.Mutex
+	clusters        map[uuid.UUID]*clusterEntry
+	deletedClusters map[uuid.UUID]time.Time
+	discovery       *Discovery
+	access          *AccessChecker
+	subscribers     int
+	stopped         bool
 }
 
 type clusterEntry struct {
@@ -122,11 +130,26 @@ func NewManager(cfg Config, clients BackgroundClients, log *slog.Logger) (*Manag
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	m := &Manager{cfg: cfg, clients: clients, log: log, now: time.Now, clusters: map[uuid.UUID]*clusterEntry{}}
+	m := &Manager{cfg: cfg, clients: clients, log: log, now: time.Now,
+		clusters: map[uuid.UUID]*clusterEntry{}, deletedClusters: map[uuid.UUID]time.Time{}}
 	for _, g := range cfg.AlwaysOn {
 		m.alwaysOn = append(m.alwaysOn, g.GVR())
 	}
 	return m, nil
+}
+
+// SetDiscovery registers the discovery cache invalidated by StopCluster.
+func (m *Manager) SetDiscovery(d *Discovery) {
+	m.mu.Lock()
+	m.discovery = d
+	m.mu.Unlock()
+}
+
+// SetAccessChecker registers the RBAC access cache cleared by StopCluster.
+func (m *Manager) SetAccessChecker(a *AccessChecker) {
+	m.mu.Lock()
+	m.access = a
+	m.mu.Unlock()
 }
 
 // Run sweeps idle informers every SweepInterval until ctx ends, then stops
@@ -168,23 +191,60 @@ func (m *Manager) StartCluster(clusterID uuid.UUID) error {
 	if m.stopped {
 		return ErrManagerStopped
 	}
+	if _, deleted := m.deletedClusters[clusterID]; deleted {
+		return ErrClusterStopped
+	}
 	_, err := m.clusterLocked(clusterID)
 	return err
 }
 
 // StopCluster stops every informer of a cluster (cluster deleted); its
-// subscriptions end with ErrClusterStopped.
+// subscriptions end with ErrClusterStopped. A bounded tombstone prevents
+// concurrent StartCluster/List/Subscribe calls from resurrecting the cluster.
 func (m *Manager) StopCluster(clusterID uuid.UUID) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	c, ok := m.clusters[clusterID]
-	if !ok {
-		return
+	now := m.now()
+	m.pruneDeletedLocked(now)
+	if len(m.deletedClusters) >= maxDeletedClusters {
+		m.evictOldestDeletedLocked()
 	}
-	for _, e := range c.informers {
-		e.shutdown(ErrClusterStopped)
+	m.deletedClusters[clusterID] = now
+	if c, ok := m.clusters[clusterID]; ok {
+		for _, e := range c.informers {
+			e.shutdown(ErrClusterStopped)
+		}
+		delete(m.clusters, clusterID)
 	}
-	delete(m.clusters, clusterID)
+	disc, acc := m.discovery, m.access
+	m.mu.Unlock()
+	if disc != nil {
+		disc.Invalidate(clusterID)
+	}
+	if acc != nil {
+		acc.ForgetCluster(clusterID)
+	}
+}
+
+func (m *Manager) pruneDeletedLocked(now time.Time) {
+	for id, at := range m.deletedClusters {
+		if now.Sub(at) >= deletedClusterTTL {
+			delete(m.deletedClusters, id)
+		}
+	}
+}
+
+func (m *Manager) evictOldestDeletedLocked() {
+	var oldestID uuid.UUID
+	var oldestAt time.Time
+	first := true
+	for id, at := range m.deletedClusters {
+		if first || at.Before(oldestAt) {
+			oldestID, oldestAt, first = id, at, false
+		}
+	}
+	if !first {
+		delete(m.deletedClusters, oldestID)
+	}
 }
 
 // clusterLocked returns the cluster entry, creating it (and starting the
@@ -294,6 +354,9 @@ func (m *Manager) acquire(clusterID uuid.UUID, gvr schema.GroupVersionResource, 
 	if m.stopped {
 		return nil, ErrManagerStopped
 	}
+	if _, deleted := m.deletedClusters[clusterID]; deleted {
+		return nil, ErrClusterStopped
+	}
 	if subscriber && m.subscribers >= m.cfg.MaxSubscribers {
 		return nil, ErrTooManyWatchers
 	}
@@ -334,6 +397,7 @@ func (m *Manager) Sweep() {
 	now := m.now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.pruneDeletedLocked(now)
 	for _, c := range m.clusters {
 		for gvr, e := range c.informers {
 			if e.always || e.refs > 0 || now.Sub(e.idleSince) < m.cfg.IdleTimeout.Duration {
@@ -411,6 +475,9 @@ func (m *Manager) List(ctx context.Context, clusterID uuid.UUID, gvr schema.Grou
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.stopped {
+		return nil, ErrClusterStopped
+	}
 	return e.snapshotLocked(f), nil
 }
 

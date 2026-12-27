@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, resource, signal } from '@angular/core';
 import { FormField, form, submit, validate } from '@angular/forms/signals';
 import {
   ZButton,
@@ -65,6 +65,7 @@ export function keyCommentError(comment: string, settings: SshKeysSettings): str
  */
 @Component({
   selector: 'app-key-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormField,
     ZButton,

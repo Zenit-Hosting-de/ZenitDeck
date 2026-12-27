@@ -119,4 +119,28 @@ describe('TerminalClient', () => {
       }),
     ).rejects.toBeInstanceOf(StepUpCanceledError);
   });
+  it('forwards signal and avoids opening a socket if aborted after ticket creation', async () => {
+    const controller = new AbortController();
+    const { client, api, sockets } = setup({
+      ticket: () => {
+        controller.abort();
+        return Promise.resolve(create(CreateTerminalTicketResponseSchema, { ticket: 'tk-abort' }));
+      },
+    });
+    await expect(
+      client.open({
+        serverId: 's',
+        loginUser: '',
+        cols: 80,
+        rows: 24,
+        output: () => undefined,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(api.createTicket).toHaveBeenCalledWith(
+      { serverId: 's', loginUser: '', cols: 80, rows: 24 },
+      controller.signal,
+    );
+    expect(sockets).toHaveLength(0);
+  });
 });

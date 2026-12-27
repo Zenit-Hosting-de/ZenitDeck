@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -28,6 +29,7 @@ import {
 import type { ProvRun } from '../../../gen/zenitdeck/api/v1/provisioning_pb';
 import { formatDateTime, toDate } from '../../core/format';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { CreateSnapshotDialog, type CreateSnapshotData } from './create-snapshot-dialog';
 import { K8S_PROVISIONING_SETTINGS } from './k8s-provisioning-settings';
 import { PlanConfirmDialog, type PlanConfirmData } from './plan-confirm-dialog';
@@ -47,6 +49,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-k8s-snapshots-panel',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ZAlert,
     ZAlertAction,
@@ -201,11 +204,9 @@ export class SnapshotsPanel {
   });
 
   constructor() {
-    const ms = this.settings.snapshotRefreshMs;
-    if (ms > 0) {
-      const timer = setInterval(() => this.snapshots.reload(), ms);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    onVisibleInterval(this.settings.snapshotRefreshMs, () => this.snapshots.reload(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   /** Reloads the list (e.g. after a finished snapshot run). */

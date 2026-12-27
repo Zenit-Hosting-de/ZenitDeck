@@ -155,4 +155,185 @@ describe('RolloutWatch', () => {
     expect(watch.rollout()?.id).toBe('ro-1');
     watch.stop();
   });
+
+  it('aborts the active stream on stop, resets non-terminal mode, and preserves done/failed', async () => {
+    let signal: AbortSignal | undefined;
+    const d = deps({
+      watch: (_id, opts) => {
+        signal = opts.signal;
+        return {
+          // eslint-disable-next-line require-yield
+          async *[Symbol.asyncIterator]() {
+            opts.onOpen();
+            await new Promise<void>((_, reject) => {
+              opts.signal.addEventListener('abort', () => reject(new Error('aborted')));
+            });
+          },
+        };
+      },
+    });
+    const watch = new RolloutWatch(d, CONFIG);
+    watch.start('ro-1');
+    await until(() => watch.mode() === 'live');
+    expect(signal?.aborted).toBe(false);
+
+    watch.stop();
+    expect(signal?.aborted).toBe(true);
+    expect(watch.mode()).toBe('idle');
+    expect(watch.retryInMs()).toBe(0);
+
+    const doneWatch = new RolloutWatch(
+      deps({
+        getRollout: async () => testRollout({ id: 'ro-2', status: RolloutStatus.SUCCEEDED }),
+      }),
+      CONFIG,
+    );
+    doneWatch.start('ro-2');
+    await until(() => doneWatch.mode() === 'done');
+    doneWatch.stop();
+    expect(doneWatch.mode()).toBe('done');
+  });
+
+  it('aborts the previous rollout watch when switching ids', async () => {
+    const signals: Record<string, AbortSignal> = {};
+    const d = deps({
+      getRollout: async (id) => testRollout({ id, name: `name-${id}` }),
+      watch: (id, opts) => {
+        signals[id] = opts.signal;
+        return {
+          // eslint-disable-next-line require-yield
+          async *[Symbol.asyncIterator]() {
+            opts.onOpen();
+            await new Promise<void>((_, reject) => {
+              opts.signal.addEventListener('abort', () => reject(new Error('aborted')));
+            });
+          },
+        };
+      },
+    });
+    const watch = new RolloutWatch(d, CONFIG);
+    watch.start('ro-1');
+    await until(() => watch.mode() === 'live' && watch.rollout()?.id === 'ro-1');
+
+    watch.start('ro-2');
+    expect(signals['ro-1'].aborted).toBe(true);
+    await until(() => watch.mode() === 'live' && watch.rollout()?.id === 'ro-2');
+    expect(watch.rollout()?.name).toBe('name-ro-2');
+    watch.stop();
+  });
+
+  it('falls through to watch after a transient getRollout failure and clears error on open', async () => {
+    const d = deps({
+      getRollout: async () => {
+        throw new ConnectError('temp', Code.Unavailable);
+      },
+      watch: (_id, { onOpen }) =>
+        stream(
+          [
+            create(WatchRolloutResponseSchema, {}),
+            snapshot(testRollout({ status: RolloutStatus.SUCCEEDED })),
+          ],
+          onOpen,
+        ),
+    });
+    const watch = new RolloutWatch(d, CONFIG);
+    watch.start('ro-1');
+    await until(() => watch.mode() === 'done');
+    expect(watch.error()).toBeUndefined();
+    expect(watch.rollout()?.status).toBe(RolloutStatus.SUCCEEDED);
+  });
+
+  it('reconnects after a clean stream EOF before reaching a final state', async () => {
+    let calls = 0;
+    const d = deps({
+      watch: (_id, { onOpen }) => {
+        calls++;
+        return calls === 1
+          ? stream([snapshot(testRollout({ status: RolloutStatus.RUNNING }))], onOpen)
+          : stream([snapshot(testRollout({ status: RolloutStatus.SUCCEEDED }))], onOpen);
+      },
+    });
+    const watch = new RolloutWatch(d, CONFIG);
+    watch.start('ro-1');
+    await until(() => watch.mode() === 'done');
+    expect(calls).toBe(2);
+    expect(d.sleeps).toEqual([100]);
+  });
+
+  it.each([
+    ['permanent error in stream', Code.PermissionDenied, false],
+    ['unauthenticated error in stream', Code.Unauthenticated, true],
+  ])('stops on %s', async (_label, code, shouldExpire) => {
+    const d = deps({
+      watch: () => stream([new ConnectError('err', code)], () => undefined),
+    });
+    const watch = new RolloutWatch(d, CONFIG);
+    watch.start('ro-1');
+    await until(() => watch.mode() === 'failed');
+    expect(d.onUnauthenticated).toHaveBeenCalledTimes(shouldExpire ? 1 : 0);
+  });
+
+  it('continues polling across transient errors and stops on unauthenticated or permanent errors', async () => {
+    let loads = 0;
+    let releaseFinal!: () => void;
+    const finalGate = new Promise<void>((resolve) => {
+      releaseFinal = resolve;
+    });
+    const transient = deps({
+      getRollout: async () => {
+        loads++;
+        if (loads === 2) {
+          throw new ConnectError('temp', Code.Unavailable);
+        }
+        if (loads >= 4) {
+          await finalGate;
+          return testRollout({ status: RolloutStatus.SUCCEEDED });
+        }
+        return testRollout({ status: RolloutStatus.RUNNING });
+      },
+      watch: () => stream([new ConnectError('no', Code.Unimplemented)], () => undefined),
+    });
+    const w1 = new RolloutWatch(transient, CONFIG);
+    w1.start('ro-1');
+    await until(() => loads >= 3);
+    // load() does not clear errorState on success, so the transient error remains until finish().
+    expect(w1.error()?.kind).toBe('offline');
+    releaseFinal();
+    await until(() => w1.mode() === 'done');
+    expect(loads).toBe(4);
+    expect(w1.error()).toBeUndefined();
+
+    let pollLoads = 0;
+    const unauth = deps({
+      getRollout: async () => {
+        pollLoads++;
+        if (pollLoads >= 2) {
+          throw new ConnectError('expired', Code.Unauthenticated);
+        }
+        return testRollout({ status: RolloutStatus.RUNNING });
+      },
+      watch: () => stream([new ConnectError('no', Code.Unimplemented)], () => undefined),
+    });
+    const w2 = new RolloutWatch(unauth, CONFIG);
+    w2.start('ro-1');
+    await until(() => w2.mode() === 'failed');
+    expect(unauth.onUnauthenticated).toHaveBeenCalledTimes(1);
+
+    let permLoads = 0;
+    const permanent = deps({
+      getRollout: async () => {
+        permLoads++;
+        if (permLoads >= 2) {
+          throw new ConnectError('gone', Code.NotFound);
+        }
+        return testRollout({ status: RolloutStatus.RUNNING });
+      },
+      watch: () => stream([new ConnectError('no', Code.Unimplemented)], () => undefined),
+    });
+    const w3 = new RolloutWatch(permanent, CONFIG);
+    w3.start('ro-1');
+    await until(() => w3.mode() === 'failed');
+    expect(w3.error()?.kind).toBe('notFound');
+    expect(permanent.onUnauthenticated).not.toHaveBeenCalled();
+  });
 });

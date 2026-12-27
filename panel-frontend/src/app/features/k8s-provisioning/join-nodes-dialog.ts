@@ -1,6 +1,15 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, resource, signal } from '@angular/core';
-import { ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZEmptyState, ZSkeleton } from 'zenit-ui';
+import { ChangeDetectionStrategy, Component, computed, inject, resource, signal } from '@angular/core';
+import {
+  ZAlert,
+  ZAlertAction,
+  ZButton,
+  ZDialogActions,
+  ZDialogLayout,
+  ZEmptyState,
+  ZSkeleton,
+} from 'zenit-ui';
+import { errorMessage } from '../../core/api/errors';
 import { ServerApi } from '../../core/api/server-api';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
 import { K8S_PROVISIONING_SETTINGS } from './k8s-provisioning-settings';
@@ -34,10 +43,12 @@ export interface JoinNodesResult extends PlanWithReport {
  */
 @Component({
   selector: 'app-k8s-join-nodes-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     PreflightResults,
     ServerPicker,
     ZAlert,
+    ZAlertAction,
     ZButton,
     ZDialogActions,
     ZDialogLayout,
@@ -55,6 +66,23 @@ export interface JoinNodesResult extends PlanWithReport {
         @if (servers.isLoading() && !servers.hasValue()) {
           <z-skeleton />
           <z-skeleton />
+        } @else if (servers.error(); as err) {
+          <z-alert
+            status="danger"
+            icon="error"
+            [title]="loadError(err)"
+            data-testid="join-servers-error"
+          >
+            <button
+              zAlertAction
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              (click)="servers.reload()"
+            >
+              {{ A.erneutLaden }}
+            </button>
+          </z-alert>
         } @else if (rows().length === 0) {
           <z-empty-state [title]="A.serverLeer">{{ A.serverLeerText }}</z-empty-state>
         } @else {
@@ -92,6 +120,7 @@ export class JoinNodesDialog {
 
   protected readonly K = TEXTE.k8sProvisioning.knoten;
   protected readonly A = TEXTE.k8sProvisioning.assistent;
+  protected readonly loadError = errorMessage;
 
   protected readonly servers = resource({
     loader: ({ abortSignal }) => this.serverApi.listServers({}, abortSignal),

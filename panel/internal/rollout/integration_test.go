@@ -913,3 +913,58 @@ func TestIntegrationCleanupFinished(t *testing.T) {
 		t.Fatalf("disabled cleanup = %d %v", n, err)
 	}
 }
+
+func TestIntegrationConcurrentOverlappingRollouts(t *testing.T) {
+	pool := testDB(t)
+	e := setupCluster(t, pool, 3)
+	ctx := context.Background()
+	x := newFakeExec()
+	release := make(chan struct{})
+	defer close(release)
+	x.block[e.names[0]] = release
+	x.block[e.names[1]] = release
+	inst := startInstance(t, pool, "conc", x, &fakeProber{})
+	alice := Actor{Name: "alice"}
+
+	const contenders = 8
+	startCh := make(chan struct{})
+	errs := make(chan error, contenders)
+	ids := make(chan uuid.UUID, contenders)
+	var wg sync.WaitGroup
+	for i := range contenders {
+		servers := []uuid.UUID{e.servers[e.names[0]], e.servers[e.names[1]]}
+		if i%2 == 1 {
+			servers = []uuid.UUID{e.servers[e.names[1]], e.servers[e.names[2]]}
+		}
+		wg.Go(func() {
+			<-startCh
+			ro, err := inst.mgr.Start(ctx, alice, StartRequest{Target: Target{ServerIDs: servers}, Action: restart})
+			errs <- err
+			if err == nil {
+				ids <- ro.ID
+			}
+		})
+	}
+	close(startCh)
+	wg.Wait()
+	close(errs)
+	close(ids)
+
+	var ok, conflict int
+	for err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case errors.Is(err, ErrConflict):
+			conflict++
+		default:
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	for id := range ids {
+		abortOnCleanup(t, inst.mgr, id)
+	}
+	if ok != 1 || conflict != contenders-1 {
+		t.Fatalf("concurrent overlapping rollouts: ok=%d conflict=%d, want ok=1 conflict=%d", ok, conflict, contenders-1)
+	}
+}

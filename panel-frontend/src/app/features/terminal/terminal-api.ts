@@ -41,13 +41,16 @@ export class TerminalApi {
    * Asks for a one-time WebSocket ticket. Fails with `PermissionDenied`
    * "fresh second factor required" when the second factor is too old.
    */
-  createTicket(params: TicketParams): Promise<CreateTerminalTicketResponse> {
-    return this.client.createTerminalTicket({
-      serverId: params.serverId,
-      cols: params.cols,
-      rows: params.rows,
-      loginUser: params.loginUser,
-    });
+  createTicket(params: TicketParams, signal?: AbortSignal): Promise<CreateTerminalTicketResponse> {
+    return this.client.createTerminalTicket(
+      {
+        serverId: params.serverId,
+        cols: params.cols,
+        rows: params.rows,
+        loginUser: params.loginUser,
+      },
+      signal ? { signal } : undefined,
+    );
   }
 
   /** Terminal sessions, newest first. */

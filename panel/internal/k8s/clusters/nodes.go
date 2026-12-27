@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 )
 
 // Membership roles (k8s_memberships.role).
@@ -64,7 +66,14 @@ func RoleOf(labels map[string]string) string {
 
 // NodeFrom extracts the linking data of a node (untrusted cluster data).
 func NodeFrom(n *corev1.Node) Node {
-	out := Node{Name: n.Name, MachineID: normMachineID(n.Status.NodeInfo.MachineID), Role: RoleOf(n.Labels)}
+	if n == nil {
+		return Node{}
+	}
+	out := Node{
+		Name:      textutil.Clean(n.Name, 253),
+		MachineID: normMachineID(n.Status.NodeInfo.MachineID),
+		Role:      RoleOf(n.Labels),
+	}
 	for _, a := range n.Status.Addresses {
 		switch a.Type {
 		case corev1.NodeInternalIP:
@@ -73,12 +82,12 @@ func NodeFrom(n *corev1.Node) Node {
 			}
 		case corev1.NodeHostName:
 			if out.Hostname == "" {
-				out.Hostname = strings.ToLower(strings.TrimSpace(a.Address))
+				out.Hostname = textutil.Clean(strings.ToLower(strings.TrimSpace(a.Address)), 253)
 			}
 		}
 	}
 	if out.Hostname == "" {
-		out.Hostname = strings.ToLower(n.Labels["kubernetes.io/hostname"])
+		out.Hostname = textutil.Clean(strings.ToLower(strings.TrimSpace(n.Labels["kubernetes.io/hostname"])), 253)
 	}
 	return out
 }
@@ -107,7 +116,7 @@ func ServerFrom(id uuid.UUID, name string, inventory []byte) Server {
 		return s
 	}
 	s.MachineID = normMachineID(inv.MachineID)
-	s.Hostname = strings.ToLower(strings.TrimSpace(inv.Hostname))
+	s.Hostname = textutil.Clean(strings.ToLower(strings.TrimSpace(inv.Hostname)), 253)
 	for _, iface := range inv.Interfaces {
 		for _, a := range iface.Addresses {
 			a = strings.TrimSpace(a)
@@ -139,7 +148,11 @@ func hostnameMatches(a, b string) bool {
 	if a == "" || b == "" {
 		return false
 	}
-	return a == b || shortHost(a) == shortHost(b)
+	if a == b {
+		return true
+	}
+	sa := shortHost(a)
+	return sa != "" && sa == shortHost(b)
 }
 
 // Suggest matches nodes to servers: first by machine-id, then by an
@@ -172,7 +185,7 @@ func Suggest(nodes []Node, servers []Server, linkedNodes map[string]bool) []Sugg
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
 
 	for _, n := range sorted {
-		if linkedNodes[n.Name] || n.MachineID == "" || nodesByMachine[n.MachineID] != 1 {
+		if linkedNodes[n.Name] || usedNode[n.Name] || n.MachineID == "" || nodesByMachine[n.MachineID] != 1 {
 			continue
 		}
 		if c := byMachine[n.MachineID]; len(c) == 1 && !usedServer[c[0]] {
@@ -204,7 +217,7 @@ func Suggest(nodes []Node, servers []Server, linkedNodes map[string]bool) []Sugg
 
 func shareIP(a, b []netip.Addr) bool {
 	for _, x := range a {
-		if x.IsLoopback() || x.IsUnspecified() {
+		if x.IsLoopback() || x.IsUnspecified() || x.IsLinkLocalUnicast() || x.IsLinkLocalMulticast() || x.IsMulticast() {
 			continue
 		}
 		for _, y := range b {

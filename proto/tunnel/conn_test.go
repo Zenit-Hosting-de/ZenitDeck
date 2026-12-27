@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -175,4 +176,173 @@ func TestHTTPOverTunnel(t *testing.T) {
 	if err := ln.Deliver(context.Background(), client); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("deliver after close: %v", err)
 	}
+}
+
+// blockingSendStream blocks Send until released and asserts Send is never
+// called concurrently.
+type blockingSendStream struct {
+	entered   chan struct{}
+	enterOnce sync.Once
+	release   chan struct{}
+	done      chan struct{}
+	doneOnce  sync.Once
+	inSend    atomic.Int32
+	overlap   atomic.Bool
+	sends     atomic.Int32
+}
+
+func newBlockingSendStream() *blockingSendStream {
+	return &blockingSendStream{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+		done:    make(chan struct{}),
+	}
+}
+
+func (s *blockingSendStream) Send(*clusteragentv1.TunnelFrame) error {
+	if s.inSend.Add(1) > 1 {
+		s.overlap.Store(true)
+	}
+	defer s.inSend.Add(-1)
+	s.sends.Add(1)
+	s.enterOnce.Do(func() { close(s.entered) })
+	<-s.release
+	return io.EOF
+}
+
+func (s *blockingSendStream) Recv() (*clusteragentv1.TunnelFrame, error) {
+	<-s.done
+	return nil, io.EOF
+}
+
+func (s *blockingSendStream) close() {
+	s.doneOnce.Do(func() { close(s.done) })
+}
+
+func TestConnCloseWithErrorBlockedWrite(t *testing.T) {
+	s := newBlockingSendStream()
+	defer s.close()
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(s.release) }) }
+	defer release()
+
+	onCloseCalled := make(chan struct{})
+	c := NewConn(s, "s1", Options{
+		FrameBytes: 4,
+		OnClose:    func() { close(onCloseCalled) },
+	})
+	c.closeTimeout = 50 * time.Millisecond
+
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := c.Write([]byte("abcdefgh"))
+		writeDone <- err
+	}()
+	<-s.entered
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- c.CloseWithError("shutting down")
+	}()
+
+	select {
+	case <-onCloseCalled:
+	case <-time.After(time.Second):
+		t.Fatal("CloseWithError deadlocked waiting on blocked Write/Send")
+	}
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("CloseWithError err = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("CloseWithError did not return")
+	}
+	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("read after close = %v, want ErrClosed", err)
+	}
+	// Release the blocked Send and verify no second Send (neither chunk 2 nor Close) runs.
+	release()
+	select {
+	case <-writeDone:
+	case <-time.After(time.Second):
+		t.Fatal("Write did not exit after release")
+	}
+	if s.overlap.Load() {
+		t.Fatal("concurrent Send detected")
+	}
+	if got := s.sends.Load(); got != 1 {
+		t.Fatalf("sends = %d, want 1", got)
+	}
+}
+
+func TestConnCloseWithErrorBlockedCloseSend(t *testing.T) {
+	s := newBlockingSendStream()
+	defer s.close()
+	unblocked := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(s.release) }) }
+	defer release()
+
+	c := NewConn(s, "s1", Options{
+		OnClose: func() {
+			close(unblocked)
+			release()
+		},
+	})
+	c.closeTimeout = 50 * time.Millisecond
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- c.CloseWithError("boom") }()
+	<-s.entered
+
+	select {
+	case <-unblocked:
+	case <-time.After(time.Second):
+		t.Fatal("OnClose not called when Send(TunnelClose) blocked")
+	}
+	select {
+	case <-closeDone:
+	case <-time.After(time.Second):
+		t.Fatal("CloseWithError did not return when Send(TunnelClose) blocked")
+	}
+	if s.overlap.Load() {
+		t.Fatal("concurrent Send detected")
+	}
+	if _, err := c.Write([]byte("x")); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("write after close = %v, want ErrClosed", err)
+	}
+}
+
+func TestConnDeadlineConcurrentSet(t *testing.T) {
+	sa, sb := memPair()
+	defer sa.end()
+	c := NewConn(sb, "s1", Options{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		buf := make([]byte, 16)
+		for i := 0; i < 50; i++ {
+			_, err := c.Read(buf)
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			switch i % 3 {
+			case 0:
+				_ = c.SetReadDeadline(time.Now().Add(time.Millisecond))
+			case 1:
+				_ = c.SetReadDeadline(time.Now().Add(-time.Millisecond))
+			case 2:
+				_ = c.SetReadDeadline(time.Time{})
+			}
+		}
+		_ = c.Close()
+	}()
+	wg.Wait()
 }

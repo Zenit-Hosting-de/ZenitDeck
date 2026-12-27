@@ -25,6 +25,7 @@ func TestParseDuration(t *testing.T) {
 		{"1.5d", 0, true},
 		{"1dx", 0, true},
 		{"1d-1h", 0, true},
+		{"65535d1000000h", 0, true},
 		{"abc", 0, true},
 	}
 	for _, tt := range tests {
@@ -109,6 +110,7 @@ func TestConfigValidate(t *testing.T) {
 		{"points", func(c *Config) { c.MaxPoints = 1 }, "max_points"},
 		{"servers", func(c *Config) { c.MaxServersPerRequest = 0 }, "max_servers_per_request"},
 		{"buffer", func(c *Config) { c.SubscriberBuffer = 0 }, "subscriber_buffer"},
+		{"invalid batch avoids overflow", func(c *Config) { c.MaxSamplesPerBatch = -1; c.MaxDisks = 1 << 40; c.MaxInterfaces = 1 << 40 }, "max_samples_per_batch"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

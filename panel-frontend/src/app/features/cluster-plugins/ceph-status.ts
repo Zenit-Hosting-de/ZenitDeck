@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, output } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
   ZBadge,
@@ -36,6 +36,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-ceph-plugin-status',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ZBadge,
     ZButton,

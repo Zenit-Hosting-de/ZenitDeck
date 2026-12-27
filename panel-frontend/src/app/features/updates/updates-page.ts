@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, resource } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, resource } from '@angular/core';
 import { ZPageHeader } from 'zenit-ui';
 import { ServerNav } from '../../shared/server-nav/server-nav';
 import { ServerApi } from '../../core/api/server-api';
@@ -13,6 +13,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-updates-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ServerNav, UpdatesTab, ZPageHeader],
   template: `
     <div class="z-stack">

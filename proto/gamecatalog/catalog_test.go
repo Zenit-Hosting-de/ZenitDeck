@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -484,5 +485,415 @@ func golden(t *testing.T, file, got string) {
 	}
 	if string(want) != got {
 		t.Fatalf("%s mismatch (run with -update)\n--- got\n%s\n--- want\n%s", file, got, want)
+	}
+}
+
+func TestPortOffsetCollisions(t *testing.T) {
+	t.Run("resolve offset collides with console port across protocols", func(t *testing.T) {
+		raw := `{"id":"off","name":"Off","revision":1,"installer":"steamcmd","steam":{"app_id":1},
+"settings":[
+  {"key":"port","label":"Game","type":"port","default":"25574","max":65534},
+  {"key":"rcon_port","label":"RCON","type":"port","default":"25575"},
+  {"key":"rcon_pw","label":"PW","type":"secret","generate":true,"min_length":12,"max_length":64}
+],
+"ports":[
+  {"name":"game","protocol":"udp","setting":"port"},
+  {"name":"query","protocol":"udp","setting":"port","offset":1},
+  {"name":"rcon","protocol":"tcp","setting":"rcon_port"}
+],
+"console":{"type":"rcon","port_setting":"rcon_port","password_setting":"rcon_pw"},
+"start":{"command":"{{install_dir}}/srv","args":[]},
+"config_files":[]}`
+		tpl, err := Parse([]byte(raw))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		if _, err := tpl.Resolve(nil, nil, nil); err == nil || !strings.Contains(err.Error(), "console port 25575 equals port query") {
+			t.Fatalf("Resolve collision error = %v", err)
+		}
+		// Non-colliding offset ports are allowed.
+		vals, err := tpl.Resolve(nil, map[string]string{"port": "25570", "rcon_port": "25575"}, nil)
+		if err != nil {
+			t.Fatalf("Resolve non-colliding: %v", err)
+		}
+		if _, err := tpl.ResolvePorts(vals); err != nil {
+			t.Fatalf("ResolvePorts non-colliding: %v", err)
+		}
+		// Same protocol collision with an offset port.
+		rawSame := strings.Replace(raw, `{"name":"rcon","protocol":"tcp","setting":"rcon_port"}`, `{"name":"rcon","protocol":"udp","setting":"rcon_port"}`, 1)
+		tplSame, err := Parse([]byte(rawSame))
+		if err != nil {
+			t.Fatalf("Parse same proto: %v", err)
+		}
+		if _, err := tplSame.Resolve(nil, nil, nil); err == nil || !strings.Contains(err.Error(), "both use udp/25575") {
+			t.Fatalf("Resolve same-proto offset collision error = %v", err)
+		}
+	})
+
+	t.Run("offset collides with console port omitted from ports list", func(t *testing.T) {
+		raw := `{"id":"off2","name":"Off2","revision":1,"installer":"steamcmd","steam":{"app_id":1},
+"settings":[
+  {"key":"port","label":"Game","type":"port","default":"2456","max":65534},
+  {"key":"rcon_port","label":"RCON","type":"port","default":"2457"},
+  {"key":"rcon_pw","label":"PW","type":"secret","generate":true,"min_length":12,"max_length":64}
+],
+"ports":[
+  {"name":"game","protocol":"udp","setting":"port"},
+  {"name":"query","protocol":"udp","setting":"port","offset":1}
+],
+"console":{"type":"rcon","port_setting":"rcon_port","password_setting":"rcon_pw"},
+"start":{"command":"{{install_dir}}/srv","args":[]},
+"config_files":[]}`
+		tpl, err := Parse([]byte(raw))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		if _, err := tpl.Resolve(nil, nil, nil); err == nil || !strings.Contains(err.Error(), "console port 2457 equals port query") {
+			t.Fatalf("Resolve error = %v", err)
+		}
+		if _, err := tpl.ResolvePorts(map[string]string{"port": "2456"}); err == nil || !strings.Contains(err.Error(), "console port") {
+			t.Fatalf("ResolvePorts missing console port error = %v", err)
+		}
+	})
+
+	t.Run("parse rejects offset overflow and static collisions", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			doc     string
+			wantErr string
+		}{
+			{
+				name: "offset exceeds 65535",
+				doc: `{"id":"x","name":"X","revision":1,"installer":"steamcmd","steam":{"app_id":1},
+"settings":[{"key":"port","label":"P","type":"port","default":"2456"}],
+"ports":[{"name":"game","protocol":"udp","setting":"port"},{"name":"query","protocol":"udp","setting":"port","offset":1}],
+"console":{"type":"none"},"start":{"command":"{{install_dir}}/srv","args":[]},"config_files":[]}`,
+				wantErr: "exceeds 65535",
+			},
+			{
+				name: "duplicate protocol setting offset",
+				doc: `{"id":"x","name":"X","revision":1,"installer":"steamcmd","steam":{"app_id":1},
+"settings":[{"key":"port","label":"P","type":"port","default":"2456"}],
+"ports":[{"name":"game","protocol":"udp","setting":"port"},{"name":"dup","protocol":"udp","setting":"port"}],
+"console":{"type":"none"},"start":{"command":"{{install_dir}}/srv","args":[]},"config_files":[]}`,
+				wantErr: "collides with ports[0]",
+			},
+			{
+				name: "fixed ports collide via offset",
+				doc: `{"id":"x","name":"X","revision":1,"installer":"steamcmd","steam":{"app_id":1},
+"settings":[
+  {"key":"p1","label":"P1","type":"port","min":2455,"max":2455,"default":"2455"},
+  {"key":"p2","label":"P2","type":"port","min":2456,"max":2456,"default":"2456"}
+],
+"ports":[
+  {"name":"a","protocol":"udp","setting":"p1","offset":1},
+  {"name":"b","protocol":"udp","setting":"p2"}
+],
+"console":{"type":"none"},"start":{"command":"{{install_dir}}/srv","args":[]},"config_files":[]}`,
+				wantErr: "fixed port collides",
+			},
+			{
+				name: "fixed console port collides via offset",
+				doc: `{"id":"x","name":"X","revision":1,"installer":"steamcmd","steam":{"app_id":1},
+"settings":[
+  {"key":"p1","label":"P1","type":"port","min":2455,"max":2455,"default":"2455"},
+  {"key":"rcon","label":"R","type":"port","min":2456,"max":2456,"default":"2456"},
+  {"key":"pw","label":"PW","type":"secret","generate":true,"min_length":12,"max_length":64}
+],
+"ports":[
+  {"name":"query","protocol":"udp","setting":"p1","offset":1},
+  {"name":"rcon","protocol":"tcp","setting":"rcon"}
+],
+"console":{"type":"rcon","port_setting":"rcon","password_setting":"pw"},
+"start":{"command":"{{install_dir}}/srv","args":[]},"config_files":[]}`,
+				wantErr: "collides with console port",
+			},
+			{
+				name: "same port different protocol allowed",
+				doc: `{"id":"x","name":"X","revision":1,"installer":"steamcmd","steam":{"app_id":1},
+"settings":[{"key":"port","label":"P","type":"port","default":"2456"}],
+"ports":[
+  {"name":"game","protocol":"udp","setting":"port"},
+  {"name":"tcp","protocol":"tcp","setting":"port"}
+],
+"console":{"type":"none"},"start":{"command":"{{install_dir}}/srv","args":[]},"config_files":[]}`,
+				wantErr: "",
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				_, err := Parse([]byte(tt.doc))
+				if tt.wantErr == "" {
+					if err != nil {
+						t.Fatalf("Parse: %v", err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Parse error = %v, want %q", err, tt.wantErr)
+				}
+			})
+		}
+	})
+
+	t.Run("resolve ports rejects non-canonical, overflow, and bad offset", func(t *testing.T) {
+		tpl := &Template{
+			Ports: []Port{{Name: "game", Protocol: "udp", Setting: "port", Offset: 1}},
+		}
+		for _, val := range []string{"", "02456", "+2456", "0", "65535", "9223372036854775807", "abc"} {
+			if _, err := tpl.ResolvePorts(map[string]string{"port": val}); err == nil {
+				t.Errorf("ResolvePorts accepted port=%q", val)
+			}
+		}
+		tplBadOff := &Template{
+			Ports: []Port{{Name: "game", Protocol: "udp", Setting: "port", Offset: -1}},
+		}
+		if _, err := tplBadOff.ResolvePorts(map[string]string{"port": "2456"}); err == nil {
+			t.Error("ResolvePorts accepted negative offset")
+		}
+	})
+}
+
+func TestGeneratedSecretValidation(t *testing.T) {
+	t.Run("GenerateSecret bounds", func(t *testing.T) {
+		s, err := GenerateSecret(0, 12)
+		if err != nil || len(s) != 12 {
+			t.Fatalf("GenerateSecret(0, 12) = %q, %v (want len 12)", s, err)
+		}
+		s, err = GenerateSecret(0, 0)
+		if err != nil || len(s) != 24 {
+			t.Fatalf("GenerateSecret(0, 0) = %q, %v (want len 24)", s, err)
+		}
+		if _, err := GenerateSecret(-1, 12); err == nil {
+			t.Fatal("negative n accepted")
+		}
+		if _, err := GenerateSecret(12, -1); err == nil {
+			t.Fatal("negative maxLen accepted")
+		}
+		if _, err := GenerateSecret(MaxStringLength+1, 0); err == nil {
+			t.Fatal("oversized n accepted")
+		}
+	})
+
+	t.Run("parse validation for generated secrets and patterns", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			setting string
+			wantErr string
+		}{
+			{"short max_length", `{"key":"pw","label":"PW","type":"secret","generate":true,"max_length":8}`, "at least 12"},
+			{"digits only pattern", `{"key":"pw","label":"PW","type":"secret","generate":true,"pattern":"^[0-9]+$"}`, "incompatible"},
+			{"lowercase only pattern", `{"key":"pw","label":"PW","type":"secret","generate":true,"pattern":"^[a-z]+$"}`, "incompatible"},
+			{"empty match pattern", `{"key":"pw","label":"PW","type":"secret","generate":true,"pattern":"^$"}`, "incompatible"},
+			{"pattern max len mismatch", `{"key":"pw","label":"PW","type":"secret","generate":true,"max_length":64,"pattern":"^[A-Za-z0-9]{1,16}$"}`, "incompatible"},
+			{"leading letter only", `{"key":"pw","label":"PW","type":"secret","generate":true,"pattern":"^[A-Za-z][A-Za-z0-9._-]+$"}`, "incompatible"},
+			{"valid bounded pattern", `{"key":"pw","label":"PW","type":"secret","generate":true,"min_length":12,"max_length":16,"pattern":"^[A-Za-z0-9]{12,16}$"}`, ""},
+			{"alternation escapes anchors", `{"key":"s","label":"S","type":"string","pattern":"^a|b$"}`, "anchored"},
+			{"escaped dollar", `{"key":"s","label":"S","type":"string","pattern":"^a\\$"}`, "anchored"},
+			{"inline multiline flag", `{"key":"s","label":"S","type":"string","pattern":"^(?m)a$"}`, "anchored"},
+			{"grouped alternation anchored", `{"key":"s","label":"S","type":"string","pattern":"^(?:a|b)$"}`, ""},
+			{"duplicate enum option", `{"key":"e","label":"E","type":"enum","options":["a","a"]}`, "duplicate option"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				raw := doc(","+tt.setting, "{{install_dir}}/srv", "", "")
+				tpl, err := Parse([]byte(raw))
+				if tt.wantErr == "" {
+					if err != nil {
+						t.Fatalf("Parse: %v", err)
+					}
+					if strings.Contains(tt.setting, `"generate":true`) {
+						vals, err := tpl.Resolve(nil, nil, nil)
+						if err != nil {
+							t.Fatalf("Resolve: %v", err)
+						}
+						s, _ := tpl.Setting("pw")
+						if err := s.Check(vals["pw"]); err != nil {
+							t.Fatalf("generated secret failed Check: %v", err)
+						}
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Parse error = %v, want %q", err, tt.wantErr)
+				}
+			})
+		}
+	})
+
+	t.Run("resolve rejects weak or incompatible unvalidated generated secret", func(t *testing.T) {
+		tpl := &Template{
+			Settings: []Setting{{Key: "pw", Type: TypeSecret, Generate: true, MaxLength: 4}},
+		}
+		if _, err := tpl.Resolve(nil, nil, nil); err == nil || !strings.Contains(err.Error(), "at least 12") {
+			t.Fatalf("Resolve error = %v", err)
+		}
+		re := regexp.MustCompile(`^[0-9]+$`)
+		tpl2 := &Template{
+			Settings: []Setting{{Key: "pw", Type: TypeSecret, Generate: true, MinLength: 12, MaxLength: 64, Pattern: `^[0-9]+$`, re: re}},
+		}
+		if _, err := tpl2.Resolve(nil, nil, nil); err == nil || !strings.Contains(err.Error(), "does not match") {
+			t.Fatalf("Resolve error = %v", err)
+		}
+	})
+
+	t.Run("control and format characters rejected", func(t *testing.T) {
+		s := &Setting{Key: "pw", Type: TypeSecret, MinLength: 0, MaxLength: 64}
+		for _, bad := range []string{"a\x00b", "a\x1bb", "a\x7fb", "a\u0085b", "a\u202eb", "a\u200bb", "\ufeffabc", "a\u2028b", "a\xffb"} {
+			if err := s.Check(bad); err == nil || !errors.Is(err, ErrInvalid) {
+				t.Errorf("Check(%q) accepted", bad)
+			}
+		}
+	})
+}
+
+func TestDuplicateKeysTrailingDataAndPlaceholders(t *testing.T) {
+	base := doc("", "{{install_dir}}/srv", "", "")
+	tests := []struct {
+		name    string
+		doc     string
+		wantErr string
+	}{
+		{"duplicate setting key", doc(`,{"key":"port","label":"P2","type":"port"}`, "{{install_dir}}/srv", "", ""), "duplicate or reserved key"},
+		{"duplicate JSON key", strings.Replace(base, `"revision":1`, `"revision":1,"revision":2`, 1), "duplicate JSON key"},
+		{"duplicate JSON env key", strings.Replace(base, `"args":[]`, `"args":[],"env":{"A":"1","A":"2"}`, 1), "duplicate JSON key"},
+		{"trailing JSON object", base + ` {}`, "trailing data"},
+		{"trailing garbage", base + ` garbage`, "trailing data"},
+		{"trailing whitespace ok", base + " \n\t ", ""},
+		{"empty trailing filter", doc("", "{{install_dir}}/srv", `"{{port|}}"`, ""), "empty filter"},
+		{"filter on non-bool setting", doc("", "{{install_dir}}/srv", `"{{port|ue_bool}}"`, ""), "requires a bool setting"},
+		{"filter on builtin var", doc("", "{{install_dir}}/srv", `"{{install_dir|int01}}"`, ""), "requires a bool setting"},
+		{"placeholder in start command suffix", doc("", "{{install_dir}}/{{port}}", "", ""), "must not contain placeholders"},
+		{"empty start command suffix", doc("", "{{install_dir}}/", "", ""), "invalid executable path"},
+		{"unclean start command suffix", doc("", "{{install_dir}}/./srv", "", ""), "invalid executable path"},
+		{"double slash start command suffix", doc("", "{{install_dir}}//srv", "", ""), "invalid executable path"},
+		{"newline in start command", doc("", "{{install_dir}}/srv\\nExecStartPre=/bin/sh", "", ""), "printable"},
+		{"semicolon in start command", doc("", "{{install_dir}}/srv;id", "", ""), "invalid executable path"},
+		{"space in start command", doc("", "{{install_dir}}/srv arg", "", ""), "invalid executable path"},
+		{"unclean absolute command", doc("", "/usr/bin//java", "", ""), "clean absolute path"},
+		{"placeholder in absolute command", doc("", "/usr/bin/{{port}}", "", ""), "must not contain placeholders"},
+		{"config path file dir conflict", doc("", "{{install_dir}}/srv", "", `{"path":"a","format":"text","content":"x"},{"path":"a/b","format":"text","content":"y"}`), "conflicts with"},
+		{"dot jar name", strings.Replace(base, `"installer":"steamcmd","steam":{"app_id":1}`, `"installer":"minecraft","minecraft":{"manifest_url":"https://piston-meta.mojang.com/m.json","allowed_hosts":["piston-meta.mojang.com"],"jar":".jar"}`, 1), "minecraft.jar"},
+		{"double dot jar name", strings.Replace(base, `"installer":"steamcmd","steam":{"app_id":1}`, `"installer":"minecraft","minecraft":{"manifest_url":"https://piston-meta.mojang.com/m.json","allowed_hosts":["piston-meta.mojang.com"],"jar":"..jar"}`, 1), "minecraft.jar"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse([]byte(tt.doc))
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Parse: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Parse error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestInvalidPathsAndLoadDirSecurity(t *testing.T) {
+	badPaths := []string{
+		"", ".", "..", "../a", "a/../b", "a/..", "/etc/passwd",
+		"a//b", "a/", "./a", "a/./b", `a\b`, "a\x00b", "a\nb",
+		"a\u202eb", strings.Repeat("a", 256),
+	}
+	for _, p := range badPaths {
+		if err := ValidateRelPath(p); err == nil {
+			t.Errorf("ValidateRelPath(%q) accepted", p)
+		}
+	}
+
+	if err := CheckDownloadURL("https:///path", []string{""}); err == nil {
+		t.Error("CheckDownloadURL accepted empty host")
+	}
+	if err := CheckDownloadURL(`https://piston-data.mojang.com\@evil.example/x`, []string{"piston-data.mojang.com"}); err == nil {
+		t.Error("CheckDownloadURL accepted backslash")
+	}
+	if err := CheckDownloadURL("https://piston-data.mojang.com/x\u202e", []string{"piston-data.mojang.com"}); err == nil {
+		t.Error("CheckDownloadURL accepted bidi control char")
+	}
+
+	// Render defense-in-depth on an unvalidated Template struct.
+	badTpl := &Template{
+		Start:       Start{Command: "{{install_dir}}/srv"},
+		ConfigFiles: []ConfigFile{{Path: "../escape", Format: FormatText, Content: "x"}},
+	}
+	if _, err := badTpl.Render(map[string]string{}, goldenBuiltins); err == nil || !strings.Contains(err.Error(), "invalid relative path") {
+		t.Fatalf("Render accepted traversal config path: %v", err)
+	}
+	badFilterTpl := &Template{
+		Settings: []Setting{{Key: "name", Type: TypeString, MaxLength: 32}},
+		Start:    Start{Command: "{{install_dir}}/srv", Args: []string{"{{name|}}"}},
+	}
+	if _, err := badFilterTpl.Render(map[string]string{"name": "ok"}, goldenBuiltins); err == nil || !strings.Contains(err.Error(), "empty filter") {
+		t.Fatalf("Render accepted empty filter: %v", err)
+	}
+
+	// Non-existent absolute template_dir returns built-ins only.
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	c, err := Load(missing)
+	if err != nil || len(c.List()) != 4 {
+		t.Fatalf("Load(missing) = %v, len=%d", err, len(c.List()))
+	}
+
+	// Unclean absolute template_dir rejected.
+	if _, err := Load(t.TempDir() + "/a/../b"); err == nil {
+		t.Fatal("unclean template_dir accepted")
+	}
+	if _, err := Load(t.TempDir() + string(filepath.Separator)); err == nil {
+		t.Fatal("trailing slash template_dir accepted")
+	}
+
+	// Directory with glob metacharacters works via os.ReadDir.
+	globDir := filepath.Join(t.TempDir(), "[custom]")
+	if err := os.MkdirAll(globDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globDir, "x.json"), []byte(doc("", "{{install_dir}}/srv", "", "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := Load(globDir); err != nil {
+		t.Fatalf("Load(globDir): %v", err)
+	} else if _, ok := c.Get("x"); !ok {
+		t.Fatal("template in globDir not loaded")
+	}
+
+	// Symlink template rejected.
+	symDir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "target.json")
+	if err := os.WriteFile(target, []byte(doc("", "{{install_dir}}/srv", "", "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(symDir, "sym.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(symDir); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("Load symlink = %v", err)
+	}
+	targetInfo, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRegularTemplate(filepath.Join(symDir, "sym.json"), targetInfo); err == nil {
+		t.Fatal("readRegularTemplate followed symlink despite O_NOFOLLOW")
+	}
+
+	// Directory ending in .json rejected.
+	subDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(subDir, "bad.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(subDir); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("Load dir.json = %v", err)
+	}
+
+	// Oversized template file rejected.
+	bigDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bigDir, "big.json"), make([]byte, MaxTemplateBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(bigDir); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("Load oversized = %v", err)
 	}
 }

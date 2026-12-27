@@ -392,6 +392,23 @@ export const TEXTE = {
     uhrGesperrtTitel: 'Signierte Aktionen werden abgelehnt',
     uhrGesperrtText: (abweichung: string) =>
       `Die Uhr des Servers ${abweichung}, zu viel für eine Korrektur. Der Agent prüft signierte Aktionen deshalb gegen seine eigene Uhr und lehnt alle Aktionen ab, bis die Zeitsynchronisation (NTP) korrigiert ist. Prüfe auf dem Server timedatectl status.`,
+    widerrufen: 'Zertifikate widerrufen',
+    widerrufenTitel: (name: string) => `Agent-Zertifikate von „${name}“ widerrufen?`,
+    widerrufenText:
+      'Alle Zertifikate dieses Agents werden sofort widerrufen und seine Verbindung wird getrennt. Der Server bleibt mit Labels, Verlauf und Kontext erhalten. Danach muss der Agent mit einem neuen Registrierungstoken neu registriert werden (unter „Server hinzufügen“ auf der Serverübersicht mit --force).',
+    widerrufenBestaetigen: 'Zertifikate widerrufen',
+    widerrufenFeld: 'Tippe den Servernamen zur Bestätigung',
+    widerrufenErfolg: (anzahl: number) =>
+      anzahl === 1
+        ? '1 Agent-Zertifikat widerrufen. Der Agent muss neu registriert werden.'
+        : `${anzahl} Agent-Zertifikate widerrufen. Der Agent muss neu registriert werden.`,
+    widerrufenHinweisTitel: 'Agent-Zertifikate wurden widerrufen',
+    widerrufenHinweisText: (anzahl: number) =>
+      anzahl === 1
+        ? '1 Zertifikat wurde widerrufen und die Verbindung getrennt. Erzeuge auf der Serverübersicht über „Server hinzufügen“ ein neues Registrierungstoken und führe den Installationsbefehl mit --force auf dem Server aus.'
+        : `${anzahl} Zertifikate wurden widerrufen und die Verbindung getrennt. Erzeuge auf der Serverübersicht über „Server hinzufügen“ ein neues Registrierungstoken und führe den Installationsbefehl mit --force auf dem Server aus.`,
+    widerrufenFehler: 'Die Agent-Zertifikate konnten nicht widerrufen werden.',
+    zurServeruebersicht: 'Zur Serverübersicht',
   },
   diagramm: {
     tabelle: 'Werte als Tabelle',
@@ -525,6 +542,17 @@ export const TEXTE = {
     text: 'Dieser Bereich kommt in einer späteren Version von ZenitDeck.',
     titel: (bereich: string) => `${bereich} kommt später`,
     zurServeruebersicht: 'Zur Serverübersicht',
+  },
+  audit: {
+    titel: 'Audit',
+    untertitel: 'Verfügbare Nachweise und Sitzungsprotokolle im Panel',
+    terminalTitel: 'Terminal-Sitzungen',
+    terminalText:
+      'Alle aufgezeichneten Web-Terminal-Sitzungen, filterbar nach Server. Admins können jede Sitzung einsehen und abspielen; Operatoren sehen ihre eigenen Sitzungen.',
+    terminalOeffnen: 'Terminal-Sitzungen öffnen',
+    hinweisTitel: 'Zentrales Audit-Protokoll noch nicht verfügbar',
+    hinweisText:
+      'Ein übergreifendes Audit-Protokoll mit Filterung nach Benutzer, Aktion und Zeitraum wird von der Panel-API derzeit noch nicht bereitgestellt. Sicherheitsrelevante Aktionen werden dennoch auf dem Panel protokolliert.',
   },
   fehler: {
     allgemein: 'Etwas ist schiefgelaufen. Versuche es erneut.',

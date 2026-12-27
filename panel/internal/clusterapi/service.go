@@ -36,6 +36,7 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/maintenance"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/rollout"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/web"
 
 	"github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/api/v1/apiv1connect"
@@ -206,17 +207,29 @@ func principal(ctx context.Context) auth.Principal {
 	return p
 }
 
-// freshMFA mirrors the helper of panel/internal/api (DeleteServer).
-func freshMFA(p auth.Principal, now time.Time, window time.Duration) bool {
+// freshMFACtx checks Principal.FreshMFA and additionally rejects non-dangerous
+// API tokens even if a caller constructed a principal with a recent MFAAt.
+func freshMFACtx(ctx context.Context, p auth.Principal, now time.Time, window time.Duration) bool {
+	if tok, ok := auth.APITokenFrom(ctx); ok && !tok.Dangerous {
+		return false
+	}
 	return p.FreshMFA(now, window)
+}
+
+func requireRole(ctx context.Context, minRole auth.Role, msg string) error {
+	if principal(ctx).Role < minRole {
+		return connect.NewError(connect.CodePermissionDenied, errors.New(msg))
+	}
+	return nil
 }
 
 func actorEntry(ctx context.Context, action, kind, id string) audit.Entry {
 	p := principal(ctx)
 	return audit.Entry{
 		ActorUserID: uuid.NullUUID{UUID: p.UserID, Valid: p.UserID != uuid.Nil},
-		Actor:       p.Username, IP: web.ClientIP(ctx), Action: action, TargetKind: kind, TargetID: id,
-		Details: map[string]any{}, Result: audit.ResultOK,
+		Actor:       p.Username, IP: web.ClientIP(ctx), Action: action, TargetKind: kind,
+		TargetID: textutil.Clean(id, audit.MaxFieldLen),
+		Details:  map[string]any{}, Result: audit.ResultOK,
 	}
 }
 
@@ -230,8 +243,14 @@ func maintenanceActor(ctx context.Context) maintenance.Actor {
 	return maintenance.Actor{UserID: p.UserID, Name: p.Username, IP: web.ClientIP(ctx)}
 }
 
+func (s *Service) write(ctx context.Context, e audit.Entry) error {
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return s.d.Audit.Write(actx, e)
+}
+
 // fail audits a failed request (result error, or denied for client errors)
-// and returns err.
+// and returns err, or CodeInternal if the audit write itself fails (fail closed).
 func (s *Service) fail(ctx context.Context, e audit.Entry, err error) error {
 	msg := "internal error"
 	var cerr *connect.Error
@@ -247,11 +266,10 @@ func (s *Service) fail(ctx context.Context, e audit.Entry, err error) error {
 	} else {
 		e.Result = audit.ResultError
 	}
-	e.Error = msg
-	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if aerr := s.d.Audit.Write(actx, e); aerr != nil {
+	e.Error = textutil.Clean(msg, audit.MaxErrorLen)
+	if aerr := s.write(ctx, e); aerr != nil {
 		s.log.Error("audit failed request", "action", e.Action, "err", aerr)
+		return connect.NewError(connect.CodeInternal, errors.New("audit failed"))
 	}
 	return err
 }

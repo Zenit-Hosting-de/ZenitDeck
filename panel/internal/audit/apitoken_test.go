@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"log/slog"
 	"reflect"
 	"testing"
 )
@@ -36,5 +37,22 @@ func TestWithAPIToken(t *testing.T) {
 				t.Fatalf("caller's details modified: %v", tt.details)
 			}
 		})
+	}
+}
+
+type noopCounter struct{ n int }
+
+func (c *noopCounter) Inc() { c.n++ }
+
+func TestCountFailuresNil(t *testing.T) {
+	l := New(nil, slog.New(slog.DiscardHandler))
+	c := &noopCounter{}
+	l.CountFailures(c)
+	l.CountFailures(nil)
+	if err := l.failed(Entry{Action: "test.nil"}, context.Canceled); err == nil {
+		t.Fatal("expected error")
+	}
+	if c.n != 0 {
+		t.Fatalf("counter incremented %d times after CountFailures(nil)", c.n)
 	}
 }

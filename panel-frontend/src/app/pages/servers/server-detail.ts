@@ -1,5 +1,6 @@
 import { CdkMenuTrigger } from '@angular/cdk/menu';
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   computed,
@@ -27,6 +28,7 @@ import {
   ZMetrics,
   ZPageHeader,
   ZPanel,
+  ZPanelActions,
   ZSelect,
   ZSkeleton,
   ZSpecList,
@@ -37,7 +39,7 @@ import {
 } from 'zenit-ui';
 import { errorCode, errorDetail, errorMessage } from '../../core/api/errors';
 import { MetricsApi } from '../../core/api/metrics-api';
-import type { Server } from '../../../gen/zenitdeck/api/v1/server_pb';
+import { type Server } from '../../../gen/zenitdeck/api/v1/server_pb';
 import { ServerApi } from '../../core/api/server-api';
 import { Session } from '../../core/auth/session';
 import { formatBytes, formatMilliseconds, formatPercent } from '../../core/format';
@@ -46,6 +48,7 @@ import { liveStatusView } from '../../core/metrics/live-status';
 import { toSampleView } from '../../core/metrics/sample-view';
 import { statusView } from '../../core/server-status';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { TEXTE } from '../../i18n/texte';
 import { MaintenanceToggle } from '../../features/clusters/maintenance-toggle';
 import { PhTimeseriesChart } from '../../placeholders/timeseries-chart/timeseries-chart';
@@ -82,6 +85,7 @@ import {
  */
 @Component({
   selector: 'app-server-detail',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CdkMenuTrigger,
     FormField,
@@ -101,6 +105,7 @@ import {
     ZMetrics,
     ZPageHeader,
     ZPanel,
+    ZPanelActions,
     ZSelect,
     ZSkeleton,
     ZSpecList,
@@ -142,6 +147,8 @@ export class ServerDetail {
   protected readonly live = computed(() =>
     liveStatusView(this.feed.mode(), this.feed.error(), this.metricSettings.pollIntervalMs),
   );
+  /** Reference time for staleness and relative timestamps, updated on the refresh timer. */
+  private readonly now = signal(new Date());
   /** Latest sample of this server. */
   private readonly sample = computed(() => this.feed.samples().get(this.id()));
   protected readonly current = computed(() => {
@@ -149,7 +156,7 @@ export class ServerDetail {
     if (!sample) {
       return undefined;
     }
-    const view = toSampleView(sample, new Date(), this.metricSettings.staleAfterMs);
+    const view = toSampleView(sample, this.now(), this.metricSettings.staleAfterMs);
     const locale = this.settings.locale;
     return {
       items: liveItems(view, locale),
@@ -197,15 +204,42 @@ export class ServerDetail {
 
   /**
    * Result of the periodic refresh of the server (status, last seen, agent
-   * facts). Kept apart from `server`, which also feeds the label editor.
+   * facts). Kept apart from `server`, which also feeds the label editor, and
+   * cleared when the route switches to another server.
    */
-  private readonly refreshed = signal<Server | undefined>(undefined);
+  private readonly refreshed = linkedSignal<string, Server | undefined>({
+    source: this.id,
+    computation: () => undefined,
+  });
 
-  private refreshing = false;
-  protected readonly pinging = signal(false);
-  protected readonly lastPing = signal('');
-  protected readonly deleting = signal(false);
-  protected readonly savingLabels = signal(false);
+  private refreshingGen: number | undefined;
+  private idGen = 0;
+  private destroyed = false;
+  protected readonly pinging = linkedSignal<string, boolean>({
+    source: this.id,
+    computation: () => false,
+  });
+  protected readonly lastPing = linkedSignal<string, string>({
+    source: this.id,
+    computation: () => '',
+  });
+  protected readonly deleting = linkedSignal<string, boolean>({
+    source: this.id,
+    computation: () => false,
+  });
+  protected readonly savingLabels = linkedSignal<string, boolean>({
+    source: this.id,
+    computation: () => false,
+  });
+  protected readonly revokingCerts = linkedSignal<string, boolean>({
+    source: this.id,
+    computation: () => false,
+  });
+  /** Number of certificates revoked by the last successful revocation on this server. */
+  protected readonly certRevoked = linkedSignal<string, number | undefined>({
+    source: this.id,
+    computation: () => undefined,
+  });
 
   /** Editable copy of the labels; follows the server whenever it is (re)loaded or saved. */
   protected readonly labelRows = linkedSignal<LabelRow[]>(() =>
@@ -225,7 +259,7 @@ export class ServerDetail {
     }
     const server = withFreshState(this.server.value(), this.refreshed());
     const locale = this.settings.locale;
-    const now = new Date();
+    const now = this.now();
     const status = statusView(server.status);
     const cert = certView(server, now, locale, this.settings.agentHealth);
     const clock = clockView(server, locale, this.settings.agentHealth);
@@ -261,37 +295,57 @@ export class ServerDetail {
     // Restart the feed when the route switches to another server.
     effect(() => {
       const id = this.id();
-      untracked(() => this.feed.start([id]));
+      untracked(() => {
+        this.idGen++;
+        this.refreshingGen = undefined;
+        this.now.set(new Date());
+        this.feed.start([id]);
+      });
     });
-    const timer = setInterval(() => {
-      if (!this.history.isLoading()) {
-        this.history.reload();
-      }
-    }, this.metricSettings.historyRefreshMs);
-    // The online/offline state changes while the page is open.
-    const stateTimer = setInterval(() => void this.refreshState(), this.settings.serverListRefreshMs);
-    inject(DestroyRef).onDestroy(() => {
-      clearInterval(timer);
-      clearInterval(stateTimer);
+    const destroyRef = inject(DestroyRef);
+    onVisibleInterval(
+      this.metricSettings.historyRefreshMs,
+      () => {
+        if (!this.history.isLoading()) {
+          this.history.reload();
+        }
+      },
+      { destroyRef },
+    );
+    // The online/offline state and metric staleness change while the page is open.
+    onVisibleInterval(
+      this.settings.serverListRefreshMs,
+      () => {
+        this.now.set(new Date());
+        void this.refreshState();
+      },
+      { destroyRef },
+    );
+    destroyRef.onDestroy(() => {
+      this.destroyed = true;
+      this.idGen++;
     });
   }
 
   /** Reloads the connection state of the server; failures keep the last state. */
   private async refreshState(): Promise<void> {
-    if (!this.server.hasValue() || this.refreshing) {
+    if (!this.server.hasValue() || this.refreshingGen === this.idGen || this.destroyed) {
       return;
     }
     const id = this.id();
-    this.refreshing = true;
+    const gen = this.idGen;
+    this.refreshingGen = gen;
     try {
       const fresh = await this.api.getServer(id);
-      if (fresh.id === this.id()) {
+      if (!this.destroyed && gen === this.idGen && fresh.id === this.id()) {
         this.refreshed.set(fresh);
       }
     } catch {
       // The next refresh tries again; load errors are shown by the initial load.
     } finally {
-      this.refreshing = false;
+      if (this.refreshingGen === gen) {
+        this.refreshingGen = undefined;
+      }
     }
   }
 
@@ -301,15 +355,24 @@ export class ServerDetail {
 
   /** Sends a ping and reports the round trip. */
   protected async ping(): Promise<void> {
+    const id = this.id();
+    const gen = this.idGen;
     this.pinging.set(true);
     try {
-      const rtt = formatMilliseconds(await this.api.ping(this.id()), this.settings.locale);
+      const rtt = formatMilliseconds(await this.api.ping(id), this.settings.locale);
+      if (this.destroyed || gen !== this.idGen || id !== this.id()) {
+        return;
+      }
       this.lastPing.set(rtt);
       this.toast.success(TEXTE.detail.pingErgebnis(rtt));
     } catch (err) {
-      this.toast.error(errorMessage(err), { title: TEXTE.detail.pingFehler });
+      if (!this.destroyed && gen === this.idGen && id === this.id()) {
+        this.toast.error(errorMessage(err), { title: TEXTE.detail.pingFehler });
+      }
     } finally {
-      this.pinging.set(false);
+      if (!this.destroyed && gen === this.idGen) {
+        this.pinging.set(false);
+      }
     }
   }
 
@@ -317,15 +380,24 @@ export class ServerDetail {
   protected saveLabels(event: Event): void {
     event.preventDefault();
     void submit(this.labelForm, async () => {
+      const id = this.id();
+      const gen = this.idGen;
       this.savingLabels.set(true);
       try {
-        const updated = await this.api.updateLabels(this.id(), rowsToLabels(this.labelRows()));
+        const updated = await this.api.updateLabels(id, rowsToLabels(this.labelRows()));
+        if (this.destroyed || gen !== this.idGen || id !== this.id()) {
+          return;
+        }
         this.server.set(updated);
         this.toast.success(TEXTE.detail.labelsGespeichert);
       } catch (err) {
-        this.toast.error(errorMessage(err));
+        if (!this.destroyed && gen === this.idGen && id === this.id()) {
+          this.toast.error(errorMessage(err));
+        }
       } finally {
-        this.savingLabels.set(false);
+        if (!this.destroyed && gen === this.idGen) {
+          this.savingLabels.set(false);
+        }
       }
     });
   }
@@ -334,6 +406,59 @@ export class ServerDetail {
   protected discardLabels(): void {
     if (this.server.hasValue()) {
       this.labelForm().reset(labelsToRows(this.server.value().labels));
+    }
+  }
+
+  /**
+   * Revokes all agent certificates of this server after typing the server name.
+   * Requires admin and a fresh second factor (StepUp).
+   */
+  protected async revokeCertificates(): Promise<void> {
+    const view = this.view();
+    if (!view || !this.isAdmin()) {
+      return;
+    }
+    const id = view.server.id;
+    const name = view.server.name;
+    const gen = this.idGen;
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: TEXTE.agentZustand.widerrufenTitel(name),
+        body: TEXTE.agentZustand.widerrufenText,
+        confirmLabel: TEXTE.agentZustand.widerrufenBestaetigen,
+        cancelLabel: TEXTE.detail.abbrechen,
+        danger: true,
+        requireText: name,
+        requireLabel: TEXTE.agentZustand.widerrufenFeld,
+      }),
+      { defaultValue: false },
+    );
+    if (!confirmed || this.destroyed || gen !== this.idGen || id !== this.id()) {
+      return;
+    }
+    this.revokingCerts.set(true);
+    try {
+      const revoked = await this.stepUp.run(() => this.api.revokeAgentCertificates(id, name));
+      if (this.destroyed || gen !== this.idGen || id !== this.id()) {
+        return;
+      }
+      this.certRevoked.set(revoked);
+      this.refreshed.set(undefined);
+      this.server.reload();
+      this.toast.success(TEXTE.agentZustand.widerrufenErfolg(revoked));
+    } catch (err) {
+      if (
+        !(err instanceof StepUpCanceledError) &&
+        !this.destroyed &&
+        gen === this.idGen &&
+        id === this.id()
+      ) {
+        this.toast.error(errorMessage(err), { title: TEXTE.agentZustand.widerrufenFehler });
+      }
+    } finally {
+      if (!this.destroyed && gen === this.idGen) {
+        this.revokingCerts.set(false);
+      }
     }
   }
 
@@ -347,7 +472,9 @@ export class ServerDetail {
     if (!view) {
       return;
     }
+    const id = view.server.id;
     const name = view.server.name;
+    const gen = this.idGen;
     const confirmed = await firstValueFrom(
       this.dialog.confirm({
         title: TEXTE.detail.loeschenTitel(name),
@@ -359,21 +486,24 @@ export class ServerDetail {
         requireLabel: TEXTE.detail.loeschenFeld,
       }),
     );
-    if (!confirmed) {
+    if (!confirmed || this.destroyed || gen !== this.idGen || id !== this.id()) {
       return;
     }
     this.deleting.set(true);
     try {
-      const id = view.server.id;
       await this.stepUp.run(() => this.api.deleteServer(id, name));
       this.toast.success(TEXTE.detail.geloescht(name));
-      await this.router.navigateByUrl('/servers');
+      if (!this.destroyed && gen === this.idGen) {
+        await this.router.navigateByUrl('/servers');
+      }
     } catch (err) {
-      if (!(err instanceof StepUpCanceledError)) {
+      if (!(err instanceof StepUpCanceledError) && !this.destroyed && gen === this.idGen) {
         this.toast.error(errorMessage(err));
       }
     } finally {
-      this.deleting.set(false);
+      if (!this.destroyed && gen === this.idGen) {
+        this.deleting.set(false);
+      }
     }
   }
 }

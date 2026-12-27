@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -319,6 +321,9 @@ func Parse(data []byte) (Config, error) {
 // containing only a restrictive policy). A missing file yields Default().
 // Unknown fields are still rejected.
 func LoadForUpdate(path string) (Config, error) {
+	if path == "" {
+		return Config{}, errors.New("read config: empty path")
+	}
 	cfg := Default()
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -332,14 +337,21 @@ func LoadForUpdate(path string) (Config, error) {
 
 // decode decodes configuration JSON on top of Default() without validating it.
 func decode(data []byte) (Config, error) {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return Config{}, errors.New("parse config: expected JSON object")
+	}
 	cfg := Default()
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config: %w", err)
 	}
-	if dec.More() {
-		return Config{}, errors.New("parse config: trailing data after JSON object")
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return Config{}, errors.New("parse config: trailing data after JSON object")
+		}
+		return Config{}, fmt.Errorf("parse config: trailing data: %w", err)
 	}
 	if err := cfg.failClosedPolicy(data); err != nil {
 		return Config{}, err
@@ -378,7 +390,8 @@ func (c *Config) failClosedPolicy(data []byte) error {
 	}
 	c.policyNotices = nil
 	for _, lc := range laterCapabilities {
-		if _, ok := raw.Policy[lc.key]; !ok {
+		val, ok := raw.Policy[lc.key]
+		if !ok || bytes.Equal(bytes.TrimSpace(val), []byte("null")) {
 			lc.set(&c.Policy)
 			c.policyNotices = append(c.policyNotices, lc.key)
 		}
@@ -415,8 +428,39 @@ func ValidFingerprint(s string) bool {
 	return fingerprintRe.MatchString(strings.ToLower(strings.TrimSpace(s)))
 }
 
+// Limits for policy.files.allowed_roots (matches panel gateway MaxFileRoots /
+// MaxFileRootLen and docs/ARCHITECTURE.md).
+const (
+	maxFileRoots   = 64
+	maxFileRootLen = 4096
+)
+
+func hasControlChar(s string) bool {
+	return strings.IndexFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0
+}
+
+func hasInvalidHostChar(s string) bool {
+	return strings.IndexFunc(s, func(r rune) bool {
+		return r <= 0x20 || r == 0x7f || strings.ContainsRune("/\\@?#[]", r)
+	}) >= 0
+}
+
+func validatePort(port string) error {
+	if port == "" || strings.HasPrefix(port, "0") {
+		return fmt.Errorf("invalid port %q", port)
+	}
+	p, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || p == 0 {
+		return fmt.Errorf("invalid port %q", port)
+	}
+	return nil
+}
+
 // ValidateEnrollURL checks that u is an absolute https URL without query or fragment.
 func ValidateEnrollURL(u string) error {
+	if strings.TrimSpace(u) != u {
+		return errors.New("must not contain leading or trailing whitespace")
+	}
 	parsed, err := url.Parse(u)
 	if err != nil {
 		return fmt.Errorf("invalid URL: %w", err)
@@ -424,10 +468,26 @@ func ValidateEnrollURL(u string) error {
 	if parsed.Scheme != "https" {
 		return errors.New("must use https")
 	}
-	if parsed.Host == "" {
+	hostname := parsed.Hostname()
+	if parsed.Host == "" || hostname == "" {
 		return errors.New("missing host")
 	}
-	if parsed.RawQuery != "" || parsed.Fragment != "" || parsed.User != nil {
+	if strings.HasPrefix(parsed.Host, "[") {
+		if addr, err := netip.ParseAddr(hostname); err != nil || !addr.Is6() {
+			return fmt.Errorf("invalid IPv6 host %q", hostname)
+		}
+	} else if hasInvalidHostChar(hostname) || strings.ContainsRune(hostname, ':') {
+		return fmt.Errorf("invalid host %q", hostname)
+	}
+	if strings.HasSuffix(parsed.Host, ":") {
+		return fmt.Errorf("invalid port %q", "")
+	}
+	if port := parsed.Port(); port != "" {
+		if err := validatePort(port); err != nil {
+			return err
+		}
+	}
+	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.Contains(u, "#") || parsed.User != nil {
 		return errors.New("must not contain credentials, query or fragment")
 	}
 	return nil
@@ -442,9 +502,15 @@ func ValidateEndpoint(ep string) error {
 	if host == "" {
 		return errors.New("missing host")
 	}
-	p, err := strconv.Atoi(port)
-	if err != nil || p < 1 || p > 65535 {
-		return fmt.Errorf("invalid port %q", port)
+	if strings.HasPrefix(ep, "[") {
+		if addr, err := netip.ParseAddr(host); err != nil || !addr.Is6() {
+			return fmt.Errorf("invalid IPv6 host %q", host)
+		}
+	} else if hasInvalidHostChar(host) {
+		return fmt.Errorf("invalid host %q", host)
+	}
+	if err := validatePort(port); err != nil {
+		return err
 	}
 	return nil
 }
@@ -471,20 +537,41 @@ func (c Config) Validate() error {
 	if c.Metrics.BatchMaxSamples < 1 || c.Metrics.BatchMaxSamples > MaxMetricsBatchSamples {
 		add("metrics.batch_max_samples", fmt.Errorf("must be between 1 and %d", MaxMetricsBatchSamples))
 	}
+	seenFSTypes := make(map[string]bool, len(c.Metrics.FSTypes))
 	for i, t := range c.Metrics.FSTypes {
-		if t == "" || strings.ContainsAny(t, " \t\n/") {
+		if t == "" || strings.ContainsAny(t, " \t\n\r/") || hasControlChar(t) {
 			add(fmt.Sprintf("metrics.fs_types[%d]", i), fmt.Errorf("invalid filesystem type %q", t))
+			continue
 		}
+		if seenFSTypes[t] {
+			add(fmt.Sprintf("metrics.fs_types[%d]", i), fmt.Errorf("duplicate filesystem type %q", t))
+			continue
+		}
+		seenFSTypes[t] = true
 	}
+	seenNetExclude := make(map[string]bool, len(c.Metrics.NetExclude))
 	for i, p := range c.Metrics.NetExclude {
-		if _, err := path.Match(p, ""); err != nil || p == "" {
+		if _, err := path.Match(p, ""); err != nil || p == "" || hasControlChar(p) {
 			add(fmt.Sprintf("metrics.net_exclude[%d]", i), fmt.Errorf("invalid glob %q", p))
+			continue
 		}
+		if seenNetExclude[p] {
+			add(fmt.Sprintf("metrics.net_exclude[%d]", i), fmt.Errorf("duplicate glob %q", p))
+			continue
+		}
+		seenNetExclude[p] = true
 	}
+	seenDiskDevices := make(map[string]bool, len(c.Metrics.DiskDevices))
 	for i, p := range c.Metrics.DiskDevices {
-		if _, err := regexp.Compile(p); err != nil || p == "" {
+		if _, err := regexp.Compile(p); err != nil || p == "" || strings.ContainsRune(p, 0) {
 			add(fmt.Sprintf("metrics.disk_devices[%d]", i), fmt.Errorf("invalid regular expression %q", p))
+			continue
 		}
+		if seenDiskDevices[p] {
+			add(fmt.Sprintf("metrics.disk_devices[%d]", i), fmt.Errorf("duplicate regular expression %q", p))
+			continue
+		}
+		seenDiskDevices[p] = true
 	}
 	if c.Clock.MaxCorrectionSeconds < 0 || c.Clock.MaxCorrectionSeconds > MaxClockMaxCorrectionSeconds {
 		add("clock.max_correction_seconds", fmt.Errorf("must be between 0 and %d", MaxClockMaxCorrectionSeconds))
@@ -501,10 +588,24 @@ func (c Config) Validate() error {
 	if c.Inventory.MaxAddressesPerInterface < 1 || c.Inventory.MaxAddressesPerInterface > MaxInventoryMaxAddressesPerInterface {
 		add("inventory.max_addresses_per_interface", fmt.Errorf("must be between 1 and %d", MaxInventoryMaxAddressesPerInterface))
 	}
+	if len(c.Policy.Files.AllowedRoots) > maxFileRoots {
+		add("policy.files.allowed_roots", fmt.Errorf("must have at most %d entries", maxFileRoots))
+	}
+	seenRoots := make(map[string]bool, len(c.Policy.Files.AllowedRoots))
 	for i, r := range c.Policy.Files.AllowedRoots {
-		if !filepath.IsAbs(r) || filepath.Clean(r) != r {
-			add(fmt.Sprintf("policy.files.allowed_roots[%d]", i), fmt.Errorf("%q must be an absolute, clean path", r))
+		if len(r) > maxFileRootLen {
+			add(fmt.Sprintf("policy.files.allowed_roots[%d]", i), fmt.Errorf("exceeds maximum length %d", maxFileRootLen))
+			continue
 		}
+		if !filepath.IsAbs(r) || filepath.Clean(r) != r || hasControlChar(r) {
+			add(fmt.Sprintf("policy.files.allowed_roots[%d]", i), fmt.Errorf("%q must be an absolute, clean path", r))
+			continue
+		}
+		if seenRoots[r] {
+			add(fmt.Sprintf("policy.files.allowed_roots[%d]", i), fmt.Errorf("duplicate path %q", r))
+			continue
+		}
+		seenRoots[r] = true
 	}
 	add("services.systemd", c.Services.Systemd.WithDefaults().Validate())
 	add("services.journal", c.Services.Journal.WithDefaults().Validate())
@@ -549,6 +650,14 @@ func (c Config) Validate() error {
 	}
 	if err := termconfig.ValidateAllowedUsers(c.Policy.TerminalUsers); err != nil {
 		errs = append(errs, err)
+	}
+	seenUsers := make(map[string]bool, len(c.Policy.TerminalUsers))
+	for i, u := range c.Policy.TerminalUsers {
+		if seenUsers[u] {
+			add(fmt.Sprintf("policy.terminal_users[%d]", i), fmt.Errorf("duplicate user %q", u))
+			continue
+		}
+		seenUsers[u] = true
 	}
 	if _, err := ParseLevel(c.Log.Level); err != nil {
 		add("log.level", err)

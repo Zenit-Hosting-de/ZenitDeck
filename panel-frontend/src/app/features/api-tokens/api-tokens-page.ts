@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
@@ -21,6 +21,7 @@ import {
 } from 'zenit-ui';
 import { Session } from '../../core/auth/session';
 import { APP_SETTINGS } from '../../core/settings/app-settings';
+import { onVisibleInterval } from '../../core/visibility';
 import { TEXTE } from '../../i18n/texte';
 import { apiErrorText } from '../rollouts/api-errors';
 import { ApiTokensApi } from './api-tokens-api';
@@ -36,6 +37,7 @@ import { toTokenRows, type TokenRow } from './token-model';
  */
 @Component({
   selector: 'app-api-tokens-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ZAlert,
     ZAlertAction,
@@ -112,7 +114,7 @@ import { toTokenRows, type TokenRow } from './token-model';
               <thead>
                 <tr>
                   <th>{{ T.spalten.name }}</th>
-                  @if (allUsers()) {
+                  @if (allUsers() && isAdmin()) {
                     <th>{{ T.spalten.benutzer }}</th>
                   }
                   <th>{{ T.spalten.rolle }}</th>
@@ -131,7 +133,7 @@ import { toTokenRows, type TokenRow } from './token-model';
                       <span data-testid="api-token-name">{{ row.name }}</span>
                       <span class="caption z-subtle z-mono"> · {{ row.prefix }}…</span>
                     </td>
-                    @if (allUsers()) {
+                    @if (allUsers() && isAdmin()) {
                       <td>{{ row.username }}</td>
                     }
                     <td>
@@ -222,10 +224,9 @@ export class ApiTokensPage {
   });
 
   constructor() {
-    if (this.settings.refreshMs > 0) {
-      const timer = setInterval(() => this.reload(), this.settings.refreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
-    }
+    onVisibleInterval(this.settings.refreshMs, () => this.reload(), {
+      destroyRef: inject(DestroyRef),
+    });
   }
 
   protected reload(): void {

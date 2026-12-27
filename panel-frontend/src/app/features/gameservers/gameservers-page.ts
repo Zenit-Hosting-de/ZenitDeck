@@ -1,4 +1,12 @@
-import { Component, DestroyRef, computed, inject, resource, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  resource,
+  signal,
+} from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -16,6 +24,7 @@ import {
   ZToast,
 } from 'zenit-ui';
 import { Session } from '../../core/auth/session';
+import { onVisibleInterval } from '../../core/visibility';
 import { JobProgress } from '../updates/job-progress';
 import { GameserversApi } from './gameservers-api';
 import { gameserversError, gameserversErrorText } from './gameservers-errors';
@@ -31,6 +40,7 @@ import { TEXTE } from '../../i18n/texte';
  */
 @Component({
   selector: 'app-gameservers-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     JobProgress,
     RouterLink,
@@ -201,12 +211,15 @@ export class GameserversPage {
 
   constructor() {
     if (this.settings.listRefreshMs > 0) {
-      const timer = setInterval(() => {
-        if (!this.instances.isLoading()) {
-          this.instances.reload();
-        }
-      }, this.settings.listRefreshMs);
-      inject(DestroyRef).onDestroy(() => clearInterval(timer));
+      onVisibleInterval(
+        this.settings.listRefreshMs,
+        () => {
+          if (!this.instances.isLoading()) {
+            this.instances.reload();
+          }
+        },
+        { destroyRef: inject(DestroyRef) },
+      );
     }
   }
 

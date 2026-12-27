@@ -1,6 +1,7 @@
 package drift
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,8 +20,16 @@ import (
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/gateway"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/jobs"
 	"github.com/zenit-hosting-de/zenitdeck/panel/internal/telemetry"
+	"github.com/zenit-hosting-de/zenitdeck/panel/internal/textutil"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
+)
+
+const (
+	maxDiffPathLen  = 256
+	maxDiffValueLen = maxSysctlValue
+	maxSummaryLen   = 1000
+	maxMsgLen       = 1000
 )
 
 // KindCheck is the job kind of a drift check.
@@ -208,6 +217,7 @@ func (c *Checker) Check(ctx context.Context, p CheckPayload, requestedBy, auditI
 		sem  = make(chan struct{}, c.cfg.Concurrency)
 		done int
 	)
+loop:
 	for _, sid := range order {
 		if ctx.Err() != nil {
 			break
@@ -215,8 +225,10 @@ func (c *Checker) Check(ctx context.Context, p CheckPayload, requestedBy, auditI
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
+			break loop
 		}
 		if ctx.Err() != nil {
+			<-sem
 			break
 		}
 		work := perServer[sid]
@@ -238,13 +250,13 @@ func (c *Checker) Check(ctx context.Context, p CheckPayload, requestedBy, auditI
 						result = "" // interrupted (shutdown, cancel): not an observation
 					}
 					res.Errors++
-					out.Log(fmt.Sprintf("%s / %s: %s", w.member.ServerName, w.item.Name, oerr))
+					out.Log(fmt.Sprintf("%s / %s: %s", textutil.Clean(w.member.ServerName, 256), textutil.Clean(w.item.Name, 256), cleanMsg(oerr.Error(), maxMsgLen)))
 				case len(diffs) == 0:
 					res.InSync++
 				default:
 					result = telemetry.DriftDrift
 					res.OutOfSync++
-					out.Log(fmt.Sprintf("%s / %s: %d differences", w.member.ServerName, w.item.Name, len(diffs)))
+					out.Log(fmt.Sprintf("%s / %s: %d differences", textutil.Clean(w.member.ServerName, 256), textutil.Clean(w.item.Name, 256), len(diffs)))
 				}
 				if result != "" {
 					c.metrics.DriftChecks.WithLabelValues(result).Inc()
@@ -276,7 +288,7 @@ func (c *Checker) available(m sqlc.ListClusterMembersRow, now time.Time) bool {
 func (c *Checker) Observe(ctx context.Context, serverID uuid.UUID, item Item, requestedBy, auditID string) (json.RawMessage, []Diff, error) {
 	k, ok := c.reg.Get(item.Kind)
 	if !ok {
-		return nil, nil, fmt.Errorf("unsupported config item kind %q", item.Kind)
+		return nil, nil, fmt.Errorf("unsupported config item kind %q", truncate(item.Kind, 32))
 	}
 	act, decode, err := k.ObserveAction(item.Spec)
 	if err != nil {
@@ -290,11 +302,12 @@ func (c *Checker) Observe(ctx context.Context, serverID uuid.UUID, item Item, re
 	if err != nil {
 		return nil, nil, err
 	}
+	observed = cleanJSON(observed)
 	diffs, err := k.Compare(item.Spec, observed)
 	if err != nil {
 		return observed, nil, err
 	}
-	return observed, diffs, nil
+	return observed, sanitizeDiffs(diffs), nil
 }
 
 func (c *Checker) observeAndStore(ctx context.Context, clusterID, serverID uuid.UUID, item Item, requestedBy, auditID string) (json.RawMessage, []Diff, error) {
@@ -307,9 +320,8 @@ func (c *Checker) observeAndStore(ctx context.Context, clusterID, serverID uuid.
 }
 
 func (c *Checker) storeReport(ctx context.Context, clusterID, serverID uuid.UUID, item Item, observed json.RawMessage, diffs []Diff, oerr error) {
-	if observed == nil {
-		observed = json.RawMessage(`{}`)
-	}
+	observed = cleanJSON(observed)
+	diffs = sanitizeDiffs(diffs)
 	if diffs == nil {
 		diffs = []Diff{}
 	}
@@ -318,7 +330,7 @@ func (c *Checker) storeReport(ctx context.Context, clusterID, serverID uuid.UUID
 		InSync: oerr == nil && len(diffs) == 0, Observed: observed, Diff: mustJSON(diffs),
 	}
 	if oerr != nil {
-		p.Error = cleanMsg(oerr.Error(), 1000)
+		p.Error = cleanMsg(oerr.Error(), maxMsgLen)
 	}
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
@@ -344,14 +356,14 @@ type ReconcileResult struct {
 // kind's reconcile action and verifies the result. The drift report is
 // updated with the final observation. A remaining drift is an error.
 func (c *Checker) ReconcileItem(ctx context.Context, clusterID, serverID uuid.UUID, item Item, requestedBy, auditID string) (ReconcileResult, error) {
-	res := ReconcileResult{ItemID: item.ID, Name: item.Name, Kind: item.Kind}
+	res := ReconcileResult{ItemID: item.ID, Name: textutil.Clean(item.Name, 256), Kind: textutil.Clean(item.Kind, 32)}
 	fail := func(err error) (ReconcileResult, error) {
-		res.Error = cleanMsg(err.Error(), 1000)
+		res.Error = cleanMsg(err.Error(), maxMsgLen)
 		return res, err
 	}
 	k, ok := c.reg.Get(item.Kind)
 	if !ok {
-		return fail(fmt.Errorf("unsupported config item kind %q", item.Kind))
+		return fail(fmt.Errorf("unsupported config item kind %q", truncate(item.Kind, 32)))
 	}
 	observed, diffs, err := c.Observe(ctx, serverID, item, requestedBy, auditID)
 	if err != nil {
@@ -360,7 +372,7 @@ func (c *Checker) ReconcileItem(ctx context.Context, clusterID, serverID uuid.UU
 		}
 		return fail(err)
 	}
-	res.Before = diffs
+	res.Before = sanitizeDiffs(diffs)
 	if len(diffs) == 0 {
 		c.storeReport(ctx, clusterID, serverID, item, observed, diffs, nil)
 		return res, nil
@@ -370,7 +382,7 @@ func (c *Checker) ReconcileItem(ctx context.Context, clusterID, serverID uuid.UU
 		c.storeReport(ctx, clusterID, serverID, item, observed, diffs, nil)
 		return fail(err)
 	}
-	res.Summary = act.Summary
+	res.Summary = cleanMsg(act.Summary, maxSummaryLen)
 	r, err := c.execute(ctx, serverID, act, requestedBy, auditID)
 	if err == nil && act.Check != nil {
 		err = act.Check(r)
@@ -389,7 +401,7 @@ func (c *Checker) ReconcileItem(ctx context.Context, clusterID, serverID uuid.UU
 	if err != nil {
 		return fail(fmt.Errorf("verify: %w", err))
 	}
-	res.After = diffs
+	res.After = sanitizeDiffs(diffs)
 	if len(diffs) > 0 {
 		return fail(fmt.Errorf("still drifted after reconcile: %s", describe(diffs)))
 	}
@@ -424,7 +436,7 @@ func (c *Checker) execute(ctx context.Context, serverID uuid.UUID, act Action, r
 	case agentv1.ResultStatus_RESULT_STATUS_CANCELED:
 		return res, &AgentError{Msg: "canceled"}
 	}
-	msg := cleanMsg(res.GetError(), 1000)
+	msg := cleanMsg(res.GetError(), maxMsgLen)
 	if msg == "" {
 		msg = "action failed"
 	}
@@ -438,18 +450,92 @@ func describe(diffs []Diff) string {
 			parts = append(parts, fmt.Sprintf("and %d more", len(diffs)-5))
 			break
 		}
-		parts = append(parts, fmt.Sprintf("%s: want %q, have %q", d.Path, d.Expected, d.Actual))
+		parts = append(parts, fmt.Sprintf("%s: want %q, have %q",
+			cleanMsg(d.Path, maxDiffPathLen), cleanMsg(d.Expected, 256), cleanMsg(d.Actual, 256)))
 	}
 	return strings.Join(parts, "; ")
 }
 
-// cleanMsg removes control characters and bounds the length.
+// cleanMsg removes control characters, NUL bytes, and invalid UTF-8, and
+// bounds the length to at most n bytes on a UTF-8 rune boundary (n <= 0 means
+// no limit).
 func cleanMsg(s string, n int) string {
-	s = strings.Map(func(r rune) rune {
+	var b strings.Builder
+	if n > 0 {
+		b.Grow(min(len(s), n))
+	}
+	for _, r := range s {
 		if r < 0x20 || r == 0x7f || r == utf8.RuneError {
-			return -1
+			continue
 		}
-		return r
-	}, s)
-	return truncate(s, n)
+		if n > 0 && b.Len()+utf8.RuneLen(r) > n {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return textutil.Clean(b.String(), n)
+}
+
+func sanitizeDiffs(diffs []Diff) []Diff {
+	if len(diffs) == 0 {
+		return diffs
+	}
+	var out []Diff
+	for i, d := range diffs {
+		p := textutil.Clean(d.Path, maxDiffPathLen)
+		exp := textutil.Clean(d.Expected, maxDiffValueLen)
+		act := textutil.Clean(d.Actual, maxDiffValueLen)
+		if (p != d.Path || exp != d.Expected || act != d.Actual) && out == nil {
+			out = make([]Diff, len(diffs))
+			copy(out, diffs[:i])
+		}
+		if out != nil {
+			out[i] = Diff{Path: p, Expected: exp, Actual: act}
+		}
+	}
+	if out != nil {
+		return out
+	}
+	return diffs
+}
+
+func cleanJSON(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return json.RawMessage(`{}`)
+	}
+	if utf8.Valid(raw) && bytes.IndexByte(raw, 0) < 0 && !bytes.Contains(raw, []byte(`\u0000`)) {
+		return raw
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil || dec.More() {
+		return json.RawMessage(`{}`)
+	}
+	return mustJSON(textutil.CleanValue(v, maxDiffValueLen))
+}
+
+func joinCleanBounded(items []string, sep string, limit int) string {
+	var b strings.Builder
+	for _, item := range items {
+		cleaned := cleanMsg(item, limit)
+		if cleaned == "" {
+			continue
+		}
+		need := len(cleaned)
+		if b.Len() > 0 {
+			need += len(sep)
+		}
+		if b.Len()+need > limit {
+			if b.Len() == 0 {
+				return textutil.Clean(cleaned, limit)
+			}
+			break
+		}
+		if b.Len() > 0 {
+			b.WriteString(sep)
+		}
+		b.WriteString(cleaned)
+	}
+	return b.String()
 }

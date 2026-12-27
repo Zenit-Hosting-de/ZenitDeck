@@ -153,6 +153,7 @@ func (m *Monitor) Tick(ctx context.Context) error {
 	for id := range m.latest {
 		if !present[id] {
 			delete(m.latest, id)
+			m.closeSubsLocked(id)
 		}
 	}
 	m.mu.Unlock()
@@ -314,6 +315,26 @@ func (m *Monitor) Subscribe(id uuid.UUID) (<-chan Health, func()) {
 		}
 		m.mu.Unlock()
 	}
+}
+
+// closeSubsLocked closes and removes all subscriber channels of id.
+// Callers must hold m.mu. Removing the entry under m.mu guarantees each
+// channel is closed at most once even if ForgetCluster, Tick and cancel race,
+// and prevents collectOne from sending on a closed channel.
+func (m *Monitor) closeSubsLocked(id uuid.UUID) {
+	for ch := range m.subs[id] {
+		close(ch)
+	}
+	delete(m.subs, id)
+}
+
+// ForgetCluster removes the cached health and closes and removes all
+// subscriber channels of a deleted cluster.
+func (m *Monitor) ForgetCluster(id uuid.UUID) {
+	m.mu.Lock()
+	delete(m.latest, id)
+	m.closeSubsLocked(id)
+	m.mu.Unlock()
 }
 
 // K8sClusterStates implements alerts.K8sSource: the problems of every

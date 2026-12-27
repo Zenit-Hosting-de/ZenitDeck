@@ -92,7 +92,9 @@ export function seriesPath(
     if (segment.length === 1) {
       segment.push(segment[0].replace(/^M/, 'L'));
     }
-    parts.push(...segment);
+    for (const cmd of segment) {
+      parts.push(cmd);
+    }
     segment = [];
   };
   let previous: number | undefined;
@@ -121,12 +123,25 @@ export function timeTicks(range: ChartRange, count: number): Date[] {
 
 /** Last, mean and maximum of a series; `undefined` without finite points. */
 export function seriesStats(points: readonly ChartPoint[]): { last: number; mean: number; max: number } | undefined {
-  const values = points.map((p) => p.value).filter(Number.isFinite);
-  if (values.length === 0) {
+  let count = 0;
+  let sum = 0;
+  let last = 0;
+  let max = -Infinity;
+  for (const p of points) {
+    if (!Number.isFinite(p.value)) {
+      continue;
+    }
+    last = p.value;
+    sum += p.value;
+    count++;
+    if (p.value > max) {
+      max = p.value;
+    }
+  }
+  if (count === 0) {
     return undefined;
   }
-  const sum = values.reduce((a, b) => a + b, 0);
-  return { last: values[values.length - 1], mean: sum / values.length, max: Math.max(...values) };
+  return { last, mean: sum / count, max };
 }
 
 function round(value: number): number {
