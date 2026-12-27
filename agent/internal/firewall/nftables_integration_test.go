@@ -67,6 +67,7 @@ func TestNftablesIntegration(t *testing.T) {
 
 	stateDir := t.TempDir()
 	cfg := DefaultConfig()
+	cfg.NftablesPersistPath = filepath.Join(stateDir, "zenitdeck.nft")
 	b, err := New(ctx, func() Config { c := cfg; c.Backend = BackendNftables; return c }(), &pkgmgr.System{Root: "/", Runner: r}, WorkDir(stateDir))
 	if err != nil {
 		t.Fatal(err)

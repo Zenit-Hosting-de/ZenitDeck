@@ -91,17 +91,30 @@ func (m *Manager) readSudo(user string) (agentv1.SudoLevel, []string) {
 	return ParseSudoers(user, string(buf[:n]))
 }
 
+var lstatSudoers = func(path string) (unix.Stat_t, error) {
+	var st unix.Stat_t
+	err := unix.Lstat(path, &st)
+	return st, err
+}
+
 // checkSudoersDir verifies that the drop-in directory is a real directory
 // owned by root and not writable by others.
 func (m *Manager) checkSudoersDir() error {
-	fi, err := os.Lstat(m.sudoersDir())
+	statFn := m.sudoersStat
+	if statFn == nil {
+		statFn = lstatSudoers
+	}
+	st, err := statFn(m.sudoersDir())
 	if err != nil {
 		return fmt.Errorf("sudoers directory: %w", err)
 	}
-	if !fi.IsDir() {
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 		return fmt.Errorf("sudoers directory %s is not a directory", m.cfg.SudoersDir)
 	}
-	if fi.Mode().Perm()&0o022 != 0 {
+	if st.Uid != 0 {
+		return fmt.Errorf("sudoers directory %s is owned by uid %d, expected 0", m.cfg.SudoersDir, st.Uid)
+	}
+	if st.Mode&0o022 != 0 {
 		return fmt.Errorf("sudoers directory %s is group or world writable", m.cfg.SudoersDir)
 	}
 	return nil

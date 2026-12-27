@@ -593,10 +593,10 @@ func extractRKE2(tarball, installDir string, limit int64) error {
 		if !ok {
 			continue
 		}
-		total += h.Size
-		if h.Size < 0 || total > limit {
+		if h.Size < 0 || limit < 0 || h.Size > limit || total > limit-h.Size {
 			return errors.New("rke2 tarball: content too large")
 		}
+		total += h.Size
 		if err := writeFrom(io.LimitReader(tr, h.Size), filepath.Join(installDir, filepath.FromSlash(name)), perm); err != nil {
 			return fmt.Errorf("install %s: %w", name, err)
 		}
@@ -893,8 +893,12 @@ func (m *Manager) Uninstall(ctx context.Context, op *agentv1.KubernetesUninstall
 	progress("stopping containers", 30)
 	m.killBelow(path.Join(l.cfg.DataDir, "data") + "/")
 	progress("unmounting", 40)
-	mounts, _ := os.ReadFile(m.p("/proc/self/mounts"))
-	prefixes := []string{"/run/k3s", l.cfg.DataDir, "/var/lib/kubelet/pods", "/var/lib/kubelet/plugins", "/run/netns/cni-"}
+	mounts, err := os.ReadFile(m.p("/proc/self/mounts"))
+	if err != nil {
+		return nil, fmt.Errorf("read /proc/self/mounts: %w (nothing was deleted)", err)
+	}
+	prefixes := []string{"/run/k3s", l.cfg.DataDir, l.cfg.ConfigDir, "/var/lib/kubelet/pods", "/var/lib/kubelet/plugins", "/run/netns/cni-"}
+	prefixes = append(prefixes, l.cfg.RemovePaths...)
 	for _, mp := range mountsBelow(string(mounts), prefixes) {
 		res, err := m.tool(ctx, m.seconds(m.Cfg.CommandTimeoutSeconds), "umount", "-l", mp)
 		if err := cmdErr("umount "+mp, res, err); err != nil {

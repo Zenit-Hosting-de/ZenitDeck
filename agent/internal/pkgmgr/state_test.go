@@ -97,10 +97,19 @@ func TestValidateStateNames(t *testing.T) {
 		names   []string
 		ok      bool
 	}{
-		{NameAPT, []string{"libc6:amd64", "curl"}, true},
+		{NameAPT, []string{"libc6:amd64", "libc6:arm64", "curl", "libstdc++6"}, true},
 		{NameDNF, []string{"libc6:amd64"}, false},
+		{NameDNF, []string{"NetworkManager", "perl-Net_SSLeay"}, true},
 		{NamePacman, []string{"openssh"}, true},
 		{NameAPT, []string{"-oFoo"}, false},
+		{NameAPT, []string{"-flag"}, false},
+		{NameAPT, []string{"openssh-server-"}, false},
+		{NameAPT, []string{"pkg+"}, false},
+		{NameAPT, []string{"pkg=1.0"}, false},
+		{NameAPT, []string{"pkg/stable"}, false},
+		{NameAPT, []string{"libc6:amd64-"}, false},
+		{NameAPT, []string{"NetworkManager"}, false},
+		{NameAPT, []string{"perl-Net_SSLeay"}, false},
 		{NameAPT, []string{"a", "a"}, false},
 		{NameAPT, nil, false},
 		{NameDNF, []string{"bash;rm"}, false},
@@ -109,6 +118,27 @@ func TestValidateStateNames(t *testing.T) {
 		if err := ValidateStateNames(tt.backend, tt.names); (err == nil) != tt.ok {
 			t.Errorf("%s %v: err = %v", tt.backend, tt.names, err)
 		}
+	}
+
+	// Direct StateBackend calls must also reject modifier injection.
+	r := newFakeRunner()
+	b, err := NewStateBackend(NameAPT, testSystem(t, r, "apt-get", "dpkg-query"), DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"openssh-server-", "pkg+", "pkg=1.0", "-flag"} {
+		if _, err := b.Installed(context.Background(), []string{bad}); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("Installed(%q) = %v, want ErrInvalidName", bad, err)
+		}
+		if _, err := b.Install(context.Background(), []string{bad}, nil); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("Install(%q) = %v, want ErrInvalidName", bad, err)
+		}
+		if _, err := b.Remove(context.Background(), []string{bad}, nil); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("Remove(%q) = %v, want ErrInvalidName", bad, err)
+		}
+	}
+	if len(r.calls) != 0 {
+		t.Fatalf("invalid direct StateBackend calls executed commands: %v", r.keys())
 	}
 }
 

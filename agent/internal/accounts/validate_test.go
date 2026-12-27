@@ -3,6 +3,7 @@ package accounts
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -166,6 +167,19 @@ func TestParseConfig(t *testing.T) {
 				t.Fatalf("err = %v, want ok=%v", err, tt.ok)
 			}
 		})
+	}
+}
+
+func TestDefaultDenyMemberGroups(t *testing.T) {
+	cfg := DefaultConfig()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("DefaultConfig().Validate() = %v", err)
+	}
+	want := []string{"sudo", "wheel", "admin", "docker", "lxd", "kvm", "adm", "root", "shadow", "disk", "libvirt"}
+	for _, g := range want {
+		if !slices.Contains(cfg.DenyMemberGroups, g) {
+			t.Errorf("DefaultConfig().DenyMemberGroups missing %q (got %v)", g, cfg.DenyMemberGroups)
+		}
 	}
 }
 

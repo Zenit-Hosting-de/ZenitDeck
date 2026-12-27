@@ -216,7 +216,7 @@ func (b *builtinEngine) Run(ctx context.Context, r *agentv1.RunBackup, progress 
 			ms.Kind, ms.Path = "directory", v.Directory.GetPath()
 			ms.Object = strconv.Itoa(i) + ".tar.gz.enc"
 			ms.SumsObject = strconv.Itoa(i) + ".sums.gz.enc"
-			resolved, err := resolveUnder(v.Directory.GetPath(), b.s.cfg.AllowedRoots)
+			resolved, err := resolveUnderDenied(v.Directory.GetPath(), b.s.cfg.AllowedRoots, b.s.cfg.deniedPaths())
 			if err != nil {
 				return fail(fmt.Errorf("source %s: %w", src.GetLabel(), err))
 			}
@@ -228,7 +228,7 @@ func (b *builtinEngine) Run(ctx context.Context, r *agentv1.RunBackup, progress 
 				return fail(fmt.Errorf("source %s: %w", src.GetLabel(), err))
 			}
 			written = append(written, prefix+ms.Object)
-			st, sums, err := writeTar(ctx, ow, resolved, v.Directory.GetInclude(), v.Directory.GetExclude(), b.s.cfg.MaxFilesPerSource,
+			st, sums, err := writeTarWithDenied(ctx, ow, resolved, v.Directory.GetInclude(), v.Directory.GetExclude(), b.s.cfg.deniedPaths(), b.s.cfg.MaxFilesPerSource,
 				func(files, bytes uint64) { progress(fmt.Sprintf("backup %s: %d files", src.GetLabel(), files), pct) })
 			if err != nil {
 				ow.Abort()
@@ -407,7 +407,11 @@ func safeLabel(l string) string {
 	if s == "" {
 		s = "source"
 	}
-	return s
+	if len(s) > 120 {
+		s = s[:120]
+	}
+	sum := sha256.Sum256([]byte(l))
+	return s + "-" + hex.EncodeToString(sum[:8])
 }
 
 // selectDirSources returns the directory sources to restore.
@@ -454,7 +458,7 @@ func (b *builtinEngine) Restore(ctx context.Context, r *agentv1.RestoreBackup, p
 		if err != nil {
 			return nil, err
 		}
-		root, _, err := prepareTarget(r.GetTargetPath(), b.s.cfg.RestoreRoots, r.GetOverwrite())
+		root, _, err := prepareTargetWithDenied(r.GetTargetPath(), b.s.cfg.RestoreRoots, b.s.cfg.deniedPaths(), r.GetOverwrite())
 		if err != nil {
 			return nil, err
 		}

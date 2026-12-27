@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
@@ -36,13 +37,14 @@ type Options struct {
 // Manager implements the user, group, sudo and SSH key operations.
 // Changing operations are serialized.
 type Manager struct {
-	cfg    Config
-	root   string
-	runner Runner
-	now    func() time.Time
-	distro string
-	progs  map[string]string
-	mu     sync.Mutex
+	cfg         Config
+	root        string
+	runner      Runner
+	now         func() time.Time
+	sudoersStat func(string) (unix.Stat_t, error)
+	distro      string
+	progs       map[string]string
+	mu          sync.Mutex
 }
 
 // New returns a Manager. With distro "auto" the distribution is read from
@@ -767,7 +769,7 @@ func (m *Manager) DoSSHKeyAction(ctx context.Context, a *agentv1.SSHKeyAction) (
 		return nil, err
 	}
 	_, set := a.GetOp().(*agentv1.SSHKeyAction_SetManagedKeys_)
-	loc, err := openKeyLocation(m.path(u.Home), m.cfg.SSHDir, m.cfg.AuthorizedKeysFile, u.UID, u.GID)
+	loc, err := openKeyLocation(m.root, u.Home, m.cfg.SSHDir, m.cfg.AuthorizedKeysFile, u.UID, u.GID)
 	if err != nil {
 		if !set && errors.Is(err, os.ErrNotExist) {
 			return &agentv1.AuthorizedKeys{User: u.Name}, nil
@@ -793,10 +795,11 @@ func (m *Manager) DoSSHKeyAction(ctx context.Context, a *agentv1.SSHKeyAction) (
 	if err := loc.ensureSSHDir(); err != nil {
 		return nil, err
 	}
-	if err := loc.write(newData); err != nil {
+	keyStat, err := loc.write(newData)
+	if err != nil {
 		return nil, err
 	}
-	if err := m.relabel(ctx, u.Home); err != nil {
+	if err := m.relabel(ctx, u.Home, loc, keyStat); err != nil {
 		return nil, fmt.Errorf("keys written, but SELinux relabeling failed: %w", err)
 	}
 	nkf, err := ParseKeyFile(newData)
@@ -807,14 +810,27 @@ func (m *Manager) DoSSHKeyAction(ctx context.Context, a *agentv1.SSHKeyAction) (
 }
 
 // relabel restores the SELinux context of ~/.ssh and the key file when
-// SELinux is enabled and restorecon is available (RHEL).
-func (m *Manager) relabel(ctx context.Context, home string) error {
+// SELinux is enabled and restorecon is available (RHEL). Because restorecon
+// accepts paths rather than file descriptors, the path from root to the
+// directory and key file is re-verified without following symlinks and matched
+// against the open descriptors and written key inode before and after running
+// restorecon.
+func (m *Manager) relabel(ctx context.Context, home string, loc *keyLocation, keyStat unix.Stat_t) error {
 	if m.progs[CmdRestorecon] == "" {
 		return nil
 	}
 	if _, err := os.Stat(m.path("/sys/fs/selinux/enforce")); err != nil {
 		return nil
 	}
+	if err := loc.verifyPath(m.root, home, keyStat); err != nil {
+		return err
+	}
 	dir := filepath.Join(home, m.cfg.SSHDir)
-	return m.run(ctx, CmdRestorecon, dir, filepath.Join(dir, m.cfg.AuthorizedKeysFile))
+	if err := m.run(ctx, CmdRestorecon, dir, filepath.Join(dir, m.cfg.AuthorizedKeysFile)); err != nil {
+		return err
+	}
+	if err := loc.verifyPath(m.root, home, keyStat); err != nil {
+		return fmt.Errorf("path changed during relabel: %w", err)
+	}
+	return nil
 }

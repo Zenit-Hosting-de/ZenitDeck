@@ -28,11 +28,19 @@ import (
 // sources, below an allowed bind root. A dangling symlink is rejected (the
 // engine would create its target). Violations are a *PolicyError.
 func CheckComposeHostPaths(doc []byte, pol ComposePolicy, projectDir, socketPath string) error {
+	_, err := checkComposeHostPaths(doc, pol, projectDir, socketPath)
+	return err
+}
+
+func checkComposeHostPaths(doc []byte, pol ComposePolicy, projectDir, socketPath string) (map[string]bool, error) {
 	c, err := checkCompose(doc, pol, projectDir, socketPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.resolvePaths(socketPath)
+	if err := c.resolvePaths(socketPath); err != nil {
+		return nil, err
+	}
+	return c.services, nil
 }
 
 func (c *checker) resolvePaths(socketPath string) error {

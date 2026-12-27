@@ -8,9 +8,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -25,6 +28,9 @@ type Cmd struct {
 	Stdout io.Writer
 	// Stderr receives the error output (bounded by the caller).
 	Stderr io.Writer
+	// Unprivileged drops child credentials to nobody/65534 (with no
+	// supplementary groups and HOME=/nonexistent) when the agent runs as root.
+	Unprivileged bool
 }
 
 // ExitError is a command that ran and exited with a non-zero code.
@@ -60,11 +66,47 @@ var baseEnv = []string{
 	"HOME=/root",
 }
 
+func buildCmdEnv(base, extra []string, unpriv bool) []string {
+	env := make([]string, 0, len(base)+len(extra))
+	for _, kv := range base {
+		if unpriv && strings.HasPrefix(kv, "HOME=") {
+			env = append(env, "HOME=/nonexistent")
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, extra...)
+}
+
+func unprivilegedCredential() *syscall.Credential {
+	const fallbackID = 65534
+	uid, gid := uint32(fallbackID), uint32(fallbackID)
+	if u, err := user.Lookup("nobody"); err == nil {
+		pu, errU := strconv.ParseUint(u.Uid, 10, 32)
+		pg, errG := strconv.ParseUint(u.Gid, 10, 32)
+		if errU == nil && errG == nil && pu != 0 && pg != 0 {
+			uid, gid = uint32(pu), uint32(pg)
+		}
+	}
+	return &syscall.Credential{
+		Uid:    uid,
+		Gid:    gid,
+		Groups: []uint32{},
+	}
+}
+
 // Run implements Runner.
 func (ExecRunner) Run(ctx context.Context, c Cmd) error {
 	cmd := exec.CommandContext(ctx, c.Path, c.Args...) //nolint:gosec // G204: configured program, validated argument array
-	cmd.Env = append(append([]string{}, baseEnv...), c.Env...)
+	unpriv := c.Unprivileged && os.Geteuid() == 0
+	cmd.Env = buildCmdEnv(baseEnv, c.Env, unpriv)
 	cmd.Dir = c.Dir
+	if unpriv {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: unprivilegedCredential()}
+		if cmd.Dir == "" {
+			cmd.Dir = "/"
+		}
+	}
 	cmd.Stdin = c.Stdin
 	cmd.Stdout = c.Stdout
 	cmd.Stderr = c.Stderr

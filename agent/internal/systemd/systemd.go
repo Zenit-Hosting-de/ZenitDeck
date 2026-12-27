@@ -68,8 +68,9 @@ type Manager struct {
 	cfg  Config
 	dial Dialer
 
-	mu  sync.Mutex
-	bus Bus
+	mu        sync.Mutex
+	bus       Bus
+	busCancel context.CancelFunc
 }
 
 // New returns a Manager. A nil dialer uses SystemDialer. cfg gets defaults
@@ -93,10 +94,21 @@ func (m *Manager) Close() {
 		m.bus.Close()
 		m.bus = nil
 	}
+	if m.busCancel != nil {
+		m.busCancel()
+		m.busCancel = nil
+	}
+}
+
+func (m *Manager) callContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, m.cfg.jobTimeout())
 }
 
 // conn returns a connected bus, (re)dialing lazily.
 func (m *Manager) conn(ctx context.Context) (Bus, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("connect to systemd: %w", err)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.bus != nil && m.bus.Connected() {
@@ -106,11 +118,35 @@ func (m *Manager) conn(ctx context.Context) (Bus, error) {
 		m.bus.Close()
 		m.bus = nil
 	}
-	b, err := m.dial(ctx)
+	if m.busCancel != nil {
+		m.busCancel()
+		m.busCancel = nil
+	}
+	// godbus closes a connection when the context passed to NewWithContext is
+	// canceled, so bind the cached bus to a manager-owned context and forward
+	// ctx cancellation only while dialing.
+	dialCtx, dialCancel := context.WithCancel(context.Background())
+	stop := context.AfterFunc(ctx, dialCancel)
+	b, err := m.dial(dialCtx)
+	if !stop() {
+		if b != nil {
+			b.Close()
+		}
+		dialCancel()
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("connect to systemd: %w", ctx.Err())
+		}
+		if err != nil {
+			return nil, fmt.Errorf("connect to systemd: %w", err)
+		}
+		return nil, fmt.Errorf("connect to systemd: %w", context.Canceled)
+	}
 	if err != nil {
+		dialCancel()
 		return nil, fmt.Errorf("connect to systemd: %w", err)
 	}
 	m.bus = b
+	m.busCancel = dialCancel
 	return b, nil
 }
 
@@ -123,22 +159,28 @@ func (m *Manager) CheckOperation(unit string, op agentv1.UnitOperation) error {
 	}
 	switch op {
 	case agentv1.UnitOperation_UNIT_OPERATION_START, agentv1.UnitOperation_UNIT_OPERATION_RELOAD,
-		agentv1.UnitOperation_UNIT_OPERATION_ENABLE:
-		return nil
-	case agentv1.UnitOperation_UNIT_OPERATION_STOP, agentv1.UnitOperation_UNIT_OPERATION_RESTART,
-		agentv1.UnitOperation_UNIT_OPERATION_DISABLE:
+		agentv1.UnitOperation_UNIT_OPERATION_ENABLE, agentv1.UnitOperation_UNIT_OPERATION_STOP,
+		agentv1.UnitOperation_UNIT_OPERATION_RESTART, agentv1.UnitOperation_UNIT_OPERATION_DISABLE:
+		opn := strings.ToLower(strings.TrimPrefix(op.String(), "UNIT_OPERATION_"))
+		if IsBlockedTarget(unit) {
+			return fmt.Errorf("%s %s: %w", opn, unit, ErrProtected)
+		}
 		// Plain name check only; aliases are resolved by ControlUnit.
-		if m.Protected(unit) {
-			return fmt.Errorf("%s %s: %w", strings.ToLower(strings.TrimPrefix(op.String(), "UNIT_OPERATION_")), unit, ErrProtected)
+		if protectedOp(op) && m.Protected(unit) {
+			return fmt.Errorf("%s %s: %w", opn, unit, ErrProtected)
 		}
 		return nil
 	}
 	return fmt.Errorf("unsupported operation %v", op)
 }
 
-// Protected reports whether unit is in the protected list (plain name
-// comparison; ControlUnit additionally checks the unit's id and aliases).
+// Protected reports whether unit is a blocked target or in the protected list
+// (plain name comparison; ControlUnit additionally checks the unit's id and
+// aliases).
 func (m *Manager) Protected(unit string) bool {
+	if IsBlockedTarget(unit) {
+		return true
+	}
 	for _, p := range m.cfg.ProtectedUnits {
 		if p == unit {
 			return true
@@ -181,11 +223,13 @@ func (m *Manager) protectedName(names []string) (string, bool) {
 	return "", false
 }
 
-// checkResolved enforces protected_units on the canonical unit: it reads the
-// unit's Id and Names over D-Bus and refuses op when any of them is
-// protected, or when the names cannot be read.
+// checkResolved enforces protected_units and blocked target protection on the
+// canonical unit: it reads the unit's Id and Names over D-Bus and refuses op
+// when any of them is blocked or protected, or when the names cannot be read.
 func (m *Manager) checkResolved(ctx context.Context, bus Bus, unit string, op agentv1.UnitOperation) error {
-	if !protectedOp(op) || len(m.cfg.ProtectedUnits) == 0 {
+	checkProtected := protectedOp(op) && len(m.cfg.ProtectedUnits) > 0
+	checkTarget := isTargetUnit(unit)
+	if !checkProtected && !checkTarget {
 		return nil
 	}
 	opn := strings.ToLower(strings.TrimPrefix(op.String(), "UNIT_OPERATION_"))
@@ -193,11 +237,22 @@ func (m *Manager) checkResolved(ctx context.Context, bus Bus, unit string, op ag
 	if err != nil {
 		return fmt.Errorf("%s %s: %w: %w", opn, unit, ErrUnresolved, err)
 	}
-	if name, ok := m.protectedName(unitNames(unit, props)); ok {
-		if name == unit {
-			return fmt.Errorf("%s %s: %w", opn, unit, ErrProtected)
+	names := unitNames(unit, props)
+	for _, n := range names {
+		if IsBlockedTarget(n) {
+			if n == unit {
+				return fmt.Errorf("%s %s: %w", opn, unit, ErrProtected)
+			}
+			return fmt.Errorf("%s %s (alias of protected %s): %w", opn, unit, n, ErrProtected)
 		}
-		return fmt.Errorf("%s %s (alias of protected %s): %w", opn, unit, name, ErrProtected)
+	}
+	if checkProtected {
+		if name, ok := m.protectedName(names); ok {
+			if name == unit {
+				return fmt.Errorf("%s %s: %w", opn, unit, ErrProtected)
+			}
+			return fmt.Errorf("%s %s (alias of protected %s): %w", opn, unit, name, ErrProtected)
+		}
 	}
 	return nil
 }
@@ -216,21 +271,25 @@ func (m *Manager) ListUnits(ctx context.Context, patterns, states []string) ([]*
 			patterns = append(patterns, "*"+s)
 		}
 	}
-	bus, err := m.conn(ctx)
+	callCtx, cancel := m.callContext(ctx)
+	defer cancel()
+	bus, err := m.conn(callCtx)
 	if err != nil {
 		return nil, err
 	}
-	units, err := bus.ListUnitsByPatternsContext(ctx, states, patterns)
+	units, err := bus.ListUnitsByPatternsContext(callCtx, states, patterns)
 	if err != nil {
 		return nil, fmt.Errorf("list units: %w", err)
 	}
 	// Unit file states (enabled/disabled/...) come from a separate call;
-	// failures here only leave the field empty.
+	// failures here only leave the field empty unless the context ended.
 	fileStates := map[string]string{}
-	if files, err := bus.ListUnitFilesByPatternsContext(ctx, nil, patterns); err == nil {
+	if files, err := bus.ListUnitFilesByPatternsContext(callCtx, nil, patterns); err == nil {
 		for _, f := range files {
 			fileStates[path.Base(f.Path)] = f.Type
 		}
+	} else if callCtx.Err() != nil {
+		return nil, fmt.Errorf("list unit files: %w", callCtx.Err())
 	}
 	out := make([]*agentv1.Unit, 0, len(units))
 	for _, u := range units {
@@ -260,11 +319,13 @@ func (m *Manager) UnitStatus(ctx context.Context, unit string) (*agentv1.Unit, e
 	if err := ValidateUnitName(unit); err != nil {
 		return nil, err
 	}
-	bus, err := m.conn(ctx)
+	callCtx, cancel := m.callContext(ctx)
+	defer cancel()
+	bus, err := m.conn(callCtx)
 	if err != nil {
 		return nil, err
 	}
-	props, err := bus.GetUnitPropertiesContext(ctx, unit)
+	props, err := bus.GetUnitPropertiesContext(callCtx, unit)
 	if err != nil {
 		return nil, fmt.Errorf("unit properties: %w", err)
 	}
@@ -288,7 +349,7 @@ func (m *Manager) UnitStatus(ctx context.Context, unit string) (*agentv1.Unit, e
 		u.Since = timestamppb.New(time.UnixMicro(int64(ts)))
 	}
 	if typ, ok := cgroupTypes[path.Ext(unit)]; ok && u.LoadState == "loaded" {
-		tp, err := bus.GetUnitTypePropertiesContext(ctx, unit, typ)
+		tp, err := bus.GetUnitTypePropertiesContext(callCtx, unit, typ)
 		if err != nil {
 			return nil, fmt.Errorf("%s properties: %w", strings.ToLower(typ), err)
 		}
@@ -316,11 +377,13 @@ func (m *Manager) ControlUnit(ctx context.Context, unit string, op agentv1.UnitO
 	if err := m.CheckOperation(unit, op); err != nil {
 		return nil, err
 	}
-	bus, err := m.conn(ctx)
+	callCtx, cancel := m.callContext(ctx)
+	defer cancel()
+	bus, err := m.conn(callCtx)
 	if err != nil {
 		return nil, err
 	}
-	if err := m.checkResolved(ctx, bus, unit, op); err != nil {
+	if err := m.checkResolved(callCtx, bus, unit, op); err != nil {
 		return nil, err
 	}
 	var job func(context.Context, string, string, chan<- string) (int, error)
@@ -334,17 +397,17 @@ func (m *Manager) ControlUnit(ctx context.Context, unit string, op agentv1.UnitO
 	case agentv1.UnitOperation_UNIT_OPERATION_RELOAD:
 		job = bus.ReloadUnitContext
 	case agentv1.UnitOperation_UNIT_OPERATION_ENABLE:
-		if _, _, err := bus.EnableUnitFilesContext(ctx, []string{unit}, false, false); err != nil {
+		if _, _, err := bus.EnableUnitFilesContext(callCtx, []string{unit}, false, false); err != nil {
 			return nil, fmt.Errorf("enable %s: %w", unit, err)
 		}
-		if err := bus.ReloadContext(ctx); err != nil {
+		if err := bus.ReloadContext(callCtx); err != nil {
 			return nil, fmt.Errorf("daemon-reload: %w", err)
 		}
 	case agentv1.UnitOperation_UNIT_OPERATION_DISABLE:
-		if _, err := bus.DisableUnitFilesContext(ctx, []string{unit}, false); err != nil {
+		if _, err := bus.DisableUnitFilesContext(callCtx, []string{unit}, false); err != nil {
 			return nil, fmt.Errorf("disable %s: %w", unit, err)
 		}
-		if err := bus.ReloadContext(ctx); err != nil {
+		if err := bus.ReloadContext(callCtx); err != nil {
 			return nil, fmt.Errorf("daemon-reload: %w", err)
 		}
 	}
@@ -357,7 +420,7 @@ func (m *Manager) ControlUnit(ctx context.Context, unit string, op agentv1.UnitO
 }
 
 func (m *Manager) runJob(ctx context.Context, job func(context.Context, string, string, chan<- string) (int, error), unit string) error {
-	ctx, cancel := context.WithTimeout(ctx, m.cfg.jobTimeout())
+	ctx, cancel := m.callContext(ctx)
 	defer cancel()
 	ch := make(chan string, 1)
 	if _, err := job(ctx, unit, "replace", ch); err != nil {

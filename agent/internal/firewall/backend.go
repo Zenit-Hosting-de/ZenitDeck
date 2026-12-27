@@ -207,7 +207,7 @@ func New(ctx context.Context, cfg Config, sys *pkgmgr.System, workDir string) (B
 	h := newHost(sys, cfg, workDir)
 	switch cfg.Backend {
 	case BackendNftables:
-		return &Nftables{h: h}, nil
+		return &Nftables{h: h, persistPath: cfg.NftablesPersistPath}, nil
 	case BackendUFW:
 		return &UFW{h: h}, nil
 	case BackendFirewalld:
@@ -225,7 +225,7 @@ func New(ctx context.Context, cfg Config, sys *pkgmgr.System, workDir string) (B
 func Detect(ctx context.Context, cfg Config, h host) (Backend, error) {
 	fwd := &Firewalld{h: h, zone: cfg.FirewalldZone}
 	ufw := &UFW{h: h}
-	nft := &Nftables{h: h}
+	nft := &Nftables{h: h, persistPath: cfg.NftablesPersistPath}
 	if inst, active, err := fwd.Detect(ctx); err == nil && inst && active {
 		return fwd, nil
 	}

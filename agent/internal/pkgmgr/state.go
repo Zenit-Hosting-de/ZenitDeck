@@ -51,17 +51,21 @@ func NewStateBackend(name string, sys *System, cfg Config) (StateBackend, error)
 }
 
 // ValidateStateNames checks the names of a state query or change for
-// backend: 1..MaxNames valid, unique names; the ":arch" qualifier is only
-// accepted for apt.
+// backend: 1..MaxNames valid, unique names; APT names must satisfy
+// validAPTName and the ":arch" qualifier is only accepted for apt.
 func ValidateStateNames(backend string, names []string) error {
 	if err := ValidateNames(names); err != nil {
 		return err
 	}
-	if backend != NameAPT {
-		for _, n := range names {
-			if strings.Contains(n, ":") {
-				return fmt.Errorf("%w: %q (architecture qualifiers are only supported by apt)", ErrInvalidName, n)
+	for _, n := range names {
+		if backend == NameAPT {
+			if !validAPTName(n) {
+				return fmt.Errorf("%w: %q", ErrInvalidName, n)
 			}
+			continue
+		}
+		if strings.Contains(n, ":") {
+			return fmt.Errorf("%w: %q (architecture qualifiers are only supported by apt)", ErrInvalidName, n)
 		}
 	}
 	return nil
@@ -167,6 +171,9 @@ type aptState struct{ a *APT }
 func (s aptState) Name() string { return NameAPT }
 
 func (s aptState) Installed(ctx context.Context, names []string) (map[string]string, error) {
+	if err := ValidateStateNames(NameAPT, names); err != nil {
+		return nil, err
+	}
 	args := append([]string{"-W", "-f", "${Package}\t${Architecture}\t${db:Status-Abbrev}\t${Version}\n", "--"}, names...)
 	res, err := s.a.Sys.run(ctx, "dpkg-query", args, nil, nil)
 	if err != nil {
@@ -180,11 +187,17 @@ func (s aptState) Installed(ctx context.Context, names []string) (map[string]str
 }
 
 func (s aptState) Install(ctx context.Context, names []string, onLine func(string)) (Result, error) {
+	if err := ValidateStateNames(NameAPT, names); err != nil {
+		return Result{}, err
+	}
 	args := append(s.a.opts(), "install")
 	return s.a.Sys.runIsolated(ctx, "apt-get", append(args, names...), s.a.env(), onLine)
 }
 
 func (s aptState) Remove(ctx context.Context, names []string, onLine func(string)) (Result, error) {
+	if err := ValidateStateNames(NameAPT, names); err != nil {
+		return Result{}, err
+	}
 	args := append(s.a.opts(), "remove")
 	return s.a.Sys.runIsolated(ctx, "apt-get", append(args, names...), s.a.env(), onLine)
 }
@@ -236,6 +249,9 @@ type dnfState struct{ sys *System }
 func (dnfState) Name() string { return NameDNF }
 
 func (s dnfState) Installed(ctx context.Context, names []string) (map[string]string, error) {
+	if err := ValidateStateNames(NameDNF, names); err != nil {
+		return nil, err
+	}
 	args := append([]string{"-q", "--qf", `%{NAME}\t%{ARCH}\t%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\n`}, names...)
 	res, err := s.sys.run(ctx, "rpm", args, nil, nil)
 	if err != nil {
@@ -249,10 +265,16 @@ func (s dnfState) Installed(ctx context.Context, names []string) (map[string]str
 }
 
 func (s dnfState) Install(ctx context.Context, names []string, onLine func(string)) (Result, error) {
+	if err := ValidateStateNames(NameDNF, names); err != nil {
+		return Result{}, err
+	}
 	return s.sys.runIsolated(ctx, "dnf", append([]string{"-y", "install"}, names...), nil, onLine)
 }
 
 func (s dnfState) Remove(ctx context.Context, names []string, onLine func(string)) (Result, error) {
+	if err := ValidateStateNames(NameDNF, names); err != nil {
+		return Result{}, err
+	}
 	return s.sys.runIsolated(ctx, "dnf", append([]string{"-y", "remove"}, names...), nil, onLine)
 }
 
@@ -291,6 +313,9 @@ type pacmanState struct{ sys *System }
 func (pacmanState) Name() string { return NamePacman }
 
 func (s pacmanState) Installed(ctx context.Context, names []string) (map[string]string, error) {
+	if err := ValidateStateNames(NamePacman, names); err != nil {
+		return nil, err
+	}
 	res, err := s.sys.run(ctx, "pacman", append([]string{"-Q", "--"}, names...), nil, nil)
 	if err != nil {
 		return nil, err
@@ -303,10 +328,16 @@ func (s pacmanState) Installed(ctx context.Context, names []string) (map[string]
 }
 
 func (s pacmanState) Install(ctx context.Context, names []string, onLine func(string)) (Result, error) {
+	if err := ValidateStateNames(NamePacman, names); err != nil {
+		return Result{}, err
+	}
 	return s.sys.runIsolated(ctx, "pacman", append([]string{"-S", "--needed", "--noconfirm", "--noprogressbar", "--"}, names...), nil, onLine)
 }
 
 func (s pacmanState) Remove(ctx context.Context, names []string, onLine func(string)) (Result, error) {
+	if err := ValidateStateNames(NamePacman, names); err != nil {
+		return Result{}, err
+	}
 	return s.sys.runIsolated(ctx, "pacman", append([]string{"-R", "--noconfirm", "--noprogressbar", "--"}, names...), nil, onLine)
 }
 

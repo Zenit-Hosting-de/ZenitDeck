@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -196,12 +197,27 @@ func (r *Rebooter) Schedule(ctx context.Context, delay time.Duration, message st
 	at := r.Sys.now().Add(delay)
 	switch method {
 	case RebootSystemdRun:
-		args := []string{
-			"--unit=" + RebootUnit, "--description=ZenitDeck scheduled reboot", "--collect",
-			fmt.Sprintf("--on-active=%ds", int(delay/time.Second)), "--", systemctl,
+		// A transient timer executes systemctl later, so omit --message up
+		// front when systemctl --version reports systemd < 250 (where
+		// "systemctl reboot --message" fails as an unknown option).
+		if len(rebootArgs) > 1 {
+			if ver, err := r.Sys.run(ctx, "systemctl", []string{"--version"}, nil, nil); err == nil && ver.ExitCode == 0 {
+				if major, ok := parseSystemdMajor(ver.Stdout); ok && major < minSystemctlMessageVersion {
+					rebootArgs = []string{"reboot"}
+				}
+			}
 		}
-		args = append(args, rebootArgs...)
-		res, err := r.Sys.run(ctx, "systemd-run", args, nil, nil)
+		buildArgs := func(rargs []string) []string {
+			args := []string{
+				"--unit=" + RebootUnit, "--description=ZenitDeck scheduled reboot", "--collect",
+				fmt.Sprintf("--on-active=%ds", int(delay/time.Second)), "--", systemctl,
+			}
+			return append(args, rargs...)
+		}
+		res, err := r.Sys.run(ctx, "systemd-run", buildArgs(rebootArgs), nil, nil)
+		if err == nil && len(rebootArgs) > 1 && res.ExitCode != 0 && isUnknownMessageOption(res.Stderr) {
+			res, err = r.Sys.run(ctx, "systemd-run", buildArgs([]string{"reboot"}), nil, nil)
+		}
 		if err != nil {
 			return time.Time{}, err
 		}
@@ -222,7 +238,10 @@ func (r *Rebooter) Schedule(ctx context.Context, delay time.Duration, message st
 			after = time.AfterFunc
 		}
 		r.timer = after(delay, func() {
-			_, _ = r.Sys.Runner.Run(context.Background(), Command{Path: systemctl, Args: rebootArgs})
+			res, err := r.Sys.Runner.Run(context.Background(), Command{Path: systemctl, Args: rebootArgs})
+			if err == nil && len(rebootArgs) > 1 && res.ExitCode != 0 && isUnknownMessageOption(res.Stderr) {
+				_, _ = r.Sys.Runner.Run(context.Background(), Command{Path: systemctl, Args: []string{"reboot"}})
+			}
 			r.mu.Lock()
 			r.timer = nil
 			r.mu.Unlock()
@@ -234,4 +253,30 @@ func (r *Rebooter) Schedule(ctx context.Context, delay time.Duration, message st
 		r.Guard.SetRebootAt(at)
 	}
 	return at, nil
+}
+
+const minSystemctlMessageVersion = 250
+
+func parseSystemdMajor(out string) (int, bool) {
+	for _, l := range lines(out) {
+		f := strings.Fields(l)
+		if len(f) >= 2 && f[0] == "systemd" {
+			v, err := strconv.Atoi(f[1])
+			if err == nil && v > 0 {
+				return v, true
+			}
+		}
+		break
+	}
+	return 0, false
+}
+
+func isUnknownMessageOption(stderr string) bool {
+	s := strings.ToLower(stderr)
+	if !strings.Contains(s, "--message") {
+		return false
+	}
+	return strings.Contains(s, "unrecognized option") ||
+		strings.Contains(s, "unknown option") ||
+		strings.Contains(s, "invalid option")
 }

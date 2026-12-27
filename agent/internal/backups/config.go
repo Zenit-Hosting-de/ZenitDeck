@@ -49,6 +49,20 @@ const (
 	MaxPartSize = 512 << 20
 )
 
+// DefaultDeniedPaths are sensitive paths that are always denied for backup
+// sources and restore targets even when a parent directory (such as /etc or
+// /var/lib) is listed in AllowedRoots. Entries without glob metacharacters
+// match the path itself and everything below it; glob entries match via
+// path.Match.
+var DefaultDeniedPaths = []string{
+	"/var/lib/zenitdeck",
+	"/etc/shadow",
+	"/etc/shadow-",
+	"/etc/gshadow",
+	"/etc/gshadow-",
+	"/etc/ssh/ssh_host_*_key",
+}
+
 // Config is the "backups" section of agent.json. Zero values take the
 // defaults (ApplyDefaults).
 type Config struct {
@@ -208,6 +222,18 @@ func (c Config) requestTimeout() time.Duration {
 }
 
 func (c Config) databasesAllowed() bool { return c.AllowDatabases == nil || *c.AllowDatabases }
+
+func (c Config) deniedPaths() []string {
+	out := make([]string, 0, len(DefaultDeniedPaths)+2)
+	out = append(out, DefaultDeniedPaths...)
+	if c.StagingDir != "" {
+		out = append(out, c.StagingDir)
+	}
+	if c.ResticCacheDir != "" && !underAny(c.ResticCacheDir, out) {
+		out = append(out, c.ResticCacheDir)
+	}
+	return out
+}
 
 func validCommand(p string) bool {
 	if filepath.IsAbs(p) {

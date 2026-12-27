@@ -428,7 +428,9 @@ func (m *Manager) Apply(ctx context.Context, req *agentv1.FirewallApply) (*agent
 
 	if err := b.Apply(ctx, rs); err != nil {
 		m.pending = p
-		if rerr := m.restoreLocked(ctx, p, ReasonFailed); rerr != nil {
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.rollbackTimeout())
+		defer cancel()
+		if rerr := m.restoreLocked(rollbackCtx, p, ReasonFailed); rerr != nil {
 			m.scheduleRetryLocked(p.ApplyID)
 			return nil, fmt.Errorf("apply failed: %w; restoring the previous state failed too: %w", err, rerr)
 		}
@@ -597,6 +599,13 @@ func (m *Manager) restoreLocked(ctx context.Context, p *pendingState, reason str
 	m.log.Warn("firewall change rolled back", "apply_id", p.ApplyID, "reason", reason)
 	m.event(EventRollback, "firewall change rolled back ("+reason+")", attrs)
 	return nil
+}
+
+func (m *Manager) rollbackTimeout() time.Duration {
+	if s := m.opts.Config.CommandTimeoutSeconds; s > 0 {
+		return max(time.Duration(s)*time.Second, 30*time.Second)
+	}
+	return 30 * time.Second
 }
 
 // RollbackFromFallback is the "zenitdeck-agent firewall-rollback" command:

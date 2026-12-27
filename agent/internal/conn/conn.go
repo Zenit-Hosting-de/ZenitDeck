@@ -33,6 +33,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/actions"
+	k8sprovactions "github.com/zenit-hosting-de/zenitdeck/agent/internal/actions/k8sprov"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/config"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/conngen"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/identity"
@@ -55,9 +56,17 @@ const (
 	ClockSkewWarning = 30 * time.Second
 	// RenewalRetry is the minimum time between two certificate requests.
 	RenewalRetry = 10 * time.Minute
+	// DefaultMaxConcurrentActions bounds concurrently executing actions.
+	DefaultMaxConcurrentActions = 32
 	// stableSession is how long a session must last before the backoff resets.
 	stableSession = 10 * time.Second
 )
+
+// secretResultChecker may be implemented by action handlers whose results can
+// carry secrets that must never be persisted to the outbox.
+type secretResultChecker interface {
+	ContainsSecret(*agentv1.ActionResult) bool
+}
 
 // errCertRenewed ends a session after a renewed client certificate was
 // stored: the agent reconnects at once (without backoff) so that the panel
@@ -108,6 +117,10 @@ type Options struct {
 	// confirmation).
 	OnWelcome func(ctx context.Context)
 
+	// MaxConcurrentActions bounds the number of actions executing concurrently;
+	// zero or negative uses DefaultMaxConcurrentActions.
+	MaxConcurrentActions int
+
 	// Backoff overrides the reconnect backoff (tests).
 	Backoff *Backoff
 	// WelcomeTimeout overrides DefaultWelcomeTimeout (tests).
@@ -134,9 +147,11 @@ type Client struct {
 	reportedDrops uint64
 
 	// runCtx is the context of Run; accepted actions derive from it so they
-	// survive a reconnect. actions tracks their goroutines.
-	runCtx  context.Context
-	actions sync.WaitGroup
+	// survive a reconnect. actions tracks their goroutines and actionSem bounds
+	// concurrent action execution.
+	runCtx    context.Context
+	actions   sync.WaitGroup
+	actionSem chan struct{}
 	// deliverMu guards cur, the session results and progress are sent to
 	// (nil while disconnected). Senders hold the read lock while queueing,
 	// so once the session end has taken the write lock no message can slip
@@ -170,15 +185,20 @@ func New(opts Options) (*Client, error) {
 	if gens == nil {
 		gens = &conngen.Counter{}
 	}
+	maxActions := opts.MaxConcurrentActions
+	if maxActions <= 0 {
+		maxActions = DefaultMaxConcurrentActions
+	}
 	c := &Client{
-		gens:     gens,
-		opts:     opts,
-		log:      log,
-		clock:    clock,
-		keys:     keys,
-		identity: id,
-		running:  map[string]context.CancelFunc{},
-		runCtx:   context.Background(),
+		gens:      gens,
+		opts:      opts,
+		log:       log,
+		clock:     clock,
+		keys:      keys,
+		identity:  id,
+		running:   map[string]context.CancelFunc{},
+		runCtx:    context.Background(),
+		actionSem: make(chan struct{}, maxActions),
 	}
 	c.verifier = &actions.Verifier{
 		AgentID:    id.AgentID,
@@ -339,24 +359,16 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 		stream: stream,
 		ctx:    ctx,
 		cancel: cancel,
-		out:    make(chan *agentv1.AgentMessage, 64),
+		out:    make(chan outboundMessage, 64),
 		gen:    c.gens.Next(),
 	}
 	interval := s.applyWelcome(welcome)
 
-	c.deliverMu.Lock()
-	c.cur = s
-	c.deliverMu.Unlock()
-	if c.opts.OnWelcome != nil {
-		go c.opts.OnWelcome(ctx)
-	}
-	// Results stored while disconnected go out first, before the writer
-	// starts (the stream is not used concurrently yet).
+	// Results stored while disconnected go out first, before writeLoop starts
+	// and before c.cur / OnWelcome expose the session to concurrent senders
+	// (so s.out cannot fill before writeLoop drains it).
 	if err := s.flushOutbox(); err != nil {
 		cancel(err)
-		c.deliverMu.Lock()
-		c.cur = nil
-		c.deliverMu.Unlock()
 		s.requeueUnsent()
 		return true, err
 	}
@@ -364,6 +376,12 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); s.writeLoop() }()
+	c.deliverMu.Lock()
+	c.cur = s
+	c.deliverMu.Unlock()
+	if c.opts.OnWelcome != nil {
+		go c.opts.OnWelcome(ctx)
+	}
 	go func() { defer wg.Done(); s.heartbeatLoop(interval) }()
 	if c.opts.Metrics != nil {
 		wg.Add(1)
@@ -383,20 +401,29 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 
 // deliver sends a message of an action (progress or result) over the current
 // session. A result that cannot be queued because no session is up is stored
-// in the outbox; progress is dropped.
+// in the outbox (unless it carries a secret); progress is dropped.
 func (c *Client) deliver(m *agentv1.AgentMessage) {
+	c.deliverMsg(m, false)
+}
+
+func (c *Client) deliverMsg(m *agentv1.AgentMessage, sensitive bool) {
 	c.deliverMu.RLock()
 	s := c.cur
-	ok := s != nil && s.send(m)
+	ok := s != nil && s.sendMsg(m, sensitive)
 	c.deliverMu.RUnlock()
 	if !ok {
-		c.storeResult(m.GetActionResult())
+		c.storeResult(m.GetActionResult(), sensitive)
 	}
 }
 
-// storeResult puts an undeliverable result into the outbox.
-func (c *Client) storeResult(res *agentv1.ActionResult) {
+// storeResult puts an undeliverable result into the outbox. Secret-bearing
+// results are never persisted to disk and are dropped with a warning.
+func (c *Client) storeResult(res *agentv1.ActionResult, sensitive bool) {
 	if res == nil {
+		return
+	}
+	if sensitive || k8sprovactions.ContainsSecret(res) {
+		c.log.Warn("dropping secret action result: panel unreachable (never persisted to outbox)", "action_id", res.GetActionId())
 		return
 	}
 	if c.opts.Outbox == nil {
@@ -404,6 +431,10 @@ func (c *Client) storeResult(res *agentv1.ActionResult) {
 		return
 	}
 	if err := c.opts.Outbox.Put(res); err != nil {
+		if errors.Is(err, ErrSecretResult) {
+			c.log.Warn("dropping secret action result: panel unreachable (never persisted to outbox)", "action_id", res.GetActionId())
+			return
+		}
 		c.log.Error("store action result in outbox", "action_id", res.GetActionId(), "err", err)
 		return
 	}
@@ -522,6 +553,11 @@ func signingKeysEqual(a, b []*agentv1.SigningKey) bool {
 	return true
 }
 
+type outboundMessage struct {
+	msg       *agentv1.AgentMessage
+	sensitive bool
+}
+
 // session holds the per-connection state.
 type session struct {
 	client *Client
@@ -531,9 +567,9 @@ type session struct {
 	stream agentv1.AgentGatewayService_ControlClient
 	ctx    context.Context
 	cancel context.CancelCauseFunc
-	out    chan *agentv1.AgentMessage
+	out    chan outboundMessage
 	// failed is the message whose Send failed (written by writeLoop only).
-	failed *agentv1.AgentMessage
+	failed *outboundMessage
 	// gen is the connection generation of this session (package conngen).
 	gen uint64
 }
@@ -566,13 +602,16 @@ func (s *session) flushOutbox() error {
 		c.log.Info("delivered stored action results", "count", len(entries))
 	}
 	if n := ob.TakeDropped(); n > 0 {
-		if !s.send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_Event{Event: &agentv1.Event{
+		droppedMsg := &agentv1.AgentMessage{Msg: &agentv1.AgentMessage_Event{Event: &agentv1.Event{
 			Kind:       "results_dropped",
 			Message:    fmt.Sprintf("%d action results dropped while the panel was unreachable (outbox full)", n),
 			Attributes: map[string]string{"count": fmt.Sprint(n)},
 			Time:       timestamppb.New(c.clock.Now()),
-		}}}) {
+		}}}
+		protosafe.FixUTF8(droppedMsg)
+		if err := s.stream.Send(droppedMsg); err != nil {
 			ob.restoreDropped(n)
+			return fmt.Errorf("send results_dropped event: %w", err)
 		}
 	}
 	return nil
@@ -580,8 +619,12 @@ func (s *session) flushOutbox() error {
 
 // send queues a message for the writer; it gives up when the session ends.
 func (s *session) send(m *agentv1.AgentMessage) bool {
+	return s.sendMsg(m, false)
+}
+
+func (s *session) sendMsg(m *agentv1.AgentMessage, sensitive bool) bool {
 	select {
-	case s.out <- m:
+	case s.out <- outboundMessage{msg: m, sensitive: sensitive}:
 		return true
 	case <-s.ctx.Done():
 		return false
@@ -593,13 +636,14 @@ func (s *session) writeLoop() {
 		select {
 		case <-s.ctx.Done():
 			return
-		case m := <-s.out:
+		case om := <-s.out:
 			// A string field with invalid UTF-8 (local text the agent does
 			// not control) would fail the marshal and tear down the whole
 			// connection; the message is owned by the writer now.
-			protosafe.FixUTF8(m)
-			if err := s.stream.Send(m); err != nil {
-				s.failed = m
+			protosafe.FixUTF8(om.msg)
+			if err := s.stream.Send(om.msg); err != nil {
+				failed := om
+				s.failed = &failed
 				s.cancel(fmt.Errorf("send: %w", err))
 				return
 			}
@@ -668,18 +712,18 @@ func (s *session) flushMetrics() bool {
 // outbox).
 func (s *session) requeueUnsent() {
 	var samples []*agentv1.MetricSample
-	take := func(m *agentv1.AgentMessage) {
-		samples = append(samples, m.GetMetrics().GetSamples()...)
-		s.client.storeResult(m.GetActionResult())
+	take := func(om outboundMessage) {
+		samples = append(samples, om.msg.GetMetrics().GetSamples()...)
+		s.client.storeResult(om.msg.GetActionResult(), om.sensitive)
 	}
 	if s.failed != nil {
-		take(s.failed)
+		take(*s.failed)
 	}
 drain:
 	for {
 		select {
-		case m := <-s.out:
-			take(m)
+		case om := <-s.out:
+			take(om)
 		default:
 			break drain
 		}
@@ -837,9 +881,20 @@ func (s *session) handleAction(sa *agentv1.SignedAction) {
 	e := acc.Envelope
 	log := c.log.With("action_id", e.GetActionId(), "kind", acc.Kind, "requested_by", e.GetRequestedBy(), "audit_id", e.GetAuditId())
 
+	select {
+	case c.actionSem <- struct{}{}:
+	default:
+		log.Warn("action rejected: concurrency limit reached", "max_concurrent", cap(c.actionSem))
+		s.send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionAck{ActionAck: &agentv1.ActionAck{
+			ActionId: e.GetActionId(), Status: agentv1.AckStatus_ACK_STATUS_REJECTED, Reason: "too many concurrent actions",
+		}}})
+		return
+	}
+
 	// The action outlives the connection; its result is delivered over the
-	// session that is up when it finishes, or stored in the outbox. The
-	// context carries the generation of the session the action arrived on.
+	// session that is up when it finishes, or stored in the outbox (unless it
+	// contains a secret). The context carries the generation of the session
+	// the action arrived on.
 	actx, acancel := context.WithCancel(conngen.WithGeneration(c.runCtx, s.gen))
 	c.mu.Lock()
 	c.running[e.GetActionId()] = acancel
@@ -854,6 +909,7 @@ func (s *session) handleAction(sa *agentv1.SignedAction) {
 	go func() {
 		defer c.actions.Done()
 		defer func() {
+			<-c.actionSem
 			acancel()
 			c.mu.Lock()
 			delete(c.running, e.GetActionId())
@@ -866,6 +922,10 @@ func (s *session) handleAction(sa *agentv1.SignedAction) {
 			}}})
 		}
 		res := actions.Execute(actx, acc, progress)
+		sensitive := k8sprovactions.ContainsSecret(res)
+		if checker, ok := acc.Handler.(secretResultChecker); ok && checker.ContainsSecret(res) {
+			sensitive = true
+		}
 		attrs := []any{"status", res.GetStatus().String(), "duration", time.Since(start).Round(time.Millisecond)}
 		if res.GetError() != "" {
 			attrs = append(attrs, "error", res.GetError())
@@ -875,7 +935,7 @@ func (s *session) handleAction(sa *agentv1.SignedAction) {
 		} else {
 			log.Warn("action finished", attrs...)
 		}
-		c.deliver(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionResult{ActionResult: res}})
+		c.deliverMsg(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionResult{ActionResult: res}}, sensitive)
 	}()
 }
 

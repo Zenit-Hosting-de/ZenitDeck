@@ -102,21 +102,30 @@ func (r SourceRCON) Exec(ctx context.Context, port int, password, command string
 	}
 	defer c.Close()
 	br := bufio.NewReader(c)
-	if err := writeRCON(c, 1, rconAuth, password); err != nil {
+	const authID int32 = 1
+	if err := writeRCON(c, authID, rconAuth, password); err != nil {
 		return "", err
 	}
 	// Some servers send an empty RESPONSE_VALUE before the auth response.
+	authed := false
 	for i := 0; i < 2; i++ {
 		id, typ, _, err := readRCON(br)
 		if err != nil {
 			return "", fmt.Errorf("rcon auth: %w", err)
 		}
 		if typ == rconExecCommand { // SERVERDATA_AUTH_RESPONSE
-			if id == -1 {
+			if id == -1 || id != authID {
 				return "", errors.New("rcon: authentication failed")
 			}
+			authed = true
 			break
 		}
+		if typ != rconResponseValue || id == -1 {
+			return "", errors.New("rcon: authentication failed")
+		}
+	}
+	if !authed {
+		return "", errors.New("rcon: authentication failed: missing auth response")
 	}
 	if err := writeRCON(c, 2, rconExecCommand, command); err != nil {
 		return "", err

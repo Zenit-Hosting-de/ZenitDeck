@@ -23,6 +23,9 @@ type LogFollowHandler struct {
 // Kind implements Handler.
 func (LogFollowHandler) Kind() string { return "journal_follow" }
 
+// ReadOnly reports that LogFollowHandler never reads Incoming frames.
+func (LogFollowHandler) ReadOnly() bool { return true }
+
 // Serve implements Handler.
 func (h LogFollowHandler) Serve(ctx context.Context, env *agentv1.ActionEnvelope, s *Stream) (int32, error) {
 	err := h.Journal.Follow(ctx, env.GetJournalFollow(), func(b *agentv1.JournalEntries) error {

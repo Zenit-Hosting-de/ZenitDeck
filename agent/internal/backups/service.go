@@ -50,9 +50,7 @@ func New(cfg Config, o Options) (*Service, error) {
 	if o.Runner == nil {
 		o.Runner = ExecRunner{}
 	}
-	if o.HTTPClient == nil {
-		o.HTTPClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
-	}
+	o.HTTPClient = wrapS3HTTPClient(o.HTTPClient)
 	if o.Hostname == nil {
 		o.Hostname = func() string { h, _ := os.Hostname(); return h }
 	}

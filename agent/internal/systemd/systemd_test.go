@@ -632,3 +632,312 @@ func TestPollFailed(t *testing.T) {
 		})
 	}
 }
+
+func TestBlockedTargets(t *testing.T) {
+	targets := []string{
+		"poweroff.target",
+		"halt.target",
+		"reboot.target",
+		"kexec.target",
+		"rescue.target",
+		"emergency.target",
+		"ctrl-alt-del.target",
+		"shutdown.target",
+		"exit.target",
+		"suspend.target",
+		"hibernate.target",
+		"hybrid-sleep.target",
+		"suspend-then-hibernate.target",
+		"sleep.target",
+	}
+	ops := []agentv1.UnitOperation{
+		agentv1.UnitOperation_UNIT_OPERATION_START,
+		agentv1.UnitOperation_UNIT_OPERATION_STOP,
+		agentv1.UnitOperation_UNIT_OPERATION_RESTART,
+		agentv1.UnitOperation_UNIT_OPERATION_RELOAD,
+		agentv1.UnitOperation_UNIT_OPERATION_ENABLE,
+		agentv1.UnitOperation_UNIT_OPERATION_DISABLE,
+	}
+	for _, target := range targets {
+		if !IsBlockedTarget(target) {
+			t.Errorf("IsBlockedTarget(%q) = false, want true", target)
+		}
+		if !IsBlockedTarget(strings.ToUpper(target)) {
+			t.Errorf("IsBlockedTarget(%q) = false, want true", strings.ToUpper(target))
+		}
+		bare := strings.TrimSuffix(target, ".target")
+		if !IsBlockedTarget(bare) {
+			t.Errorf("IsBlockedTarget(%q) = false, want true", bare)
+		}
+	}
+	for _, safe := range []string{"", "multi-user.target", "network.target", "timers.target", "nginx.service"} {
+		if IsBlockedTarget(safe) {
+			t.Errorf("IsBlockedTarget(%q) = true, want false", safe)
+		}
+	}
+
+	// Blocked targets must be refused on every operation even when
+	// protected_units is explicitly empty.
+	bus := newFake()
+	m := newManager(t, bus, Config{ProtectedUnits: []string{}})
+	for _, target := range append(append([]string(nil), targets...), "PowerOff.target") {
+		for _, op := range ops {
+			if err := m.CheckOperation(target, op); !errors.Is(err, ErrProtected) {
+				t.Errorf("CheckOperation(%q, %v) = %v, want ErrProtected", target, op, err)
+			}
+			if _, err := m.ControlUnit(context.Background(), target, op); !errors.Is(err, ErrProtected) {
+				t.Errorf("ControlUnit(%q, %v) = %v, want ErrProtected", target, op, err)
+			}
+		}
+	}
+	// Uppercase suffix is already rejected by ValidateUnitName.
+	for _, op := range ops {
+		if err := m.CheckOperation("REBOOT.TARGET", op); err == nil {
+			t.Errorf("CheckOperation(REBOOT.TARGET, %v) = nil, want error", op)
+		}
+		if _, err := m.ControlUnit(context.Background(), "REBOOT.TARGET", op); err == nil {
+			t.Errorf("ControlUnit(REBOOT.TARGET, %v) = nil, want error", op)
+		}
+	}
+	if len(bus.calls) != 0 {
+		t.Fatalf("blocked targets triggered bus calls: %v", bus.calls)
+	}
+}
+
+func TestControlUnitBlockedTargetAliases(t *testing.T) {
+	ops := []agentv1.UnitOperation{
+		agentv1.UnitOperation_UNIT_OPERATION_START,
+		agentv1.UnitOperation_UNIT_OPERATION_STOP,
+		agentv1.UnitOperation_UNIT_OPERATION_RESTART,
+		agentv1.UnitOperation_UNIT_OPERATION_RELOAD,
+		agentv1.UnitOperation_UNIT_OPERATION_ENABLE,
+		agentv1.UnitOperation_UNIT_OPERATION_DISABLE,
+	}
+	t.Run("alias Id poweroff.target", func(t *testing.T) {
+		for _, op := range ops {
+			bus := newFake()
+			bus.props["default.target"] = map[string]any{
+				"Id": "poweroff.target", "Names": []string{"default.target", "poweroff.target"},
+				"LoadState": "loaded", "ActiveState": "inactive", "SubState": "dead",
+			}
+			m := newManager(t, bus, Config{ProtectedUnits: []string{}})
+			if _, err := m.ControlUnit(context.Background(), "default.target", op); !errors.Is(err, ErrProtected) {
+				t.Errorf("op %v: err = %v, want ErrProtected", op, err)
+			}
+			if len(bus.calls) != 0 {
+				t.Fatalf("op %v executed despite alias block: %v", op, bus.calls)
+			}
+		}
+	})
+	t.Run("alias in Names reboot.target", func(t *testing.T) {
+		bus := newFake()
+		bus.props["custom.target"] = map[string]any{
+			"Id": "custom.target", "Names": []string{"custom.target", "REBOOT.TARGET"},
+			"LoadState": "loaded", "ActiveState": "inactive", "SubState": "dead",
+		}
+		m := newManager(t, bus, Config{ProtectedUnits: []string{}})
+		if _, err := m.ControlUnit(context.Background(), "custom.target", agentv1.UnitOperation_UNIT_OPERATION_START); !errors.Is(err, ErrProtected) {
+			t.Fatalf("err = %v, want ErrProtected", err)
+		}
+	})
+	t.Run("target resolution failure fails closed", func(t *testing.T) {
+		bus := newFake()
+		bus.propsErr = map[string]error{"custom.target": errors.New("dbus timeout")}
+		m := newManager(t, bus, Config{ProtectedUnits: []string{}})
+		if _, err := m.ControlUnit(context.Background(), "custom.target", agentv1.UnitOperation_UNIT_OPERATION_START); !errors.Is(err, ErrUnresolved) {
+			t.Fatalf("err = %v, want ErrUnresolved", err)
+		}
+	})
+	t.Run("safe target allowed", func(t *testing.T) {
+		bus := newFake()
+		bus.props["multi-user.target"] = map[string]any{
+			"Id": "multi-user.target", "Names": []string{"multi-user.target"},
+			"LoadState": "loaded", "ActiveState": "active", "SubState": "active",
+		}
+		m := newManager(t, bus, Config{ProtectedUnits: []string{}})
+		if _, err := m.ControlUnit(context.Background(), "multi-user.target", agentv1.UnitOperation_UNIT_OPERATION_START); err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if !slices.Contains(bus.calls, "start/replace multi-user.target") {
+			t.Fatalf("calls = %v", bus.calls)
+		}
+	})
+}
+
+func TestBlockedTargetProtectedFlag(t *testing.T) {
+	bus := newFake()
+	bus.units = append(bus.units, dbus.UnitStatus{Name: "reboot.target", LoadState: "loaded", ActiveState: "inactive", SubState: "dead"})
+	bus.props["reboot.target"] = map[string]any{"Id": "reboot.target", "LoadState": "loaded", "ActiveState": "inactive", "SubState": "dead"}
+	m := newManager(t, bus, Config{ProtectedUnits: []string{}})
+	u, err := m.UnitStatus(context.Background(), "reboot.target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !u.GetProtected() {
+		t.Fatal("reboot.target must report Protected=true even with empty ProtectedUnits")
+	}
+	list, err := m.ListUnits(context.Background(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, lu := range list {
+		if lu.GetName() == "reboot.target" {
+			found = true
+			if !lu.GetProtected() {
+				t.Fatal("ListUnits reboot.target must report Protected=true")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("reboot.target missing from ListUnits")
+	}
+}
+
+type deadlineBus struct {
+	*fakeBus
+	deadlines []bool
+	fileErr   error
+	fileHook  func(context.Context) error
+}
+
+func (d *deadlineBus) recordDeadline(ctx context.Context) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, ok := ctx.Deadline()
+	d.deadlines = append(d.deadlines, ok)
+}
+
+func (d *deadlineBus) ListUnitsByPatternsContext(ctx context.Context, s, p []string) ([]dbus.UnitStatus, error) {
+	d.recordDeadline(ctx)
+	return d.fakeBus.ListUnitsByPatternsContext(ctx, s, p)
+}
+
+func (d *deadlineBus) ListUnitFilesByPatternsContext(ctx context.Context, s, p []string) ([]dbus.UnitFile, error) {
+	d.recordDeadline(ctx)
+	if d.fileHook != nil {
+		if err := d.fileHook(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if d.fileErr != nil {
+		return nil, d.fileErr
+	}
+	return d.fakeBus.ListUnitFilesByPatternsContext(ctx, s, p)
+}
+
+func (d *deadlineBus) GetUnitPropertiesContext(ctx context.Context, unit string) (map[string]any, error) {
+	d.recordDeadline(ctx)
+	return d.fakeBus.GetUnitPropertiesContext(ctx, unit)
+}
+
+func (d *deadlineBus) GetUnitTypePropertiesContext(ctx context.Context, unit, typ string) (map[string]any, error) {
+	d.recordDeadline(ctx)
+	return d.fakeBus.GetUnitTypePropertiesContext(ctx, unit, typ)
+}
+
+func (d *deadlineBus) EnableUnitFilesContext(ctx context.Context, files []string, runtime, force bool) (bool, []dbus.EnableUnitFileChange, error) {
+	d.recordDeadline(ctx)
+	return d.fakeBus.EnableUnitFilesContext(ctx, files, runtime, force)
+}
+
+func (d *deadlineBus) DisableUnitFilesContext(ctx context.Context, files []string, runtime bool) ([]dbus.DisableUnitFileChange, error) {
+	d.recordDeadline(ctx)
+	return d.fakeBus.DisableUnitFilesContext(ctx, files, runtime)
+}
+
+func (d *deadlineBus) ReloadContext(ctx context.Context) error {
+	d.recordDeadline(ctx)
+	return d.fakeBus.ReloadContext(ctx)
+}
+
+func TestDBusContextTimeoutsAndDialLifetime(t *testing.T) {
+	// Verify every D-Bus call receives a bounded context even when the caller
+	// passes context.Background(), and that dialing does not tie the cached
+	// connection's context to the first caller's context.
+	var dialCtx context.Context
+	db := &deadlineBus{fakeBus: newFake()}
+	m, err := New(Config{JobTimeoutSeconds: 5}, func(ctx context.Context) (Bus, error) {
+		dialCtx = ctx
+		return db, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	if _, err := m.ListUnits(context.Background(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if dialCtx.Err() != nil {
+		t.Fatal("cached bus dial context must remain active after first call returns")
+	}
+	if _, err := m.UnitStatus(context.Background(), "nginx.service"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ControlUnit(context.Background(), "nginx.service", agentv1.UnitOperation_UNIT_OPERATION_ENABLE); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ControlUnit(context.Background(), "nginx.service", agentv1.UnitOperation_UNIT_OPERATION_DISABLE); err != nil {
+		t.Fatal(err)
+	}
+	if len(db.deadlines) == 0 {
+		t.Fatal("no D-Bus calls recorded")
+	}
+	for i, hasDeadline := range db.deadlines {
+		if !hasDeadline {
+			t.Errorf("D-Bus call %d missing context deadline", i)
+		}
+	}
+
+	// ListUnitFiles errors are ignored unless callCtx ended.
+	db.fileErr = errors.New("not supported")
+	if _, err := m.ListUnits(context.Background(), nil, nil); err != nil {
+		t.Fatalf("non-context ListUnitFiles error must be ignored: %v", err)
+	}
+	db.fileErr = nil
+	db.fileHook = func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	fileTimeoutCtx, fileCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer fileCancel()
+	if _, err := m.ListUnits(fileTimeoutCtx, nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected ListUnitFiles DeadlineExceeded, got %v", err)
+	}
+	db.fileHook = nil
+
+	// Pre-expired context fails cleanly before touching the bus.
+	expiredCtx, expCancel := context.WithTimeout(context.Background(), 0)
+	defer expCancel()
+	if _, err := m.ListUnits(expiredCtx, nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+
+	// Closing manager cancels the cached bus dial context.
+	m.Close()
+	if dialCtx.Err() == nil {
+		t.Fatal("Close must cancel cached bus dial context")
+	}
+
+	// A dial blocked while caller ctx times out aborts promptly.
+	dialCanceled := make(chan struct{})
+	m2, err := New(Config{JobTimeoutSeconds: 5}, func(ctx context.Context) (Bus, error) {
+		<-ctx.Done()
+		close(dialCanceled)
+		return nil, ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tctx, tcancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer tcancel()
+	if _, err := m2.ListUnits(tctx, nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("dial timeout err = %v, want DeadlineExceeded", err)
+	}
+	select {
+	case <-dialCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("dial context was not canceled when caller context timed out")
+	}
+}

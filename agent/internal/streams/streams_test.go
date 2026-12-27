@@ -301,3 +301,69 @@ func TestRegisterPanics(t *testing.T) {
 type badKind struct{ LogFollowHandler }
 
 func (badKind) Kind() string { return "nope" }
+
+type nonDrainingHandler struct {
+	release chan struct{}
+}
+
+func (nonDrainingHandler) Kind() string { return "journal_follow" }
+
+func (h nonDrainingHandler) Serve(context.Context, *agentv1.ActionEnvelope, *Stream) (int32, error) {
+	<-h.release
+	return 0, nil
+}
+
+func TestReadOnlyStreamFloodThenClose(t *testing.T) {
+	ps, cc := startPanel(t)
+	m, _ := NewManager(Config{CloseTimeoutSeconds: 10}, nil)
+	ff := &fakeFollower{batches: 1, canceled: make(chan struct{})}
+	m.Register(agentv1.StreamPurpose_STREAM_PURPOSE_LOG_FOLLOW, LogFollowHandler{Journal: ff})
+
+	if _, err := m.Open(context.Background(), cc, openReq("ro"), verifyAs(followEnv("a1"))); err != nil {
+		t.Fatal(err)
+	}
+	ss := <-ps.opened
+	for i := 0; i < incomingBuffer*3; i++ {
+		ss.send <- &agentv1.StreamFrame{StreamId: "ro", Frame: &agentv1.StreamFrame_Data{Data: &agentv1.StreamData{Data: []byte("x")}}}
+	}
+	ss.send <- &agentv1.StreamFrame{StreamId: "ro", Frame: &agentv1.StreamFrame_Close{Close: &agentv1.StreamClose{}}}
+	select {
+	case <-ff.canceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("read-only stream stalled after incoming flood")
+	}
+	waitFor(t, func() bool { return m.Active() == 0 })
+}
+
+func TestHandlerExitWithFullIncomingBufferDoesNotStall(t *testing.T) {
+	ps, cc := startPanel(t)
+	m, _ := NewManager(Config{CloseTimeoutSeconds: 10}, nil)
+	rel := make(chan struct{})
+	m.Register(agentv1.StreamPurpose_STREAM_PURPOSE_LOG_FOLLOW, nonDrainingHandler{release: rel})
+
+	if _, err := m.Open(context.Background(), cc, openReq("nd"), verifyAs(followEnv("a2"))); err != nil {
+		t.Fatal(err)
+	}
+	ss := <-ps.opened
+	// Fill s.in completely so the recv goroutine blocks on s.in <- f.
+	for i := 0; i < incomingBuffer+16; i++ {
+		ss.send <- &agentv1.StreamFrame{StreamId: "nd", Frame: &agentv1.StreamFrame_Data{Data: &agentv1.StreamData{Data: []byte("x")}}}
+	}
+	// Let the frames queue into the recv goroutine before the handler exits.
+	time.Sleep(100 * time.Millisecond)
+	start := time.Now()
+	close(rel)
+	select {
+	case <-ss.closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("agent did not close send side promptly")
+	}
+	waitFor(t, func() bool { return m.Active() == 0 })
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("close stalled for %s", d)
+	}
+	frames := ss.got()
+	if len(frames) == 0 || frames[len(frames)-1].GetClose() == nil {
+		t.Fatalf("missing StreamClose frame: %v", frames)
+	}
+}

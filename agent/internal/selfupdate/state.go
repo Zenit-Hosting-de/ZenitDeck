@@ -64,7 +64,7 @@ func ReadState(dir string) (State, error) {
 	if err := json.Unmarshal(b, &st); err != nil {
 		return st, fmt.Errorf("%s: %w", StateFile, err)
 	}
-	if !ValidID(st.ID) || !filepath.IsAbs(st.Binary) || !filepath.IsAbs(st.Backup) {
+	if !ValidID(st.ID) || !filepath.IsAbs(st.Binary) || !filepath.IsAbs(st.Backup) || !validUnit(st.Unit) {
 		return st, fmt.Errorf("%s: invalid content", StateFile)
 	}
 	return st, nil

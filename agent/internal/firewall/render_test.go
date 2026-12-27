@@ -367,6 +367,34 @@ func TestUnifiedDiff(t *testing.T) {
 	}
 }
 
+func TestUnifiedDiffLargeCap(t *testing.T) {
+	makeLines := func(prefix string, n int) string {
+		var b strings.Builder
+		for i := 0; i < n; i++ {
+			b.WriteString(prefix)
+			b.WriteByte('\n')
+		}
+		return b.String()
+	}
+	// 4000x4000 exceeds maxDiffCells and must use fallbackDiff without allocating ~128 MiB.
+	d := unifiedDiff("a", "b", makeLines("old", 4000), makeLines("new", 4000))
+	if !strings.Contains(d, "@@ -1,4000 +1,4000 @@") || strings.Contains(d, "truncated") {
+		t.Fatalf("unexpected 4000x4000 diff header: %.200s", d)
+	}
+	// >maxDiffLines must truncate each side cleanly.
+	d2 := unifiedDiff("a", "b", makeLines("old", maxDiffLines+500), makeLines("new", maxDiffLines+250))
+	if !strings.Contains(d2, "-... (500 lines truncated)") || !strings.Contains(d2, "+... (250 lines truncated)") {
+		t.Fatalf("missing truncation markers in diff (len=%d)", len(d2))
+	}
+	// Input within maxDiffCells (401*401 = 160,801 <= 250,000) still uses exact LCS.
+	a := makeLines("same", 400) + "only-a\n"
+	b := makeLines("same", 400) + "only-b\n"
+	d3 := unifiedDiff("a", "b", a, b)
+	if !strings.Contains(d3, "-only-a\n+only-b\n") || strings.Contains(d3, "truncated") || strings.Contains(d3, "-same\n") {
+		t.Fatalf("LCS diff within cap failed: %.300s", d3)
+	}
+}
+
 // The fixture is the output of "firewall-offline-cmd --list-rich-rules"
 // (firewalld 2.3.2) after adding the rules of golden/firewalld_basic.txt.
 func TestParseFirewalldRealOutput(t *testing.T) {

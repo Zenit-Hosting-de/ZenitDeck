@@ -188,9 +188,45 @@ func TestAPTUpgrade(t *testing.T) {
 }
 
 func TestAPTUpgradeRejectsInvalidNames(t *testing.T) {
-	a := &APT{Sys: testSystem(t, newFakeRunner(), "apt", "apt-get"), Cfg: DefaultConfig()}
-	if _, err := a.Upgrade(context.Background(), ModeNames, []string{"-o=APT::x"}, false, nil); !errors.Is(err, ErrInvalidName) {
-		t.Errorf("err = %v", err)
+	bad := []string{
+		"-o=APT::x",
+		"-flag",
+		"openssh-server-",
+		"pkg+",
+		"pkg=1.0",
+		"pkg/stable",
+		"openssh-server-:amd64",
+		"libc6:amd64-",
+		"NetworkManager",
+		"perl-Net_SSLeay",
+		"qt6-base@1",
+		"pkg\n",
+	}
+	for _, name := range bad {
+		r := newFakeRunner()
+		a := &APT{Sys: testSystem(t, r, "apt", "apt-get"), Cfg: DefaultConfig()}
+		if _, err := a.Upgrade(context.Background(), ModeNames, []string{name}, false, nil); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("Upgrade(%q) err = %v, want ErrInvalidName", name, err)
+		}
+		if len(r.calls) != 0 {
+			t.Errorf("Upgrade(%q) ran commands despite invalid name: %v", name, r.keys())
+		}
+	}
+
+	// Hostile metadata in apt list must also be rejected before install --only-upgrade.
+	r := newFakeRunner().
+		on(aptListKey, out("Listing...\nopenssh-server-/oldstable-security 1:9.2p1-2 amd64 [upgradable from: 1:9.2p1-1]\n", 0)).
+		on(aptSimKey, out("", 0))
+	cfg := DefaultConfig()
+	cfg.APT.UseUnattendedUpgrade = false
+	a := &APT{Sys: testSystem(t, r, "apt", "apt-get"), Cfg: cfg}
+	if _, err := a.Upgrade(context.Background(), ModeSecurity, nil, false, nil); !errors.Is(err, ErrInvalidName) {
+		t.Fatalf("ModeSecurity hostile name err = %v, want ErrInvalidName", err)
+	}
+	for _, c := range r.calls {
+		if strings.Contains(c.Key, "install") {
+			t.Fatalf("apt-get install ran despite invalid security target: %v", r.keys())
+		}
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/sys/unix"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -188,6 +189,37 @@ func TestKeyFileSymlinkAndLinkRefusal(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, true},
+		{"home is symlink", func(t *testing.T, root string) {
+			if err := os.RemoveAll(filepath.Join(root, "home/alice")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(root, "etc"), filepath.Join(root, "home/alice")); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"home is dangling symlink", func(t *testing.T, root string) {
+			if err := os.RemoveAll(filepath.Join(root, "home/alice")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(root, "nowhere"), filepath.Join(root, "home/alice")); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"home parent is symlink", func(t *testing.T, root string) {
+			alt := filepath.Join(root, "alt")
+			if err := os.MkdirAll(filepath.Join(alt, "alice"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(filepath.Join(alt, "alice"), int(testUID()), int(testGID())); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(filepath.Join(root, "home")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(alt, filepath.Join(root, "home")); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
 		{"home missing", func(t *testing.T, root string) {
 			if err := os.RemoveAll(filepath.Join(root, "home/alice")); err != nil {
 				t.Fatal(err)
@@ -290,4 +322,267 @@ func TestRestoreconOnSELinux(t *testing.T) {
 	if got := fr.commands(); len(got) != 1 || got[0] != "/usr/sbin/restorecon /home/alice/.ssh /home/alice/.ssh/authorized_keys" {
 		t.Fatalf("commands = %q", got)
 	}
+}
+
+func TestOpenDirRejectsSymlinksAndUncleanPaths(t *testing.T) {
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real")
+	if err := os.MkdirAll(filepath.Join(realDir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(base, "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		path    string
+		symlink bool
+	}{
+		{"leaf symlink", linkDir, true},
+		{"intermediate symlink", filepath.Join(linkDir, "sub"), true},
+		{"relative path", "home/alice", false},
+		{"unclean dotdot", base + "/real/../real", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fd, err := openDir(tc.path)
+			if err == nil {
+				_ = unix.Close(fd)
+				t.Fatalf("openDir(%q) succeeded", tc.path)
+			}
+			if tc.symlink && !errors.Is(err, ErrSymlink) {
+				t.Fatalf("openDir(%q) err = %v, want ErrSymlink", tc.path, err)
+			}
+		})
+	}
+	// Legitimate non-symlink path succeeds.
+	fd, err := openDir(filepath.Join(realDir, "sub"))
+	if err != nil {
+		t.Fatalf("openDir real path: %v", err)
+	}
+	_ = unix.Close(fd)
+}
+
+func TestCheckOwnerRejectsRootForNonRoot(t *testing.T) {
+	if err := checkOwner(&unix.Stat_t{Uid: 0}, 1000, "test"); err == nil {
+		t.Fatal("root owner accepted for non-root target uid")
+	}
+	if err := checkOwner(&unix.Stat_t{Uid: 1001}, 1000, "test"); err == nil {
+		t.Fatal("mismatched owner accepted")
+	}
+	if err := checkOwner(&unix.Stat_t{Uid: 0}, 0, "test"); err != nil {
+		t.Fatalf("root owner rejected for root target uid: %v", err)
+	}
+	if err := checkOwner(&unix.Stat_t{Uid: 1000}, 1000, "test"); err != nil {
+		t.Fatalf("matching owner rejected: %v", err)
+	}
+}
+
+func TestRootOwnedSSHRejectedForNonRoot(t *testing.T) {
+	ctx := context.Background()
+	k := ed25519Key(t)
+
+	t.Run("real root-owned home directory", func(t *testing.T) {
+		if loc, err := openKeyLocation("/", "/etc", ".ssh", "authorized_keys", 1000, 1000); err == nil {
+			loc.close()
+			t.Fatal("root-owned /etc accepted as home for non-root uid")
+		}
+	})
+
+	stubRootInode := func(t *testing.T, path string) {
+		t.Helper()
+		var target unix.Stat_t
+		if err := unix.Lstat(path, &target); err != nil {
+			t.Fatal(err)
+		}
+		orig := fstatFD
+		fstatFD = func(fd int, st *unix.Stat_t) error {
+			if err := orig(fd, st); err != nil {
+				return err
+			}
+			if sameFile(*st, target) {
+				st.Uid = 0
+			}
+			return nil
+		}
+		t.Cleanup(func() { fstatFD = orig })
+	}
+
+	for _, tc := range []struct {
+		name      string
+		targetRel string
+		setupFile bool
+	}{
+		{"root-owned home", "home/alice", false},
+		{"root-owned ssh dir", "home/alice/.ssh", true},
+		{"root-owned key file", "home/alice/.ssh/authorized_keys", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newTestRoot(t)
+			file := filepath.Join(root, "home/alice/.ssh/authorized_keys")
+			secret := keyLine(ed25519Key(t), "root-secret") + "\n"
+			if tc.setupFile {
+				writeFile(t, file, secret, 0o600)
+			}
+			stubRootInode(t, filepath.Join(root, tc.targetRel))
+			m, _ := newTestManager(t, root, nil)
+			if _, err := m.DoSSHKeyAction(ctx, listKeys("alice")); err == nil {
+				t.Fatal("list accepted root-owned target for non-root user")
+			}
+			if _, err := m.DoSSHKeyAction(ctx, setKeys("alice", protoKey(k, "attacker"))); err == nil {
+				t.Fatal("set accepted root-owned target for non-root user")
+			}
+			if tc.setupFile {
+				got, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != secret {
+					t.Fatalf("key file modified: got %q", got)
+				}
+			} else if _, err := os.Stat(filepath.Join(root, "home/alice/.ssh")); err == nil {
+				t.Fatal(".ssh created in root-owned home")
+			}
+		})
+	}
+}
+
+func TestEnsureSSHDirRejectsUnexpectedOwner(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("test simulates uid 0 mismatch as non-root")
+	}
+	root := newTestRoot(t)
+	loc, err := openKeyLocation(root, "/home/alice", ".ssh", "authorized_keys", testUID(), testGID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer loc.close()
+	orig := fstatFD
+	fstatFD = func(fd int, st *unix.Stat_t) error {
+		if err := orig(fd, st); err != nil {
+			return err
+		}
+		if st.Mode&unix.S_IFMT == unix.S_IFDIR {
+			st.Uid = 0
+		}
+		return nil
+	}
+	t.Cleanup(func() { fstatFD = orig })
+	if err := loc.ensureSSHDir(); err == nil {
+		t.Fatal("ensureSSHDir accepted mismatched owner")
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "home/alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("unexpected files left behind: %v", entries)
+	}
+}
+
+type runnerFunc func(context.Context, Command) (Result, error)
+
+func (f runnerFunc) Run(ctx context.Context, c Command) (Result, error) { return f(ctx, c) }
+
+func TestRelabelTOCTOURefusals(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T) (string, *Manager, *fakeRunner, *keyLocation, unix.Stat_t) {
+		t.Helper()
+		root := newTestRoot(t)
+		writeFile(t, filepath.Join(root, "sys/fs/selinux/enforce"), "1", 0o644)
+		m, fr := newTestManager(t, root, func(c *Config) {
+			c.Distro = DistroRHEL
+			c.Commands = map[string]string{CmdRestorecon: "/usr/sbin/restorecon"}
+		})
+		loc, err := openKeyLocation(root, "/home/alice", ".ssh", "authorized_keys", testUID(), testGID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(loc.close)
+		if err := loc.ensureSSHDir(); err != nil {
+			t.Fatal(err)
+		}
+		keyStat, err := loc.write([]byte("ssh-ed25519 AAAA test\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return root, m, fr, loc, keyStat
+	}
+
+	tests := []struct {
+		name      string
+		mutate    func(t *testing.T, root string)
+		wantErrIs error
+	}{
+		{"ssh dir swapped with symlink", func(t *testing.T, root string) {
+			dir := filepath.Join(root, "home/alice/.ssh")
+			if err := os.Rename(dir, dir+".orig"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(dir+".orig", dir); err != nil {
+				t.Fatal(err)
+			}
+		}, ErrSymlink},
+		{"home swapped with symlink", func(t *testing.T, root string) {
+			home := filepath.Join(root, "home/alice")
+			if err := os.Rename(home, home+".orig"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(home+".orig", home); err != nil {
+				t.Fatal(err)
+			}
+		}, ErrSymlink},
+		{"key file swapped with symlink", func(t *testing.T, root string) {
+			file := filepath.Join(root, "home/alice/.ssh/authorized_keys")
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(root, "etc/shadow"), file); err != nil {
+				t.Fatal(err)
+			}
+		}, ErrSymlink},
+		{"key file replaced with different inode", func(t *testing.T, root string) {
+			file := filepath.Join(root, "home/alice/.ssh/authorized_keys")
+			if err := os.Rename(file, file+".old"); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, file, "replaced\n", 0o600)
+		}, nil},
+		{"key file gained hard link", func(t *testing.T, root string) {
+			file := filepath.Join(root, "home/alice/.ssh/authorized_keys")
+			if err := os.Link(file, file+".hard"); err != nil {
+				t.Fatal(err)
+			}
+		}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root, m, fr, loc, keyStat := setup(t)
+			tt.mutate(t, root)
+			err := m.relabel(ctx, "/home/alice", loc, keyStat)
+			if err == nil {
+				t.Fatal("relabel succeeded after mutation")
+			}
+			if tt.wantErrIs != nil && !errors.Is(err, tt.wantErrIs) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErrIs)
+			}
+			if got := fr.commands(); len(got) != 0 {
+				t.Fatalf("restorecon ran despite TOCTOU mutation: %q", got)
+			}
+		})
+	}
+
+	t.Run("swapped during restorecon", func(t *testing.T) {
+		root, m, _, loc, keyStat := setup(t)
+		m.runner = runnerFunc(func(context.Context, Command) (Result, error) {
+			file := filepath.Join(root, "home/alice/.ssh/authorized_keys")
+			_ = os.Rename(file, file+".old")
+			_ = os.WriteFile(file, []byte("swapped\n"), 0o600)
+			return Result{}, nil
+		})
+		err := m.relabel(ctx, "/home/alice", loc, keyStat)
+		if err == nil || !strings.Contains(err.Error(), "path changed during relabel") {
+			t.Fatalf("err = %v, want path changed during relabel", err)
+		}
+	})
 }

@@ -551,3 +551,104 @@ func TestConfigValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestSecretEnvUsesEnvironmentFile(t *testing.T) {
+	dir := t.TempDir()
+	tplDir := filepath.Join(dir, "templates")
+	if err := os.MkdirAll(tplDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tpl := `{
+  "id": "custom-secret",
+  "name": "Custom Secret",
+  "revision": 1,
+  "installer": "steamcmd",
+  "steam": {"app_id": 1234},
+  "default_version": "public",
+  "settings": [
+    {"key": "api_cred", "label": "API cred", "type": "secret", "min_length": 6, "max_length": 64},
+    {"key": "plain_val", "label": "Plain", "type": "string", "default": "tok123", "min_length": 1, "max_length": 64}
+  ],
+  "ports": [],
+  "console": {"type": "none"},
+  "start": {
+    "command": "{{install_dir}}/run",
+    "args": [],
+    "env": {
+      "MY_CUSTOM_ENV": "prefix-{{api_cred}}",
+      "API_TOKEN": "{{plain_val}}",
+      "PUBLIC_FLAG": "yes"
+    },
+    "stop_signal": "SIGTERM",
+    "stop_timeout_seconds": 30
+  },
+  "config_files": []
+}`
+	if err := os.WriteFile(filepath.Join(tplDir, "custom-secret.json"), []byte(tpl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{
+		Root: filepath.Join(dir, "srv"), StateDir: filepath.Join(dir, "state"), UnitDir: filepath.Join(dir, "units"),
+		ConsoleDir: filepath.Join(dir, "run"), TemplateDir: tplDir, SteamCMDPath: "/usr/games/steamcmd", MaxInstances: 3,
+	}
+	if err := os.MkdirAll(cfg.UnitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sys := newFakeSystem(t)
+	svc, err := New(cfg, Options{Runner: sys, Users: sys.lookup, AllowRootUser: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := svc.Install(ctx, &agentv1.GameserverInstall{
+		InstanceId: "sec", TemplateId: "custom-secret",
+		Settings: map[string]string{"api_cred": "s3cr3tval"},
+	}, noProgress); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+
+	unitPath := filepath.Join(cfg.UnitDir, "zd-gs-sec.service")
+	envPath := filepath.Join(cfg.StateDir, "sec.env")
+	unit, err := os.ReadFile(unitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(unit), "s3cr3tval") || strings.Contains(string(unit), "tok123") {
+		t.Fatalf("secret leaked into unit file:\n%s", unit)
+	}
+	if !strings.Contains(string(unit), `Environment="PUBLIC_FLAG=yes"`) {
+		t.Fatalf("public env missing from unit:\n%s", unit)
+	}
+	if !strings.Contains(string(unit), "EnvironmentFile="+envPath+"\n") {
+		t.Fatalf("EnvironmentFile directive missing from unit:\n%s", unit)
+	}
+	dirInfo, err := os.Stat(cfg.StateDir)
+	if err != nil || dirInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("state dir mode = %v, %v; want 0700", dirInfo, err)
+	}
+	envInfo, err := os.Stat(envPath)
+	if err != nil || envInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("env file mode = %v, %v; want 0600", envInfo, err)
+	}
+	envData, _ := os.ReadFile(envPath)
+	if !strings.Contains(string(envData), `MY_CUSTOM_ENV="prefix-s3cr3tval"`) || !strings.Contains(string(envData), `API_TOKEN="tok123"`) || strings.Contains(string(envData), "PUBLIC_FLAG") {
+		t.Fatalf("unexpected env file:\n%s", envData)
+	}
+
+	// Configure updates secret env file.
+	if _, err := svc.Configure(ctx, &agentv1.GameserverConfigure{InstanceId: "sec", Set: map[string]string{"api_cred": "rot4t3d"}}); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	envData, _ = os.ReadFile(envPath)
+	if !strings.Contains(string(envData), `MY_CUSTOM_ENV="prefix-rot4t3d"`) {
+		t.Fatalf("env file not updated:\n%s", envData)
+	}
+
+	// Uninstall cleans up env file even when RemoveData is false.
+	if _, err := svc.Uninstall(ctx, &agentv1.GameserverUninstall{InstanceId: "sec", RemoveData: false}, noProgress); err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
+	if _, err := os.Lstat(envPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("env file still exists after uninstall: %v", err)
+	}
+}

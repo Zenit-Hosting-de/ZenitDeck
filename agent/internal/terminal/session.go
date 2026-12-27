@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -75,6 +77,24 @@ func workDir(home string) string {
 	return "/"
 }
 
+// preparePTYSlave assigns PTY slave ownership and safe permissions when root
+// spawns a non-root shell, before cmd.Start executes the child.
+func preparePTYSlave(tty *os.File, euid int, uid, gid uint32, chown func(*os.File, int, int) error, chmod func(*os.File, os.FileMode) error) error {
+	if euid != 0 || uid == 0 {
+		return nil
+	}
+	if uint64(uid) > math.MaxInt || uint64(gid) > math.MaxInt {
+		return errors.New("pty ownership uid/gid out of range")
+	}
+	if err := chown(tty, int(uid), int(gid)); err != nil {
+		return fmt.Errorf("chown pty slave: %w", err)
+	}
+	if err := chmod(tty, 0o600); err != nil {
+		return fmt.Errorf("chmod pty slave: %w", err)
+	}
+	return nil
+}
+
 // session is one running shell.
 type session struct {
 	cfg  Config
@@ -84,9 +104,16 @@ type session struct {
 	cmd  *exec.Cmd
 	ptmx *os.File
 
-	waitDone chan struct{}
-	state    *os.ProcessState
-	killOnce sync.Once
+	procMu sync.Mutex
+	reaped bool // true once cmd.Wait starts; PID may be reused afterwards
+	killFn func(int, syscall.Signal) error
+
+	shellExited chan struct{} // closed once child exits (still unreaped zombie)
+	allowReap   chan struct{} // closed once session is done signaling p.Pid
+	reapOnce    sync.Once
+	waitDone    chan struct{} // closed after cmd.Wait completes and state is set
+	state       *os.ProcessState
+	killOnce    sync.Once
 }
 
 // start launches the login shell of acc in a new PTY.
@@ -100,19 +127,61 @@ func start(cfg Config, log *slog.Logger, acc Account, t *agentv1.TerminalOpen, c
 	cmd.Args = []string{"-" + filepath.Base(acc.Shell)}
 	cmd.Env = buildEnv(cfg, acc, t)
 	cmd.Dir = workDir(acc.Home)
-	attrs := &syscall.SysProcAttr{Setsid: true, Setctty: true, Credential: cred}
 	cols, rows := dims(t)
-	ptmx, err := pty.StartWithAttrs(cmd, &pty.Winsize{Cols: cols, Rows: rows}, attrs)
+	ptmx, tty, err := pty.Open()
 	if err != nil {
+		return nil, fmt.Errorf("open pty: %w", err)
+	}
+	defer func() { _ = tty.Close() }()
+	if err := preparePTYSlave(tty, os.Geteuid(), acc.UID, acc.GID, (*os.File).Chown, (*os.File).Chmod); err != nil {
+		_ = ptmx.Close()
+		return nil, err
+	}
+	if err := pty.Setsize(ptmx, &pty.Winsize{Cols: cols, Rows: rows}); err != nil {
+		_ = ptmx.Close()
+		return nil, fmt.Errorf("set pty size: %w", err)
+	}
+	cmd.Stdin = tty
+	cmd.Stdout = tty
+	cmd.Stderr = tty
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Credential: cred}
+	if err := cmd.Start(); err != nil {
+		_ = ptmx.Close()
 		return nil, fmt.Errorf("start shell: %w", err)
 	}
-	s := &session{cfg: cfg, log: log, conn: conn, cmd: cmd, ptmx: ptmx, waitDone: make(chan struct{})}
+	s := &session{
+		cfg: cfg, log: log, conn: conn, cmd: cmd, ptmx: ptmx,
+		shellExited: make(chan struct{}), allowReap: make(chan struct{}), waitDone: make(chan struct{}),
+	}
+	pid := cmd.Process.Pid
 	go func() {
 		defer close(s.waitDone)
+		waitUnreaped(pid)
+		close(s.shellExited)
+		<-s.allowReap
+		s.procMu.Lock()
+		s.reaped = true
+		s.procMu.Unlock()
 		_ = cmd.Wait()
 		s.state = cmd.ProcessState
 	}()
 	return s, nil
+}
+
+// waitUnreaped blocks until pid exits while keeping it as an unreaped zombie
+// so the kernel cannot reuse its PID or session ID until cmd.Wait runs.
+func waitUnreaped(pid int) {
+	var info unix.Siginfo
+	for {
+		err := unix.Waitid(unix.P_PID, pid, &info, unix.WEXITED|unix.WNOWAIT, nil)
+		if !errors.Is(err, unix.EINTR) {
+			return
+		}
+	}
+}
+
+func (s *session) reap() {
+	s.reapOnce.Do(func() { close(s.allowReap) })
 }
 
 // exitCode converts the shell's process state (valid after waitDone).
@@ -137,9 +206,18 @@ func (s *session) signalGroup(sig syscall.Signal) {
 	if p == nil {
 		return
 	}
-	_ = syscall.Kill(-p.Pid, sig)
+	s.procMu.Lock()
+	defer s.procMu.Unlock()
+	if s.reaped {
+		return
+	}
+	kill := s.killFn
+	if kill == nil {
+		kill = syscall.Kill
+	}
+	_ = kill(-p.Pid, sig)
 	for _, pid := range sessionMembers(s.cfg.ProcDir, p.Pid) {
-		_ = syscall.Kill(pid, sig)
+		_ = kill(pid, sig)
 	}
 }
 
@@ -182,17 +260,25 @@ func statSession(stat string) (int, bool) {
 	return sid, err == nil
 }
 
-// terminate ends the process group: SIGHUP, then SIGKILL after the grace
-// period, and closes the PTY. Idempotent.
+// terminate ends the process group before reaping: SIGHUP, then SIGKILL after
+// the grace period if still running, closes the PTY, and reaps the child.
+// Idempotent.
 func (s *session) terminate() {
 	s.killOnce.Do(func() {
-		s.signalGroup(syscall.SIGHUP)
 		select {
-		case <-s.waitDone:
-		case <-time.After(s.cfg.KillGrace()):
+		case <-s.shellExited:
+		default:
+			s.signalGroup(syscall.SIGHUP)
+			timer := time.NewTimer(s.cfg.KillGrace())
+			select {
+			case <-s.shellExited:
+				timer.Stop()
+			case <-timer.C:
+				s.signalGroup(syscall.SIGKILL)
+			}
 		}
-		s.signalGroup(syscall.SIGKILL)
 		_ = s.ptmx.Close()
+		s.reap()
 		<-s.waitDone
 	})
 }
@@ -303,7 +389,7 @@ func (s *session) run(ctx context.Context) (int32, error) {
 		return nil
 	}
 
-	waitDone := s.waitDone
+	shellExited := s.shellExited
 	var drainDeadline <-chan time.Time
 	for {
 		select {
@@ -330,11 +416,12 @@ func (s *session) run(ctx context.Context) (int32, error) {
 			if err := sendAll(); err != nil {
 				return 0, err
 			}
-		case <-waitDone:
-			// The shell exited. Remaining output is read until the PTY
-			// reports EIO; background processes still holding the terminal
-			// get SIGHUP and the PTY is closed after the grace period.
-			waitDone = nil
+		case <-shellExited:
+			// The shell exited (still unreaped zombie, so its PID/SID cannot
+			// be reused yet). Remaining output is read until the PTY reports
+			// EIO; background processes still holding the terminal get SIGHUP
+			// and the PTY is closed after the grace period.
+			shellExited = nil
 			s.signalGroup(syscall.SIGHUP)
 			drainDeadline = time.After(s.cfg.KillGrace())
 		case <-drainDeadline:

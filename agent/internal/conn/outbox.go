@@ -13,6 +13,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	k8sprovactions "github.com/zenit-hosting-de/zenitdeck/agent/internal/actions/k8sprov"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/fsutil"
 	"github.com/zenit-hosting-de/zenitdeck/agent/internal/protosafe"
 
@@ -29,6 +30,10 @@ const quarantineDir = "quarantine"
 // ErrResultTooLarge is returned by Put for a result larger than the whole
 // outbox.
 var ErrResultTooLarge = errors.New("action result larger than the outbox")
+
+// ErrSecretResult is returned by Put when a result contains a secret and must
+// not be persisted in plain text.
+var ErrSecretResult = errors.New("action result contains a secret and cannot be persisted")
 
 // Outbox persists action results that could not be delivered because the
 // control stream was down (ARCHITECTURE.md 3.6). Each result is one file
@@ -131,9 +136,13 @@ func fileName(seq uint64, actionID string) string {
 	return fmt.Sprintf("%020d-%s.pb", seq, b.String())
 }
 
-// Put stores a result. If the outbox then exceeds its limits, the oldest
-// results are removed and counted as dropped.
+// Put stores a result. Secret-bearing results are refused with ErrSecretResult.
+// If the outbox then exceeds its limits, the oldest results are removed and
+// counted as dropped.
 func (o *Outbox) Put(res *agentv1.ActionResult) error {
+	if k8sprovactions.ContainsSecret(res) {
+		return ErrSecretResult
+	}
 	protosafe.FixUTF8(res)
 	data, err := proto.Marshal(res)
 	if err != nil {

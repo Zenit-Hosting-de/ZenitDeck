@@ -74,6 +74,77 @@ func TestSourceRCON(t *testing.T) {
 	}
 }
 
+func TestSourceRCONAuthNoFallthrough(t *testing.T) {
+	type pkt struct {
+		id, typ int32
+		body    string
+	}
+	tests := []struct {
+		name    string
+		replies []pkt
+		wantErr bool
+	}{
+		{"two response values without auth", []pkt{{1, rconResponseValue, ""}, {1, rconResponseValue, ""}}, true},
+		{"auth fail id on response value", []pkt{{-1, rconResponseValue, ""}}, true},
+		{"auth response wrong id", []pkt{{99, rconExecCommand, ""}}, true},
+		{"empty response then auth fail", []pkt{{1, rconResponseValue, ""}, {-1, rconExecCommand, ""}}, true},
+		{"unexpected auth packet type", []pkt{{1, 9, ""}}, true},
+		{"empty response then auth ok", []pkt{{1, rconResponseValue, ""}, {1, rconExecCommand, ""}}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			cmdReceived := make(chan bool, 1)
+			go func() {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				br := bufio.NewReader(c)
+				if _, typ, _, err := readRCON(br); err != nil || typ != rconAuth {
+					return
+				}
+				for _, p := range tt.replies {
+					if err := writeRCON(c, p.id, p.typ, p.body); err != nil {
+						return
+					}
+				}
+				_ = c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+				id, typ, body, err := readRCON(br)
+				if err == nil && typ == rconExecCommand {
+					cmdReceived <- true
+					_ = writeRCON(c, id, rconResponseValue, "echo: "+body)
+					return
+				}
+				cmdReceived <- false
+			}()
+			r := SourceRCON{Timeout: 2 * time.Second}
+			got, err := r.Exec(context.Background(), ln.Addr().(*net.TCPAddr).Port, "pw", "whoami")
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Exec = %q, %v; wantErr=%v", got, err, tt.wantErr)
+			}
+			if !tt.wantErr && got != "echo: whoami" {
+				t.Fatalf("got %q", got)
+			}
+			if tt.wantErr {
+				select {
+				case ran := <-cmdReceived:
+					if ran {
+						t.Fatal("command sent to server despite auth failure")
+					}
+				case <-time.After(time.Second):
+					t.Fatal("timed out waiting for server")
+				}
+			}
+		})
+	}
+}
+
 func TestReadRCONRejectsBadSize(t *testing.T) {
 	var b []byte
 	b = binary.LittleEndian.AppendUint32(b, 1<<30)

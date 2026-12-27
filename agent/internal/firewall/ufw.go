@@ -19,13 +19,15 @@ var (
 
 // UFW manages the ufw rules tagged with the comment "zenitdeck:<id>".
 //
-// Apply deletes all tagged rules (by rule specification, reconstructed from
-// the "### tuple ###" lines of /etc/ufw/user*.rules), sets the default
-// policies and inserts the managed rules at the top with "ufw prepend" (in
-// reverse order, so they keep their order and come before foreign rules).
-// "ufw reset" is never used. The snapshot holds copies of
-// /etc/ufw/user.rules, /etc/ufw/user6.rules and /etc/default/ufw; restore
-// writes them back and runs "ufw reload".
+// Apply inserts the new managed rules at the top with "ufw prepend" (in
+// reverse order, so they keep their order and come before old and foreign
+// rules), sets the default policies, and only then deletes obsolete tagged
+// rules (by rule specification, reconstructed from the "### tuple ###" lines of
+// /etc/ufw/user*.rules) that are not present in the new ruleset. That avoids
+// a blackout window where incoming traffic has no allow rules. "ufw reset" is
+// never used. The snapshot holds copies of /etc/ufw/user.rules,
+// /etc/ufw/user6.rules and /etc/default/ufw; restore writes them back and runs
+// "ufw reload".
 //
 // ufw cannot express ICMP rules; an inactive ufw stores but does not
 // enforce rules (FirewallState.active = false).
@@ -64,10 +66,10 @@ func (u *UFW) Render(rs *agentv1.FirewallRuleset) (*Plan, error) {
 		return nil, err
 	}
 	var b strings.Builder
-	b.WriteString("# delete all rules with comment zenitdeck:*\n")
 	for _, c := range cmds {
 		b.WriteString("ufw " + shellQuote(c) + "\n")
 	}
+	b.WriteString("# delete obsolete rules with comment zenitdeck:*\n")
 	return &Plan{Text: b.String(), Commands: cmds}, nil
 }
 
@@ -89,8 +91,17 @@ func ufwAction(v agentv1.FirewallVerdict) string {
 }
 
 // ufwCommands returns the ufw argument arrays that create the ruleset
-// (after the tagged rules were deleted).
+// (new rules prepended before default policies, then obsolete tagged rules
+// are deleted by Apply).
 func ufwCommands(rs *agentv1.FirewallRuleset) ([][]string, error) {
+	ruleCmds, err := ufwRuleCommands(rs)
+	if err != nil {
+		return nil, err
+	}
+	return append(ruleCmds, ufwPolicyCommands(rs)...), nil
+}
+
+func ufwPolicyCommands(rs *agentv1.FirewallRuleset) [][]string {
 	var cmds [][]string
 	if p := rs.GetInputPolicy(); p != agentv1.FirewallPolicy_FIREWALL_POLICY_UNSPECIFIED {
 		cmds = append(cmds, []string{"default", ufwPolicy(p), "incoming"})
@@ -98,6 +109,10 @@ func ufwCommands(rs *agentv1.FirewallRuleset) ([][]string, error) {
 	if p := rs.GetForwardPolicy(); p != agentv1.FirewallPolicy_FIREWALL_POLICY_UNSPECIFIED {
 		cmds = append(cmds, []string{"default", ufwPolicy(p), "routed"})
 	}
+	return cmds
+}
+
+func ufwRuleCommands(rs *agentv1.FirewallRuleset) ([][]string, error) {
 	var ruleCmds [][]string
 	for _, r := range rs.GetRules() {
 		specs, err := ufwRuleSpecs(r)
@@ -108,10 +123,23 @@ func ufwCommands(rs *agentv1.FirewallRuleset) ([][]string, error) {
 			ruleCmds = append(ruleCmds, append([]string{"prepend"}, s...))
 		}
 	}
+	cmds := make([][]string, 0, len(ruleCmds))
 	for i := len(ruleCmds) - 1; i >= 0; i-- {
 		cmds = append(cmds, ruleCmds[i])
 	}
 	return cmds, nil
+}
+
+func ufwSpecKey(spec []string) string {
+	out := make([]string, len(spec))
+	for i, tok := range spec {
+		if i > 0 && (spec[i-1] == "from" || spec[i-1] == "to") && tok != "any" {
+			out[i] = canonAddr(tok)
+		} else {
+			out[i] = tok
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 // ufwRuleSpecs returns one rule specification per source/destination pair.
@@ -468,10 +496,11 @@ func (u *UFW) Get(ctx context.Context, _ *agentv1.FirewallRuleset) (*State, erro
 
 // Apply implements Backend.
 func (u *UFW) Apply(ctx context.Context, rs *agentv1.FirewallRuleset) error {
-	cmds, err := ufwCommands(rs)
+	ruleCmds, err := ufwRuleCommands(rs)
 	if err != nil {
 		return err
 	}
+	policyCmds := ufwPolicyCommands(rs)
 	if defaults, err := u.h.readFile(ufwDefaultFile); err == nil && !ufwIPv6Enabled(string(defaults)) {
 		for _, r := range rs.GetRules() {
 			for _, a := range append(append([]string(nil), r.GetSources()...), r.GetDestinations()...) {
@@ -485,14 +514,30 @@ func (u *UFW) Apply(ctx context.Context, rs *agentv1.FirewallRuleset) error {
 	if err != nil {
 		return err
 	}
+	// Prepend new rules and set default policies before removing obsolete
+	// rules so existing allow rules (e.g. SSH/panel) never drop out mid-apply.
+	newSpecs := make(map[string]bool, len(ruleCmds))
+	for _, c := range ruleCmds {
+		if len(c) >= 3 && c[len(c)-2] == "comment" {
+			newSpecs[ufwSpecKey(c[1:len(c)-2])] = true
+		}
+		if _, err := u.h.runOK(ctx, true, "ufw", c...); err != nil {
+			return err
+		}
+	}
+	for _, c := range policyCmds {
+		if _, err := u.h.runOK(ctx, true, "ufw", c...); err != nil {
+			return err
+		}
+	}
 	seen := map[string]bool{}
 	for _, t := range tuples {
 		if _, _, ok := parseTag(t.Comment); !ok || t.Action == "" {
 			continue
 		}
 		spec := t.deleteSpec()
-		key := strings.Join(spec, " ")
-		if seen[key] {
+		key := ufwSpecKey(spec)
+		if newSpecs[key] || seen[key] {
 			continue
 		}
 		seen[key] = true
@@ -502,11 +547,6 @@ func (u *UFW) Apply(ctx context.Context, rs *agentv1.FirewallRuleset) error {
 		}
 		if res.ExitCode != 0 && !strings.Contains(res.Stdout+res.Stderr, "non-existent") {
 			return fmt.Errorf("ufw delete %s: exit code %d: %s", key, res.ExitCode, firstLine(res.Stderr+res.Stdout))
-		}
-	}
-	for _, c := range cmds {
-		if _, err := u.h.runOK(ctx, true, "ufw", c...); err != nil {
-			return err
 		}
 	}
 	return nil

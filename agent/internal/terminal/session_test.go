@@ -429,3 +429,96 @@ func TestStatSession(t *testing.T) {
 		}
 	}
 }
+
+func TestPreparePTYSlave(t *testing.T) {
+	t.Run("root to non-root chowns and chmods 0600", func(t *testing.T) {
+		var gotUID, gotGID int
+		var gotMode os.FileMode
+		var calls []string
+		err := preparePTYSlave(nil, 0, 1001, 1002,
+			func(_ *os.File, uid, gid int) error {
+				calls = append(calls, "chown")
+				gotUID, gotGID = uid, gid
+				return nil
+			},
+			func(_ *os.File, mode os.FileMode) error {
+				calls = append(calls, "chmod")
+				gotMode = mode
+				return nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if strings.Join(calls, ",") != "chown,chmod" || gotUID != 1001 || gotGID != 1002 || gotMode != 0o600 {
+			t.Fatalf("calls=%v uid=%d gid=%d mode=%04o", calls, gotUID, gotGID, gotMode)
+		}
+	})
+	t.Run("root to root and non-root skip chown", func(t *testing.T) {
+		for _, tc := range []struct {
+			euid int
+			uid  uint32
+		}{{0, 0}, {1000, 1000}, {1000, 1001}} {
+			called := false
+			err := preparePTYSlave(nil, tc.euid, tc.uid, 1000,
+				func(*os.File, int, int) error { called = true; return nil },
+				func(*os.File, os.FileMode) error { called = true; return nil },
+			)
+			if err != nil || called {
+				t.Fatalf("euid=%d uid=%d: err=%v called=%v", tc.euid, tc.uid, err, called)
+			}
+		}
+	})
+	t.Run("chown and chmod errors propagate", func(t *testing.T) {
+		boom := errors.New("boom")
+		if err := preparePTYSlave(nil, 0, 1001, 1002,
+			func(*os.File, int, int) error { return boom },
+			func(*os.File, os.FileMode) error { return nil },
+		); !errors.Is(err, boom) {
+			t.Fatalf("chown err = %v", err)
+		}
+		if err := preparePTYSlave(nil, 0, 1001, 1002,
+			func(*os.File, int, int) error { return nil },
+			func(*os.File, os.FileMode) error { return boom },
+		); !errors.Is(err, boom) {
+			t.Fatalf("chmod err = %v", err)
+		}
+	})
+}
+
+func TestSignalGroupSkippedAfterReapAndExit(t *testing.T) {
+	term, name := testTerminal(t, "", "", nil)
+	acc, err := Resolve(term.cfg, name, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newFakeConn()
+	defer close(c.in)
+	s, err := start(term.cfg, term.log, acc, &agentv1.TerminalOpen{LoginUser: name}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var sigs []syscall.Signal
+	s.killFn = func(pid int, sig syscall.Signal) error {
+		mu.Lock()
+		sigs = append(sigs, sig)
+		mu.Unlock()
+		return syscall.Kill(pid, sig)
+	}
+	// Exit the shell normally before terminate is called.
+	_, _ = s.ptmx.Write([]byte("exit 0\n"))
+	select {
+	case <-s.shellExited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("shell did not exit")
+	}
+	s.terminate()
+	// Calling signalGroup after Wait/reap must be a no-op (prevents PID reuse kill).
+	s.signalGroup(syscall.SIGKILL)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sigs) != 0 {
+		t.Fatalf("unexpected signals sent after exit/reap: %v", sigs)
+	}
+}

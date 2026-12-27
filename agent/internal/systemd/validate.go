@@ -54,6 +54,45 @@ func HasAllowedSuffix(name string) bool {
 	return false
 }
 
+// blockedTargets are systemd target units that power off, reboot, halt, sleep
+// or drop the host into a rescue/emergency shell. Control operations on these
+// targets are always refused regardless of protected_units.
+var blockedTargets = map[string]struct{}{
+	"poweroff.target":               {},
+	"halt.target":                   {},
+	"reboot.target":                 {},
+	"kexec.target":                  {},
+	"rescue.target":                 {},
+	"emergency.target":              {},
+	"ctrl-alt-del.target":           {},
+	"shutdown.target":               {},
+	"exit.target":                   {},
+	"suspend.target":                {},
+	"hibernate.target":              {},
+	"hybrid-sleep.target":           {},
+	"suspend-then-hibernate.target": {},
+	"sleep.target":                  {},
+}
+
+// IsBlockedTarget reports whether name refers to a dangerous systemd target
+// unit that must never be controlled through the agent. Comparison is
+// case-insensitive and treats bare names without a suffix as ".target".
+func IsBlockedTarget(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if n == "" {
+		return false
+	}
+	if !strings.Contains(n, ".") {
+		n += ".target"
+	}
+	_, ok := blockedTargets[n]
+	return ok
+}
+
+func isTargetUnit(name string) bool {
+	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(name)), ".target")
+}
+
 // ValidatePatterns checks ListUnits glob patterns.
 func ValidatePatterns(patterns []string) error {
 	if len(patterns) > MaxPatterns {

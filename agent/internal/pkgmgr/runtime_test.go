@@ -3,8 +3,11 @@ package pkgmgr
 import (
 	"context"
 	"errors"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -129,6 +132,91 @@ func TestRebooter(t *testing.T) {
 	})
 }
 
+func TestRebooterMessageFallback(t *testing.T) {
+	t.Run("timer retries without --message on unrecognized option", func(t *testing.T) {
+		r := newFakeRunner()
+		sys := testSystem(t, r, "systemctl")
+		r.on("systemctl reboot --message=Kernel update", fakeResp{res: Result{ExitCode: 1, Stderr: "systemctl: unrecognized option '--message=Kernel update'\n"}})
+		r.on("systemctl reboot", out("", 0))
+		var fire func()
+		rb := &Rebooter{Sys: sys, Method: RebootTimer, AfterFunc: func(_ time.Duration, f func()) *time.Timer {
+			fire = f
+			return time.NewTimer(time.Hour)
+		}}
+		if _, err := rb.Schedule(context.Background(), 5*time.Second, "Kernel update"); err != nil {
+			t.Fatal(err)
+		}
+		fire()
+		want := []string{"systemctl reboot --message=Kernel update", "systemctl reboot"}
+		if strings.Join(r.keys(), "|") != strings.Join(want, "|") {
+			t.Fatalf("calls = %v, want %v", r.keys(), want)
+		}
+	})
+	t.Run("timer does not retry on unrelated error", func(t *testing.T) {
+		r := newFakeRunner()
+		sys := testSystem(t, r, "systemctl")
+		r.on("systemctl reboot --message=Kernel update", fakeResp{res: Result{ExitCode: 1, Stderr: "Failed to reboot: Access denied\n"}})
+		var fire func()
+		rb := &Rebooter{Sys: sys, Method: RebootTimer, AfterFunc: func(_ time.Duration, f func()) *time.Timer {
+			fire = f
+			return time.NewTimer(time.Hour)
+		}}
+		if _, err := rb.Schedule(context.Background(), 5*time.Second, "Kernel update"); err != nil {
+			t.Fatal(err)
+		}
+		fire()
+		if len(r.calls) != 1 {
+			t.Fatalf("must not retry unrelated error: calls = %v", r.keys())
+		}
+	})
+	t.Run("systemd-run omits --message on systemd < 250", func(t *testing.T) {
+		r := newFakeRunner()
+		sys := testSystem(t, r, "systemd-run", "systemctl")
+		systemctl, _ := sys.LookPath("systemctl")
+		r.on("systemctl --version", out("systemd 247 (247.3-7+deb11u4)\n+PAM +AUDIT\n", 0))
+		key := "systemd-run --unit=zenitdeck-reboot --description=ZenitDeck scheduled reboot --collect --on-active=30s -- " + systemctl + " reboot"
+		r.on(key, out("Running timer as unit: zenitdeck-reboot.timer", 0))
+		rb := &Rebooter{Sys: sys, Method: RebootSystemdRun}
+		if _, err := rb.Schedule(context.Background(), 30*time.Second, "Kernel update"); err != nil {
+			t.Fatalf("err = %v, calls %v", err, r.keys())
+		}
+		if !r.called(key) {
+			t.Fatalf("expected reboot without --message; calls = %v", r.keys())
+		}
+	})
+	t.Run("systemd-run keeps --message on systemd >= 250", func(t *testing.T) {
+		r := newFakeRunner()
+		sys := testSystem(t, r, "systemd-run", "systemctl")
+		systemctl, _ := sys.LookPath("systemctl")
+		r.on("systemctl --version", out("systemd 252 (252.26-1~deb12u2)\n+PAM +AUDIT\n", 0))
+		key := "systemd-run --unit=zenitdeck-reboot --description=ZenitDeck scheduled reboot --collect --on-active=30s -- " + systemctl + " reboot --message=Kernel update"
+		r.on(key, out("Running timer as unit: zenitdeck-reboot.timer", 0))
+		rb := &Rebooter{Sys: sys, Method: RebootSystemdRun}
+		if _, err := rb.Schedule(context.Background(), 30*time.Second, "Kernel update"); err != nil {
+			t.Fatalf("err = %v, calls %v", err, r.keys())
+		}
+		if !r.called(key) {
+			t.Fatalf("expected reboot with --message; calls = %v", r.keys())
+		}
+	})
+	t.Run("systemd-run retries without --message on unrecognized option", func(t *testing.T) {
+		r := newFakeRunner()
+		sys := testSystem(t, r, "systemd-run", "systemctl")
+		systemctl, _ := sys.LookPath("systemctl")
+		withMsg := "systemd-run --unit=zenitdeck-reboot --description=ZenitDeck scheduled reboot --collect --on-active=30s -- " + systemctl + " reboot --message=Kernel update"
+		withoutMsg := "systemd-run --unit=zenitdeck-reboot --description=ZenitDeck scheduled reboot --collect --on-active=30s -- " + systemctl + " reboot"
+		r.on(withMsg, fakeResp{res: Result{ExitCode: 1, Stderr: "systemctl: unknown option '--message=Kernel update'\n"}})
+		r.on(withoutMsg, out("Running timer as unit: zenitdeck-reboot.timer", 0))
+		rb := &Rebooter{Sys: sys, Method: RebootSystemdRun}
+		if _, err := rb.Schedule(context.Background(), 30*time.Second, "Kernel update"); err != nil {
+			t.Fatalf("err = %v, calls %v", err, r.keys())
+		}
+		if !r.called(withoutMsg) {
+			t.Fatalf("expected fallback call without --message; calls = %v", r.keys())
+		}
+	})
+}
+
 func TestValidateReboot(t *testing.T) {
 	tests := []struct {
 		delay uint32
@@ -232,6 +320,96 @@ func TestExecRunner(t *testing.T) {
 	if _, err := (ExecRunner{}).Run(context.Background(), Command{Path: "/nonexistent/prog"}); err == nil {
 		t.Error("missing program must fail")
 	}
+}
+
+func TestExecRunnerSafeKillLifecycle(t *testing.T) {
+	sh, ok := HostSystem().LookPath("sh")
+	if !ok {
+		t.Skip("sh not found")
+	}
+
+	t.Run("normal exit does not SIGKILL process group after Wait", func(t *testing.T) {
+		res, err := ExecRunner{}.Run(context.Background(), Command{
+			Path: sh,
+			Args: []string{"-c", "sleep 5 >/dev/null 2>&1 & echo $!"},
+		})
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(res.Stdout))
+		if err != nil || pid <= 0 {
+			t.Fatalf("bad child pid %q: %v", res.Stdout, err)
+		}
+		t.Cleanup(func() {
+			if p, err := os.FindProcess(pid); err == nil {
+				_ = p.Kill()
+			}
+		})
+		if err := syscall.Kill(pid, 0); err != nil {
+			t.Fatalf("child pid %d was killed after leader Wait() returned: %v", pid, err)
+		}
+	})
+
+	t.Run("cancellation sends SIGTERM to process group", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		pidCh := make(chan string, 1)
+		start := time.Now()
+		_, err := runCommand(ctx, Command{
+			Path: sh,
+			Args: []string{"-c", "sleep 30 >/dev/null 2>&1 & echo $!; wait"},
+			OnLine: func(l string) {
+				select {
+				case pidCh <- strings.TrimSpace(l):
+				default:
+				}
+			},
+		}, 2*time.Second)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want DeadlineExceeded", err)
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("canceled command took too long: %s", elapsed)
+		}
+		select {
+		case raw := <-pidCh:
+			pid, perr := strconv.Atoi(raw)
+			if perr != nil || pid <= 0 {
+				t.Fatalf("bad child pid %q: %v", raw, perr)
+			}
+			t.Cleanup(func() {
+				if p, err := os.FindProcess(pid); err == nil {
+					_ = p.Kill()
+				}
+			})
+			deadline := time.Now().Add(500 * time.Millisecond)
+			for time.Now().Before(deadline) {
+				if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			t.Fatalf("child pid %d still alive after process group SIGTERM", pid)
+		default:
+			t.Fatal("child pid not reported")
+		}
+	})
+
+	t.Run("WaitDelay terminates command ignoring SIGTERM", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err := runCommand(ctx, Command{
+			Path: sh,
+			Args: []string{"-c", "trap '' TERM; exec sleep 30"},
+		}, 150*time.Millisecond)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want DeadlineExceeded", err)
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("WaitDelay did not terminate command promptly: %s", elapsed)
+		}
+	})
 }
 
 func TestLineWriter(t *testing.T) {

@@ -1,8 +1,12 @@
 package k8sprov
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -398,6 +402,79 @@ func TestUninstallStopsOnUmountFailure(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(root, p)); err != nil {
 			t.Errorf("%s deleted although unmount failed", p)
 		}
+	}
+}
+
+func TestUninstallFailsClosedWithoutMountsFile(t *testing.T) {
+	ctx := context.Background()
+	m, _, dl := testManager(t)
+	root := m.Sys.Root
+	dl.release(t, &m.Cfg, DistroK3s, k3sV1, "amd64", []byte("#fake k3s "+k3sV1), nil)
+	if _, err := m.Install(ctx, InstallRequest{Distro: DistroK3s, Role: RoleServer, Version: k3sV1, Params: NodeParams{ClusterInit: true}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(root, "var/lib/kubelet/pods/active/vol/data"), "precious", 0o600)
+	if _, err := m.Uninstall(ctx, &agentv1.KubernetesUninstall{Distribution: k3s}, nil); err == nil || !strings.Contains(err.Error(), "/proc/self/mounts") {
+		t.Fatalf("err = %v, want /proc/self/mounts failure", err)
+	}
+	for _, p := range []string{"usr/local/bin/k3s", "etc/rancher/k3s/config.yaml", "var/lib/kubelet/pods/active/vol/data"} {
+		if _, err := os.Stat(filepath.Join(root, p)); err != nil {
+			t.Errorf("%s deleted although /proc/self/mounts could not be read", p)
+		}
+	}
+}
+
+func TestUninstallPartialUmountFailureDeletesNothing(t *testing.T) {
+	ctx := context.Background()
+	m, r, dl := testManager(t)
+	root := m.Sys.Root
+	dl.release(t, &m.Cfg, DistroK3s, k3sV1, "amd64", []byte("#fake k3s "+k3sV1), nil)
+	if _, err := m.Install(ctx, InstallRequest{Distro: DistroK3s, Role: RoleServer, Version: k3sV1, Params: NodeParams{ClusterInit: true}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(root, "var/lib/kubelet/custom/data"), "keep", 0o600)
+	mustWrite(t, filepath.Join(root, "proc/self/mounts"), strings.Join([]string{
+		"tmpfs /var/lib/kubelet/pods/u/volumes/a/sub tmpfs rw 0 0",
+		"nfs /var/lib/kubelet/custom nfs rw 0 0",
+	}, "\n"), 0o644)
+	r.fail["umount -l /var/lib/kubelet/custom"] = "device is busy"
+	if _, err := m.Uninstall(ctx, &agentv1.KubernetesUninstall{Distribution: k3s}, nil); err == nil || !strings.Contains(err.Error(), "nothing was deleted") {
+		t.Fatalf("err = %v, want partial unmount failure", err)
+	}
+	if !r.has("umount -l /var/lib/kubelet/pods/u/volumes/a/sub") {
+		t.Error("expected deeper mount to be attempted first")
+	}
+	for _, p := range []string{"usr/local/bin/k3s", "etc/rancher/k3s/config.yaml", "var/lib/kubelet/custom/data"} {
+		if _, err := os.Stat(filepath.Join(root, p)); err != nil {
+			t.Errorf("%s deleted although a mount failed to unmount", p)
+		}
+	}
+}
+
+func TestExtractRKE2SizeOverflow(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	first := []byte("#fake rke2")
+	if err := tw.WriteHeader(&tar.Header{Name: "./bin/rke2", Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(first))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(first); err != nil {
+		t.Fatal(err)
+	}
+	// Claim MaxInt64-5 so total + h.Size would overflow signed int64 without the safe subtraction check.
+	if err := tw.WriteHeader(&tar.Header{Name: "./share/rke2/bomb", Typeflag: tar.TypeReg, Mode: 0o644, Size: math.MaxInt64 - 5}); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tarball := filepath.Join(t.TempDir(), "rke2.tar.gz")
+	if err := os.WriteFile(tarball, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractRKE2(tarball, t.TempDir(), math.MaxInt64); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("err = %v, want content too large", err)
 	}
 }
 

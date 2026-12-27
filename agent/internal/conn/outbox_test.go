@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -407,5 +408,257 @@ func TestInspectOutbox(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type secretHandler struct {
+	started chan struct{}
+	release chan struct{}
+	secret  string
+	usePing bool
+}
+
+func (secretHandler) Capability() config.Capability          { return config.CapabilityNone }
+func (secretHandler) Validate(*agentv1.ActionEnvelope) error { return nil }
+func (h secretHandler) ContainsSecret(res *agentv1.ActionResult) bool {
+	return h.usePing && res.GetPing().GetPayload() != ""
+}
+func (h secretHandler) Execute(ctx context.Context, _ *agentv1.ActionEnvelope, _ actions.ProgressFunc) (*agentv1.ActionResult, error) {
+	close(h.started)
+	select {
+	case <-h.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if h.usePing {
+		return &agentv1.ActionResult{Result: &agentv1.ActionResult_Ping{Ping: &agentv1.PingResult{Payload: h.secret}}}, nil
+	}
+	return &agentv1.ActionResult{Result: &agentv1.ActionResult_KubernetesJoinToken{
+		KubernetesJoinToken: &agentv1.KubernetesJoinToken{Token: h.secret},
+	}}, nil
+}
+
+func TestSecretResultNeverPersistedToOutbox(t *testing.T) {
+	const joinSecret = "K10deadbeef::server:NEVER_PERSIST_ME"
+	ob, err := OpenOutbox(filepath.Join(t.TempDir(), OutboxDir), 10, 1<<20, quietLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretRes := &agentv1.ActionResult{
+		ActionId: "tok-1",
+		Status:   agentv1.ResultStatus_RESULT_STATUS_OK,
+		Result: &agentv1.ActionResult_KubernetesJoinToken{
+			KubernetesJoinToken: &agentv1.KubernetesJoinToken{Token: joinSecret},
+		},
+	}
+	if err := ob.Put(secretRes); !errors.Is(err, ErrSecretResult) {
+		t.Fatalf("Outbox.Put(secret) = %v, want ErrSecretResult", err)
+	}
+	if entries, err := ob.Entries(); err != nil || len(entries) != 0 {
+		t.Fatalf("outbox entries = %v, err = %v", entries, err)
+	}
+	if got := ob.TakeDropped(); got != 0 {
+		t.Fatalf("secret refusal incremented dropped counter: %d", got)
+	}
+
+	// Verify via Client.storeResult and session.requeueUnsent that neither
+	// persists the secret or leaks it to logs.
+	var logBuf strings.Builder
+	log := slog.New(slog.NewTextHandler(&logBuf, nil))
+	c := &Client{opts: Options{Outbox: ob}, log: log}
+	c.storeResult(secretRes, false)
+	s := &session{client: c, out: make(chan outboundMessage, 2)}
+	s.out <- outboundMessage{
+		msg: &agentv1.AgentMessage{Msg: &agentv1.AgentMessage_ActionResult{ActionResult: &agentv1.ActionResult{
+			ActionId: "custom-secret",
+			Status:   agentv1.ResultStatus_RESULT_STATUS_OK,
+			Result:   &agentv1.ActionResult_Ping{Ping: &agentv1.PingResult{Payload: joinSecret}},
+		}}},
+		sensitive: true,
+	}
+	s.requeueUnsent()
+	if entries, err := ob.Entries(); err != nil || len(entries) != 0 {
+		t.Fatalf("outbox entries after secret drops = %v, err = %v", entries, err)
+	}
+	if strings.Contains(logBuf.String(), joinSecret) {
+		t.Fatalf("log leaked secret: %s", logBuf.String())
+	}
+	if !strings.Contains(logBuf.String(), "dropping secret action result") {
+		t.Fatalf("expected drop warning log, got: %s", logBuf.String())
+	}
+
+	// Verify end-to-end: a handler returning a secret while disconnected drops
+	// the result instead of storing it in the outbox.
+	for _, tc := range []struct {
+		name    string
+		kind    string
+		usePing bool
+	}{
+		{"kubernetes join token", "kubernetes", false},
+		{"handler implementing ContainsSecret", "ping", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newOutboxEnv(t)
+			sh := secretHandler{started: make(chan struct{}), release: make(chan struct{}), secret: joinSecret, usePing: tc.usePing}
+			d := actions.NewDispatcher()
+			d.Register(tc.kind, sh)
+			nc, _ := nonce.Open("")
+			ca := testpki.NewCA(t, "ca")
+			creds := credentials.NewTLS(&tls.Config{
+				MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{ca.ServerCert(t)},
+				ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: ca.Pool(),
+			})
+			gw := &fakeGateway{conns: make(chan *fakeConn, 4)}
+			srv := grpc.NewServer(grpc.Creds(creds))
+			agentv1.RegisterAgentGatewayServiceServer(srv, gw)
+			lis, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = srv.Serve(lis) }()
+			t.Cleanup(srv.Stop)
+
+			stateDir := t.TempDir()
+			store, _ := identity.NewStore(stateDir)
+			key, _ := store.GenerateKey()
+			_ = store.SaveCertificate(ca.Issue(t, key.Public(), "me", time.Now().Add(-time.Minute), 90*24*time.Hour))
+			_ = store.SaveCABundle(ca.PEM())
+			_ = store.SaveIdentity(identity.Identity{AgentID: "me", SigningKeys: []identity.SigningKey{{KeyID: "k1", PublicKey: e.signPriv.Public().(ed25519.PublicKey)}}})
+			cfg := config.Default()
+			cfg.Panel = config.Panel{EnrollURL: "https://127.0.0.1", AgentEndpoint: lis.Addr().String(), CAFingerprint: ca.Fingerprint()}
+			var buf lockedBuffer
+			client, err := New(Options{
+				Config: cfg, Store: store, Dispatcher: d, Nonces: nc,
+				Inventory: func(context.Context) *agentv1.Inventory { return &agentv1.Inventory{} },
+				Logger:    slog.New(slog.NewTextHandler(&buf, nil)),
+				Backoff:   &Backoff{Min: 10 * time.Millisecond, Max: 50 * time.Millisecond},
+				Outbox:    ob,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { _ = client.Run(ctx); close(done) }()
+			t.Cleanup(func() { cancel(); <-done })
+
+			conn := <-gw.conns
+			conn.expect(t, "hello", func(m *agentv1.AgentMessage) bool { return m.GetHello() != nil })
+			conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Welcome{Welcome: &agentv1.Welcome{
+				AgentId: "me", PanelTime: timestamppb.Now(), HeartbeatIntervalSeconds: 60,
+			}}}
+			n := make([]byte, 16)
+			_, _ = rand.Read(n)
+			env := &agentv1.ActionEnvelope{
+				ActionId: "sec-1", AgentId: "me", Nonce: n,
+				IssuedAt: timestamppb.Now(), ExpiresAt: timestamppb.New(time.Now().Add(time.Minute)),
+			}
+			if tc.usePing {
+				env.Action = &agentv1.ActionEnvelope_Ping{Ping: &agentv1.PingAction{}}
+			} else {
+				env.Action = &agentv1.ActionEnvelope_Kubernetes{Kubernetes: &agentv1.KubernetesAction{
+					Op: &agentv1.KubernetesAction_ReadJoinToken{ReadJoinToken: &agentv1.KubernetesReadJoinToken{}},
+				}}
+			}
+			sa, err := security.SignAction(e.signPriv, "k1", env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Action{Action: sa}}
+			conn.expect(t, "ack", func(m *agentv1.AgentMessage) bool { return m.GetActionAck().GetStatus() == agentv1.AckStatus_ACK_STATUS_ACCEPTED })
+			<-sh.started
+
+			close(conn.done)
+			next := <-gw.conns // hold reconnection before Welcome
+			close(sh.release)
+			deadline := time.Now().Add(5 * time.Second)
+			for !strings.Contains(buf.String(), "dropping secret action result") {
+				if time.Now().After(deadline) {
+					t.Fatalf("expected secret result drop log, got: %s", buf.String())
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if entries, err := ob.Entries(); err != nil || len(entries) != 0 {
+				t.Fatalf("secret result leaked to outbox: %v %v", entries, err)
+			}
+			if strings.Contains(buf.String(), joinSecret) {
+				t.Fatalf("secret leaked to logs: %s", buf.String())
+			}
+			gw.conns <- next
+			cancel()
+			<-done
+		})
+	}
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+type fakeControlClient struct {
+	grpc.ClientStream
+	sent []*agentv1.AgentMessage
+}
+
+func (f *fakeControlClient) Send(m *agentv1.AgentMessage) error {
+	f.sent = append(f.sent, m)
+	return nil
+}
+
+func (f *fakeControlClient) Recv() (*agentv1.PanelMessage, error) {
+	return nil, io.EOF
+}
+
+func TestFlushOutboxDoesNotDeadlockWithFullQueue(t *testing.T) {
+	ob, err := OpenOutbox(filepath.Join(t.TempDir(), OutboxDir), 2, 1<<20, quietLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"r1", "r2", "r3"} { // drops r1 -> dropped == 1
+		if err := ob.Put(result(id, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stream := &fakeControlClient{}
+	s := &session{
+		client: &Client{opts: Options{Outbox: ob}, log: quietLog, clock: &Clock{}},
+		stream: stream,
+		ctx:    context.Background(),
+		out:    make(chan outboundMessage, 64),
+	}
+	// Fill s.out completely before writeLoop starts.
+	for range cap(s.out) {
+		s.out <- outboundMessage{msg: &agentv1.AgentMessage{}}
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.flushOutbox() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("flushOutbox failed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("flushOutbox deadlocked with a full send channel")
+	}
+	if len(stream.sent) != 3 {
+		t.Fatalf("sent %d messages, want 3 (2 results + results_dropped)", len(stream.sent))
+	}
+	if stream.sent[0].GetActionResult().GetActionId() != "r2" ||
+		stream.sent[1].GetActionResult().GetActionId() != "r3" ||
+		stream.sent[2].GetEvent().GetKind() != "results_dropped" {
+		t.Fatalf("unexpected flush order: %v", stream.sent)
 	}
 }

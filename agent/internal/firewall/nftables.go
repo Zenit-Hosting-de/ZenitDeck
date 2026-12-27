@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/fsutil"
 
 	agentv1 "github.com/zenit-hosting-de/zenitdeck/proto/gen/zenitdeck/agent/v1"
 )
@@ -25,7 +29,8 @@ const (
 // dropped by any table is dropped. The managed table can therefore restrict
 // but never open traffic that a foreign table drops.
 type Nftables struct {
-	h host
+	h           host
+	persistPath string
 }
 
 // Name implements Backend.
@@ -161,13 +166,40 @@ func nftRuleLines(r *agentv1.FirewallRule) []string {
 	return lines
 }
 
-// Apply implements Backend: dry run, then atomic load.
+// Apply implements Backend: dry run, then atomic load and persist.
 func (n *Nftables) Apply(ctx context.Context, rs *agentv1.FirewallRuleset) error {
 	text, err := renderNft(rs)
 	if err != nil {
 		return err
 	}
-	return n.load(ctx, "apply.nft", text)
+	if err := n.load(ctx, "apply.nft", text); err != nil {
+		return err
+	}
+	return n.persist(text, true)
+}
+
+func (n *Nftables) persist(text string, present bool) error {
+	p := n.persistPath
+	if p == "" {
+		return nil
+	}
+	if !filepath.IsAbs(p) || filepath.Clean(p) != p || p == "/" {
+		return fmt.Errorf("nftables persist: invalid path %q", p)
+	}
+	dst := n.h.path(p)
+	if !present {
+		if err := os.Remove(dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("nftables persist remove %s: %w", p, err)
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		return fmt.Errorf("nftables persist mkdir %s: %w", p, err)
+	}
+	if err := fsutil.WriteFileAtomic(dst, []byte(text), 0o600); err != nil {
+		return fmt.Errorf("nftables persist %s: %w", p, err)
+	}
+	return nil
 }
 
 func (n *Nftables) load(ctx context.Context, name, text string) error {
@@ -225,7 +257,10 @@ func (n *Nftables) Restore(ctx context.Context, s *Snapshot) error {
 	if s.Present {
 		text += s.Text
 	}
-	return n.load(ctx, "restore.nft", text)
+	if err := n.load(ctx, "restore.nft", text); err != nil {
+		return err
+	}
+	return n.persist(text, s.Present)
 }
 
 // Get implements Backend.

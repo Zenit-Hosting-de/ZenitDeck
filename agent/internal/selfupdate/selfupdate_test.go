@@ -1,6 +1,7 @@
 package selfupdate
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -17,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/zenit-hosting-de/zenitdeck/agent/internal/release"
 )
 
 type fakeSystem struct {
@@ -649,5 +652,108 @@ func TestStartupRemovesDanglingWantsLink(t *testing.T) {
 	Startup(context.Background(), e.stateDir, "v1.0.0", e.sys.run, slogDiscard())
 	if _, err := os.Lstat(link); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("dangling link kept: %v", err)
+	}
+}
+
+func TestReadStateRejectsInvalidUnit(t *testing.T) {
+	badUnits := []string{
+		"",
+		"zenitdeck-agent",
+		"../evil.service",
+		"..service",
+		"foo..bar.service",
+		"-bad.service",
+		"zenitdeck\n.service",
+		"zenitdeck\x00.service",
+		"zenitdeck;id.service",
+		"zenitdeck.timer",
+	}
+	for _, unit := range badUnits {
+		t.Run(fmt.Sprintf("%q", unit), func(t *testing.T) {
+			dir := t.TempDir()
+			st := State{
+				ID:     "0123456789abcdef",
+				Binary: "/usr/local/bin/zenitdeck-agent",
+				Backup: "/usr/local/bin/zenitdeck-agent.bak",
+				Unit:   unit,
+			}
+			if err := WriteState(dir, st); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ReadState(dir); err == nil {
+				t.Fatalf("ReadState accepted invalid unit %q", unit)
+			}
+		})
+	}
+}
+
+func TestConfirmerConnectedRace(t *testing.T) {
+	e := newEnv(t)
+	installUpdate(t, e)
+	c := Startup(context.Background(), e.stateDir, "v1.1.0", e.sys.run, slogDiscard())
+	var sent atomic.Int32
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			c.Connected(context.Background(), func(string, string, map[string]string) bool {
+				sent.Add(1)
+				return true
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			_ = c.Pending()
+		}()
+	}
+	wg.Wait()
+	if got := sent.Load(); got != 1 {
+		t.Fatalf("confirmation event sent %d times, want 1", got)
+	}
+	if c.Pending() {
+		t.Fatal("still pending after confirmation")
+	}
+}
+
+func TestExecRunBoundsOutput(t *testing.T) {
+	out, err := ExecRun(context.Background(), "/bin/sh", "-c", "i=0; while [ $i -lt 2048 ]; do printf '%0512d' 1; i=$((i+1)); done; i=0; while [ $i -lt 100 ]; do printf 'err-chunk' >&2; i=$((i+1)); done")
+	if err != nil {
+		t.Fatalf("ExecRun failed: %v", err)
+	}
+	if len(out) != maxExecOutputBytes {
+		t.Fatalf("ExecRun output length = %d, want %d", len(out), maxExecOutputBytes)
+	}
+}
+
+func TestDevReleaseKeyGuard(t *testing.T) {
+	pub, err := release.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !isDevReleaseKey(pub) {
+		t.Fatal("expected embedded release.pub in repo to match devReleaseKeySPKISHA256")
+	}
+
+	e := newEnv(t)
+	var nonDevLog bytes.Buffer
+	nonDev := e.updater("v1.0.0", func(o *Options) {
+		o.PublicKey = nil
+		o.Log = slog.New(slog.NewTextHandler(&nonDevLog, nil))
+	})
+	if !strings.Contains(nonDevLog.String(), "level=ERROR") || !strings.Contains(nonDevLog.String(), "development release key") {
+		t.Fatalf("expected error log for dev key in non-dev build, got: %s", nonDevLog.String())
+	}
+	if _, err := nonDev.Update(context.Background(), Request{Version: "v1.1.0"}, nil); !errors.Is(err, ErrDevReleaseKey) {
+		t.Fatalf("Update with dev key on non-dev version = %v, want ErrDevReleaseKey", err)
+	}
+
+	var devLog bytes.Buffer
+	_ = e.updater("dev", func(o *Options) {
+		o.PublicKey = nil
+		o.Log = slog.New(slog.NewTextHandler(&devLog, nil))
+	})
+	if !strings.Contains(devLog.String(), "level=WARN") || !strings.Contains(devLog.String(), "development release key") {
+		t.Fatalf("expected warning log for dev key in dev build, got: %s", devLog.String())
 	}
 }

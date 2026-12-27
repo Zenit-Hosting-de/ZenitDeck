@@ -276,6 +276,11 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelFunc, cc grpc.Cl
 	}
 	log.Info("data stream opened")
 
+	readOnly := false
+	if ro, ok := h.(interface{ ReadOnly() bool }); ok {
+		readOnly = ro.ReadOnly()
+	}
+	serveDone := make(chan struct{})
 	recvDone := make(chan struct{})
 	go func() {
 		defer close(recvDone)
@@ -292,10 +297,21 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelFunc, cc grpc.Cl
 			if f.GetClose() != nil {
 				return
 			}
+			if readOnly {
+				continue
+			}
 			switch f.GetFrame().(type) {
 			case *agentv1.StreamFrame_Data, *agentv1.StreamFrame_Resize:
 				select {
+				case <-serveDone:
+					// Handler has returned and will not read s.in again;
+					// keep draining so StreamClose / RPC EOF can arrive.
+					continue
+				default:
+				}
+				select {
 				case s.in <- f:
+				case <-serveDone:
 				case <-ctx.Done():
 					return
 				}
@@ -304,6 +320,7 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelFunc, cc grpc.Cl
 	}()
 
 	code, herr := h.Serve(ctx, env, s)
+	close(serveDone)
 	msg := ""
 	if herr != nil && ctx.Err() == nil {
 		msg = herr.Error()
@@ -312,9 +329,11 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelFunc, cc grpc.Cl
 		}
 	}
 	s.sendClose(code, msg)
+	timer := time.NewTimer(time.Duration(m.cfg.CloseTimeoutSeconds) * time.Second)
+	defer timer.Stop()
 	select {
 	case <-recvDone:
-	case <-time.After(time.Duration(m.cfg.CloseTimeoutSeconds) * time.Second):
+	case <-timer.C:
 		cancel()
 		<-recvDone
 	}

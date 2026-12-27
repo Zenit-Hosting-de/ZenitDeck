@@ -701,3 +701,102 @@ func TestDescribeStreamError(t *testing.T) {
 		})
 	}
 }
+
+func TestActionConcurrencyBound(t *testing.T) {
+	ca := testpki.NewCA(t, "ca")
+	const agentID = "0193a1b2-0000-7000-8000-000000000099"
+	signPub, signPriv, _ := ed25519.GenerateKey(rand.Reader)
+	creds := credentials.NewTLS(&tls.Config{
+		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{ca.ServerCert(t)},
+		ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: ca.Pool(),
+	})
+	gw := &fakeGateway{conns: make(chan *fakeConn, 4)}
+	srv := grpc.NewServer(grpc.Creds(creds))
+	agentv1.RegisterAgentGatewayServiceServer(srv, gw)
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	store, _ := identity.NewStore(t.TempDir())
+	key, _ := store.GenerateKey()
+	_ = store.SaveCertificate(ca.Issue(t, key.Public(), agentID, time.Now().Add(-time.Minute), 90*24*time.Hour))
+	_ = store.SaveCABundle(ca.PEM())
+	_ = store.SaveIdentity(identity.Identity{AgentID: agentID, SigningKeys: []identity.SigningKey{{KeyID: "k1", PublicKey: signPub}}})
+	cfg := config.Default()
+	cfg.Panel = config.Panel{EnrollURL: "https://127.0.0.1", AgentEndpoint: lis.Addr().String(), CAFingerprint: ca.Fingerprint()}
+
+	h := blockingPing{started: make(chan string, 4), release: make(chan struct{})}
+	d := actions.NewDispatcher()
+	d.Register("ping", h)
+	nc, _ := nonce.Open("")
+	client, err := New(Options{
+		Config: cfg, Store: store, Dispatcher: d, Nonces: nc,
+		Inventory:            func(context.Context) *agentv1.Inventory { return &agentv1.Inventory{} },
+		Logger:               slog.New(slog.NewTextHandler(io.Discard, nil)),
+		MaxConcurrentActions: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = client.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	conn := nextConn(t, gw)
+	conn.expect(t, "hello", func(m *agentv1.AgentMessage) bool { return m.GetHello() != nil })
+	conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Welcome{Welcome: &agentv1.Welcome{
+		AgentId: agentID, PanelTime: timestamppb.Now(), HeartbeatIntervalSeconds: 60,
+	}}}
+
+	sign := func(id string) *agentv1.SignedAction {
+		n := make([]byte, 16)
+		_, _ = rand.Read(n)
+		sa, err := security.SignAction(signPriv, "k1", &agentv1.ActionEnvelope{
+			ActionId: id, AgentId: agentID, Nonce: n,
+			IssuedAt: timestamppb.Now(), ExpiresAt: timestamppb.New(time.Now().Add(time.Minute)),
+			Action: &agentv1.ActionEnvelope_Ping{Ping: &agentv1.PingAction{}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sa
+	}
+
+	for _, id := range []string{"c1", "c2"} {
+		conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Action{Action: sign(id)}}
+		ack := conn.expect(t, "ack "+id, func(m *agentv1.AgentMessage) bool { return m.GetActionAck().GetActionId() == id }).GetActionAck()
+		if ack.GetStatus() != agentv1.AckStatus_ACK_STATUS_ACCEPTED {
+			t.Fatalf("expected %s accepted, got %v", id, ack)
+		}
+		<-h.started
+	}
+
+	// Third concurrent action is rejected immediately without blocking readLoop.
+	conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Action{Action: sign("c3")}}
+	ack := conn.expect(t, "ack c3", func(m *agentv1.AgentMessage) bool { return m.GetActionAck().GetActionId() == "c3" }).GetActionAck()
+	if ack.GetStatus() != agentv1.AckStatus_ACK_STATUS_REJECTED || !strings.Contains(ack.GetReason(), "concurrent") {
+		t.Fatalf("expected c3 rejected for concurrency limit, got %v", ack)
+	}
+
+	// Cancel c1; readLoop stays responsive and frees a slot for c4.
+	conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Cancel{Cancel: &agentv1.Cancel{ActionId: "c1"}}}
+	conn.expect(t, "c1 canceled", func(m *agentv1.AgentMessage) bool { return m.GetActionResult().GetActionId() == "c1" })
+	deadline := time.Now().Add(5 * time.Second)
+	for len(client.actionSem) >= 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("semaphore slot was not released after cancel")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	conn.out <- &agentv1.PanelMessage{Msg: &agentv1.PanelMessage_Action{Action: sign("c4")}}
+	ack4 := conn.expect(t, "ack c4", func(m *agentv1.AgentMessage) bool { return m.GetActionAck().GetActionId() == "c4" }).GetActionAck()
+	if ack4.GetStatus() != agentv1.AckStatus_ACK_STATUS_ACCEPTED {
+		t.Fatalf("expected c4 accepted after slot released, got %v", ack4)
+	}
+	<-h.started
+	close(h.release)
+}

@@ -78,8 +78,13 @@ func (a *archiveStats) warn(format string, args ...any) {
 // never followed; sockets, devices and FIFOs are skipped. root itself is
 // stored as ".".
 func writeTar(ctx context.Context, w io.Writer, root string, include, exclude []string, maxFiles int, progress func(files uint64, bytes uint64)) (archiveStats, []FileSum, error) {
+	return writeTarWithDenied(ctx, w, root, include, exclude, DefaultDeniedPaths, maxFiles, progress)
+}
+
+func writeTarWithDenied(ctx context.Context, w io.Writer, root string, include, exclude, denied []string, maxFiles int, progress func(files uint64, bytes uint64)) (archiveStats, []FileSum, error) {
 	var st archiveStats
 	var sums []FileSum
+	expandedDenied := expandDeniedPaths(denied)
 	tw := tar.NewWriter(w)
 	buf := make([]byte, 256<<10)
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
@@ -91,6 +96,12 @@ func writeTar(ctx context.Context, w io.Writer, root string, include, exclude []
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		if isDeniedPath(p, expandedDenied) {
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
 		if werr != nil {
 			if rel == "." {
 				return werr
@@ -175,11 +186,11 @@ func writeTar(ctx context.Context, w io.Writer, root string, include, exclude []
 			return fmt.Errorf("%s: %w", rel, err)
 		}
 		if n < hdr.Size {
-			// The file shrank while it was read: pad so the archive stays
-			// valid and record the checksum of what was stored.
+			// The file shrank while it was read: pad in fixed chunks so the
+			// archive stays valid without a large allocation and record the
+			// checksum of what was stored.
 			st.warn("%s: file changed while reading (%d of %d bytes)", rel, n, hdr.Size)
-			pad := make([]byte, hdr.Size-n)
-			if _, err := io.MultiWriter(tw, h).Write(pad); err != nil {
+			if err := writeZeroPad(ctx, io.MultiWriter(tw, h), hdr.Size-n); err != nil {
 				return err
 			}
 		}
@@ -195,6 +206,23 @@ func writeTar(ctx context.Context, w io.Writer, root string, include, exclude []
 		return st, nil, err
 	}
 	return st, sums, tw.Close()
+}
+
+const zeroPadChunkSize = 32 << 10
+
+func writeZeroPad(ctx context.Context, w io.Writer, rem int64) error {
+	var zeros [zeroPadChunkSize]byte
+	for rem > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		chunk := min(rem, int64(len(zeros)))
+		if _, err := w.Write(zeros[:chunk]); err != nil {
+			return err
+		}
+		rem -= chunk
+	}
+	return nil
 }
 
 // cleanEntryName validates an archive entry name and returns it relative
@@ -340,42 +368,74 @@ func prepareLeaf(root *os.Root, name string, overwrite bool) error {
 	return root.Remove(name)
 }
 
-// prepareTarget checks a restore target: inside the restore roots (symlinks
-// resolved), missing (created with mode 0700) or an empty directory unless
-// overwrite is set. It returns the opened root.
+// prepareTarget checks a restore target: strictly inside the restore roots
+// (symlinks resolved), not denied, missing (created with mode 0700) or an empty
+// directory unless overwrite is set. It returns the opened root.
 func prepareTarget(target string, roots []string, overwrite bool) (*os.Root, string, error) {
-	resolved, err := resolveUnder(target, roots)
+	return prepareTargetWithDenied(target, roots, DefaultDeniedPaths, overwrite)
+}
+
+func prepareTargetWithDenied(target string, roots, denied []string, overwrite bool) (*os.Root, string, error) {
+	resolved, matchedRoot, err := resolveUnderEx(target, roots, denied, true)
 	if err != nil {
 		return nil, "", err
 	}
-	fi, err := os.Lstat(resolved)
+	rel, err := filepath.Rel(matchedRoot, resolved)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, "", invalidf("restore target %q must be strictly below restore root %q", target, matchedRoot)
+	}
+	rrRoot, err := os.OpenRoot(matchedRoot)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rrRoot.Close()
+
+	relSlash := filepath.ToSlash(rel)
+	fi, err := rrRoot.Lstat(relSlash)
+	existed := false
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		parent := filepath.Dir(resolved)
-		if _, perr := os.Stat(parent); perr != nil {
-			return nil, "", invalidf("parent directory of the restore target does not exist")
+		if parent := path.Dir(relSlash); parent != "." {
+			pfi, perr := rrRoot.Lstat(parent)
+			if perr != nil || !pfi.IsDir() || pfi.Mode()&os.ModeSymlink != 0 {
+				return nil, "", invalidf("parent directory of the restore target does not exist")
+			}
 		}
-		if err := os.Mkdir(resolved, 0o700); err != nil {
+		if err := rrRoot.Mkdir(relSlash, 0o700); err != nil {
 			return nil, "", err
 		}
 	case err != nil:
 		return nil, "", err
-	case !fi.IsDir():
+	case !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0:
 		return nil, "", invalidf("restore target exists and is not a directory")
 	default:
-		if !overwrite {
-			ents, err := os.ReadDir(resolved)
-			if err != nil {
-				return nil, "", err
-			}
-			if len(ents) > 0 {
-				return nil, "", invalidf("restore target is not empty; set overwrite to restore into it")
-			}
-		}
+		existed = true
 	}
-	root, err := os.OpenRoot(resolved)
+	root, err := rrRoot.OpenRoot(relSlash)
 	if err != nil {
 		return nil, "", err
+	}
+	rfi, err := root.Stat(".")
+	if err != nil || !rfi.IsDir() || (existed && !os.SameFile(fi, rfi)) {
+		root.Close()
+		return nil, "", invalidf("restore target changed while opening")
+	}
+	if existed && !overwrite {
+		f, err := root.Open(".")
+		if err != nil {
+			root.Close()
+			return nil, "", err
+		}
+		ents, err := f.ReadDir(1)
+		f.Close()
+		if err != nil && !errors.Is(err, io.EOF) {
+			root.Close()
+			return nil, "", err
+		}
+		if len(ents) > 0 {
+			root.Close()
+			return nil, "", invalidf("restore target is not empty; set overwrite to restore into it")
+		}
 	}
 	return root, resolved, nil
 }

@@ -75,11 +75,16 @@ const (
 )
 
 // ExecRunner runs commands with os/exec in their own process group.
-// On cancellation the group gets SIGTERM and, after KillDelay, SIGKILL.
+// On cancellation the process group gets SIGTERM and, after KillDelay, the
+// command is killed and I/O is closed.
 type ExecRunner struct{}
 
 // Run implements Runner.
 func (ExecRunner) Run(ctx context.Context, c Command) (Result, error) {
+	return runCommand(ctx, c, KillDelay)
+}
+
+func runCommand(ctx context.Context, c Command, killDelay time.Duration) (Result, error) {
 	if !filepath.IsAbs(c.Path) {
 		return Result{}, errors.New("pkgmgr: command path must be absolute")
 	}
@@ -89,12 +94,16 @@ func (ExecRunner) Run(ctx context.Context, c Command) (Result, error) {
 	cmd.Stdin = nil
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
-		if cmd.Process == nil {
+		if cmd.Process == nil || cmd.Process.Pid <= 0 {
 			return nil
 		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
 	}
-	cmd.WaitDelay = KillDelay
+	cmd.WaitDelay = killDelay
 
 	// Output is collected through io.Writers (not pipes read by us), so that
 	// WaitDelay also bounds the wait for a grandchild that keeps stdout open
@@ -113,11 +122,12 @@ func (ExecRunner) Run(ctx context.Context, c Command) (Result, error) {
 	werr := cmd.Wait()
 	outW.flush()
 	errW.flush()
-	// Kill leftovers of the process group (e.g. dpkg children after SIGTERM).
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	outBuf, errBuf := &outW.buf, &errW.buf
 
-	res := Result{Stdout: outBuf.String(), Stderr: errBuf.String(), ExitCode: cmd.ProcessState.ExitCode()}
+	res := Result{Stdout: outBuf.String(), Stderr: errBuf.String()}
+	if cmd.ProcessState != nil {
+		res.ExitCode = cmd.ProcessState.ExitCode()
+	}
 	if ctx.Err() != nil {
 		return res, ctx.Err()
 	}
