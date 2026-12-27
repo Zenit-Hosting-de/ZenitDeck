@@ -52,6 +52,7 @@ interface Setup {
   assignErrors?: ConnectError[];
   unassignErrors?: ConnectError[];
   syncErrors?: ConnectError[];
+  syncJobId?: string;
   servers?: { id: string; name: string }[];
   clusters?: { id: string; name: string }[];
   serversError?: ConnectError;
@@ -175,7 +176,7 @@ async function setup(options: Setup = {}) {
         if (err) {
           throw err;
         }
-        return { jobId: 'job-s' };
+        return { jobId: options.syncJobId ?? 'job-s' };
       },
     });
     router.service(ServerService, {
@@ -361,6 +362,23 @@ describe('SshKeysPage', () => {
     await settle(fixture);
     expect(calls).toContainEqual({ sync: { kind: 'cluster', id: 'c1' }, users: ['ops'] });
     expect(el.querySelector('[data-testid="job-progress"]')).not.toBeNull();
+  });
+
+  it('ignores an empty jobId returned from sync without opening JobProgress', async () => {
+    const { fixture, el, calls, toast } = await setup({ syncJobId: '' });
+    byLabel(el, T.aktionAbgleichen('prod', 'ops'))!.click();
+    await settle(fixture);
+    expect(calls).toContainEqual({ sync: { kind: 'cluster', id: 'c1' }, users: ['ops'] });
+    expect(calls.some((c) => 'watch' in c)).toBe(false);
+    expect(
+      (fixture.componentInstance as unknown as { activeJob(): string | undefined }).activeJob(),
+    ).toBeUndefined();
+    expect(
+      (fixture.componentInstance as unknown as { busy(): string | undefined }).busy(),
+    ).toBeUndefined();
+    expect(el.querySelector('[data-testid="job-progress"]')).toBeNull();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('removes an assignment after confirmation', async () => {

@@ -2,11 +2,13 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  effect,
   inject,
   input,
   output,
   resource,
   signal,
+  untracked,
 } from '@angular/core';
 import {
   ZAlert,
@@ -32,6 +34,8 @@ import { shortId, stateView } from './container-rows';
 import { ContainersApi } from './containers-api';
 import { containersError } from './containers-errors';
 import { TEXTE } from '../../i18n/texte';
+
+type DetailTab = 'overview' | 'env' | 'mounts' | 'logs' | 'terminal';
 
 /** Facts of the overview tab. Environment values are never part of it (the panel redacts them). */
 export function detailFacts(d: ContainerDetails, locale: string): ZSpecItem[] {
@@ -221,11 +225,32 @@ export class ContainerDetail {
 
   protected readonly tab = signal('overview');
   /** Tabs opened once stay rendered (keepAlive), so a running log stream survives tab switches. */
-  protected readonly opened = computed(() => {
-    this.seen.add(this.tab());
-    return new Set(this.seen);
-  });
-  private readonly seen = new Set<string>();
+  protected readonly opened = signal<ReadonlySet<DetailTab>>(new Set());
+  private lastServerId = '';
+  private lastContainerId = '';
+
+  constructor() {
+    effect(() => {
+      const serverId = this.serverId();
+      const containerId = this.containerId();
+      const current = this.tab();
+      untracked(() => {
+        const targetChanged =
+          serverId !== this.lastServerId || containerId !== this.lastContainerId;
+        if (targetChanged) {
+          this.lastServerId = serverId;
+          this.lastContainerId = containerId;
+          this.opened.set(
+            current === 'logs' || current === 'terminal' ? new Set([current]) : new Set(),
+          );
+          return;
+        }
+        if ((current === 'logs' || current === 'terminal') && !this.opened().has(current)) {
+          this.opened.update((prev) => new Set([...prev, current]));
+        }
+      });
+    });
+  }
 
   protected readonly details = resource<
     {

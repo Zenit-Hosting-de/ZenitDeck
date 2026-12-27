@@ -276,12 +276,47 @@ describe('ContainerDetail', () => {
     expect(el.textContent).toContain(T.nurLesen);
     expect(el.textContent).toContain(T.lesenSchreiben);
 
-    // Lazily mounts logs on first visit.
-    // Note: when canExec is false, `tab() === 'logs' || opened().has('logs')` short-circuits
-    // before reading `opened()`, so switching away currently destroys `<app-container-logs>`.
+    // Lazily mounts logs on first visit and keeps them alive across tab switches
+    // even when canExec is false.
+    clickTab(el, T.tabs.logs);
+    fixture.detectChanges();
+    const logsEl = el.querySelector('app-container-logs');
+    expect(logsEl).not.toBeNull();
+
+    clickTab(el, T.tabs.uebersicht);
+    fixture.detectChanges();
+    expect(el.querySelector('app-container-logs')).toBe(logsEl);
+    fixture.destroy();
+  });
+
+  it('resets keepAlive tabs when containerId changes', async () => {
+    const api = {
+      inspect: vi.fn(async (_serverId: string, containerId: string) =>
+        detailsFor(containerId, `app-${containerId}`, 'nginx:1.27'),
+      ),
+    };
+    TestBed.configureTestingModule({
+      providers: [{ provide: ContainersApi, useValue: api }],
+    });
+    const fixture = TestBed.createComponent(ContainerDetail);
+    fixture.componentRef.setInput('serverId', 'srv-1');
+    fixture.componentRef.setInput('containerId', 'ctr-1');
+    fixture.componentRef.setInput('canExec', false);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+
     clickTab(el, T.tabs.logs);
     fixture.detectChanges();
     expect(el.querySelector('app-container-logs')).not.toBeNull();
+
+    clickTab(el, T.tabs.uebersicht);
+    fixture.detectChanges();
+    expect(el.querySelector('app-container-logs')).not.toBeNull();
+
+    fixture.componentRef.setInput('containerId', 'ctr-2');
+    await settle(fixture);
+    expect(el.textContent).toContain('app-ctr-2');
+    expect(el.querySelector('app-container-logs')).toBeNull();
     fixture.destroy();
   });
 
@@ -326,8 +361,7 @@ describe('ContainerDetail', () => {
     await settle(fixture);
     expect(el.querySelector('app-container-exec')).not.toBeNull();
 
-    // With canExec=true, switching from logs to overview keeps logs alive because the
-    // terminal tab evaluates `opened()` while `tab() === 'logs'`.
+    // With canExec=true, switching from logs to overview also keeps logs alive.
     clickTab(el, T.tabs.logs);
     fixture.detectChanges();
     expect(el.querySelector('app-container-logs')).not.toBeNull();

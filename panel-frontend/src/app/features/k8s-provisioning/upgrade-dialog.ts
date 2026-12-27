@@ -2,6 +2,7 @@ import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { ChangeDetectionStrategy, Component, computed, effect, inject, resource, signal, untracked } from '@angular/core';
 import {
   ZAlert,
+  ZAlertAction,
   ZButton,
   ZDialogActions,
   ZDialogLayout,
@@ -12,6 +13,7 @@ import {
   ZSpecList,
 } from 'zenit-ui';
 import type { ProvPlan } from '../../../gen/zenitdeck/api/v1/provisioning_pb';
+import { errorMessage } from '../../core/api/errors';
 import { K8S_PROVISIONING_SETTINGS } from './k8s-provisioning-settings';
 import { upgradeTargets } from './plan-model';
 import { ProvisioningApi } from './provisioning-api';
@@ -46,6 +48,7 @@ export interface UpgradeData {
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ZAlert,
+    ZAlertAction,
     ZButton,
     ZDialogActions,
     ZDialogLayout,
@@ -66,6 +69,19 @@ export interface UpgradeData {
         <z-spec-list [items]="[{ term: U.aktuell, value: data.currentVersion, mono: true }]" />
         @if (distributions.isLoading() && !distributions.hasValue()) {
           <z-skeleton />
+        } @else if (distributions.error(); as err) {
+          <z-alert status="danger" icon="error" [title]="A.ladeFehler" data-testid="upgrade-error">
+            {{ loadError(err) }}
+            <button
+              zAlertAction
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              (click)="distributions.reload()"
+            >
+              {{ A.erneutLaden }}
+            </button>
+          </z-alert>
         } @else if (targets().length === 0) {
           <z-alert status="info" icon="info" [title]="U.keinZiel" data-testid="upgrade-no-target" />
         } @else {
@@ -137,6 +153,8 @@ export class UpgradeDialog {
   private readonly limits = inject(K8S_PROVISIONING_SETTINGS).upgrade;
 
   protected readonly U = TEXTE.k8sProvisioning.upgrade;
+  protected readonly A = TEXTE.k8sProvisioning.assistent;
+  protected readonly loadError = errorMessage;
   protected readonly strategyFields: readonly {
     key: keyof StrategyModel;
     label: string;

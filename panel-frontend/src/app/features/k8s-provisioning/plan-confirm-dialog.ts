@@ -129,6 +129,11 @@ export class PlanConfirmDialog {
       const run = await this.stepUp.run(() => this.data.confirm(confirmName));
       this.ref.close(run);
     } catch (err) {
+      if (isSessionExpired(err)) {
+        this.ref.close();
+        this.redirect.sessionExpired();
+        return;
+      }
       this.error.set(provisioningError(err));
     } finally {
       this.busy.set(false);

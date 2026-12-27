@@ -341,6 +341,23 @@ describe('OsdActionDialog (extra coverage)', () => {
     expect(el.querySelector('[data-testid="osd-action-error"]')?.textContent).toContain('not safe to destroy');
     expect(ref.close).not.toHaveBeenCalled();
   });
+
+  it('ignores duplicate submits while an OSD action is in flight', async () => {
+    const { fixture, el, ref } = await setup(OsdActionDialog, data(CephOsdOp.OUT));
+    let resolveCall!: (res: { message: string; auditId: string }) => void;
+    const spy = vi.spyOn(TestBed.inject(ClusterPluginsApi), 'cephOsd').mockImplementation(
+      () => new Promise((resolve) => { resolveCall = resolve; }),
+    );
+    const formEl = el.querySelector('form')!;
+    formEl.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle(fixture);
+    formEl.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle(fixture);
+    expect(spy).toHaveBeenCalledTimes(1);
+    resolveCall({ message: 'osd ok', auditId: 'audit-1' });
+    await settle(fixture, 8);
+    expect(ref.close).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('PatroniSwitchoverDialog (extra coverage)', () => {
@@ -410,6 +427,24 @@ describe('PatroniSwitchoverDialog (extra coverage)', () => {
     expect(canceled.el.querySelector('[data-testid="patroni-error"]')).toBeNull();
     expect(canceled.ref.close).not.toHaveBeenCalled();
   });
+
+  it('ignores duplicate submits while a switchover is in flight', async () => {
+    const { fixture, el, ref, fill } = await setup(PatroniSwitchoverDialog, data());
+    let resolveCall!: (res: { message: string; auditId: string }) => void;
+    const spy = vi.spyOn(TestBed.inject(ClusterPluginsApi), 'patroniSwitchover').mockImplementation(
+      () => new Promise((resolve) => { resolveCall = resolve; }),
+    );
+    await fill('patroni-confirm', 'pg-prod');
+    const formEl = el.querySelector('form')!;
+    formEl.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle(fixture);
+    formEl.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle(fixture);
+    expect(spy).toHaveBeenCalledTimes(1);
+    resolveCall({ message: 'patroni ok', auditId: 'audit-1' });
+    await settle(fixture, 8);
+    expect(ref.close).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('RedisFailoverDialog (extra coverage)', () => {
@@ -446,6 +481,24 @@ describe('RedisFailoverDialog (extra coverage)', () => {
     expect(canceled.attempts()).toBe(1);
     expect(canceled.el.querySelector('[data-testid="redis-error"]')).toBeNull();
     expect(canceled.ref.close).not.toHaveBeenCalled();
+  });
+
+  it('ignores duplicate submits while a Redis failover is in flight', async () => {
+    const { fixture, el, ref, fill } = await setup(RedisFailoverDialog, data);
+    let resolveCall!: (res: { message: string; auditId: string }) => void;
+    const spy = vi.spyOn(TestBed.inject(ClusterPluginsApi), 'redisFailover').mockImplementation(
+      () => new Promise((resolve) => { resolveCall = resolve; }),
+    );
+    await fill('redis-confirm', 'cache');
+    const formEl = el.querySelector('form')!;
+    formEl.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle(fixture);
+    formEl.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle(fixture);
+    expect(spy).toHaveBeenCalledTimes(1);
+    resolveCall({ message: 'redis ok', auditId: 'audit-1' });
+    await settle(fixture, 8);
+    expect(ref.close).toHaveBeenCalledTimes(1);
   });
 });
 

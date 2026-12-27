@@ -338,6 +338,9 @@ export class HelmReleaseDetail {
   });
 
   async showValues(): Promise<void> {
+    if (!this.canReadValues()) {
+      return;
+    }
     this.loadingValues.set(true);
     try {
       const res = await this.stepUp.run(() => this.api.getRelease(this.ref(), 0, true));

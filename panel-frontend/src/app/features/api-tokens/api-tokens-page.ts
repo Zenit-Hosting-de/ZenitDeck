@@ -114,7 +114,7 @@ import { toTokenRows, type TokenRow } from './token-model';
               <thead>
                 <tr>
                   <th>{{ T.spalten.name }}</th>
-                  @if (allUsers()) {
+                  @if (allUsers() && isAdmin()) {
                     <th>{{ T.spalten.benutzer }}</th>
                   }
                   <th>{{ T.spalten.rolle }}</th>
@@ -133,7 +133,7 @@ import { toTokenRows, type TokenRow } from './token-model';
                       <span data-testid="api-token-name">{{ row.name }}</span>
                       <span class="caption z-subtle z-mono"> · {{ row.prefix }}…</span>
                     </td>
-                    @if (allUsers()) {
+                    @if (allUsers() && isAdmin()) {
                       <td>{{ row.username }}</td>
                     }
                     <td>

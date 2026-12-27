@@ -42,7 +42,7 @@ import { TEXTE } from '../../i18n/texte';
  * (name, owner, type, fingerprint, expiry badge, number of assignments),
  * their assignments to unix users on servers or logical clusters, and the
  * sync of a target. Adding keys, assigning, removing and syncing need the
- * operator role; started sync jobs open in the {@link JobProgress} view.
+ * admin role; started sync jobs open in the {@link JobProgress} view.
  */
 @Component({
   selector: 'app-ssh-keys-page',
@@ -273,8 +273,10 @@ export class SshKeysPage {
     this.busy.set(row.key);
     try {
       const jobId = await this.stepUp.run(() => this.api.sync(row.target, [row.unixUser]));
-      this.activeJob.set(jobId);
-      this.toast.success(TEXTE.sshKeys.abgleichGestartet);
+      if (jobId) {
+        this.activeJob.set(jobId);
+        this.toast.success(TEXTE.sshKeys.abgleichGestartet);
+      }
     } catch (err) {
       if (!(err instanceof StepUpCanceledError)) {
         this.toast.error(accountsError(err).message, { title: TEXTE.sshKeys.abgleichFehler });

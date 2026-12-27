@@ -7,6 +7,7 @@ import {
   input,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import {
@@ -520,6 +521,7 @@ export class PlaybookEditor {
   protected readonly osFamilies = this.settings.osFamilies;
   protected readonly kindText = kindText;
 
+  private readonly tabGroup = viewChild(ZTabGroup);
   protected readonly def = signal<PlaybookDef>(emptyDefinition());
   protected readonly json = signal('');
   protected readonly view = signal<'form' | 'json'>('form');
@@ -755,9 +757,8 @@ export class PlaybookEditor {
     if (this.applyJson()) {
       this.view.set('form');
     } else {
-      // Re-select the JSON tab (the tab group already moved).
-      this.view.set('form');
-      queueMicrotask(() => this.view.set('json'));
+      // Revert the tab group's model directly so the JSON tab stays active without unmounting the editor.
+      this.tabGroup()?.value.set('json');
     }
   }
 

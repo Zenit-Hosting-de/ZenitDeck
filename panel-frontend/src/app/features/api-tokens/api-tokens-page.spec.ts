@@ -194,6 +194,11 @@ describe('ApiTokensPage', () => {
       expect(
         calls.filter((c) => 'list' in c).every((c) => (c['list'] as { allUsers: boolean }).allUsers === false),
       ).toBe(true);
+      expect(headers()).not.toContain(T.spalten.benutzer);
+      expect(el.textContent).not.toContain('bob');
+      for (const row of el.querySelectorAll('[data-testid="api-token-row"]')) {
+        expect(row.querySelectorAll('td')).toHaveLength(headers().length);
+      }
     },
   );
 

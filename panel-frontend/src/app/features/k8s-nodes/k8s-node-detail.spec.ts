@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { create } from '@bufbuild/protobuf';
 import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
-import { of } from 'rxjs';
+import { Subject, of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { Role, UserSchema } from '../../../gen/zenitdeck/api/v1/auth_pb';
 import {
@@ -405,6 +405,159 @@ describe('K8sNodeDetail', () => {
     fixture.componentRef.setInput('nodeName', 'node-02');
     await settle(fixture, 6);
     expect(calls).toEqual(['get:k1:node-01', 'get:k1:node-01', 'get:k2:node-02']);
+  });
+
+  it('does not reload when drain is canceled and reloads when a drain job starts', async () => {
+    const { el, fixture, calls, dialog } = await setup();
+    expect(calls).toEqual(['get:k1:node-01']);
+
+    dialog.open.mockReturnValueOnce({ closed: of(undefined) });
+    buttonByText(el, T.drain).click();
+    await settle(fixture, 6);
+    expect(calls).toEqual(['get:k1:node-01']);
+
+    dialog.open.mockReturnValueOnce({ closed: of('job-1') });
+    buttonByText(el, T.drain).click();
+    await settle(fixture, 6);
+    expect(calls).toEqual(['get:k1:node-01', 'get:k1:node-01']);
+  });
+
+  it('resets updated node state and podPage when switching nodes', async () => {
+    const pods = Array.from({ length: 5 }, (_, i) => testPod({ name: `pod-${i + 1}` }));
+    const { el, fixture, dialog } = await setup({
+      pods,
+      settings: { ...DEFAULT_K8S_NODES_SETTINGS, detailRefreshMs: 0, podsPageSize: 2 },
+    });
+
+    const nextBtn = el.querySelector<HTMLButtonElement>(
+      'z-pagination button[aria-label*="Nächste"], z-pagination button:last-of-type',
+    )!;
+    nextBtn.click();
+    await settle(fixture, 2);
+    expect(text(el)).toContain('pod-3');
+
+    dialog.open.mockReturnValueOnce({ closed: of(testNode({ labels: { tier: 'edge' } })) });
+    buttonByText(el, T.detail.labelsBearbeiten).click();
+    await settle(fixture, 4);
+    expect(text(el.querySelector('[data-testid="k8s-node-labels"]'))).toContain('tier=edge');
+
+    let resolveNext!: (res: GetK8sNodeResponse) => void;
+    vi.spyOn(TestBed.inject(K8sNodesApi), 'getNode').mockImplementation(
+      () => new Promise((resolve) => (resolveNext = resolve)),
+    );
+    fixture.componentRef.setInput('clusterId', 'k2');
+    fixture.componentRef.setInput('nodeName', 'node-02');
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+
+    expect(text(el)).not.toContain('tier=edge');
+
+    resolveNext(
+      create(GetK8sNodeResponseSchema, {
+        node: testNode({ name: 'node-02', labels: { tier: 'core' } }),
+        pods: Array.from({ length: 5 }, (_, i) => testPod({ name: `node2-pod-${i + 1}` })),
+        readonly: false,
+      }),
+    );
+    await settle(fixture, 6);
+    expect(text(el.querySelector('[data-testid="k8s-node-labels"]'))).toContain('tier=core');
+    expect(text(el.querySelector('[data-testid="k8s-node-labels"]'))).not.toContain('tier=edge');
+    expect(text(el)).toContain('node2-pod-1');
+    expect(text(el)).not.toContain('node2-pod-3');
+  });
+
+  it('ignores stale getNode, action and dialog results after switching nodes or destroying', async () => {
+    const { el, fixture, dialog } = await setup();
+    const api = TestBed.inject(K8sNodesApi);
+    const labelsClosed = new Subject<K8sNodeItem | undefined>();
+    const taintsClosed = new Subject<K8sNodeItem | undefined>();
+    dialog.open
+      .mockReturnValueOnce({ closed: labelsClosed.asObservable() })
+      .mockReturnValueOnce({ closed: taintsClosed.asObservable() });
+
+    buttonByText(el, T.detail.labelsBearbeiten).click();
+    buttonByText(el, T.detail.taintsBearbeiten).click();
+
+    let resolveCordon!: (node: K8sNodeItem | undefined) => void;
+    vi.spyOn(api, 'cordon').mockImplementation(
+      () => new Promise((resolve) => (resolveCordon = resolve)),
+    );
+    const component = fixture.componentInstance as unknown as {
+      cordon(): Promise<void>;
+      busy(): boolean;
+    };
+    const cordonPromise = component.cordon();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+    expect(component.busy()).toBe(true);
+
+    let resolveOldGet!: (res: GetK8sNodeResponse) => void;
+    let resolveNewGet!: (res: GetK8sNodeResponse) => void;
+    const getNodeSpy = vi.spyOn(api, 'getNode').mockImplementation((clusterId) => {
+      if (clusterId === 'k1') {
+        return new Promise((resolve) => (resolveOldGet = resolve));
+      }
+      return new Promise((resolve) => (resolveNewGet = resolve));
+    });
+    fixture.componentInstance['reload']();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+
+    fixture.componentRef.setInput('clusterId', 'k2');
+    fixture.componentRef.setInput('nodeName', 'node-02');
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+    expect(component.busy()).toBe(false);
+
+    const k2CallsBefore = getNodeSpy.mock.calls.filter(([cid]) => cid === 'k2').length;
+
+    resolveNewGet(
+      create(GetK8sNodeResponseSchema, {
+        node: testNode({ name: 'node-02', labels: { tier: 'core' }, taints: [] }),
+        pods: [],
+        readonly: false,
+      }),
+    );
+    await settle(fixture, 6);
+
+    resolveOldGet(
+      create(GetK8sNodeResponseSchema, {
+        node: testNode({ name: 'node-01', labels: { tier: 'stale' } }),
+        pods: [],
+        readonly: false,
+      }),
+    );
+    labelsClosed.next(testNode({ labels: { tier: 'stale-label' } }));
+    labelsClosed.complete();
+    taintsClosed.next(
+      testNode({ taints: [{ key: 'stale', value: 'yes', effect: 'NoSchedule' }] }),
+    );
+    taintsClosed.complete();
+    resolveCordon(testNode({ name: 'node-01', unschedulable: true, labels: { tier: 'stale-rpc' } }));
+    await cordonPromise;
+    await settle(fixture, 6);
+
+    expect(text(el.querySelector('[data-testid="k8s-node-labels"]'))).toContain('tier=core');
+    expect(text(el.querySelector('[data-testid="k8s-node-labels"]'))).not.toContain('stale');
+    expect(text(el)).not.toContain('stale=yes:NoSchedule');
+    expect(getNodeSpy.mock.calls.filter(([cid]) => cid === 'k2')).toHaveLength(k2CallsBefore);
+    expect(component.busy()).toBe(false);
+
+    let resolveAfterDestroy!: (res: GetK8sNodeResponse) => void;
+    getNodeSpy.mockImplementation(() => new Promise((resolve) => (resolveAfterDestroy = resolve)));
+    fixture.componentInstance['reload']();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.destroy();
+    resolveAfterDestroy(
+      create(GetK8sNodeResponseSchema, {
+        node: testNode({ name: 'node-02' }),
+        pods: [],
+        readonly: false,
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 0));
   });
 
   it('shows a load error and recovers on retry', async () => {

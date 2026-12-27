@@ -179,16 +179,34 @@ describe('PlaybookRunDetail', () => {
     expect(q(el, 'run-status').textContent?.trim()).toBe(T.status.succeeded);
   });
 
-  it('throws ResourceValueError on load failure because run.value() is read without hasValue()', async () => {
-    // BUG in run-detail.ts (lines 78, 92, 149, 150, 152): run.value() is read without checking run.hasValue().
-    // When getRun fails, Angular resource().value() throws ResourceValueError during change detection before
-    // the @if (run.error()) alert and reload button can render.
+  it('renders error alert without ResourceValueError and recovers on reload', async () => {
     const { api } = setup();
-    vi.spyOn(api, 'getRun').mockRejectedValueOnce(new ConnectError('run missing', Code.NotFound));
+    const getRun = vi
+      .spyOn(api, 'getRun')
+      .mockRejectedValueOnce(new ConnectError('run missing', Code.NotFound))
+      .mockResolvedValueOnce(makeRun({ id: 'run-err', playbookName: 'recovered' }));
 
     const fixture = TestBed.createComponent(PlaybookRunDetail);
     fixture.componentRef.setInput('id', 'run-err');
-    await expect(settle(fixture)).rejects.toThrow(/Resource is currently in an error state/);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+
+    expect(el.textContent).toContain(L.ladeFehlerTitel);
+    expect(el.textContent).toContain('run missing');
+    expect(el.querySelector('[data-testid="run-status"]')).toBeNull();
+    expect(el.querySelectorAll('[data-testid="run-step"]')).toHaveLength(0);
+
+    const reloadBtn = [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.trim().includes(T.erneutLaden),
+    );
+    expect(reloadBtn).toBeDefined();
+    reloadBtn!.click();
+    await settle(fixture);
+
+    expect(getRun).toHaveBeenCalledTimes(2);
+    expect(el.textContent).not.toContain(L.ladeFehlerTitel);
+    expect(el.querySelector('h1')?.textContent).toContain(L.titel('recovered'));
+    expect(q(el, 'run-status').textContent?.trim()).toBe(T.status.succeeded);
   });
 
   it('reloads when the route id input changes', async () => {

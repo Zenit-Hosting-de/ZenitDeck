@@ -101,7 +101,13 @@ export class RedisFailoverDialog {
 
   protected run(event: Event): void {
     event.preventDefault();
+    if (this.busy()) {
+      return;
+    }
     void submit(this.failoverForm, async () => {
+      if (this.busy()) {
+        return;
+      }
       this.busy.set(true);
       this.error.set(undefined);
       try {

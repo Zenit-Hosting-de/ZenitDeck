@@ -75,7 +75,7 @@ export function groupSteps(steps: readonly PlaybookRunStep[]): ServerSteps[] {
   ],
   template: `
     <div class="z-stack">
-      <z-page-header [title]="L.titel(run.value()?.playbookName ?? '')">
+      <z-page-header [title]="L.titel(currentRun()?.playbookName ?? '')">
         <a zBtn="ghost" routerLink="/playbooks"><z-icon name="arrow_back" />{{ L.zurueck }}</a>
       </z-page-header>
       @if (run.error(); as err) {
@@ -89,7 +89,7 @@ export function groupSteps(steps: readonly PlaybookRunStep[]): ServerSteps[] {
       @if (run.isLoading() && !run.hasValue()) {
         <z-skeleton width="320px" [attr.aria-label]="L.laedt" />
       }
-      @if (run.value(); as r) {
+      @if (currentRun(); as r) {
         <z-panel [title]="L.fakten" headingLevel="2">
           <p><z-badge [status]="status().badge" dot data-testid="run-status">{{ status().text }}</z-badge></p>
           <z-spec-list [items]="facts()" />
@@ -146,10 +146,13 @@ export class PlaybookRunDetail {
     loader: ({ params, abortSignal }) => this.api.getRun(params, abortSignal),
   });
 
-  protected readonly status = computed(() => runStatusView(this.run.value()?.status ?? 0));
-  protected readonly groups = computed(() => groupSteps(this.run.value()?.steps ?? []));
+  protected readonly currentRun = computed(() =>
+    this.run.hasValue() ? this.run.value() : undefined,
+  );
+  protected readonly status = computed(() => runStatusView(this.currentRun()?.status ?? 0));
+  protected readonly groups = computed(() => groupSteps(this.currentRun()?.steps ?? []));
   protected readonly facts = computed((): ZSpecItem[] => {
-    const r: PlaybookRun | undefined = this.run.value();
+    const r: PlaybookRun | undefined = this.currentRun();
     if (!r) {
       return [];
     }

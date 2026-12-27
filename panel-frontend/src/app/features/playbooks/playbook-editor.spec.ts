@@ -307,19 +307,17 @@ describe('PlaybookEditor (expanded)', () => {
     const editor = q<HTMLTextAreaElement>(el, 'code-editor');
     expect(JSON.parse(editor.value).steps).toHaveLength(1);
 
-    // Invalid JSON shows json-error alert.
-    // BUG in playbook-editor.ts (lines 757-761): `this.view.set('form'); queueMicrotask(() => this.view.set('json'));`
-    // coalesces back to 'json' before Angular writes 'form' to z-tab-group, leaving the Form tab visible.
+    // Invalid JSON shows json-error alert and keeps the JSON tab and editor visible.
     setText(editor, '{broken');
     await settle(fixture);
     tabButton(el, E.formular).click();
     await settle(fixture);
     expect(q(el, 'json-error')).not.toBeNull();
-    expect(el.querySelector('[data-testid="code-editor"]')).toBeNull();
+    expect(tabButton(el, E.json).getAttribute('aria-selected')).toBe('true');
+    expect(tabButton(el, E.formular).getAttribute('aria-selected')).toBe('false');
+    expect(q<HTMLTextAreaElement>(el, 'code-editor').value).toBe('{broken');
 
-    // Return to JSON tab explicitly to test saving invalid JSON directly from JSON view.
-    tabButton(el, E.json).click();
-    await settle(fixture);
+    // Saving invalid JSON directly from JSON view fails with validation details.
     setText(q<HTMLTextAreaElement>(el, 'code-editor'), '{"name":"no-steps"}');
     await settle(fixture);
     q<HTMLButtonElement>(el, 'editor-save').click();

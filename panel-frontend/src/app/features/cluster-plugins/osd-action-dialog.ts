@@ -128,10 +128,16 @@ export class OsdActionDialog {
 
   protected run(event: Event): void {
     event.preventDefault();
+    if (this.busy()) {
+      return;
+    }
     if (this.purge && !this.data.isOut) {
       return;
     }
     void submit(this.osdForm, async () => {
+      if (this.busy()) {
+        return;
+      }
       this.busy.set(true);
       this.error.set(undefined);
       try {

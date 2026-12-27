@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { create } from '@bufbuild/protobuf';
 import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { ZToast } from 'zenit-ui';
+import { Role, UserSchema } from '../../../gen/zenitdeck/api/v1/auth_pb';
 import {
   HelmChangeAction,
   HelmPlanSchema,
@@ -12,6 +13,7 @@ import {
   type UpgradeHelmReleaseRequest,
 } from '../../../gen/zenitdeck/api/v1/helm_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
+import { SessionStore } from '../../core/auth/session-store';
 import { StepUp, StepUpCanceledError } from '../../shared/step-up/step-up';
 import { buttonByText, settle, typeInto } from '../clusters/spec-helpers';
 import { DEFAULT_HELM_SETTINGS, HELM_SETTINGS } from './helm-settings';
@@ -23,6 +25,7 @@ const TI = TEXTE.helm.installation;
 const TH = TEXTE.helm;
 
 interface Options {
+  role?: Role | null;
   repositoryId?: string;
   currentVersion?: string;
   maxValuesBytes?: number;
@@ -91,6 +94,11 @@ async function setup(opts: Options = {}) {
       },
     ],
   });
+  if (opts.role !== null) {
+    TestBed.inject(SessionStore).set(
+      create(UserSchema, { username: 'ada', role: opts.role ?? Role.OPERATOR }),
+    );
+  }
   const fixture = TestBed.createComponent(HelmUpgradePanel);
   fixture.componentRef.setInput('release', {
     clusterId: 'k1',
@@ -117,8 +125,9 @@ const text = (el: Element | null) => el?.textContent?.replace(/\s+/g, ' ').trim(
 describe('HelmUpgradePanel', () => {
   afterEach(() => TestBed.resetTestingModule());
 
-  it('loads release values through StepUp', async () => {
-    const { fixture, requests, toast, stepUp } = await setup();
+  it('loads release values through StepUp for Role.ADMIN', async () => {
+    const { fixture, el, requests, toast, stepUp } = await setup({ role: Role.ADMIN });
+    expect(buttonByText(el, T.werteLaden)).toBeTruthy();
     await fixture.componentInstance.loadValues();
     await settle(fixture);
     expect(stepUp.run).toHaveBeenCalledTimes(1);
@@ -128,8 +137,26 @@ describe('HelmUpgradePanel', () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { label: 'Role.OPERATOR', role: Role.OPERATOR },
+    { label: 'Role.READONLY', role: Role.READONLY },
+    { label: 'signed out', role: null },
+  ])('hides the values-load button and blocks loadValues() for $label', async ({ role }) => {
+    const { fixture, el, requests, toast, stepUp } = await setup({ role });
+    expect([...el.querySelectorAll('button')].some((b) => text(b).includes(T.werteLaden))).toBe(
+      false,
+    );
+    await fixture.componentInstance.loadValues();
+    await settle(fixture);
+    expect(stepUp.run).not.toHaveBeenCalled();
+    expect(requests).toEqual([]);
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   it('suppresses the error toast when StepUp is canceled', async () => {
     const { fixture, requests, toast, stepUp } = await setup({
+      role: Role.ADMIN,
       stepUpImpl: () => Promise.reject(new StepUpCanceledError()),
     });
     await fixture.componentInstance.loadValues();
@@ -142,6 +169,7 @@ describe('HelmUpgradePanel', () => {
 
   it('shows an error toast when loading values fails for another reason', async () => {
     const { fixture, toast } = await setup({
+      role: Role.ADMIN,
       stepUpImpl: () => Promise.reject(new ConnectError('admin only', Code.PermissionDenied)),
     });
     await fixture.componentInstance.loadValues();

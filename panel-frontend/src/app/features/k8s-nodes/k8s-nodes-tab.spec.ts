@@ -301,12 +301,17 @@ describe('K8sNodesTab', () => {
     expect(toast.success).toHaveBeenCalledWith(T.freigegeben('node-02'));
   });
 
-  it('does not reload or stay busy when cordon is declined or uncordon fails', async () => {
+  it('does not reload or stay busy when cordon is declined, drain is canceled, or uncordon fails', async () => {
     const { component, calls, dialog, toast } = await setup({
       uncordonErr: new ConnectError('node missing', Code.NotFound),
     });
     dialog.confirm.mockReturnValue(of(false));
     await component.cordon({ name: 'node-01' });
+    expect(calls).toEqual(['list:k1']);
+    expect(component.busyNode()).toBe('');
+
+    dialog.open.mockReturnValueOnce({ closed: of(undefined as unknown as string) });
+    await component.drain({ name: 'node-01' });
     expect(calls).toEqual(['list:k1']);
     expect(component.busyNode()).toBe('');
 

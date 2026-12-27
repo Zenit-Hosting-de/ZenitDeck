@@ -195,13 +195,19 @@ describe('HelmReleaseDetail', () => {
     { label: 'Role.OPERATOR', role: Role.OPERATOR, canChange: true },
     { label: 'Role.READONLY', role: Role.READONLY, canChange: false },
     { label: 'signed out', role: null, canChange: false },
-  ])('hides the values-load button for $label while keeping value keys visible', async ({ role, canChange }) => {
-    const { fixture, el } = await setup({ role, canChange });
+  ])('hides the values-load button and blocks showValues() for $label while keeping value keys visible', async ({ role, canChange }) => {
+    const { fixture, el, requests, stepUp, toast } = await setup({ role, canChange });
     selectTab(el, T.tabs.werte);
     await settle(fixture);
 
     expect(text(el.querySelector('[data-testid="helm-values-keys"]'))).toContain('replicaCount');
     expect(hasButton(el, T.werteLaden)).toBe(false);
+
+    await fixture.componentInstance.showValues();
+    await settle(fixture);
+    expect(stepUp.run).not.toHaveBeenCalled();
+    expect(requests.filter((r) => r.includeValues)).toEqual([]);
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('hides the values-load button when there are no valuesKeys', async () => {

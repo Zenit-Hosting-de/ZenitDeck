@@ -158,7 +158,13 @@ export class PatroniSwitchoverDialog {
 
   protected run(event: Event): void {
     event.preventDefault();
+    if (this.busy()) {
+      return;
+    }
     void submit(this.switchForm, async () => {
+      if (this.busy()) {
+        return;
+      }
       this.busy.set(true);
       this.error.set(undefined);
       const m = this.model();

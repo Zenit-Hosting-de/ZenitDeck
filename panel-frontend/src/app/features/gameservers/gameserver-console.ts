@@ -43,7 +43,7 @@ export function lineLevel(text: string): ZConsoleLine['level'] {
   if (text.startsWith('[zenitdeck]')) {
     return 'warn';
   }
-  return /\b(ERROR|SEVERE|FATAL|Exception)\b/.test(text) ? 'error' : 'info';
+  return /\b(ERROR|SEVERE|FATAL|\w*Exception)\b/.test(text) ? 'error' : 'info';
 }
 
 /**

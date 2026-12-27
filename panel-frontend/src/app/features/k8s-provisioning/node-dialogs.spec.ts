@@ -8,6 +8,7 @@ import {
   type ProvPlanUpgradeRequest,
 } from '../../../gen/zenitdeck/api/v1/provisioning_pb';
 import { CONNECT_TRANSPORT } from '../../core/api/transport';
+import { TEXTE } from '../../i18n/texte';
 import { RemoveNodesDialog, initServerId } from './remove-nodes-dialog';
 import { buttonByText, find, settle, typeInto } from './spec-helpers';
 import { testDistribution, testPlan } from './testing';
@@ -288,7 +289,8 @@ describe('UpgradeDialog', () => {
     ).not.toBeNull();
   });
 
-  it('documents current behavior when getDistributions fails (falls back to no-target alert)', async () => {
+  it('shows a danger error alert and allows retrying when getDistributions fails', async () => {
+    let attempts = 0;
     setup(
       {
         clusterId: 'cl-1',
@@ -298,14 +300,28 @@ describe('UpgradeDialog', () => {
       },
       {
         getDistributions: async () => {
-          throw new ConnectError('panel down', Code.Unavailable);
+          attempts++;
+          if (attempts === 1) {
+            throw new ConnectError('panel down', Code.Unavailable);
+          }
+          return {
+            distributions: [testDistribution({ versions: ['v1.31.4+k3s1', 'v1.30.8+k3s1'] })],
+          };
         },
       },
     );
     const fixture = TestBed.createComponent(UpgradeDialog);
     await settle(fixture, 6);
     const el = fixture.nativeElement as HTMLElement;
-    expect(el.querySelector('[data-testid="upgrade-no-target"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="upgrade-no-target"]')).toBeNull();
+    const errorAlert = find(el, '[data-testid="upgrade-error"]');
+    expect(errorAlert.textContent).toContain(TEXTE.k8sProvisioning.assistent.ladeFehler);
+    expect(errorAlert.textContent).toContain(TEXTE.fehler.nichtVerfuegbar);
+
+    buttonByText(el, TEXTE.k8sProvisioning.assistent.erneutLaden).click();
+    await settle(fixture, 6);
+    expect(attempts).toBe(2);
     expect(el.querySelector('[data-testid="upgrade-error"]')).toBeNull();
+    expect(el.querySelector('#k8s-upgrade-target')).not.toBeNull();
   });
 });

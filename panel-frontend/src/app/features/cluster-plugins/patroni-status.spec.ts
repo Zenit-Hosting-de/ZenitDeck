@@ -131,7 +131,7 @@ describe('PatroniPluginStatus', () => {
               name: 'pg2',
               role: 'leader',
               state: 'running',
-              host: '10.0.0.12',
+              host: 'fd00::1',
               port: 5432,
               timeline: 4n,
               lagBytes: 99999n,
@@ -155,7 +155,8 @@ describe('PatroniPluginStatus', () => {
     const memberRows = rows();
     expect(memberRows.map((r) => r.cells[0].textContent?.trim())).toEqual(['pg2', 'pg1', 'pg3']);
 
-    // Leader always shows dash for lag and resolves unlisted serverId as fallback link text.
+    // Leader always shows dash for lag, brackets IPv6 host, and resolves unlisted serverId as fallback link text.
+    expect(memberRows[0].cells[3].textContent?.trim()).toBe('[fd00::1]:5432');
     expect(memberRows[0].cells[5].textContent?.trim()).toBe('–');
     expect(memberRows[0].cells[6].querySelector('a')?.getAttribute('href')).toBe('/servers/srv-unlisted');
     expect(memberRows[0].cells[6].textContent?.trim()).toBe('srv-unlisted');

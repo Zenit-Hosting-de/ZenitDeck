@@ -279,15 +279,16 @@ describe('PlanConfirmDialog', () => {
     expect(find(el, '[data-testid="confirm-error"]').textContent).toContain('abgelaufen');
   });
 
-  it('documents current behavior when confirm itself throws session expired', async () => {
-    // Note: submit() currently catches confirm errors with provisioningError()
-    // without calling redirect.sessionExpired() (unlike verifyCode()).
-    const { el, ref, redirect, submit } = await setup({
-      confirmError: new ConnectError('session expired', Code.Unauthenticated),
-    });
-    await submit();
-    expect(ref.close).not.toHaveBeenCalled();
-    expect(redirect.sessionExpired).not.toHaveBeenCalled();
-    expect(find(el, '[data-testid="confirm-error"]').textContent).toContain('Sitzung');
-  });
+  it.each(['session expired', 'not authenticated', 'second factor required', ''])(
+    'closes and redirects to login when confirm throws session expired (%s)',
+    async (message) => {
+      const { el, ref, redirect, submit } = await setup({
+        confirmError: new ConnectError(message, Code.Unauthenticated),
+      });
+      await submit();
+      expect(ref.close).toHaveBeenCalledWith();
+      expect(redirect.sessionExpired).toHaveBeenCalledTimes(1);
+      expect(el.querySelector('[data-testid="confirm-error"]')).toBeNull();
+    },
+  );
 });

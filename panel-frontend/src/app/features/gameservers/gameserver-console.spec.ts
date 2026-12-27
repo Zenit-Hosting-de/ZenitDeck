@@ -38,6 +38,8 @@ describe('lineLevel', () => {
     expect(lineLevel('SEVERE: crashed')).toBe('error');
     expect(lineLevel('FATAL out of memory')).toBe('error');
     expect(lineLevel('Exception: crashed')).toBe('error');
+    expect(lineLevel('NullPointerException: boom')).toBe('error');
+    expect(lineLevel('IllegalArgumentException: bad value')).toBe('error');
     expect(lineLevel('player joined with errorless name')).toBe('info');
     expect(lineLevel('Server started')).toBe('info');
   });

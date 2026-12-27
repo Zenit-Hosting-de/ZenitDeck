@@ -272,12 +272,18 @@ describe('additional plugin-model helpers', () => {
     expect(patroniStateBadge(create(PatroniMemberSchema, { name: 'pg-a', state: 'streaming', lagBytes: 11n }), 'pg-z', 10)).toBe('warning');
   });
 
-  it('formats actionError for ConnectError, network TypeError, and generic Error', () => {
+  it('formats actionError for ConnectError, network TypeError, wrapped network ConnectError, and generic Error', () => {
     expect(actionError(new ConnectError('not safe', Code.FailedPrecondition))).toEqual({
       message: TEXTE.fehler.ungueltig,
       detail: 'not safe',
     });
     expect(actionError(new TypeError('Failed to fetch'))).toEqual({
+      message: TEXTE.fehler.netzwerk,
+      detail: '',
+    });
+    expect(
+      actionError(new ConnectError('Failed to fetch', Code.Unavailable, undefined, undefined, new TypeError('Failed to fetch'))),
+    ).toEqual({
       message: TEXTE.fehler.netzwerk,
       detail: '',
     });

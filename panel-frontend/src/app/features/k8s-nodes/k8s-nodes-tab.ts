@@ -190,7 +190,10 @@ export class K8sNodesTab {
 
   protected async drain(row: NodeRow): Promise<void> {
     const clusterId = this.clusterId();
-    await this.run(clusterId, row.name, () => this.actions.drain(clusterId, row.name));
+    await this.run(clusterId, row.name, async () => {
+      const jobId = await this.actions.drain(clusterId, row.name);
+      return jobId || false;
+    });
   }
 
   private async run(

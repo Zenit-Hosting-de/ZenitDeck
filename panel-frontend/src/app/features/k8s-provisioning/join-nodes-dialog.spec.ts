@@ -5,6 +5,7 @@ import { Code, ConnectError } from '@connectrpc/connect';
 import { InventorySchema } from '../../../gen/zenitdeck/agent/v1/agent_pb';
 import { ServerSchema, ServerStatus, type Server } from '../../../gen/zenitdeck/api/v1/server_pb';
 import { ServerApi } from '../../core/api/server-api';
+import { TEXTE } from '../../i18n/texte';
 import { JoinNodesDialog, type JoinNodesData } from './join-nodes-dialog';
 import { ProvisioningApi, type PlanWithReport } from './provisioning-api';
 import { buttonByText, find, settle } from './spec-helpers';
@@ -184,13 +185,26 @@ describe('JoinNodesDialog', () => {
     await settle(fixture);
   });
 
-  it('documents current behavior when listServers fails (falls back to empty state)', async () => {
+  it('shows a danger error alert and allows retrying when listServers fails', async () => {
+    let attempts = 0;
     const { fixture, el } = await setup({
       listServersImpl: async () => {
-        throw new ConnectError('down', Code.Unavailable);
+        attempts++;
+        if (attempts === 1) {
+          throw new ConnectError('down', Code.Unavailable);
+        }
+        return [makeServer('srv-2', 'w-1')];
       },
     });
     await settle(fixture);
-    expect(el.textContent).toContain('Keine Server verfügbar');
+    expect(el.textContent).not.toContain('Keine Server verfügbar');
+    const errorAlert = find(el, '[data-testid="join-servers-error"]');
+    expect(errorAlert.textContent).toContain(TEXTE.fehler.nichtVerfuegbar);
+
+    buttonByText(el, TEXTE.k8sProvisioning.assistent.erneutLaden).click();
+    await settle(fixture, 6);
+    expect(attempts).toBe(2);
+    expect(el.querySelector('[data-testid="join-servers-error"]')).toBeNull();
+    expect(el.querySelector('[data-testid="server-picker"]')).not.toBeNull();
   });
 });
