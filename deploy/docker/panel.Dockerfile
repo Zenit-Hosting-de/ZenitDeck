@@ -6,7 +6,7 @@
 # The build context is filtered by deploy/docker/panel.Dockerfile.dockerignore.
 
 ARG NODE_VERSION=22
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 
 # ---------------------------------------------------------------- frontend
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS frontend

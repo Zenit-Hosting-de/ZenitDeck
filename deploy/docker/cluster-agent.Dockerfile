@@ -6,7 +6,7 @@
 #   docker build -f deploy/docker/cluster-agent.Dockerfile --build-arg VERSION=v0.1.0 -t zenitdeck-cluster-agent .
 # The build context is filtered by deploy/docker/cluster-agent.Dockerfile.dockerignore.
 
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 
 # ------------------------------------------------------------------- build
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS build
